@@ -111,6 +111,7 @@ fn request_details_display_the_published_chain_and_preference() {
     record.chain_selection = Some(ChainSelection::Named {
         chain: ChainName::new("Root CA").unwrap(),
         remember: true,
+        fingerprint_sha256: None,
     });
     record.selected_chain = Some(ChainIdentity {
         dn: "CN=Root CA,O=Issuer".into(),

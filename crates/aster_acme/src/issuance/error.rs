@@ -37,7 +37,7 @@ pub enum IssueError {
     /// candidates; the certificate stays issued and resumable, and the detail
     /// names the request and every available candidate.
     #[error(
-        "no certificate chain matches the requested chain {requested:?}; available: {available:?}"
+        "no unique certificate chain matches the requested chain {requested:?}; available: {available:?}"
     )]
     ChainUnavailable {
         /// The unmatched operator preference.

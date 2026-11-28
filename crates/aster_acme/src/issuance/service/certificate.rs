@@ -3,7 +3,7 @@
 //! validation and promotion as one workflow stage, then ARI enrichment.
 //! No renewal query occurs before certificate commitment.
 
-use crate::issuance::chain::{self, ChainCandidate, ChainDecision, ChainName, ChainSelection};
+use crate::issuance::chain::{self, ChainCandidate, ChainDecision, ChainSelection};
 use crate::issuance::progress::IssueEvent;
 use crate::issuance::service::{
     IssueService,
@@ -50,24 +50,19 @@ impl IssueService {
             pem: response.body,
         };
         let selection = record.chain_selection.as_ref();
-        let requested = match selection {
-            Some(ChainSelection::Named { chain, .. })
-                if !default.candidate.identity.matches(chain) =>
-            {
-                Some(chain)
-            }
-            _ => None,
+        let discover = match selection {
+            Some(ChainSelection::Named { .. }) => true,
+            Some(ChainSelection::Default) => false,
+            None => self.chain_selector.is_some(),
         };
-        let discover =
-            requested.is_some() || (selection.is_none() && self.chain_selector.is_some());
         let (selected, selection) = if discover {
             let alternates = chain::parse_alternate_links(&response.headers, url)?;
             let candidates = self
                 .fetch_candidates(&key, record, &alternates, default, execution)
                 .await?;
-            self.select_candidate(requested, selection, candidates, &execution.context)?
+            self.select_candidate(selection, candidates, &execution.context)?
         } else {
-            (default, record.chain_selection.clone())
+            (default, selection.cloned())
         };
         check(execution)?;
         drop(key);
@@ -92,51 +87,55 @@ impl IssueService {
 
     fn select_candidate(
         &self,
-        requested: Option<&ChainName>,
         selection: Option<&ChainSelection>,
         mut candidates: Vec<DownloadedChain>,
         execution: &crate::solver::ExecutionContext,
     ) -> Result<(DownloadedChain, Option<ChainSelection>), IssueError> {
-        let (index, selection) = if let Some((_name, index)) = requested.and_then(|name| {
-            candidates
-                .iter()
-                .position(|chain| chain.candidate.identity.matches(name))
-                .map(|index| (name, index))
-        }) {
-            (index, selection.cloned())
-        } else if let Some(name) = requested {
-            match selection {
-                Some(ChainSelection::Named { remember: true, .. }) => {
-                    self.observe(&IssueEvent::ChainSelectionUnavailable {
-                        requested: name.as_str().to_owned(),
-                        using: candidates[0].candidate.identity.dn.clone(),
-                    });
-                    (0, selection.cloned())
-                }
-                _ if self.chain_selector.is_some() => {
-                    self.observe(&IssueEvent::ChainCandidatesObserved {
-                        available: candidate_names(&candidates),
-                    });
-                    self.decide_chain(requested, &candidates, execution)?
-                }
-                _ => {
-                    return Err(IssueError::ChainUnavailable {
-                        requested: name.as_str().to_owned(),
-                        available: candidate_names(&candidates),
-                    });
+        let first = candidates
+            .first()
+            .ok_or(IssueError::InvalidInput("no validated certificate chains"))?;
+        let (index, selection) = match selection {
+            Some(
+                selection @ ChainSelection::Named {
+                    chain, remember, ..
+                },
+            ) => {
+                let identities = candidates
+                    .iter()
+                    .map(|candidate| candidate.candidate.clone())
+                    .collect::<Vec<_>>();
+                match chain::resolve_candidate(selection, &identities) {
+                    chain::CandidateMatch::Matched(index) => (
+                        index,
+                        Some(pin_selection(
+                            selection,
+                            &candidates[index].candidate.identity,
+                        )),
+                    ),
+                    resolution if *remember => {
+                        self.observe(&IssueEvent::ChainSelectionUnavailable {
+                            requested: chain.as_str().to_owned(),
+                            using: first.candidate.identity.dn.clone(),
+                            ambiguous: resolution == chain::CandidateMatch::Ambiguous,
+                        });
+                        (0, Some(selection.clone()))
+                    }
+                    chain::CandidateMatch::Missing | chain::CandidateMatch::Ambiguous => {
+                        return Err(IssueError::ChainUnavailable {
+                            requested: chain.as_str().to_owned(),
+                            available: candidate_names(&candidates),
+                        });
+                    }
                 }
             }
-        } else if candidates.len() > 1 {
-            self.observe(&IssueEvent::ChainCandidatesObserved {
-                available: candidate_names(&candidates),
-            });
-            self.decide_chain(requested, &candidates, execution)?
-        } else if requested.is_none() && candidates.len() == 1 {
-            (0, selection.cloned())
-        } else {
-            return Err(IssueError::InvalidInput(
-                "chain candidate selection has no available decision",
-            ));
+            Some(ChainSelection::Default) => (0, Some(ChainSelection::Default)),
+            None if candidates.len() == 1 => (0, None),
+            None => {
+                self.observe(&IssueEvent::ChainCandidatesObserved {
+                    available: candidate_names(&candidates),
+                });
+                self.decide_chain(&candidates, execution)?
+            }
         };
         Ok((candidates.swap_remove(index), selection))
     }
@@ -172,9 +171,7 @@ impl IssueService {
                         chain::chain_identity(&response.body)
                     });
                     match validated {
-                        Ok(identity)
-                            if identity.dn.len() <= 512 || identity.common_name.is_some() =>
-                        {
+                        Ok(identity) if identity.selection_name().is_ok() => {
                             candidates.push(DownloadedChain {
                                 candidate: ChainCandidate {
                                     is_default: false,
@@ -206,44 +203,30 @@ impl IssueService {
     }
 
     /// Surface validated candidates and defer to the product selector.
-    /// `requested` is set only after an explicit preference failed to match.
     fn decide_chain(
         &self,
-        requested: Option<&ChainName>,
         candidates: &[DownloadedChain],
         execution: &crate::solver::ExecutionContext,
     ) -> Result<(usize, Option<ChainSelection>), IssueError> {
         let Some(selector) = &self.chain_selector else {
-            let Some(name) = requested else {
-                return Ok((0, None));
-            };
-            return Err(IssueError::ChainUnavailable {
-                requested: name.as_str().to_owned(),
-                available: candidate_names(candidates),
-            });
+            return Ok((0, None));
         };
         let offered = candidates
             .iter()
             .map(|chain| chain.candidate.clone())
             .collect::<Vec<_>>();
-        let decision = selector.select(requested, &offered, execution)?;
+        let decision = selector.select(&offered, execution)?;
         match decision {
             ChainDecision::DefaultChain => Ok((0, Some(ChainSelection::Default))),
             ChainDecision::Selected { index, remember } if index < candidates.len() => {
                 let identity = &candidates[index].candidate.identity;
-                let name = ChainName::new(&identity.dn).or_else(|error| {
-                    identity
-                        .common_name
-                        .as_deref()
-                        .map(ChainName::new)
-                        .transpose()?
-                        .ok_or(error)
-                })?;
+                let name = identity.selection_name()?;
                 Ok((
                     index,
                     Some(ChainSelection::Named {
                         chain: name,
                         remember,
+                        fingerprint_sha256: Some(identity.fingerprint_sha256.clone()),
                     }),
                 ))
             }
@@ -296,6 +279,24 @@ impl IssueService {
 fn candidate_names(candidates: &[DownloadedChain]) -> Vec<String> {
     candidates
         .iter()
-        .map(|chain| chain.candidate.identity.dn.clone())
+        .map(|chain| {
+            format!(
+                "{} — sha256:{}",
+                chain.candidate.identity.dn, chain.candidate.identity.fingerprint_sha256
+            )
+        })
         .collect()
+}
+
+fn pin_selection(selection: &ChainSelection, identity: &chain::ChainIdentity) -> ChainSelection {
+    match selection {
+        ChainSelection::Default => ChainSelection::Default,
+        ChainSelection::Named {
+            chain, remember, ..
+        } => ChainSelection::Named {
+            chain: chain.clone(),
+            remember: *remember,
+            fingerprint_sha256: Some(identity.fingerprint_sha256.clone()),
+        },
+    }
 }

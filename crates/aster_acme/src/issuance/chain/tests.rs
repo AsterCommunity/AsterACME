@@ -1,8 +1,8 @@
 //! Alternate chain identity, matching and Link discovery boundaries.
 
 use crate::issuance::chain::{
-    ChainCandidate, ChainDecision, ChainIdentity, ChainName, ChainSelection, ChainSelector,
-    chain_identity, dotted_oid, parse_alternate_links, rfc4514,
+    CandidateMatch, ChainCandidate, ChainDecision, ChainIdentity, ChainName, ChainSelection,
+    ChainSelector, chain_identity, dotted_oid, parse_alternate_links, resolve_candidate, rfc4514,
 };
 use aster_acme_protocol::url::AcmeUrl;
 use rcgen::{CertificateParams, DistinguishedName, DnType, Issuer, KeyPair};
@@ -29,15 +29,36 @@ fn chain_names_reject_empty_control_characters_and_oversized_values() {
 }
 
 #[test]
+fn candidate_admission_name_falls_back_to_a_valid_common_name() {
+    let identity = ChainIdentity {
+        dn: "x".repeat(513),
+        common_name: Some("Usable CA".into()),
+        fingerprint_sha256: "ab".into(),
+    };
+    assert_eq!(
+        identity.selection_name().unwrap(),
+        ChainName::new("Usable CA").unwrap()
+    );
+    let unaddressable = ChainIdentity {
+        dn: "x".repeat(513),
+        common_name: Some("y".repeat(513)),
+        fingerprint_sha256: "cd".into(),
+    };
+    assert!(unaddressable.selection_name().is_err());
+}
+
+#[test]
 fn chain_preferences_round_trip_through_serialization() {
     let default = ChainSelection::Default;
     let once = ChainSelection::Named {
         chain: ChainName::new("ISRG Root X1").unwrap(),
         remember: false,
+        fingerprint_sha256: None,
     };
     let preferred = ChainSelection::Named {
         chain: ChainName::new("ISRG Root X2").unwrap(),
         remember: true,
+        fingerprint_sha256: None,
     };
     for selection in [&default, &once, &preferred] {
         let encoded = serde_json::to_value(selection).unwrap();
@@ -84,6 +105,64 @@ fn identities_match_exact_names_case_insensitively_and_common_names_as_fallback(
         );
     }
     assert!(unicode.matches(&ChainName::new("étoile").unwrap()));
+}
+
+#[test]
+fn identical_chain_names_are_ambiguous_for_a_saved_preference() {
+    let candidates = ["aa", "bb"].map(|fingerprint| ChainCandidate {
+        is_default: fingerprint == "aa",
+        identity: ChainIdentity {
+            dn: "CN=Cross Signed Root,O=Example".into(),
+            common_name: Some("Cross Signed Root".into()),
+            fingerprint_sha256: fingerprint.into(),
+        },
+    });
+    let pinned = ChainSelection::Named {
+        chain: ChainName::new("CN=Cross Signed Root,O=Example").unwrap(),
+        remember: true,
+        fingerprint_sha256: None,
+    };
+    assert_eq!(
+        resolve_candidate(&pinned, &candidates),
+        CandidateMatch::Ambiguous
+    );
+    let operation_pinned = ChainSelection::Named {
+        chain: ChainName::new("CN=Cross Signed Root,O=Example").unwrap(),
+        remember: false,
+        fingerprint_sha256: Some("bb".into()),
+    };
+    assert_eq!(
+        resolve_candidate(&operation_pinned, &candidates),
+        CandidateMatch::Matched(1),
+        "an operation journal fingerprint must restore the exact concrete choice"
+    );
+    let rotated = [ChainCandidate {
+        is_default: true,
+        identity: ChainIdentity {
+            dn: "CN=Cross Signed Root,O=Example".into(),
+            common_name: Some("Cross Signed Root".into()),
+            fingerprint_sha256: "cc".into(),
+        },
+    }];
+    assert_eq!(
+        resolve_candidate(&pinned, &rotated),
+        CandidateMatch::Matched(0)
+    );
+    let ambiguous = [
+        rotated[0].clone(),
+        ChainCandidate {
+            is_default: false,
+            identity: ChainIdentity {
+                dn: "CN=Cross Signed Root,O=Example".into(),
+                common_name: Some("Cross Signed Root".into()),
+                fingerprint_sha256: "dd".into(),
+            },
+        },
+    ];
+    assert_eq!(
+        resolve_candidate(&pinned, &ambiguous),
+        CandidateMatch::Ambiguous
+    );
 }
 
 #[test]
@@ -384,7 +463,6 @@ fn selector_decisions_and_candidates_stay_plain_data() {
     impl ChainSelector for PickSecond {
         fn select(
             &self,
-            _requested: Option<&ChainName>,
             candidates: &[ChainCandidate],
             _: &crate::solver::ExecutionContext,
         ) -> Result<ChainDecision, crate::issuance::IssueError> {
@@ -403,7 +481,7 @@ fn selector_decisions_and_candidates_stay_plain_data() {
             identity: ChainIdentity {
                 dn: "CN=R11".into(),
                 common_name: Some("R11".into()),
-                fingerprint_sha256: "01".into(),
+                fingerprint_sha256: "11".repeat(32),
             },
         },
         ChainCandidate {
@@ -411,7 +489,7 @@ fn selector_decisions_and_candidates_stay_plain_data() {
             identity: ChainIdentity {
                 dn: "CN=E6".into(),
                 common_name: Some("E6".into()),
-                fingerprint_sha256: "02".into(),
+                fingerprint_sha256: "e6".repeat(32),
             },
         },
     ];
@@ -419,7 +497,6 @@ fn selector_decisions_and_candidates_stay_plain_data() {
     assert_eq!(
         selector
             .select(
-                None,
                 &candidates,
                 &crate::solver::ExecutionContext {
                     cancellation: tokio_util::sync::CancellationToken::new(),
@@ -435,7 +512,7 @@ fn selector_decisions_and_candidates_stay_plain_data() {
     let identity = ChainIdentity {
         dn: "CN=R11".into(),
         common_name: Some("R11".into()),
-        fingerprint_sha256: "01".into(),
+        fingerprint_sha256: "11".repeat(32),
     };
     let encoded = serde_json::to_string(&identity).unwrap();
     assert_eq!(

@@ -1402,6 +1402,77 @@ async fn complete_persists_leaf_ca_fullchain_and_same_pem_key_before_promoting()
 }
 
 #[tokio::test]
+async fn reopening_a_catalog_committed_download_finishes_its_journal_without_replacing_the_chain() {
+    use aster_acme::issuance::chain::chain_identity;
+    let fixture = fixture().await;
+    let session = fixture
+        .store
+        .create(&request(), &fixture.account)
+        .await
+        .unwrap();
+    let mut record = session.record().await.unwrap();
+    let slot = fixture.store.slot(&record.name);
+    let generation = slot.join(record.generation_name());
+    let (committed_chain, _) = test_chain(&generation, &record.identifiers, "Committed CA");
+    record.phase = IssuancePhase::Completed;
+    record.selected_chain = Some(chain_identity(committed_chain.as_bytes()).unwrap());
+    session
+        .complete(&record, committed_chain.as_bytes())
+        .await
+        .unwrap();
+
+    // Simulate a crash after the catalog and visible publication committed but
+    // before the final Completed journal phase was made durable.
+    let journal_path = generation.join("operation.toml");
+    let mut interrupted = read_journal(&journal_path).unwrap();
+    interrupted.phase = IssuancePhase::Downloading;
+    write_journal(&journal_path, &interrupted).unwrap();
+    drop(session);
+
+    let resumed = fixture
+        .store
+        .open(&record.name, &record.operation_id)
+        .await
+        .unwrap();
+    let recovered = resumed.record().await.unwrap();
+    assert!(matches!(recovered.phase, IssuancePhase::Completed));
+    assert!(recovered.is_in_use);
+    assert_eq!(recovered.selected_chain, record.selected_chain);
+
+    let (reselected_chain, _) = test_chain(
+        &generation,
+        &record.identifiers,
+        "Different CA after restart",
+    );
+    let mut attempted = recovered.clone();
+    attempted.phase = IssuancePhase::Completed;
+    attempted.selected_chain = Some(chain_identity(reselected_chain.as_bytes()).unwrap());
+    let completed = resumed
+        .complete(&attempted, reselected_chain.as_bytes())
+        .await
+        .expect("a catalog-committed generation must finish from its existing artifacts");
+    assert_eq!(completed.selected_chain, record.selected_chain);
+    assert_eq!(
+        fs::read(generation.join("fullchain.pem")).unwrap(),
+        committed_chain.as_bytes()
+    );
+    assert_eq!(
+        fs::read(generation.join("cert.pem")).unwrap(),
+        certificate::artifacts(
+            committed_chain.as_bytes(),
+            &fs::read(generation.join("private-key.pk8")).unwrap()
+        )
+        .unwrap()
+        .certificate
+        .as_bytes()
+    );
+    assert_eq!(
+        read_journal(&journal_path).unwrap().selected_chain,
+        record.selected_chain
+    );
+}
+
+#[tokio::test]
 async fn leaf_only_exports_empty_ca_and_failed_artifact_write_keeps_previous_in_use() {
     let fixture = fixture().await;
     let first = fixture
@@ -3393,6 +3464,7 @@ async fn chain_preferences_persist_into_and_rebuild_from_the_certificate_definit
     defined.chain_selection = Some(aster_acme::issuance::ChainSelection::Named {
         chain: aster_acme::issuance::ChainName::new("ISRG Root X1").unwrap(),
         remember: true,
+        fingerprint_sha256: None,
     });
     let session = fixture
         .store
@@ -3461,6 +3533,7 @@ async fn default_chain_promotion_preserves_the_definition_for_future_renewals() 
     defined.chain_selection = Some(ChainSelection::Named {
         chain: ChainName::new("Previous CA").unwrap(),
         remember: true,
+        fingerprint_sha256: None,
     });
     let session = fixture
         .store
@@ -3499,6 +3572,7 @@ async fn default_chain_promotion_preserves_the_definition_for_future_renewals() 
         Some(ChainSelection::Named {
             chain: ChainName::new("Previous CA").unwrap(),
             remember: true,
+            fingerprint_sha256: None,
         })
     );
     let (new_chain, new_ca) = test_chain(
@@ -3544,6 +3618,7 @@ async fn once_chain_promotion_preserves_the_existing_soft_definition() {
     defined.chain_selection = Some(ChainSelection::Named {
         chain: existing.clone(),
         remember: true,
+        fingerprint_sha256: None,
     });
     let session = fixture
         .store
@@ -3577,6 +3652,7 @@ async fn once_chain_promotion_preserves_the_existing_soft_definition() {
     record.chain_selection = Some(ChainSelection::Named {
         chain: ChainName::new("One-time CA").unwrap(),
         remember: false,
+        fingerprint_sha256: None,
     });
     record.selected_chain = Some(chain_identity(leaf.as_bytes()).unwrap());
     session.complete(&record, leaf.as_bytes()).await.unwrap();
@@ -3616,6 +3692,7 @@ async fn record_snapshots_inherit_the_definition_chain_preference() {
     defined.chain_selection = Some(aster_acme::issuance::ChainSelection::Named {
         chain: aster_acme::issuance::ChainName::new("Saved CA").unwrap(),
         remember: true,
+        fingerprint_sha256: None,
     });
     let session = fixture
         .store

@@ -528,6 +528,7 @@ fn chain_flags_reach_the_issuance_request() {
             Some(ChainSelection::Named {
                 chain: ChainName::new("CA Name").unwrap(),
                 remember: false,
+                fingerprint_sha256: None,
             }),
         ),
         (
@@ -535,6 +536,7 @@ fn chain_flags_reach_the_issuance_request() {
             Some(ChainSelection::Named {
                 chain: ChainName::new("CA Name").unwrap(),
                 remember: true,
+                fingerprint_sha256: None,
             }),
         ),
     ] {

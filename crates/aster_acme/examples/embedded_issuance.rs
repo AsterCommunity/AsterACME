@@ -724,8 +724,16 @@ impl IssueObserver for ProgressPrinter {
             IssueEvent::ChainCandidatesObserved { available } => {
                 format!("{} candidate chain(s)", available.len())
             }
-            IssueEvent::ChainSelectionUnavailable { requested, using } => {
-                format!("chain {requested} unavailable; using CA default {using}")
+            IssueEvent::ChainSelectionUnavailable {
+                requested,
+                using,
+                ambiguous,
+            } => {
+                if *ambiguous {
+                    format!("chain {requested} is ambiguous; using CA default {using}")
+                } else {
+                    format!("chain {requested} unavailable; using CA default {using}")
+                }
             }
             IssueEvent::ChainSelected { chain } => format!("chain: {chain}"),
             IssueEvent::Downloading => "downloading certificate".to_owned(),

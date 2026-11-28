@@ -135,11 +135,17 @@ impl IssueObserver for Progress {
                 "Downloading and checking the issued certificate chain".into(),
             ),
             IssueEvent::ChainCandidatesObserved { .. } => return,
-            IssueEvent::ChainSelectionUnavailable { requested, using } => (
+            IssueEvent::ChainSelectionUnavailable {
+                requested,
+                using,
+                ambiguous,
+            } => (
                 MessageKind::Warning,
-                format!(
-                    "Preferred certificate chain unavailable: {requested}; using CA default {using}"
-                ),
+                if *ambiguous {
+                    format!("Preferred certificate chain is ambiguous: {requested}; using CA default {using}")
+                } else {
+                    format!("Preferred certificate chain unavailable: {requested}; using CA default {using}")
+                },
             ),
             IssueEvent::ChainSelected { chain } => (
                 MessageKind::Success,
@@ -222,7 +228,9 @@ fn protocol_messages(
     if let Some(selection) = &record.chain_selection {
         let description = match selection {
             aster_acme::issuance::ChainSelection::Default => "CA default".to_owned(),
-            aster_acme::issuance::ChainSelection::Named { chain, remember } => {
+            aster_acme::issuance::ChainSelection::Named {
+                chain, remember, ..
+            } => {
                 if *remember {
                     format!("soft preferred {}", chain.as_str())
                 } else {

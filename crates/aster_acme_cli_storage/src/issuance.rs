@@ -507,7 +507,13 @@ impl CliIssueStore {
         let name = name.clone();
         let operation_id = operation_id.to_owned();
         tokio::task::spawn_blocking(move || {
-            let record = query::read(
+            if matches!(mode, OpenMode::Execution) {
+                // A crash after changing the visible view but before committing
+                // cert.toml must restore the last catalog-selected generation
+                // before any operation can rewrite artifacts.
+                publication::recover_selection(&slot)?;
+            }
+            let mut record = query::read(
                 slot.parent()
                     .ok_or_else(|| failure("missing catalog parent"))?,
                 &IssueQuery {
@@ -529,17 +535,14 @@ impl CliIssueStore {
             }
             if matches!(mode, OpenMode::Execution) {
                 check_material(&generation, &record)?;
+                if matches!(record.phase, IssuancePhase::Downloading) {
+                    session::recover_committed_download(&slot, &generation, &mut record)?;
+                }
             }
             if matches!(mode, OpenMode::Execution)
                 && matches!(record.phase, IssuancePhase::Completed)
             {
-                let chain = read_private(&generation.join("fullchain.pem"), 1024 * 1024)
-                    .map_err(|_| failure("completed certificate artifact is missing or unsafe"))?;
-                let key = zeroize::Zeroizing::new(
-                    read_private(&generation.join("private-key.pk8"), 64 * 1024)
-                        .map_err(|_| failure("completed certificate key is missing or unsafe"))?,
-                );
-                certificate::validate(&chain, &key, &record.identifiers)?;
+                session::validate_generation_artifacts(&generation, &record)?;
             }
             Ok(Session::new(slot, generation, lease, record))
         })

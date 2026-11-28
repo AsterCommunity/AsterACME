@@ -32,6 +32,10 @@ pub enum ChainSelection {
         chain: ChainName,
         /// Retain this name for future renewals.
         remember: bool,
+        /// Exact candidate fingerprint pinned only in this operation journal.
+        /// Certificate definitions persist the soft preference name alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fingerprint_sha256: Option<String>,
     },
 }
 
@@ -45,13 +49,14 @@ impl ChainSelection {
         }
     }
 
-    /// Return the name to persist in the certificate definition.
+    /// Return the chain name to persist in the certificate definition.
     #[must_use]
     pub fn persisted(&self) -> Option<ChainName> {
         match self {
             Self::Named {
                 chain,
                 remember: true,
+                ..
             } => Some(chain.clone()),
             Self::Default
             | Self::Named {
@@ -61,8 +66,75 @@ impl ChainSelection {
     }
 }
 
+/// Resolve a named preference against the complete validated candidate set.
+/// A soft preference is usable only when its DN/CN identifies one candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CandidateMatch {
+    /// Exactly one candidate is selected.
+    Matched(usize),
+    /// No candidate has a matching name.
+    Missing,
+    /// Multiple candidates share the requested name.
+    Ambiguous,
+}
+
+pub(crate) fn resolve_candidate(
+    selection: &ChainSelection,
+    candidates: &[ChainCandidate],
+) -> CandidateMatch {
+    let ChainSelection::Named {
+        chain,
+        remember,
+        fingerprint_sha256,
+    } = selection
+    else {
+        return CandidateMatch::Missing;
+    };
+    if let Some(fingerprint) = fingerprint_sha256 {
+        if let Some(index) = candidates.iter().position(|candidate| {
+            candidate
+                .identity
+                .fingerprint_sha256
+                .eq_ignore_ascii_case(fingerprint)
+        }) {
+            return CandidateMatch::Matched(index);
+        }
+        if !remember {
+            return CandidateMatch::Missing;
+        }
+        return CandidateMatch::Missing;
+    }
+    let dn_matches = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| candidate.identity.matches_dn(chain))
+        .map(|(index, _)| index);
+    let mut matches = unique_or_ambiguous(dn_matches);
+    if matches != CandidateMatch::Missing {
+        return matches;
+    }
+    matches = unique_or_ambiguous(
+        candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, candidate)| candidate.identity.matches_common_name(chain))
+            .map(|(index, _)| index),
+    );
+    matches
+}
+
+fn unique_or_ambiguous(indices: impl Iterator<Item = usize>) -> CandidateMatch {
+    let mut matches = indices;
+    match (matches.next(), matches.next()) {
+        (Some(index), None) => CandidateMatch::Matched(index),
+        (None, _) => CandidateMatch::Missing,
+        (Some(_), Some(_)) => CandidateMatch::Ambiguous,
+    }
+}
+
 /// A validated chain-top name an operator can pass verbatim: the RFC 4514
-/// serialization of the top-most certificate's subject distinguished name.
+/// serialization of the top-most certificate's subject distinguished name, or
+/// its common name when the distinguished name is not a usable selector.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ChainName(String);
@@ -116,16 +188,36 @@ pub struct ChainIdentity {
 }
 
 impl ChainIdentity {
+    /// Resolve the one canonical name usable for both candidate admission and
+    /// persistence. Never offer a candidate that cannot survive a round trip.
+    ///
+    /// # Errors
+    /// Rejects identities with neither a usable DN nor a usable CN.
+    pub fn selection_name(&self) -> Result<ChainName, IssueError> {
+        ChainName::new(&self.dn).or_else(|error| {
+            self.common_name
+                .as_deref()
+                .map(ChainName::new)
+                .transpose()?
+                .ok_or(error)
+        })
+    }
+
     /// Case-insensitive RFC 4514 distinguished-name equality, with the
     /// top-most common-name component as a fallback for operator convenience.
     #[must_use]
     pub fn matches(&self, name: &ChainName) -> bool {
-        let wanted = name.as_str();
-        self.dn.to_lowercase() == wanted.to_lowercase()
-            || self
-                .common_name
-                .as_deref()
-                .is_some_and(|common| common.trim().to_lowercase() == wanted.trim().to_lowercase())
+        self.matches_dn(name) || self.matches_common_name(name)
+    }
+
+    fn matches_dn(&self, name: &ChainName) -> bool {
+        self.dn.to_lowercase() == name.as_str().to_lowercase()
+    }
+
+    fn matches_common_name(&self, name: &ChainName) -> bool {
+        self.common_name.as_deref().is_some_and(|common| {
+            common.trim().to_lowercase() == name.as_str().trim().to_lowercase()
+        })
     }
 }
 
@@ -159,16 +251,14 @@ pub enum ChainDecision {
 /// Product-owned interactive selection. Implementations must avoid panics and
 /// excessive blocking; libraries without one fall back to the CA default chain.
 pub trait ChainSelector: Send + Sync {
-    /// Decide among fully validated candidates. `requested` is set only when an
-    /// explicit preference could not be matched; implementations that skip
-    /// interaction return [`ChainDecision::Abandon`] in that case.
+    /// Decide among fully validated candidates for an unconstrained operation.
+    /// Explicit one-time selections are resolved before invoking a selector.
     ///
     /// # Errors
     /// Propagate terminal or execution failures without selecting a chain. The
     /// selector must observe the context while waiting for input.
     fn select(
         &self,
-        requested: Option<&ChainName>,
         candidates: &[ChainCandidate],
         execution: &crate::solver::ExecutionContext,
     ) -> Result<ChainDecision, IssueError>;

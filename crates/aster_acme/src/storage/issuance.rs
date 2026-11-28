@@ -31,7 +31,9 @@ pub trait IssueSession: Send + Sync {
     /// # Errors
     /// Missing, unsafe or corrupt key material is an error.
     async fn certificate_key(&self) -> Result<Vec<u8>, IssueError>;
-    /// Persist a validated chain then atomically select this generation. Populate the
+    /// Persist a validated chain then atomically select this generation. Reopening a
+    /// catalog-selected generation with an unfinished final journal write must validate
+    /// and finish that same publication without replacing its artifacts. Populate the
     /// returned record's `renewal` with `RenewalPlan::from_certificate` before promotion
     /// so every adapter durably establishes a fallback independently of ARI availability.
     ///

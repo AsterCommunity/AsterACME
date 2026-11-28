@@ -61,4 +61,4 @@ DNS 后端测试包括：registry 重复/未知 ID、编译 feature 集合、写
 
 华为云测试对照官方 HWS GET/POST 签名向量，验证 marker 分页、TXT 引号/转义、多 publication 同 owner、意图与 ID 恢复、描述保留、最后一个值删除、变更身份拒绝、有界冲突与 pending、限频脱敏。CLI `signed_rpc` 同时覆盖华为云文件恢复、跨进程争用、丢响应和取消后的 ACME loopback 签发/清理。它证明本地契约，不证明云端 CAS 或真实厂商/公网 CA 验收。
 
-证书链交互使用统一颜色与 Esc/上下键语义的 bounded 终端控件；默认项、候选映射、取消、deadline 和 termios 恢复由 CLI 单测与 `scripts/test-chain-terminal.py` 覆盖。
+证书链交互复用统一颜色、Esc/上下键和取消语义的 `inquire` 控件；默认项、候选映射、取消和 PTY 行为由 CLI 单测与 `scripts/test-chain-terminal.py` 覆盖。

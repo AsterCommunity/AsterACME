@@ -1,4 +1,4 @@
-"""Verify chain selection deadline and terminal restoration through a PTY."""
+"""Exercise inquire chain selection, preference confirmation, and cancellation via PTY."""
 import errno
 import fcntl
 import json
@@ -12,7 +12,7 @@ import termios
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = "commands::cert::execute::chain_selector::tests::bounded_chain_prompt_child"
+FIXTURE = "commands::cert::execute::chain_selector::tests::chain_prompt_child"
 
 
 def test_binary():
@@ -42,10 +42,9 @@ def test_binary():
     raise RuntimeError("could not locate the CLI test executable")
 
 
-def main():
-    binary = test_binary()
+def run_case(binary, name, keys, expected):
     master, slave = pty.openpty()
-    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 36, 0, 0))
+    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 60, 0, 0))
     before = termios.tcgetattr(slave)
     process = subprocess.Popen(
         [binary, "--exact", FIXTURE, "--ignored", "--nocapture"],
@@ -53,44 +52,52 @@ def main():
         stdout=slave,
         stderr=slave,
         cwd=ROOT,
-        env={**os.environ, "TERM": "xterm-256color"},
+        env={**os.environ, "TERM": "xterm-256color", "NO_COLOR": "1"},
     )
     transcript = bytearray()
     deadline = time.monotonic() + 10
+    sent = 0
+    confirm_sent = False
     try:
         while time.monotonic() < deadline:
-            if select.select([master], [], [], 0.1)[0]:
+            if select.select([master], [], [], 0.05)[0]:
                 try:
                     transcript.extend(os.read(master, 65536))
                 except OSError as error:
                     if error.errno == errno.EIO:
                         break
                     raise
+            output = bytes(transcript)
+            if sent == 0 and b"Certificate chain:" in output:
+                os.write(master, keys[0])
+                sent = 1
+            if name == "alternate" and sent == 1 and b"Prefer this chain" in output and not confirm_sent:
+                os.write(master, b"y\r")
+                confirm_sent = True
+            if expected.encode() in output and process.poll() is not None:
+                break
             if process.poll() is not None:
-                drain_deadline = time.monotonic() + 0.5
-                while time.monotonic() < drain_deadline and select.select(
-                    [master], [], [], 0.05
-                )[0]:
-                    try:
-                        transcript.extend(os.read(master, 65536))
-                    except OSError as error:
-                        if error.errno == errno.EIO:
-                            break
-                        raise
                 break
         assert process.poll() is not None, bytes(transcript).decode(errors="replace")
         assert process.wait(timeout=1) == 0, bytes(transcript).decode(errors="replace")
         output = bytes(transcript).replace(b"\r", b"")
-        assert b"CHAIN_TERMINAL_TIMEOUT_DONE" in output, transcript
-        assert b"Certificate chain:" in output, transcript
-        assert termios.tcgetattr(slave) == before, "terminal mode was not restored"
+        assert expected.encode() in output, bytes(transcript).decode(errors="replace")
+        assert termios.tcgetattr(slave) == before, f"terminal mode was not restored for {name}"
     finally:
         if process.poll() is None:
             process.kill()
             process.wait()
         os.close(master)
         os.close(slave)
-    print("Certificate chain PTY deadline: passed")
+
+
+def main():
+    binary = test_binary()
+    run_case(binary, "default", [b"\r"], "CHAIN_PROMPT_DEFAULT")
+    run_case(binary, "alternate", [b"\x1b[B\r"], "CHAIN_PROMPT_ALTERNATE_REMEMBER=true")
+    run_case(binary, "escape", [b"\x1b"], "CHAIN_PROMPT_ESC")
+    run_case(binary, "ctrl-c", [b"\x03"], "CHAIN_PROMPT_CTRL_C")
+    print("Certificate chain inquire PTY selection/cancellation: passed")
 
 
 if __name__ == "__main__":

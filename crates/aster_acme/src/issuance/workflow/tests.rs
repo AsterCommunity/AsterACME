@@ -195,6 +195,45 @@ fn shared_leaf_chains(key_der: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (default.into_bytes(), alternate.into_bytes())
 }
 
+fn same_name_cross_signed_chains(key_der: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+    let leaf_key = KeyPair::try_from(key_der).unwrap();
+    let intermediate_der = KeyPair::generate().unwrap().serialize_der();
+    let issuer_key = KeyPair::try_from(intermediate_der.as_slice()).unwrap();
+    let issuer_key_for_alternate = KeyPair::try_from(intermediate_der.as_slice()).unwrap();
+    let root_one_key = KeyPair::generate().unwrap();
+    let root_two_key = KeyPair::generate().unwrap();
+    let root = |name: &str| {
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.distinguished_name.push(DnType::CommonName, name);
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params
+    };
+    let root_one_params = root("Mock Root One");
+    let root_two_params = root("Mock Root Two");
+    let issuer_params = root("Mock Default CA");
+    let issuer_one = issuer_params
+        .clone()
+        .signed_by(&issuer_key, &Issuer::new(root_one_params, root_one_key))
+        .unwrap();
+    let issuer_two = issuer_params
+        .clone()
+        .signed_by(
+            &issuer_key_for_alternate,
+            &Issuer::new(root_two_params, root_two_key),
+        )
+        .unwrap();
+    let leaf_issuer = Issuer::new(issuer_params, issuer_key);
+    let leaf = CertificateParams::new(vec!["example.com".into()])
+        .unwrap()
+        .signed_by(&leaf_key, &leaf_issuer)
+        .unwrap();
+    (
+        format!("{}{}", leaf.pem(), issuer_one.pem()).into_bytes(),
+        format!("{}{}", leaf.pem(), issuer_two.pem()).into_bytes(),
+    )
+}
+
 impl Fixture {
     async fn new() -> Self {
         let server = MockServer::start().await;
@@ -852,11 +891,10 @@ struct FixedSelector {
 impl crate::issuance::ChainSelector for FixedSelector {
     fn select(
         &self,
-        requested: Option<&crate::issuance::ChainName>,
         candidates: &[crate::issuance::ChainCandidate],
         _: &ExecutionContext,
     ) -> Result<crate::issuance::ChainDecision, IssueError> {
-        *self.requested.lock().unwrap() = requested.map(|name| name.as_str().to_owned());
+        *self.requested.lock().unwrap() = None;
         *self.seen.lock().unwrap() = candidates
             .iter()
             .map(|candidate| (candidate.is_default, candidate.identity.dn.clone()))
@@ -914,19 +952,20 @@ async fn explicit_ca_default_never_downloads_alternates() {
 }
 
 #[tokio::test]
-async fn a_preference_matching_the_default_chain_skips_the_fetch() {
+async fn a_preference_matching_the_default_chain_matches_after_discovery() {
     let mut f = Fixture::new().await;
-    mount_chain_ca(&f, AlternateResponse::Valid, 0).await;
+    mount_chain_ca(&f, AlternateResponse::Valid, 1).await;
     set_selection(
         &f,
         Some(crate::issuance::ChainSelection::Named {
             chain: crate::issuance::ChainName::new(DEFAULT_DN).unwrap(),
             remember: true,
+            fingerprint_sha256: None,
         }),
     );
     let workflow = f.workflow();
     let record = run_to_completion(&mut f, workflow).await;
-    assert_eq!(f.count("/acme/alt/1").await, 0);
+    assert_eq!(f.count("/acme/alt/1").await, 1);
     assert_eq!(
         record
             .selected_chain
@@ -934,6 +973,80 @@ async fn a_preference_matching_the_default_chain_skips_the_fetch() {
             .map(|chain| chain.dn.as_str()),
         Some(DEFAULT_DN)
     );
+}
+
+#[tokio::test]
+async fn an_ambiguous_preference_falls_back_and_a_one_time_name_fails_closed() {
+    let mut f = Fixture::new().await;
+    (f.issued_chain, f.alternate_chain) = same_name_cross_signed_chains(&f.session.2);
+    mount_chain_ca(&f, AlternateResponse::Valid, 1).await;
+    let name = crate::issuance::ChainName::new(DEFAULT_DN).unwrap();
+    set_selection(
+        &f,
+        Some(crate::issuance::ChainSelection::Named {
+            chain: name.clone(),
+            remember: true,
+            fingerprint_sha256: None,
+        }),
+    );
+    let workflow = f.workflow();
+    let record = run_to_completion(&mut f, workflow).await;
+    assert_eq!(f.count("/acme/alt/1").await, 1);
+    assert_eq!(
+        record
+            .selected_chain
+            .as_ref()
+            .map(|identity| identity.dn.as_str()),
+        Some(DEFAULT_DN)
+    );
+
+    let mut f = Fixture::new().await;
+    (f.issued_chain, f.alternate_chain) = same_name_cross_signed_chains(&f.session.2);
+    mount_chain_ca(&f, AlternateResponse::Valid, 1).await;
+    set_selection(
+        &f,
+        Some(crate::issuance::ChainSelection::Named {
+            chain: name,
+            remember: false,
+            fingerprint_sha256: None,
+        }),
+    );
+    let result = f
+        .workflow()
+        .run(
+            f.identity(),
+            &mut f.session,
+            &Solver::default(),
+            &execution(),
+        )
+        .await;
+    let Err(error) = result else {
+        panic!("one-time selection with an ambiguous name must fail closed");
+    };
+    assert!(matches!(error, IssueError::ChainUnavailable { .. }));
+}
+
+#[tokio::test]
+async fn a_resumed_concrete_selection_uses_its_saved_fingerprint_to_disambiguate_names() {
+    let mut f = Fixture::new().await;
+    (f.issued_chain, f.alternate_chain) = same_name_cross_signed_chains(&f.session.2);
+    mount_chain_ca(&f, AlternateResponse::Valid, 1).await;
+    let alternate = crate::issuance::chain::chain_identity(&f.alternate_chain).unwrap();
+    set_selection(
+        &f,
+        Some(crate::issuance::ChainSelection::Named {
+            chain: crate::issuance::ChainName::new(DEFAULT_DN).unwrap(),
+            remember: false,
+            fingerprint_sha256: Some(alternate.fingerprint_sha256.clone()),
+        }),
+    );
+
+    let workflow = f.workflow();
+    let record = run_to_completion(&mut f, workflow).await;
+
+    assert_eq!(record.selected_chain, Some(alternate));
+    assert_eq!(f.count("/create").await, 1);
+    assert_eq!(f.count("/finalize").await, 1);
 }
 
 #[tokio::test]
@@ -945,6 +1058,7 @@ async fn a_preference_matches_an_alternate_by_common_name_fallback() {
         Some(crate::issuance::ChainSelection::Named {
             chain: crate::issuance::ChainName::new("mock alternate ca").unwrap(),
             remember: true,
+            fingerprint_sha256: None,
         }),
     );
     let workflow = f.workflow();
@@ -960,7 +1074,7 @@ async fn a_preference_matches_an_alternate_by_common_name_fallback() {
 }
 
 #[tokio::test]
-async fn an_unmatched_preference_without_a_selector_fails_closed_without_reordering() {
+async fn an_unmatched_one_time_selection_fails_closed_before_interactive_fallback() {
     let mut f = Fixture::new().await;
     mount_chain_ca(&f, AlternateResponse::Valid, 1).await;
     set_selection(
@@ -968,13 +1082,19 @@ async fn an_unmatched_preference_without_a_selector_fails_closed_without_reorder
         Some(crate::issuance::ChainSelection::Named {
             chain: crate::issuance::ChainName::new("ISRG Root X9").unwrap(),
             remember: false,
+            fingerprint_sha256: None,
         }),
     );
+    let selector = Arc::new(FixedSelector {
+        decision: crate::issuance::ChainDecision::DefaultChain,
+        seen: Mutex::new(Vec::new()),
+        requested: Mutex::new(None),
+    });
     let solver = Solver(AtomicUsize::new(0), true);
     let mut context = execution();
     context.context.deadline = Instant::now() + Duration::from_secs(30);
     let error = f
-        .workflow()
+        .workflow_with_selector(selector.clone())
         .run(f.identity(), &mut f.session, &solver, &context)
         .await
         .err()
@@ -987,7 +1107,20 @@ async fn an_unmatched_preference_without_a_selector_fails_closed_without_reorder
         panic!("expected ChainUnavailable, got {error:?}");
     };
     assert_eq!(requested, "ISRG Root X9");
-    assert_eq!(available, [DEFAULT_DN, ALTERNATE_DN]);
+    assert_eq!(
+        available,
+        [
+            (&f.issued_chain, DEFAULT_DN),
+            (&f.alternate_chain, ALTERNATE_DN)
+        ]
+        .map(|(chain, dn)| format!(
+            "{dn} — sha256:{}",
+            crate::issuance::chain::chain_identity(chain)
+                .unwrap()
+                .fingerprint_sha256
+        ))
+    );
+    assert!(selector.seen.lock().unwrap().is_empty());
     // The certificate was issued; the order must not be recreated to retry.
     assert_eq!(f.count("/finalize").await, 1);
     assert_eq!(f.count("/create").await, 1);
@@ -1006,6 +1139,7 @@ async fn an_unavailable_soft_preference_falls_back_to_the_ca_default() {
         Some(crate::issuance::ChainSelection::Named {
             chain: crate::issuance::ChainName::new("ISRG Root X9").unwrap(),
             remember: true,
+            fingerprint_sha256: None,
         }),
     );
     let workflow = f.workflow();
@@ -1022,6 +1156,7 @@ async fn an_unavailable_soft_preference_falls_back_to_the_ca_default() {
         Some(crate::issuance::ChainSelection::Named {
             chain: crate::issuance::ChainName::new("ISRG Root X9").unwrap(),
             remember: true,
+            fingerprint_sha256: None,
         })
     );
 }
@@ -1066,6 +1201,11 @@ async fn selector_sees_validated_candidates_and_the_decision_becomes_the_definit
         Some(crate::issuance::ChainSelection::Named {
             chain: crate::issuance::ChainName::new(ALTERNATE_DN).unwrap(),
             remember: true,
+            fingerprint_sha256: Some(
+                crate::issuance::chain::chain_identity(&f.alternate_chain)
+                    .unwrap()
+                    .fingerprint_sha256,
+            ),
         })
     );
 }

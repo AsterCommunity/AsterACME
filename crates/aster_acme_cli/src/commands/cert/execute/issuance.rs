@@ -104,6 +104,7 @@ fn request_chain_selection(args: &IssueArgs) -> Option<aster_acme::issuance::Cha
         .map(|chain| aster_acme::issuance::ChainSelection::Named {
             chain: chain.clone(),
             remember: false,
+            fingerprint_sha256: None,
         })
         .or_else(|| {
             args.preferred_chain
@@ -111,6 +112,7 @@ fn request_chain_selection(args: &IssueArgs) -> Option<aster_acme::issuance::Cha
                 .map(|chain| aster_acme::issuance::ChainSelection::Named {
                     chain: chain.clone(),
                     remember: true,
+                    fingerprint_sha256: None,
                 })
         })
         .or_else(|| {
@@ -349,8 +351,13 @@ pub(super) async fn prepare_session(
             let session = store.open(&record.name, &record.operation_id).await?;
             if let Some(chain_override) = chain_override {
                 let mut current = session.record().await?;
-                current.chain_selection = Some(chain_override);
-                session.save(&current).await?;
+                if !matches!(
+                    current.phase,
+                    aster_acme_core::workflow::IssuancePhase::Completed
+                ) {
+                    current.chain_selection = Some(chain_override);
+                    session.save(&current).await?;
+                }
             }
             session
         }

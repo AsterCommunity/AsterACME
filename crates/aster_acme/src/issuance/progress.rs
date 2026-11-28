@@ -78,12 +78,14 @@ pub enum IssueEvent {
         /// RFC 4514 names of every validated candidate chain, default first.
         available: Vec<String>,
     },
-    /// A saved soft preference was unavailable, so the valid CA default is used.
+    /// A saved soft preference was unavailable or ambiguous, so the valid CA default is used.
     ChainSelectionUnavailable {
         /// Requested chain-top name.
         requested: String,
         /// CA default chain-top name used for this issuance.
         using: String,
+        /// Whether multiple candidates matched the saved name.
+        ambiguous: bool,
     },
     /// One candidate chain was selected for publication.
     ChainSelected {

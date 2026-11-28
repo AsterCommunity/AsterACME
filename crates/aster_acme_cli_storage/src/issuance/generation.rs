@@ -327,6 +327,7 @@ fn initialize_definition(
                     aster_acme::issuance::ChainSelection::Named {
                         chain,
                         remember: true,
+                        fingerprint_sha256: None,
                     }
                 }),
                 account_name: config.cert.account_name,

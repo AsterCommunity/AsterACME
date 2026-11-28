@@ -2,7 +2,7 @@
 //! CA-provided names are untrusted terminal text; labels are escaped and the
 //! decision stays index-based so duplicate names cannot collide.
 use crate::common::{context::CommandContext, session::OutputSession, terminal};
-use aster_acme::issuance::{ChainCandidate, ChainDecision, ChainName, ChainSelector};
+use aster_acme::issuance::{ChainCandidate, ChainDecision, ChainSelector};
 use aster_acme::{issuance::IssueError, solver::ExecutionContext};
 
 pub(super) struct InteractiveChainSelector {
@@ -20,31 +20,56 @@ impl InteractiveChainSelector {
 impl ChainSelector for InteractiveChainSelector {
     fn select(
         &self,
-        requested: Option<&ChainName>,
         candidates: &[ChainCandidate],
         execution: &ExecutionContext,
     ) -> Result<ChainDecision, IssueError> {
         execution.check()?;
-        let decision = select_chain(requested, candidates, |labels| {
-            terminal::select_index_or_back_bounded(
-                "Certificate chain:",
-                labels,
-                0,
-                &self.output,
-                execution,
-            )
-        })?;
-        execution.check()?;
-        let decision = confirm_preference(decision, || {
-            terminal::confirm_bounded(
-                "Prefer this chain for future renewals?",
-                false,
-                &self.output,
-                execution,
-            )
-        })?;
+        let decision = prompt_chain(candidates, &self.output)?;
         execution.check()?;
         Ok(decision)
+    }
+}
+
+fn prompt_chain(
+    candidates: &[ChainCandidate],
+    output: &OutputSession,
+) -> Result<ChainDecision, IssueError> {
+    let decision = select_chain(candidates, |labels| {
+        prompt_issue(terminal::select_index_or_back(
+            "Certificate chain:",
+            labels,
+            0,
+            output,
+        ))
+    })?;
+    confirm_preference(decision, || {
+        prompt_issue(terminal::confirm_value(
+            "Prefer this chain for future renewals?",
+            false,
+            output,
+        ))
+    })
+}
+
+fn prompt_issue<T>(result: crate::common::error::CliResult<T>) -> Result<T, IssueError> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            let mut source: &(dyn std::error::Error + 'static) = error.as_ref();
+            loop {
+                if source.is::<terminal::Canceled>() {
+                    return Err(IssueError::Cancelled);
+                }
+                match source.source() {
+                    Some(cause) => source = cause,
+                    None => {
+                        return Err(IssueError::Publication(format!(
+                            "chain selection prompt failed: {error}"
+                        )));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -66,7 +91,6 @@ fn confirm_preference(
 }
 
 fn select_chain(
-    requested: Option<&ChainName>,
     candidates: &[ChainCandidate],
     prompt: impl FnOnce(&[String]) -> Result<Option<usize>, IssueError>,
 ) -> Result<ChainDecision, IssueError> {
@@ -79,11 +103,7 @@ fn select_chain(
             let name = crate::common::output::safe(&identity.dn);
             let label = format!("{name} — sha256:{fingerprint}…");
             if candidate.is_default {
-                if requested.is_some_and(|name| !candidate.identity.matches(name)) {
-                    format!("Use CA default chain ({label}); requested chain unavailable")
-                } else {
-                    format!("Use CA default chain ({label})")
-                }
+                format!("Use CA default chain ({label})")
             } else {
                 label
             }
@@ -104,32 +124,35 @@ fn select_chain(
 
 #[cfg(test)]
 mod tests {
-    use crate::commands::cert::execute::chain_selector::{confirm_preference, select_chain};
-    use aster_acme::issuance::{ChainCandidate, ChainDecision, ChainIdentity, ChainName};
+    use crate::commands::cert::execute::chain_selector::{
+        confirm_preference, prompt_chain, select_chain,
+    };
+    use aster_acme::issuance::IssueError;
+    use aster_acme::issuance::{ChainCandidate, ChainDecision, ChainIdentity};
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "native chain selection deadline PTY fixture"]
-    fn bounded_chain_prompt_child() {
+    #[ignore = "native inquire chain-selection PTY fixture"]
+    fn chain_prompt_child() {
         use crate::common::session::OutputSession;
-        use aster_acme::{issuance::IssueError, solver::ExecutionContext};
-        use std::time::{Duration, Instant};
-        use tokio_util::sync::CancellationToken;
-
+        let candidates = ["Default", "Alternate"].map(|name| ChainCandidate {
+            is_default: name == "Default",
+            identity: ChainIdentity {
+                dn: format!("CN={name}"),
+                common_name: Some(name.to_owned()),
+                fingerprint_sha256: "0123456789abcdef0123456789abcdef".to_owned(),
+            },
+        });
         let output = OutputSession::new(false);
-        let execution = ExecutionContext {
-            cancellation: CancellationToken::new(),
-            deadline: Instant::now() + Duration::from_millis(300),
-        };
-        let result = crate::common::terminal::select_index_or_back_bounded(
-            "Certificate chain:",
-            &["Use CA default chain".to_owned(), "Alternate".to_owned()],
-            0,
-            &output,
-            &execution,
-        );
-        assert!(matches!(result, Err(IssueError::TimedOut)));
-        println!("CHAIN_TERMINAL_TIMEOUT_DONE");
+        match prompt_chain(&candidates, &output) {
+            Ok(ChainDecision::DefaultChain) => println!("CHAIN_PROMPT_DEFAULT"),
+            Ok(ChainDecision::Selected { index: 1, remember }) => {
+                println!("CHAIN_PROMPT_ALTERNATE_REMEMBER={remember}");
+            }
+            Ok(ChainDecision::Abandon) => println!("CHAIN_PROMPT_ESC"),
+            Err(IssueError::Cancelled) => println!("CHAIN_PROMPT_CTRL_C"),
+            result => panic!("unexpected PTY prompt result: {result:?}"),
+        }
     }
 
     #[test]
@@ -142,14 +165,6 @@ mod tests {
                 fingerprint_sha256: "0123456789abcdef".to_owned(),
             },
         });
-        let missing = ChainName::new("Missing").unwrap();
-        assert!(matches!(
-            select_chain(Some(&missing), &candidates, |labels| {
-                assert!(labels[0].contains("requested chain unavailable"));
-                Err(aster_acme::issuance::IssueError::TimedOut)
-            }),
-            Err(aster_acme::issuance::IssueError::TimedOut)
-        ));
         for (input, expected) in [
             (Some(0), ChainDecision::DefaultChain),
             (
@@ -169,7 +184,7 @@ mod tests {
             (Some(3), ChainDecision::Abandon),
             (None, ChainDecision::Abandon),
         ] {
-            let actual = select_chain(None, &candidates, |labels| {
+            let actual = select_chain(&candidates, |labels| {
                 assert_eq!(
                     labels,
                     [

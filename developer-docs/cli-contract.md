@@ -263,7 +263,7 @@ RFC错误证据与恢复：newOrder完整错误响应保存creation_failure（�
 
 默认链验证通过后，只有需要发现候选时才解析响应 `Link; rel="alternate"` 并逐条 POST-as-GET。忽略无效、重复及自引用 URL，超过 8 条不同的可用链接则失败。每个候选须与默认链共用同一张叶子证书，并通过 SAN、公钥、有效期及相邻签名检查。
 
-`--chain CHAIN` 仅约束当前 operation；`--preferred-chain CHAIN` 还会把名称写入 certificate definition，作为后续续期的软偏好；两者都按链顶 RFC 4514 DN 大小写不敏感精确匹配，CN 相等兜底。软偏好无候选命中时保留证书定义并使用 CA 默认链，输出 warning；一次性 `--chain` 无命中时返回 `ChainUnavailable`，证书保持已签发且可用 `cert issue --resume NAME --chain CHAIN` 重入，不重新下单。`--default-chain` 本次直接接受 CA 默认且不改变既有软偏好。交互先选本次链：首项“不保存偏好，跟随 CA 默认”，后续显示本次 CA 默认链及有效 alternates；选具体链后再以默认否确认是否保存为软偏好。Esc 取消并保留可恢复 operation。新申请没有链参数且没有已保存链选择时，交互可选候选，非交互使用 CA 默认；`cert issue --resume` 未指定链参数时沿用该 operation 已保存的链选择。`cert renew` 和 daemon 沿用软偏好但在缺失时回退 CA 默认。世代记录实际发布链的链顶 DN 和 SHA-256 指纹；候选 URL 不落盘。
+`--chain CHAIN` 仅约束当前 operation；`--preferred-chain CHAIN` 还会把链顶名称写入 certificate definition，作为后续续期的软偏好；两者都按链顶 RFC 4514 DN 大小写不敏感精确匹配，CN 相等兜底。软偏好会发现并核对完整候选集，仅在名称唯一时继续跟随；名称缺失或歧义时保留证书定义并使用 CA 默认链，输出 warning。一次性 `--chain` 无命中或歧义时返回 `ChainUnavailable`，证书保持已签发且可用 `cert issue --resume NAME --chain CHAIN` 重入，不重新下单。`--default-chain` 本次直接接受 CA 默认且不改变既有软偏好。交互先选本次链：首项“不保存偏好，跟随 CA 默认”，后续显示本次 CA 默认链及有效 alternates 和顶证书指纹；选具体链后再以默认否确认是否保存为软偏好。Esc 取消并保留可恢复 operation。新申请没有链参数且没有已保存链选择时，交互可选候选，非交互使用 CA 默认；`cert issue --resume` 未指定链参数时沿用该 operation 已保存的链选择。`cert renew` 和 daemon 沿用软偏好但在缺失或歧义时回退 CA 默认。世代记录实际发布链的链顶 DN 和 SHA-256 指纹；候选 URL 不落盘。
 
 ## 查询筛选与写入边界
 
