@@ -43,7 +43,7 @@ def test_binary():
     raise RuntimeError("could not locate the CLI test executable")
 
 
-def run_case(binary, name, keys, expected):
+def run_case(binary, name, keys, expected, *, confirmation=None, expect_confirmation=False):
     master, slave = pty.openpty()
     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 60, 0, 0))
     before = termios.tcgetattr(slave)
@@ -73,8 +73,8 @@ def run_case(binary, name, keys, expected):
                 if keys:
                     os.write(master, keys[0])
                 sent = 1
-            if name == "alternate" and sent == 1 and b"Prefer this chain" in output and not confirm_sent:
-                os.write(master, b"y\r")
+            if confirmation is not None and sent == 1 and b"Prefer this chain" in output and not confirm_sent:
+                os.write(master, confirmation)
                 confirm_sent = True
             if process.poll() is not None:
                 # Exit does not imply that the PTY output has been consumed.
@@ -92,8 +92,7 @@ def run_case(binary, name, keys, expected):
         assert process.poll() is not None, bytes(transcript).decode(errors="replace")
         assert process.wait(timeout=1) == 0, bytes(transcript).decode(errors="replace")
         output = bytes(transcript).replace(b"\r", b"")
-        if name in ("confirm-timeout", "confirm-cancel"):
-            assert b"Prefer this chain" in output, bytes(transcript).decode(errors="replace")
+        assert (b"Prefer this chain" in output) == expect_confirmation, bytes(transcript).decode(errors="replace")
         assert expected.encode() in output, bytes(transcript).decode(errors="replace")
         after = termios.tcgetattr(slave)
         if sys.platform == "darwin":
@@ -113,13 +112,27 @@ def run_case(binary, name, keys, expected):
 def main():
     binary = test_binary()
     run_case(binary, "default", [b"\r"], "CHAIN_PROMPT_DEFAULT")
-    run_case(binary, "alternate", [b"\x1b[B\r"], "CHAIN_PROMPT_ALTERNATE_REMEMBER=true")
+    for name, keys, result in [
+        ("current-default", b"\x1b[B\r", "CURRENT_DEFAULT"),
+        ("alternate", b"\x1b[B\x1b[B\r", "ALTERNATE"),
+        ("single-current-default", b"\x1b[B\r", "CURRENT_DEFAULT"),
+    ]:
+        for policy, answer, remember in [("once", b"\r", "false"), ("prefer", b"y\r", "true")]:
+            run_case(
+                binary, f"{name}-{policy}", [keys],
+                f"CHAIN_PROMPT_{result}_REMEMBER={remember}",
+                confirmation=answer, expect_confirmation=True,
+            )
+    run_case(binary, "single-default", [b"\r"], "CHAIN_PROMPT_DEFAULT")
     run_case(binary, "escape", [b"\x1b"], "CHAIN_PROMPT_CTRL_C")
     run_case(binary, "ctrl-c", [b"\x03"], "CHAIN_PROMPT_CTRL_C")
+    for name, answer in [("confirm-escape", b"\x1b"), ("confirm-ctrl-c", b"\x03")]:
+        run_case(binary, name, [b"\x1b[B\r"], "CHAIN_PROMPT_CTRL_C",
+                 confirmation=answer, expect_confirmation=True)
     run_case(binary, "timeout", [], "CHAIN_PROMPT_TIMEOUT")
-    run_case(binary, "confirm-timeout", [b"\x1b[B\r"], "CHAIN_PROMPT_TIMEOUT")
+    run_case(binary, "confirm-timeout", [b"\x1b[B\r"], "CHAIN_PROMPT_TIMEOUT", expect_confirmation=True)
     run_case(binary, "cancel", [], "CHAIN_PROMPT_CTRL_C")
-    run_case(binary, "confirm-cancel", [b"\x1b[B\r"], "CHAIN_PROMPT_CTRL_C")
+    run_case(binary, "confirm-cancel", [b"\x1b[B\r"], "CHAIN_PROMPT_CTRL_C", expect_confirmation=True)
     print("Certificate chain inquire PTY selection/cancellation: passed")
 
 

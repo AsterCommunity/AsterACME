@@ -3712,6 +3712,62 @@ fn test_chain(generation: &Path, identifiers: &[Identifier], ca_name: &str) -> (
 }
 
 #[tokio::test]
+async fn naming_the_current_default_persists_only_a_confirmed_soft_preference() {
+    use aster_acme::issuance::{ChainSelection, chain::chain_identity};
+    for remember in [false, true] {
+        let fixture = fixture().await;
+        let defined = request();
+        let session = fixture
+            .store
+            .create(&defined, &fixture.account)
+            .await
+            .unwrap();
+        let mut record = session.record().await.unwrap();
+        let slot = fixture.store.slot(&record.name);
+        let (chain, _) = test_chain(
+            &slot.join(record.generation_name()),
+            &record.identifiers,
+            "Current Default CA",
+        );
+        let identity = chain_identity(chain.as_bytes()).unwrap();
+        let name = identity.selection_name().unwrap();
+        record.phase = IssuancePhase::Completed;
+        record.chain_selection = Some(ChainSelection::Named {
+            chain: name.clone(),
+            remember,
+            fingerprint_sha256: Some(identity.fingerprint_sha256.clone()),
+        });
+        record.selected_chain = Some(identity.clone());
+        let completed = session.complete(&record, chain.as_bytes()).await.unwrap();
+        assert_eq!(completed.chain_selection, record.chain_selection);
+        assert_eq!(completed.selected_chain, Some(identity));
+        assert_eq!(
+            selection(&slot).unwrap().cert.preferred_chain,
+            remember.then_some(name.clone())
+        );
+        assert!(
+            !fs::read_to_string(slot.join("cert.toml"))
+                .unwrap()
+                .contains("fingerprint_sha256")
+        );
+        drop(session);
+        let renewed = fixture
+            .store
+            .renew(&defined.name, &fixture.account)
+            .await
+            .unwrap();
+        assert_eq!(
+            renewed.record().await.unwrap().chain_selection,
+            remember.then_some(ChainSelection::Named {
+                chain: name,
+                remember: true,
+                fingerprint_sha256: None,
+            })
+        );
+    }
+}
+
+#[tokio::test]
 async fn default_chain_promotion_preserves_the_definition_for_future_renewals() {
     use aster_acme::issuance::{ChainName, ChainSelection, chain::chain_identity};
     let fixture = fixture().await;

@@ -149,7 +149,6 @@ impl IssueService {
                 }
             }
             Some(ChainSelection::Default) => (0, Some(ChainSelection::Default)),
-            None if candidates.len() == 1 => (0, None),
             None => {
                 self.observe(&IssueEvent::ChainCandidatesObserved {
                     available: candidate_names(&candidates),

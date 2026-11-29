@@ -80,32 +80,35 @@ fn select_chain(
     candidates: &[ChainCandidate],
     prompt: impl FnOnce(&[String]) -> Result<Option<usize>, IssueError>,
 ) -> Result<ChainDecision, IssueError> {
-    let labels = candidates
-        .iter()
-        .map(|candidate| {
-            let identity = &candidate.identity;
-            let fingerprint = &identity.fingerprint_sha256;
-            let fingerprint = fingerprint.get(..16).unwrap_or(fingerprint);
-            let name = crate::common::output::safe(&identity.dn);
-            let label = format!("{name} — sha256:{fingerprint}…");
-            if candidate.is_default {
-                format!("Use CA default chain ({label})")
-            } else {
-                label
-            }
-        })
-        .collect::<Vec<_>>();
-    Ok(match prompt(&labels)? {
-        Some(0) => ChainDecision::DefaultChain,
-        Some(index) => match candidates.get(index) {
-            Some(_) => ChainDecision::Selected {
+    // Each row owns its decision: the policy row is not a candidate, and the
+    // current default remains selectable by its original candidate index.
+    let mut choices = vec![("Follow CA default".to_owned(), ChainDecision::DefaultChain)];
+    choices.extend(candidates.iter().enumerate().map(|(index, candidate)| {
+        let identity = &candidate.identity;
+        let fingerprint = &identity.fingerprint_sha256;
+        let fingerprint = fingerprint.get(..16).unwrap_or(fingerprint);
+        let name = crate::common::output::safe(&identity.dn);
+        let label = format!("{name} — sha256:{fingerprint}…");
+        let label = if candidate.is_default {
+            format!("{label} [current CA default]")
+        } else {
+            label
+        };
+        (
+            label,
+            ChainDecision::Selected {
                 index,
                 remember: false,
             },
-            None => ChainDecision::Abandon,
-        },
-        None => ChainDecision::Abandon,
-    })
+        )
+    }));
+    let labels = choices
+        .iter()
+        .map(|(label, _)| label.clone())
+        .collect::<Vec<_>>();
+    Ok(prompt(&labels)?
+        .and_then(|row| choices.get(row))
+        .map_or(ChainDecision::Abandon, |(_, decision)| decision.clone()))
 }
 
 #[cfg(test)]
@@ -121,6 +124,7 @@ mod tests {
         use crate::common::session::OutputSession;
         use aster_acme::{issuance::IssueError, solver::ExecutionContext};
         use std::time::{Duration, Instant};
+        let mode = std::env::var("ASTER_ACME_CHAIN_CASE").unwrap_or_default();
         let candidates = ["Default", "Alternate"].map(|name| ChainCandidate {
             is_default: name == "Default",
             identity: ChainIdentity {
@@ -130,7 +134,6 @@ mod tests {
             },
         });
         let output = OutputSession::new(false);
-        let mode = std::env::var("ASTER_ACME_CHAIN_CASE").unwrap_or_default();
         let cancellation = tokio_util::sync::CancellationToken::new();
         let timer = (mode == "cancel" || mode == "confirm-cancel").then(|| {
             let token = cancellation.clone();
@@ -148,12 +151,20 @@ mod tests {
                     Duration::from_secs(10)
                 },
         };
-        let result = prompt_chain(&candidates, &output, &execution);
+        let offered = if mode.starts_with("single-") {
+            &candidates[..1]
+        } else {
+            &candidates[..]
+        };
+        let result = prompt_chain(offered, &output, &execution);
         if let Some(timer) = timer {
             timer.join().unwrap();
         }
         match result {
             Ok(ChainDecision::DefaultChain) => println!("CHAIN_PROMPT_DEFAULT"),
+            Ok(ChainDecision::Selected { index: 0, remember }) => {
+                println!("CHAIN_PROMPT_CURRENT_DEFAULT_REMEMBER={remember}");
+            }
             Ok(ChainDecision::Selected { index: 1, remember }) => {
                 println!("CHAIN_PROMPT_ALTERNATE_REMEMBER={remember}");
             }
@@ -179,25 +190,34 @@ mod tests {
             (
                 Some(1),
                 ChainDecision::Selected {
-                    index: 1,
+                    index: 0,
                     remember: false,
                 },
             ),
             (
                 Some(2),
                 ChainDecision::Selected {
+                    index: 1,
+                    remember: false,
+                },
+            ),
+            (
+                Some(3),
+                ChainDecision::Selected {
                     index: 2,
                     remember: false,
                 },
             ),
-            (Some(3), ChainDecision::Abandon),
+            (Some(4), ChainDecision::Abandon),
+            (Some(usize::MAX), ChainDecision::Abandon),
             (None, ChainDecision::Abandon),
         ] {
             let actual = select_chain(&candidates, |labels| {
                 assert_eq!(
                     labels,
                     [
-                        "Use CA default chain (CN=Default — sha256:0123456789abcdef…)",
+                        "Follow CA default",
+                        "CN=Default — sha256:0123456789abcdef… [current CA default]",
                         "CN=Yucca — sha256:0123456789abcdef…",
                         "CN=Bulgur — sha256:0123456789abcdef…",
                     ]
@@ -205,6 +225,43 @@ mod tests {
                 Ok(input)
             });
             assert_eq!(actual.unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn a_single_chain_still_offers_policy_and_concrete_selection() {
+        let candidates = [ChainCandidate {
+            is_default: true,
+            identity: ChainIdentity {
+                dn: "CN=Only CA".into(),
+                common_name: Some("Only CA".into()),
+                fingerprint_sha256: "0123456789abcdef".into(),
+            },
+        }];
+        for (row, expected) in [
+            (Some(0), ChainDecision::DefaultChain),
+            (
+                Some(1),
+                ChainDecision::Selected {
+                    index: 0,
+                    remember: false,
+                },
+            ),
+            (Some(2), ChainDecision::Abandon),
+            (None, ChainDecision::Abandon),
+        ] {
+            let decision = select_chain(&candidates, |labels| {
+                assert_eq!(
+                    labels,
+                    [
+                        "Follow CA default",
+                        "CN=Only CA — sha256:0123456789abcdef… [current CA default]",
+                    ]
+                );
+                Ok(row)
+            })
+            .unwrap();
+            assert_eq!(decision, expected);
         }
     }
 
@@ -220,10 +277,10 @@ mod tests {
 
     #[test]
     fn concrete_selection_uses_the_second_answer_for_preference_policy() {
-        for (answer, expected) in [(false, false), (true, true)] {
+        for (index, answer) in [(0, false), (0, true), (1, false), (1, true)] {
             let actual = confirm_preference(
                 ChainDecision::Selected {
-                    index: 2,
+                    index,
                     remember: false,
                 },
                 || Ok(answer),
@@ -232,8 +289,8 @@ mod tests {
             assert_eq!(
                 actual,
                 ChainDecision::Selected {
-                    index: 2,
-                    remember: expected,
+                    index,
+                    remember: answer,
                 }
             );
         }
