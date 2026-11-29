@@ -1,7 +1,7 @@
 //! Interactive alternate-chain selection during the download stage.
 //! CA-provided names are untrusted terminal text; labels are escaped and the
 //! decision stays index-based so duplicate names cannot collide.
-use crate::common::{context::CommandContext, session::OutputSession, terminal};
+use crate::common::{context::CommandContext, session::OutputSession};
 use aster_acme::issuance::{ChainCandidate, ChainDecision, ChainSelector};
 use aster_acme::{issuance::IssueError, solver::ExecutionContext};
 
@@ -24,7 +24,7 @@ impl ChainSelector for InteractiveChainSelector {
         execution: &ExecutionContext,
     ) -> Result<ChainDecision, IssueError> {
         execution.check()?;
-        let decision = prompt_chain(candidates, &self.output)?;
+        let decision = prompt_chain(candidates, &self.output, execution)?;
         execution.check()?;
         Ok(decision)
     }
@@ -33,44 +33,30 @@ impl ChainSelector for InteractiveChainSelector {
 fn prompt_chain(
     candidates: &[ChainCandidate],
     output: &OutputSession,
+    execution: &ExecutionContext,
 ) -> Result<ChainDecision, IssueError> {
+    use crate::common::terminal::bounded::{self, Prompt};
     let decision = select_chain(candidates, |labels| {
-        prompt_issue(terminal::select_index_or_back(
-            "Certificate chain:",
-            labels,
-            0,
+        bounded::prompt(
+            &Prompt::Select {
+                message: "Certificate chain:".into(),
+                choices: labels.to_vec(),
+            },
             output,
-        ))
+            execution,
+        )
+        .map(Some)
     })?;
     confirm_preference(decision, || {
-        prompt_issue(terminal::confirm_value(
-            "Prefer this chain for future renewals?",
-            false,
+        bounded::prompt(
+            &Prompt::Confirm {
+                message: "Prefer this chain for future renewals?".into(),
+            },
             output,
-        ))
+            execution,
+        )
+        .map(|answer| answer == 1)
     })
-}
-
-fn prompt_issue<T>(result: crate::common::error::CliResult<T>) -> Result<T, IssueError> {
-    match result {
-        Ok(value) => Ok(value),
-        Err(error) => {
-            let mut source: &(dyn std::error::Error + 'static) = error.as_ref();
-            loop {
-                if source.is::<terminal::Canceled>() {
-                    return Err(IssueError::Cancelled);
-                }
-                match source.source() {
-                    Some(cause) => source = cause,
-                    None => {
-                        return Err(IssueError::Publication(format!(
-                            "chain selection prompt failed: {error}"
-                        )));
-                    }
-                }
-            }
-        }
-    }
 }
 
 fn confirm_preference(
@@ -124,17 +110,17 @@ fn select_chain(
 
 #[cfg(test)]
 mod tests {
-    use crate::commands::cert::execute::chain_selector::{
-        confirm_preference, prompt_chain, select_chain,
-    };
-    use aster_acme::issuance::IssueError;
+    use crate::commands::cert::execute::chain_selector::{confirm_preference, select_chain};
     use aster_acme::issuance::{ChainCandidate, ChainDecision, ChainIdentity};
 
     #[cfg(unix)]
     #[test]
     #[ignore = "native inquire chain-selection PTY fixture"]
     fn chain_prompt_child() {
+        use crate::commands::cert::execute::chain_selector::prompt_chain;
         use crate::common::session::OutputSession;
+        use aster_acme::{issuance::IssueError, solver::ExecutionContext};
+        use std::time::{Duration, Instant};
         let candidates = ["Default", "Alternate"].map(|name| ChainCandidate {
             is_default: name == "Default",
             identity: ChainIdentity {
@@ -144,13 +130,36 @@ mod tests {
             },
         });
         let output = OutputSession::new(false);
-        match prompt_chain(&candidates, &output) {
+        let mode = std::env::var("ASTER_ACME_CHAIN_CASE").unwrap_or_default();
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let timer = (mode == "cancel" || mode == "confirm-cancel").then(|| {
+            let token = cancellation.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(500));
+                token.cancel();
+            })
+        });
+        let execution = ExecutionContext {
+            cancellation,
+            deadline: Instant::now()
+                + if mode == "timeout" || mode == "confirm-timeout" {
+                    Duration::from_millis(700)
+                } else {
+                    Duration::from_secs(10)
+                },
+        };
+        let result = prompt_chain(&candidates, &output, &execution);
+        if let Some(timer) = timer {
+            timer.join().unwrap();
+        }
+        match result {
             Ok(ChainDecision::DefaultChain) => println!("CHAIN_PROMPT_DEFAULT"),
             Ok(ChainDecision::Selected { index: 1, remember }) => {
                 println!("CHAIN_PROMPT_ALTERNATE_REMEMBER={remember}");
             }
             Ok(ChainDecision::Abandon) => println!("CHAIN_PROMPT_ESC"),
             Err(IssueError::Cancelled) => println!("CHAIN_PROMPT_CTRL_C"),
+            Err(IssueError::TimedOut) => println!("CHAIN_PROMPT_TIMEOUT"),
             result => panic!("unexpected PTY prompt result: {result:?}"),
         }
     }

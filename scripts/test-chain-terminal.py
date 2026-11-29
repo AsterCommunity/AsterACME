@@ -8,6 +8,7 @@ import pty
 import select
 import struct
 import subprocess
+import sys
 import termios
 import time
 
@@ -52,7 +53,7 @@ def run_case(binary, name, keys, expected):
         stdout=slave,
         stderr=slave,
         cwd=ROOT,
-        env={**os.environ, "TERM": "xterm-256color", "NO_COLOR": "1"},
+        env={**os.environ, "TERM": "xterm-256color", "NO_COLOR": "1", "ASTER_ACME_CHAIN_CASE": name},
     )
     transcript = bytearray()
     deadline = time.monotonic() + 10
@@ -69,7 +70,8 @@ def run_case(binary, name, keys, expected):
                     raise
             output = bytes(transcript)
             if sent == 0 and b"Certificate chain:" in output:
-                os.write(master, keys[0])
+                if keys:
+                    os.write(master, keys[0])
                 sent = 1
             if name == "alternate" and sent == 1 and b"Prefer this chain" in output and not confirm_sent:
                 os.write(master, b"y\r")
@@ -91,7 +93,13 @@ def run_case(binary, name, keys, expected):
         assert process.wait(timeout=1) == 0, bytes(transcript).decode(errors="replace")
         output = bytes(transcript).replace(b"\r", b"")
         assert expected.encode() in output, bytes(transcript).decode(errors="replace")
-        assert termios.tcgetattr(slave) == before, f"terminal mode was not restored for {name}"
+        after = termios.tcgetattr(slave)
+        if sys.platform == "darwin":
+            # macOS sets PENDIN when canonical mode is restored after raw input;
+            # it is pending kernel work, not a changed terminal configuration.
+            before[3] &= ~termios.PENDIN
+            after[3] &= ~termios.PENDIN
+        assert after == before, f"terminal mode was not restored for {name}: {before!r} -> {after!r}"
     finally:
         if process.poll() is None:
             process.kill()
@@ -104,8 +112,12 @@ def main():
     binary = test_binary()
     run_case(binary, "default", [b"\r"], "CHAIN_PROMPT_DEFAULT")
     run_case(binary, "alternate", [b"\x1b[B\r"], "CHAIN_PROMPT_ALTERNATE_REMEMBER=true")
-    run_case(binary, "escape", [b"\x1b"], "CHAIN_PROMPT_ESC")
+    run_case(binary, "escape", [b"\x1b"], "CHAIN_PROMPT_CTRL_C")
     run_case(binary, "ctrl-c", [b"\x03"], "CHAIN_PROMPT_CTRL_C")
+    run_case(binary, "timeout", [], "CHAIN_PROMPT_TIMEOUT")
+    run_case(binary, "confirm-timeout", [b"\x1b[B\r"], "CHAIN_PROMPT_TIMEOUT")
+    run_case(binary, "cancel", [], "CHAIN_PROMPT_CTRL_C")
+    run_case(binary, "confirm-cancel", [b"\x1b[B\r"], "CHAIN_PROMPT_CTRL_C")
     print("Certificate chain inquire PTY selection/cancellation: passed")
 
 

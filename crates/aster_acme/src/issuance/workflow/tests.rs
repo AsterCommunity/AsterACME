@@ -639,7 +639,7 @@ async fn inspect_honors_caller_cancellation_and_deadline_without_mutations() {
     use crate::issuance::service::IssueService;
     use aster_acme_protocol::url::AcmeUrl;
 
-    for mode in ["cancelled", "expired", "during_query"] {
+    for mode in ["cancelled", "expired", "timeout", "during_query"] {
         let mut f = Fixture::new().await;
         let client = HttpPool::default()
             .discover(
@@ -659,24 +659,37 @@ async fn inspect_honors_caller_cancellation_and_deadline_without_mutations() {
         match mode {
             "cancelled" => scope.cancellation.cancel(),
             "expired" => scope.deadline = Instant::now(),
-            "during_query" => {
+            "timeout" | "during_query" => {
+                let token = scope.cancellation.clone();
                 Mock::given(method("POST"))
                     .and(path("/order"))
-                    .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(2)))
+                    .respond_with(move |_: &wiremock::Request| {
+                        if mode == "during_query" {
+                            token.cancel();
+                        }
+                        ResponseTemplate::new(200).set_delay(Duration::from_secs(2))
+                    })
                     .with_priority(1)
                     .mount(&f.server)
                     .await;
-                scope.deadline = Instant::now() + Duration::from_millis(100);
+                if mode == "timeout" {
+                    scope.deadline = Instant::now() + Duration::from_millis(100);
+                }
             }
             _ => unreachable!(),
         }
         let result = service.inspect(&mut f.session, &scope).await;
         assert!(matches!(
             (mode, result),
-            ("cancelled", Err(IssueError::Cancelled))
-                | ("expired" | "during_query", Err(IssueError::TimedOut))
+            ("cancelled" | "during_query", Err(IssueError::Cancelled))
+                | ("expired" | "timeout", Err(IssueError::TimedOut))
         ));
-        assert_eq!(f.count("/order").await, usize::from(mode == "during_query"));
+        if mode == "timeout" {
+            // Wall-clock expiry may happen before dispatch on a loaded host.
+            assert!(f.count("/order").await <= 1);
+        } else {
+            assert_eq!(f.count("/order").await, usize::from(mode == "during_query"));
+        }
         assert_eq!(f.count("/create").await, 0);
         assert_eq!(f.count("/finalize").await, 0);
         assert_eq!(
@@ -1055,7 +1068,28 @@ async fn an_ambiguous_preference_falls_back_and_a_one_time_name_fails_closed() {
 async fn a_resumed_concrete_selection_uses_its_saved_fingerprint_to_disambiguate_names() {
     let mut f = Fixture::new().await;
     (f.issued_chain, f.alternate_chain) = same_name_cross_signed_chains(&f.session.2);
-    mount_chain_ca(&f, AlternateResponse::Valid, 1).await;
+    mount_certificate(&f, Some(AlternateResponse::Valid), 1).await;
+    let order_url = format!("{}/order", f.server.uri());
+    let order = serde_json::json!({
+        "status": "valid", "expires": "2099-01-01T00:00:00Z",
+        "identifiers": [{"type": "dns", "value": "example.com"}],
+        "authorizations": [], "finalize": format!("{}/finalize", f.server.uri()),
+        "certificate": format!("{}/certificate", f.server.uri()),
+    });
+    Mock::given(method("POST"))
+        .and(path("/order"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(order.clone()))
+        .with_priority(1)
+        .mount(&f.server)
+        .await;
+    {
+        let mut saved = f.session.0.lock().unwrap();
+        saved.phase = aster_acme_core::workflow::IssuancePhase::Downloading;
+        saved.order_url = Some(aster_acme_protocol::url::AcmeUrl::new(&order_url).unwrap());
+        saved.order = Some(serde_json::from_value(order).unwrap());
+        saved.new_order_intent_saved = true;
+        saved.finalize_submitted = aster_acme_core::workflow::SubmissionState::Submitted;
+    }
     let alternate = crate::issuance::chain::chain_identity(&f.alternate_chain).unwrap();
     set_selection(
         &f,
@@ -1070,8 +1104,8 @@ async fn a_resumed_concrete_selection_uses_its_saved_fingerprint_to_disambiguate
     let record = run_to_completion(&mut f, workflow).await;
 
     assert_eq!(record.selected_chain, Some(alternate));
-    assert_eq!(f.count("/create").await, 1);
-    assert_eq!(f.count("/finalize").await, 1);
+    assert_eq!(f.count("/create").await, 0);
+    assert_eq!(f.count("/finalize").await, 0);
 }
 
 #[tokio::test]

@@ -75,7 +75,8 @@ pub enum IssueEvent {
     /// ([RFC 8555 §7.4.2](https://www.rfc-editor.org/rfc/rfc8555.html#section-7.4.2))
     /// are available for selection; the first entry is the CA default.
     ChainCandidatesObserved {
-        /// RFC 4514 names of every validated candidate chain, default first.
+        /// Display labels: RFC 4514 DN followed by ` — sha256:` and the
+        /// chain-top certificate fingerprint, default first. Not bare selectors.
         available: Vec<String>,
     },
     /// A saved soft preference was unavailable or ambiguous, so the valid CA default is used.

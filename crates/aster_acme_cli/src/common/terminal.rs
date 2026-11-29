@@ -6,6 +6,8 @@ use std::{
     io::{self, IsTerminal},
 };
 
+pub(crate) mod bounded;
+
 /// A declined prompt or Ctrl-C is a user cancellation, distinct from an operation failure.
 #[derive(Debug)]
 pub(crate) struct Canceled;

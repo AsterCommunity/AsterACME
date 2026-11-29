@@ -349,7 +349,7 @@ pub(super) fn validate_generation_artifacts(
     );
     let chain = read_private(&generation.join("fullchain.pem"), 1024 * 1024)
         .map_err(|_| failure("committed certificate chain is missing or unsafe"))?;
-    let not_after = certificate::validate(&chain, &key, &record.identifiers)?;
+    let not_after = certificate::validate_integrity(&chain, &key, &record.identifiers)?.not_after;
     let identity = aster_acme::issuance::chain::chain_identity(&chain)?;
     if record
         .selected_chain

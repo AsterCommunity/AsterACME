@@ -44,6 +44,38 @@ fn sans_from(identifiers: &[Identifier]) -> Vec<SanType> {
 }
 
 #[test]
+fn committed_integrity_accepts_expired_leaf_but_new_downloads_reject_it() {
+    let identifiers = vec![identifier_dns("example.com")];
+    let material = certificate::generate(&identifiers, KeyAlgorithm::EcdsaP256).unwrap();
+    let key = KeyPair::try_from(material.key.as_slice()).unwrap();
+    let mut params = CertificateParams::new(vec!["example.com".into()]).unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    params.not_before = now - time::Duration::days(91);
+    params.not_after = now - time::Duration::days(1);
+    let pem = params.self_signed(&key).unwrap().pem();
+    assert!(certificate::validate(pem.as_bytes(), &material.key, &identifiers).is_err());
+    let verified =
+        certificate::validate_integrity(pem.as_bytes(), &material.key, &identifiers).unwrap();
+    assert!(verified.not_after < now);
+    assert!(
+        certificate::validate_integrity(
+            pem.as_bytes(),
+            &material.key,
+            &[identifier_dns("other.example")]
+        )
+        .is_err()
+    );
+    assert!(
+        certificate::validate_integrity(
+            pem.as_bytes(),
+            &KeyPair::generate().unwrap().serialize_der(),
+            &identifiers
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn csr_encodes_typed_sans_for_dns_ip_and_mixed_orders() {
     let cases: &[&[Identifier]] = &[
         &[identifier_dns("example.com")],

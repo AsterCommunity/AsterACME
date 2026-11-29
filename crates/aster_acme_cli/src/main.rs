@@ -20,6 +20,9 @@ mod config;
 mod dispatch;
 
 fn main() -> std::process::ExitCode {
+    if let Some(status) = common::terminal::bounded::worker_entry() {
+        return status;
+    }
     let args = app::Args::parse();
     let json = args.json();
     let cli = common::context::CommandContext::new(json);

@@ -108,6 +108,30 @@ fn identities_match_exact_names_case_insensitively_and_common_names_as_fallback(
 }
 
 #[test]
+fn unicode_dn_matches_escaped_utf8_without_collapsing_ascii_separators() {
+    let identity = ChainIdentity {
+        dn: r"CN=\C3\89toile,O=Example".into(),
+        common_name: Some("Étoile".into()),
+        fingerprint_sha256: "ab".into(),
+    };
+    for name in [
+        "CN=étoile,O=example",
+        r"cn=\c3\a9toile,o=example",
+        r"CN=\C3\89toile,O=Example",
+        "ÉTOILE",
+    ] {
+        assert!(identity.matches(&ChainName::new(name).unwrap()), "{name}");
+    }
+    let escaped = ChainIdentity {
+        dn: r"CN=a\,O=b".into(),
+        common_name: None,
+        fingerprint_sha256: "cd".into(),
+    };
+    assert!(!escaped.matches(&ChainName::new("CN=a,O=b").unwrap()));
+    assert!(!identity.matches(&ChainName::new(r"CN=\C3\28toile,O=Example").unwrap()));
+}
+
+#[test]
 fn identical_chain_names_are_ambiguous_for_a_saved_preference() {
     let candidates = ["aa", "bb"].map(|fingerprint| ChainCandidate {
         is_default: fingerprint == "aa",

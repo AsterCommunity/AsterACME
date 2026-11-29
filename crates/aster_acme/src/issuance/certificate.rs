@@ -102,6 +102,35 @@ pub fn validate(
     key_der: &[u8],
     identifiers: &[Identifier],
 ) -> Result<time::OffsetDateTime, IssueError> {
+    let validity = validate_integrity(chain, key_der, identifiers)?;
+    let now = time::OffsetDateTime::now_utc();
+    if now < validity.not_before || now > validity.not_after {
+        return Err(IssueError::InvalidInput(
+            "issued certificate is not currently valid",
+        ));
+    }
+    Ok(validity.not_after)
+}
+
+/// Verified leaf validity, independent of whether it is valid at the current time.
+pub struct CertificateValidity {
+    /// Beginning of the verified leaf interval.
+    pub not_before: time::OffsetDateTime,
+    /// End of the verified leaf interval.
+    pub not_after: time::OffsetDateTime,
+}
+
+/// Verify a stored artifact's PEM, SANs, key binding, interval and chain signatures.
+/// Expiration alone does not make a committed artifact corrupt; callers accepting
+/// newly downloaded certificates must use [`validate`] instead.
+///
+/// # Errors
+/// Rejects malformed chains, mismatched material and inverted validity intervals.
+pub fn validate_integrity(
+    chain: &[u8],
+    key_der: &[u8],
+    identifiers: &[Identifier],
+) -> Result<CertificateValidity, IssueError> {
     let invalid = || {
         IssueError::InvalidInput(
             "issued certificate does not match the saved key, identifiers or validity",
@@ -139,7 +168,7 @@ pub fn validate(
     if leaf.version() != X509Version::V3
         || leaf.is_ca()
         || leaf.public_key().subject_public_key.data.as_ref() != key.der_bytes()
-        || !leaf.validity().is_valid()
+        || leaf.validity().not_before > leaf.validity().not_after
     {
         return Err(invalid());
     }
@@ -173,8 +202,14 @@ pub fn validate(
             .verify_signature(Some(pair[1].public_key()))
             .map_err(|_| invalid())?;
     }
-    time::OffsetDateTime::from_unix_timestamp(leaf.validity().not_after.timestamp())
-        .map_err(|_| invalid())
+    Ok(CertificateValidity {
+        not_before: time::OffsetDateTime::from_unix_timestamp(
+            leaf.validity().not_before.timestamp(),
+        )
+        .map_err(|_| invalid())?,
+        not_after: time::OffsetDateTime::from_unix_timestamp(leaf.validity().not_after.timestamp())
+            .map_err(|_| invalid())?,
+    })
 }
 
 /// User-consumable PEM artifacts derived from a validated issuance result.

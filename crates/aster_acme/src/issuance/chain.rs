@@ -231,7 +231,7 @@ impl ChainIdentity {
     }
 
     fn matches_dn(&self, name: &ChainName) -> bool {
-        self.dn.to_lowercase() == name.as_str().to_lowercase()
+        normalized_dn(&self.dn) == normalized_dn(name.as_str())
     }
 
     fn matches_common_name(&self, name: &ChainName) -> bool {
@@ -239,6 +239,46 @@ impl ChainIdentity {
             common.trim().to_lowercase() == name.as_str().trim().to_lowercase()
         })
     }
+}
+
+// Decode escaped UTF-8 octets only. Keep escaped ASCII separators distinct from
+// structural separators, so CN=a\,O=b never aliases CN=a,O=b.
+fn normalized_dn(value: &str) -> String {
+    let mut normalized = String::with_capacity(value.len());
+    let mut index = 0;
+    while let Some(character) = value[index..].chars().next() {
+        if character != '\\' {
+            normalized.extend(character.to_lowercase());
+            index += character.len_utf8();
+            continue;
+        }
+        let start = index;
+        let mut octets = Vec::new();
+        while value.as_bytes().get(index) == Some(&b'\\') {
+            let octet = value
+                .get(index + 1..index + 3)
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+            let Some(octet) = octet.filter(|octet| !octet.is_ascii()) else {
+                break;
+            };
+            octets.push(octet);
+            index += 3;
+        }
+        if octets.is_empty() {
+            normalized.push('\\');
+            index += 1;
+            if let Some(escaped) = value[index..].chars().next() {
+                normalized.extend(escaped.to_lowercase());
+                index += escaped.len_utf8();
+            }
+        } else {
+            match std::str::from_utf8(&octets) {
+                Ok(text) => normalized.extend(text.chars().flat_map(char::to_lowercase)),
+                Err(_) => normalized.push_str(&value[start..index].to_ascii_lowercase()),
+            }
+        }
+    }
+    normalized
 }
 
 /// One validated candidate chain offered to the selector. Index 0 of a

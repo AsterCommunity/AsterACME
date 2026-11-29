@@ -54,10 +54,20 @@ pub(in crate::commands::cert::render) fn request_lines(
         lines.push(field("Profile:", &output::safe(profile), color));
     }
     if let Some(selection) = &record.chain_selection {
-        let name = selection
-            .named()
-            .map_or("CA default", aster_acme::issuance::ChainName::as_str);
-        lines.push(field("Preferred chain:", &output::safe(name), color));
+        let (label, name) = match selection {
+            aster_acme::issuance::ChainSelection::Default => ("Chain policy:", "CA default"),
+            aster_acme::issuance::ChainSelection::Named {
+                chain, remember, ..
+            } => (
+                if *remember {
+                    "Preferred chain:"
+                } else {
+                    "One-time chain:"
+                },
+                chain.as_str(),
+            ),
+        };
+        lines.push(field(label, &output::safe(name), color));
     }
     if let Some(chain) = &record.selected_chain {
         let description = format!("{} (sha256:{})", chain.dn, chain.fingerprint_sha256);

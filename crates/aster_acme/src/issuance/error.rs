@@ -42,7 +42,8 @@ pub enum IssueError {
     ChainUnavailable {
         /// The unmatched operator preference.
         requested: String,
-        /// RFC 4514 names of every validated candidate chain, default first.
+        /// Display labels: RFC 4514 DN followed by ` — sha256:` and the
+        /// chain-top certificate fingerprint, default first. Not bare selectors.
         available: Vec<String>,
     },
     /// The requested CA certificate profile cannot be validated locally;

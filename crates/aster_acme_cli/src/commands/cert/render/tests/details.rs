@@ -121,6 +121,17 @@ fn request_details_display_the_published_chain_and_preference() {
     let text = request_lines(&record, record.created_at, false).join("\n");
     assert!(text.contains("Preferred chain:") && text.contains("Published chain:"));
     assert!(text.contains(&format!("CN=Root CA,O=Issuer (sha256:{})", "ab".repeat(32))));
+    record.chain_selection = Some(ChainSelection::Named {
+        chain: ChainName::new("One-time CA").unwrap(),
+        remember: false,
+        fingerprint_sha256: None,
+    });
+    let once = request_lines(&record, record.created_at, false).join("\n");
+    assert!(once.contains("One-time chain:"));
+    assert!(!once.contains("Preferred chain:"));
+    record.chain_selection = Some(ChainSelection::Default);
+    let default = request_lines(&record, record.created_at, false).join("\n");
+    assert!(default.contains("Chain policy:") && default.contains("CA default"));
 
     record.phase = aster_acme_core::workflow::IssuancePhase::Downloading;
     record.is_in_use = false;

@@ -1572,6 +1572,93 @@ async fn scheduled_renewal_recovers_committed_downloads_before_admission_and_rej
 }
 
 #[tokio::test]
+async fn expired_committed_downloads_recover_for_renewal_but_corrupt_artifacts_fail_closed() {
+    for corrupt in [false, true] {
+        let fixture = fixture().await;
+        let session = fixture
+            .store
+            .create(&request(), &fixture.account)
+            .await
+            .unwrap();
+        let mut record = session.record().await.unwrap();
+        let slot = fixture.store.slot(&record.name);
+        let generation = slot.join(record.generation_name());
+        let key_der = fs::read(generation.join("private-key.pk8")).unwrap();
+        let key = KeyPair::try_from(key_der.as_slice()).unwrap();
+        let mut params = CertificateParams::new(
+            record
+                .identifiers
+                .iter()
+                .map(Identifier::value)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let now = time::OffsetDateTime::now_utc();
+        params.not_before = now - time::Duration::days(91);
+        params.not_after = now - time::Duration::days(1);
+        let chain = params.self_signed(&key).unwrap().pem();
+        let artifacts = certificate::artifacts(chain.as_bytes(), &key_der).unwrap();
+        for (name, bytes) in [
+            ("fullchain.pem", chain.as_bytes()),
+            ("cert.pem", artifacts.certificate.as_bytes()),
+            ("ca.pem", artifacts.ca_chain.as_bytes()),
+            ("private-key.pem", artifacts.private_key.as_bytes()),
+        ] {
+            atomic_write(&generation.join(name), bytes).unwrap();
+        }
+        record.phase = IssuancePhase::Downloading;
+        record.selected_chain =
+            Some(aster_acme::issuance::chain::chain_identity(chain.as_bytes()).unwrap());
+        record.renewal = Some(aster_acme::renewal::RenewalPlan {
+            certificate_id: None,
+            not_before: params.not_before,
+            not_after: params.not_after.replace_nanosecond(0).unwrap(),
+            renew_at: now - time::Duration::days(2),
+            source: aster_acme::renewal::RenewalSource::Fallback,
+            suggested_window: None,
+            explanation_url: None,
+            last_checked_at: None,
+            next_check_at: None,
+            last_query_failed: false,
+        });
+        let journal = generation.join("operation.toml");
+        write_journal(&journal, &record).unwrap();
+        publication::NATIVE.publish(&slot, &record).unwrap();
+        let mut catalog = selection(&slot).unwrap();
+        catalog.cert.in_use = Some(record.operation_id.clone());
+        write_selection(&slot, &catalog).unwrap();
+        if corrupt {
+            atomic_write(&generation.join("cert.pem"), b"corrupt").unwrap();
+        }
+        drop(session);
+        let result = fixture
+            .store
+            .prepare_renewal(&record.name, &record.operation_id, false, &fixture.account)
+            .await;
+        if corrupt {
+            assert!(result.is_err());
+            assert_eq!(
+                read_journal(&journal).unwrap().phase,
+                IssuancePhase::Downloading
+            );
+        } else {
+            assert!(matches!(
+                result.unwrap(),
+                crate::issuance::RenewalPreparation::Ready(_)
+            ));
+            assert_eq!(
+                read_journal(&journal).unwrap().phase,
+                IssuancePhase::Completed
+            );
+        }
+        assert_eq!(
+            fs::read(generation.join("fullchain.pem")).unwrap(),
+            chain.as_bytes()
+        );
+    }
+}
+
+#[tokio::test]
 async fn leaf_only_exports_empty_ca_and_failed_artifact_write_keeps_previous_in_use() {
     let fixture = fixture().await;
     let first = fixture
