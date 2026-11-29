@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.4] - 2026-11-29
+
 ### 新增
 
 - **候选证书链（#13）** — 从证书下载响应的 `Link; rel="alternate"` 发现并验证同叶子备用链。`cert issue --chain CHAIN` 仅选择本次签发链，`--preferred-chain CHAIN` 选择并保存链名作为后续续期的软偏好，`--default-chain` 跟随 CA 当次默认且不改变已保存偏好。交互把预选的“跟随 CA 默认”策略与全部具体链分开展示，当前默认链也可单独选择并以默认否确认是否保存为软偏好；只有一条链时同样可选。未来名称缺失或歧义时告警并回退 CA 默认；一次性链不可用或歧义时保留已签发 operation 供恢复，不重新下单。每个世代记录实际发布链身份及回退默认链的原因，最终 JSON 结果同步携带；alternate URL 不落盘。选链提示空闲时仍响应取消/期限；恢复校验已提交产物完整性，不把证书过期视为损坏。
@@ -118,7 +120,8 @@
 
 交叉编译及本地 mock 不代表原生平台或公网 CA 验收。
 
-[Unreleased]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.3...HEAD
+[Unreleased]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.4...HEAD
+[0.1.0-alpha.4]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.3...v0.1.0-alpha.4
 [0.1.0-alpha.3]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.2...v0.1.0-alpha.3
 [0.1.0-alpha.2]: https://github.com/AsterCommunity/AsterACME/compare/375db2cc0a355a706a33e0b9aec1f9aa5cfbbd71...v0.1.0-alpha.2
 [0.1.0-alpha.1]: https://github.com/AsterCommunity/AsterACME/tree/375db2cc0a355a706a33e0b9aec1f9aa5cfbbd71

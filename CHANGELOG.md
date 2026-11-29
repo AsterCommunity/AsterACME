@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.4] - 2026-11-29
+
 ### Added
 
 - **Alternate certificate chains (#13)** — Discover and validate same-leaf alternate chains from the certificate response's `Link; rel="alternate"` headers. `cert issue --chain CHAIN` selects a one-time chain, `--preferred-chain CHAIN` selects and saves a soft renewal preference, and `--default-chain` follows the current CA default without changing the saved preference. Interactive issuance separates the preselected Follow CA default policy from every concrete chain, including the current default; concrete choices ask separately whether to save a soft preference (default No), even when only one chain is available. Missing or ambiguous soft preferences fall back to the CA default with a warning; unavailable one-time selections remain resumable without a new order. Each generation records the published chain identity and any default-chain fallback reason, also exposed in the final JSON result; alternate URLs are never persisted. Chain prompts remain cancellable while idle, and recovery verifies committed artifacts without treating expiration as corruption.
@@ -116,7 +118,8 @@ Initial pre-release. Rust APIs and local formats may change without compatibilit
 
 Cross-compilation and local mocks do not constitute native-platform or public-CA acceptance.
 
-[Unreleased]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.3...HEAD
+[Unreleased]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.4...HEAD
+[0.1.0-alpha.4]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.3...v0.1.0-alpha.4
 [0.1.0-alpha.3]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.2...v0.1.0-alpha.3
 [0.1.0-alpha.2]: https://github.com/AsterCommunity/AsterACME/compare/375db2cc0a355a706a33e0b9aec1f9aa5cfbbd71...v0.1.0-alpha.2
 [0.1.0-alpha.1]: https://github.com/AsterCommunity/AsterACME/tree/375db2cc0a355a706a33e0b9aec1f9aa5cfbbd71
