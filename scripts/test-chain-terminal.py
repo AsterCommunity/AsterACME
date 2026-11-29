@@ -92,6 +92,8 @@ def run_case(binary, name, keys, expected):
         assert process.poll() is not None, bytes(transcript).decode(errors="replace")
         assert process.wait(timeout=1) == 0, bytes(transcript).decode(errors="replace")
         output = bytes(transcript).replace(b"\r", b"")
+        if name in ("confirm-timeout", "confirm-cancel"):
+            assert b"Prefer this chain" in output, bytes(transcript).decode(errors="replace")
         assert expected.encode() in output, bytes(transcript).decode(errors="replace")
         after = termios.tcgetattr(slave)
         if sys.platform == "darwin":
