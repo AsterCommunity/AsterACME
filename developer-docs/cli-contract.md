@@ -63,7 +63,7 @@
 | `--ip` |  | cert issue 的 IP 标识符（RFC 8738），可重复；仅 HTTP-01/TLS-ALPN-01 支持，主标识符为首个 `-d`，否则首个 `--ip` |
 | `--profile` |  | cert issue 显式证书 profile（draft-ietf-acme-profiles）；优先级高于账户默认，CA directory 未广告时在 newOrder 前拒绝 |
 | `--chain` |  | cert issue 本次使用候选链（RFC 8555 §7.4.2 alternate）；按链顶 RFC 4514 DN 大小写不敏感精确匹配，CN 相等兜底；找不到时失败关闭；可用于 --resume，不写入长期偏好 |
-| `--preferred-chain` |  | cert issue 本次使用并保存软偏好；未来 CA 未提供匹配链时回退 CA 默认并告警；可用于 --resume |
+| `--preferred-chain` |  | cert issue 保存软偏好并在匹配时使用；本次及后续 CA 未提供唯一匹配链时均回退 CA 默认并告警；可用于 --resume |
 |  | `--default-chain` | 本次使用 CA 默认链，不改变已保存偏好；可用于 --resume |
 | `-k` | `--key-type` | cert issue 的证书公钥算法，默认 ecdsa-p256；与 resume 互斥 |
 | `-c` | `--challenge` | manual_dns/dns_persist/dns_provider/manual_http/webroot/standalone/tls_alpn；webroot用-w，监听用--listen-address |
@@ -265,6 +265,8 @@ RFC错误证据与恢复：newOrder完整错误响应保存creation_failure（�
 
 `--chain CHAIN` 仅约束当前 operation；`--preferred-chain CHAIN` 还会把链顶名称写入 certificate definition，作为后续续期的软偏好；两者都按链顶 RFC 4514 DN 大小写不敏感精确匹配，CN 相等兜底。软偏好会发现并核对完整候选集，仅在名称唯一时继续跟随；名称缺失或歧义时保留证书定义并使用 CA 默认链，输出 warning。一次性 `--chain` 无命中或歧义时返回 `ChainUnavailable`，证书保持已签发且可用 `cert issue --resume NAME --chain CHAIN` 重入，不重新下单。`--default-chain` 本次直接接受 CA 默认且不改变既有软偏好。交互先选本次链：首项“不保存偏好，跟随 CA 默认”，后续显示本次 CA 默认链及有效 alternates 和顶证书指纹；选具体链后再以默认否确认是否保存为软偏好。Esc 取消并保留可恢复 operation。新申请没有链参数且没有已保存链选择时，交互可选候选，非交互使用 CA 默认；`cert issue --resume` 未指定链参数时沿用该 operation 已保存的链选择。`cert renew` 和 daemon 沿用软偏好但在缺失或歧义时回退 CA 默认。世代记录实际发布链的链顶 DN 和 SHA-256 指纹；候选 URL 不落盘。
 
+链软偏好回退原因随世代持久化，并在单次、批量续期和 daemon 的最终 JSON 内通过 `operation.chain_fallback` 暴露：`requested` 为偏好名称，`reason` 为 `unavailable` 或 `ambiguous`；实际使用链的 DN/指纹仍在 `operation.selected_chain`。未回退时省略 `chain_fallback`。JSON 模式继续禁止额外的人类日志或事件文档。
+
 ## 查询筛选与写入边界
 
 所有库存查询均为本地快照，无 HTTP 或私钥加载。账户列表用 AccountQuery（默认全部）；既有账户交互按显式 CA/usable 或 core operation 资格过滤（Update/Deactivate/RotateKey，未确认轮换仍可恢复），注册为了检查名称占用保留全部本地名称。明确名称的账户操作直接读取该身份。
@@ -289,7 +291,7 @@ RFC错误证据与恢复：newOrder完整错误响应保存creation_failure（�
 | account register | 新建/继续、账户名、CA、联系人、条款、未来条款更新授权和复用确认 | EAB、密钥算法等高级选项 |
 | account show/switch/recover | 缺名称选择已有账户 | verify 等查询/行为开关 |
 | account update/rotate-key/remove --deactivate | 账户选择、联系人/profile/条款授权输入或操作确认 | key-type 等可选参数使用默认/显式值 |
-| cert issue | 缺域名输入、验证方式选择、webroot目录或standalone/TLS-ALPN监听地址输入；相似申请选择、人工发布确认；多候选链选择和具体链的软偏好确认 | 脚本须-c/-d和必要目录；链选择用 --chain / --preferred-chain / --default-chain |
+| cert issue | 缺域名输入、验证方式选择、webroot目录或standalone/TLS-ALPN监听地址输入；相似申请选择、人工发布确认；多候选链选择和具体链的软偏好确认 | 脚本须-c，至少提供一个-d或--ip，并提供验证方式所需目录或监听地址；链选择用 --chain / --preferred-chain / --default-chain |
 | cert issue --resume | 缺名称选未完成申请，多版本选择 | 脚本必须精确指明歧义目标 |
 | cert show/revoke/remove/renew | 缺名称选证书，必要时选版本；危险操作确认 | revoke reason、renew --now 等行为选项 |
 | cert deploy add | 选证书、名称建议可确认/修改、输入现有目录、可选 reload；脚本缺省部署名自动生成 | 五种精确文件路径只能显式传入 |

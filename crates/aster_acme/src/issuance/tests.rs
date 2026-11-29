@@ -194,6 +194,7 @@ fn certificate_profile_names_are_bounded_and_become_resume_identity() {
             profile: request.profile.clone(),
             chain_selection: None,
             selected_chain: None,
+            chain_fallback: None,
             identifiers: request.identifiers.clone(),
             phase: aster_acme_core::workflow::IssuancePhase::Authorizing,
             new_order_intent_saved: true,

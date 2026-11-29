@@ -270,6 +270,24 @@ fn promote_generation(
 }
 
 /// A catalog commit can survive a crash before the final journal phase write.
+/// Renewal execution uses this before applying admission to the catalog target.
+pub(super) fn recover_catalog_download(slot: &Path) -> Result<(), IssueError> {
+    let config = selection(slot)?;
+    let Some(id) = &config.cert.in_use else {
+        return Ok(());
+    };
+    let mut committed = read_generations(slot, &config.cert.name)?
+        .into_iter()
+        .find(|record| &record.operation_id == id)
+        .ok_or_else(|| failure("in_use generation is missing"))?;
+    if committed.phase == IssuancePhase::Downloading {
+        let generation = slot.join(committed.generation_name());
+        recover_committed_download(slot, &generation, &mut committed)?;
+    }
+    Ok(())
+}
+
+/// A catalog commit can survive a crash before the final journal phase write.
 /// Reconcile that exact committed generation before the workflow resumes, so a
 /// CA response fetched on resume cannot choose and publish a different chain.
 pub(super) fn recover_committed_download(

@@ -19,7 +19,8 @@ mod retry;
 mod validation;
 
 pub use chain::{
-    ChainCandidate, ChainDecision, ChainIdentity, ChainName, ChainSelection, ChainSelector,
+    ChainCandidate, ChainDecision, ChainFallback, ChainFallbackReason, ChainIdentity, ChainName,
+    ChainSelection, ChainSelector,
 };
 pub use error::IssueError;
 pub use record::IssueRecord;

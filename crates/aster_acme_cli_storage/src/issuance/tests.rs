@@ -1416,6 +1416,10 @@ async fn reopening_a_catalog_committed_download_finishes_its_journal_without_rep
     let (committed_chain, _) = test_chain(&generation, &record.identifiers, "Committed CA");
     record.phase = IssuancePhase::Completed;
     record.selected_chain = Some(chain_identity(committed_chain.as_bytes()).unwrap());
+    record.chain_fallback = Some(aster_acme::issuance::ChainFallback {
+        requested: aster_acme::issuance::ChainName::new("Missing CA").unwrap(),
+        reason: aster_acme::issuance::ChainFallbackReason::Unavailable,
+    });
     session
         .complete(&record, committed_chain.as_bytes())
         .await
@@ -1438,6 +1442,7 @@ async fn reopening_a_catalog_committed_download_finishes_its_journal_without_rep
     assert!(matches!(recovered.phase, IssuancePhase::Completed));
     assert!(recovered.is_in_use);
     assert_eq!(recovered.selected_chain, record.selected_chain);
+    assert_eq!(recovered.chain_fallback, record.chain_fallback);
 
     let (reselected_chain, _) = test_chain(
         &generation,
@@ -1470,6 +1475,100 @@ async fn reopening_a_catalog_committed_download_finishes_its_journal_without_rep
         read_journal(&journal_path).unwrap().selected_chain,
         record.selected_chain
     );
+}
+
+#[tokio::test]
+async fn scheduled_renewal_recovers_committed_downloads_before_admission_and_rejects_corruption() {
+    for (due, corrupt) in [(false, false), (true, false), (true, true)] {
+        let fixture = fixture().await;
+        let session = fixture
+            .store
+            .create(&request(), &fixture.account)
+            .await
+            .unwrap();
+        let mut record = session.record().await.unwrap();
+        let slot = fixture.store.slot(&record.name);
+        let generation = slot.join(record.generation_name());
+        let (chain, _) = test_chain(&generation, &record.identifiers, "Committed CA");
+        record.phase = IssuancePhase::Completed;
+        let mut committed = session.complete(&record, chain.as_bytes()).await.unwrap();
+        committed.phase = IssuancePhase::Downloading;
+        let now = time::OffsetDateTime::now_utc();
+        committed.renewal.as_mut().unwrap().renew_at = if due {
+            now - time::Duration::seconds(1)
+        } else {
+            now + time::Duration::days(1)
+        };
+        let journal = generation.join("operation.toml");
+        write_journal(&journal, &committed).unwrap();
+        if corrupt {
+            atomic_write(&generation.join("ca.pem"), b"corrupt chain").unwrap();
+        }
+        drop(session);
+
+        // Scheduler inventory remains metadata-only and admits a recovery
+        // candidate without pretending its journal has already completed.
+        let candidates = fixture
+            .store
+            .query(IssueQuery {
+                in_use: Some(true),
+                renewal_due_at: Some(now),
+                ..IssueQuery::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(candidates.len(), usize::from(due));
+        assert_eq!(
+            read_journal(&journal).unwrap().phase,
+            IssuancePhase::Downloading
+        );
+        if due {
+            assert_eq!(candidates[0].phase, IssuancePhase::Downloading);
+        }
+        let result = fixture
+            .store
+            .prepare_renewal(&record.name, &record.operation_id, false, &fixture.account)
+            .await;
+        if corrupt {
+            assert!(result.is_err());
+            assert_eq!(
+                read_journal(&journal).unwrap().phase,
+                IssuancePhase::Downloading
+            );
+            continue;
+        }
+        assert_eq!(
+            read_journal(&journal).unwrap().phase,
+            IssuancePhase::Completed
+        );
+        match result.unwrap() {
+            crate::issuance::RenewalPreparation::Ready(child) => {
+                assert!(due);
+                assert_eq!(
+                    child
+                        .record()
+                        .await
+                        .unwrap()
+                        .renewal_of
+                        .unwrap()
+                        .operation_id,
+                    record.operation_id
+                );
+            }
+            crate::issuance::RenewalPreparation::NotDue(current) => {
+                assert!(!due);
+                assert_eq!(current.phase, IssuancePhase::Completed);
+            }
+        }
+        assert_eq!(
+            fs::read(generation.join("fullchain.pem")).unwrap(),
+            chain.as_bytes()
+        );
+        assert_eq!(
+            read_generations(&slot, &record.name).unwrap().len(),
+            if due { 2 } else { 1 }
+        );
+    }
 }
 
 #[tokio::test]

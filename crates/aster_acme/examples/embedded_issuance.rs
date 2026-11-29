@@ -423,6 +423,7 @@ impl IssueStore for EmbeddedIssueStore {
         let record = IssueRecord {
             chain_selection: request.chain_selection.clone(),
             selected_chain: None,
+            chain_fallback: None,
             challenge: request.challenge,
             solver_config: request.solver_config.clone(),
             is_in_use: false,

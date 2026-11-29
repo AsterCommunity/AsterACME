@@ -31,13 +31,7 @@ impl CliIssueStore {
         let account = account.clone();
         tokio::task::spawn_blocking(move || {
             let _provider_registry = provider_registry;
-            if let Initialization::Scheduled {
-                expected_in_use,
-                immediate,
-                ..
-            } = &input
-                && let Some(in_use) = check_renewal_schedule(&slot, expected_in_use, *immediate)?
-            {
+            if let Some(in_use) = recover_and_check_schedule(&slot, &input)? {
                 return Ok(RenewalPreparation::NotDue(Box::new(in_use)));
             }
             let renewal_of = prepare_initialization(&slot, &input, &account)?;
@@ -83,6 +77,7 @@ impl CliIssueStore {
                 profile: request.profile,
                 chain_selection: request.chain_selection,
                 selected_chain: None,
+                chain_fallback: None,
                 identifiers: request.identifiers,
                 phase: IssuancePhase::CreatingOrder,
                 new_order_intent_saved: false,
@@ -116,6 +111,25 @@ impl CliIssueStore {
         })
         .await
         .map_err(|_| failure("issuance initialization worker failed"))?
+    }
+}
+
+// Recovery is an execution-side write, never part of the inventory query.
+fn recover_and_check_schedule(
+    slot: &Path,
+    input: &Initialization,
+) -> Result<Option<IssueRecord>, IssueError> {
+    if matches!(input, Initialization::New(_)) {
+        return Ok(None);
+    }
+    crate::issuance::session::recover_catalog_download(slot)?;
+    match input {
+        Initialization::Scheduled {
+            expected_in_use,
+            immediate,
+            ..
+        } => check_renewal_schedule(slot, expected_in_use, *immediate),
+        Initialization::New(_) | Initialization::Renewal(_) => Ok(None),
     }
 }
 

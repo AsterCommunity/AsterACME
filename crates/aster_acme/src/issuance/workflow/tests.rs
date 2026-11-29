@@ -119,10 +119,12 @@ impl ChallengeSolver for Solver {
 #[derive(Default)]
 struct Observer {
     stages: Mutex<Vec<&'static str>>,
+    events: Mutex<Vec<crate::issuance::progress::IssueEvent>>,
 }
 impl crate::issuance::progress::IssueObserver for Observer {
     fn observe(&self, event: &crate::issuance::progress::IssueEvent) {
         use crate::issuance::progress::IssueEvent;
+        self.events.lock().unwrap().push(event.clone());
         let stage = match event {
             IssueEvent::CreatingOrder { .. } => "new-order",
             IssueEvent::CertificateSaved { .. } => "saved",
@@ -942,12 +944,20 @@ async fn explicit_ca_default_never_downloads_alternates() {
     let mut f = Fixture::new().await;
     mount_chain_ca(&f, AlternateResponse::TooManyLinks, 0).await;
     set_selection(&f, Some(crate::issuance::ChainSelection::Default));
+    f.session.0.lock().unwrap().chain_fallback = Some(crate::issuance::ChainFallback {
+        requested: crate::issuance::ChainName::new("Previous preference").unwrap(),
+        reason: crate::issuance::ChainFallbackReason::Ambiguous,
+    });
     let workflow = f.workflow();
     let record = run_to_completion(&mut f, workflow).await;
     assert_eq!(f.count("/acme/alt/1").await, 0);
     assert_eq!(
         record.chain_selection,
         Some(crate::issuance::ChainSelection::Default)
+    );
+    assert!(
+        record.chain_fallback.is_none(),
+        "a new selection must clear stale fallback evidence"
     );
 }
 
@@ -992,6 +1002,21 @@ async fn an_ambiguous_preference_falls_back_and_a_one_time_name_fails_closed() {
     let workflow = f.workflow();
     let record = run_to_completion(&mut f, workflow).await;
     assert_eq!(f.count("/acme/alt/1").await, 1);
+    assert_eq!(
+        record.selected_chain.as_ref(),
+        Some(&crate::issuance::chain::chain_identity(&f.issued_chain).unwrap())
+    );
+    assert_eq!(
+        record.chain_fallback.as_ref().unwrap().reason,
+        crate::issuance::ChainFallbackReason::Ambiguous
+    );
+    assert!(f.observer.events.lock().unwrap().contains(
+        &crate::issuance::progress::IssueEvent::ChainSelectionUnavailable {
+            requested: DEFAULT_DN.into(),
+            using: DEFAULT_DN.into(),
+            ambiguous: true,
+        }
+    ));
     assert_eq!(
         record
             .selected_chain
@@ -1074,6 +1099,29 @@ async fn a_preference_matches_an_alternate_by_common_name_fallback() {
 }
 
 #[tokio::test]
+async fn duplicate_chain_identities_do_not_make_a_unique_name_ambiguous() {
+    let mut f = Fixture::new().await;
+    f.alternate_chain = f.issued_chain.clone();
+    mount_chain_ca(&f, AlternateResponse::Valid, 1).await;
+    set_selection(
+        &f,
+        Some(crate::issuance::ChainSelection::Named {
+            chain: crate::issuance::ChainName::new(DEFAULT_DN).unwrap(),
+            remember: false,
+            fingerprint_sha256: None,
+        }),
+    );
+    let workflow = f.workflow();
+    let record = run_to_completion(&mut f, workflow).await;
+    assert_eq!(
+        record.selected_chain,
+        Some(crate::issuance::chain::chain_identity(&f.issued_chain).unwrap())
+    );
+    assert!(record.chain_fallback.is_none());
+    assert_eq!(f.count("/acme/alt/1").await, 1);
+}
+
+#[tokio::test]
 async fn an_unmatched_one_time_selection_fails_closed_before_interactive_fallback() {
     let mut f = Fixture::new().await;
     mount_chain_ca(&f, AlternateResponse::Valid, 1).await;
@@ -1144,6 +1192,13 @@ async fn an_unavailable_soft_preference_falls_back_to_the_ca_default() {
     );
     let workflow = f.workflow();
     let record = run_to_completion(&mut f, workflow).await;
+    assert_eq!(
+        record.chain_fallback.as_ref().unwrap(),
+        &crate::issuance::ChainFallback {
+            requested: crate::issuance::ChainName::new("ISRG Root X9").unwrap(),
+            reason: crate::issuance::ChainFallbackReason::Unavailable,
+        }
+    );
     assert_eq!(
         record
             .selected_chain

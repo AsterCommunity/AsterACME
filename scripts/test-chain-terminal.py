@@ -74,9 +74,18 @@ def run_case(binary, name, keys, expected):
             if name == "alternate" and sent == 1 and b"Prefer this chain" in output and not confirm_sent:
                 os.write(master, b"y\r")
                 confirm_sent = True
-            if expected.encode() in output and process.poll() is not None:
-                break
             if process.poll() is not None:
+                # Exit does not imply that the PTY output has been consumed.
+                while select.select([master], [], [], 0)[0]:
+                    try:
+                        remaining = os.read(master, 65536)
+                    except OSError as error:
+                        if error.errno == errno.EIO:
+                            break
+                        raise
+                    if not remaining:
+                        break
+                    transcript.extend(remaining)
                 break
         assert process.poll() is not None, bytes(transcript).decode(errors="replace")
         assert process.wait(timeout=1) == 0, bytes(transcript).decode(errors="replace")

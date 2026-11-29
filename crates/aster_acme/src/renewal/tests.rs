@@ -729,6 +729,20 @@ fn renewal_due_requires_current_complete_unrevoked_and_instant_boundary() {
     record.is_in_use = true;
     record.phase = aster_acme_core::workflow::IssuancePhase::Authorizing;
     assert!(!renewal_due(&record, now));
+    record.phase = aster_acme_core::workflow::IssuancePhase::Downloading;
+    assert!(!renewal_due(&record, now));
+    record.selected_chain = Some(crate::issuance::ChainIdentity {
+        dn: "CN=Committed CA".into(),
+        common_name: Some("Committed CA".into()),
+        fingerprint_sha256: "ab".repeat(32),
+    });
+    assert!(
+        renewal_due(&record, now),
+        "catalog-committed download needs execution recovery"
+    );
+    record.is_in_use = false;
+    assert!(!renewal_due(&record, now));
+    record.is_in_use = true;
     record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
     for state in [
         aster_acme_core::revocation::RevocationState::Pending,

@@ -187,6 +187,26 @@ pub struct ChainIdentity {
     pub fingerprint_sha256: String,
 }
 
+/// Why an operation used the CA default instead of its saved soft preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChainFallbackReason {
+    /// No validated candidate matched the preference.
+    Unavailable,
+    /// Multiple distinct chain identities matched the preference.
+    Ambiguous,
+}
+
+/// Durable fallback evidence, carried in the final operation result as well as
+/// its journal. The actual chain identity is recorded in `selected_chain`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChainFallback {
+    /// Soft preference that could not be uniquely satisfied.
+    pub requested: ChainName,
+    /// Why the CA default was used.
+    pub reason: ChainFallbackReason,
+}
+
 impl ChainIdentity {
     /// Resolve the one canonical name usable for both candidate admission and
     /// persistence. Never offer a candidate that cannot survive a round trip.

@@ -3,7 +3,9 @@
 //! validation and promotion as one workflow stage, then ARI enrichment.
 //! No renewal query occurs before certificate commitment.
 
-use crate::issuance::chain::{self, ChainCandidate, ChainDecision, ChainSelection};
+use crate::issuance::chain::{
+    self, ChainCandidate, ChainDecision, ChainFallback, ChainFallbackReason, ChainSelection,
+};
 use crate::issuance::progress::IssueEvent;
 use crate::issuance::service::{
     IssueService,
@@ -55,14 +57,14 @@ impl IssueService {
             Some(ChainSelection::Default) => false,
             None => self.chain_selector.is_some(),
         };
-        let (selected, selection) = if discover {
+        let (selected, selection, fallback) = if discover {
             let alternates = chain::parse_alternate_links(&response.headers, url)?;
             let candidates = self
                 .fetch_candidates(&key, record, &alternates, default, execution)
                 .await?;
             self.select_candidate(selection, candidates, &execution.context)?
         } else {
-            (default, selection.cloned())
+            (default, selection.cloned(), None)
         };
         check(execution)?;
         drop(key);
@@ -70,6 +72,7 @@ impl IssueService {
         record.phase = IssuancePhase::Completed;
         record.selected_chain = Some(selected.candidate.identity);
         record.chain_selection = selection;
+        record.chain_fallback = fallback;
         // Completion owns the durable transition. A failed or interrupted write
         // must leave the existing Downloading checkpoint available for recovery.
         let committed = session.complete(record, &selected.pem).await?;
@@ -90,10 +93,18 @@ impl IssueService {
         selection: Option<&ChainSelection>,
         mut candidates: Vec<DownloadedChain>,
         execution: &crate::solver::ExecutionContext,
-    ) -> Result<(DownloadedChain, Option<ChainSelection>), IssueError> {
+    ) -> Result<
+        (
+            DownloadedChain,
+            Option<ChainSelection>,
+            Option<ChainFallback>,
+        ),
+        IssueError,
+    > {
         let first = candidates
             .first()
             .ok_or(IssueError::InvalidInput("no validated certificate chains"))?;
+        let mut fallback = None;
         let (index, selection) = match selection {
             Some(
                 selection @ ChainSelection::Named {
@@ -113,10 +124,19 @@ impl IssueService {
                         )),
                     ),
                     resolution if *remember => {
+                        let ambiguous = resolution == chain::CandidateMatch::Ambiguous;
+                        fallback = Some(ChainFallback {
+                            requested: chain.clone(),
+                            reason: if ambiguous {
+                                ChainFallbackReason::Ambiguous
+                            } else {
+                                ChainFallbackReason::Unavailable
+                            },
+                        });
                         self.observe(&IssueEvent::ChainSelectionUnavailable {
                             requested: chain.as_str().to_owned(),
                             using: first.candidate.identity.dn.clone(),
-                            ambiguous: resolution == chain::CandidateMatch::Ambiguous,
+                            ambiguous,
                         });
                         (0, Some(selection.clone()))
                     }
@@ -137,7 +157,7 @@ impl IssueService {
                 self.decide_chain(&candidates, execution)?
             }
         };
-        Ok((candidates.swap_remove(index), selection))
+        Ok((candidates.swap_remove(index), selection, fallback))
     }
 
     /// Fetch and validate every advertised alternate chain. A candidate that is
@@ -172,6 +192,15 @@ impl IssueService {
                     });
                     match validated {
                         Ok(identity) if identity.selection_name().is_ok() => {
+                            if candidates.iter().any(|candidate| {
+                                candidate
+                                    .candidate
+                                    .identity
+                                    .fingerprint_sha256
+                                    .eq_ignore_ascii_case(&identity.fingerprint_sha256)
+                            }) {
+                                continue;
+                            }
                             candidates.push(DownloadedChain {
                                 candidate: ChainCandidate {
                                     is_default: false,
