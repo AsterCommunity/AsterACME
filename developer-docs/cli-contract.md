@@ -263,7 +263,7 @@ RFC错误证据与恢复：newOrder完整错误响应保存creation_failure（�
 
 默认链验证通过后，只有需要发现候选时才解析响应 `Link; rel="alternate"` 并逐条 POST-as-GET。忽略无效、重复及自引用 URL，超过 8 条不同的可用链接则失败。每个候选须与默认链共用同一张叶子证书，并通过 SAN、公钥、有效期及相邻签名检查。
 
-`--chain CHAIN` 仅约束当前 operation；`--preferred-chain CHAIN` 还会把链顶名称写入 certificate definition，作为后续续期的软偏好；两者都按链顶 RFC 4514 DN 大小写不敏感精确匹配，CN 相等兜底。软偏好会发现并核对完整候选集，仅在名称唯一时继续跟随；名称缺失或歧义时保留证书定义并使用 CA 默认链，输出 warning。一次性 `--chain` 无命中或歧义时返回 `ChainUnavailable`，证书保持已签发且可用 `cert issue --resume NAME --chain CHAIN` 重入，不重新下单。`--default-chain` 本次直接接受 CA 默认且不改变既有软偏好。交互先选本次链：首项“不保存偏好，跟随 CA 默认”，后续显示本次 CA 默认链及有效 alternates 和顶证书指纹；选具体链后再以默认否确认是否保存为软偏好。Esc 取消并保留可恢复 operation。新申请没有链参数且没有已保存链选择时，交互可选候选，非交互使用 CA 默认；`cert issue --resume` 未指定链参数时沿用该 operation 已保存的链选择。`cert renew` 和 daemon 沿用软偏好但在缺失或歧义时回退 CA 默认。世代记录实际发布链的链顶 DN 和 SHA-256 指纹；候选 URL 不落盘。
+`--chain CHAIN` 仅约束当前 operation；`--preferred-chain CHAIN` 还会把链顶名称写入 certificate definition，作为后续续期的软偏好；两者都按链顶 RFC 4514 DN 大小写不敏感精确匹配，CN 相等兜底。软偏好会发现并核对完整候选集，仅在名称唯一时继续跟随；名称缺失或歧义时保留证书定义并使用 CA 默认链，输出 warning。一次性 `--chain` 无命中或歧义时返回 `ChainUnavailable`，证书保持已签发且可用 `cert issue --resume NAME --chain CHAIN` 重入，不重新下单。`--default-chain` 本次直接接受 CA 默认且不改变既有软偏好。交互先选本次链：预选的首项 `Follow CA default` 只表示跟随 CA 当次默认，不改变既有偏好、不询问保存；后续独立显示全部具体链及顶证书指纹，当前默认链标注 `[current CA default]`。选择任意具体链（包括当前默认链）后，再以默认否确认是否保存为软偏好；No 仅约束本次，Yes 保存链名而非固定证书指纹。只有一条有效链时也提供策略项与具体链项。Esc 取消并保留可恢复 operation。新申请没有链参数且没有已保存链选择时，交互可选候选，非交互使用 CA 默认；`cert issue --resume` 未指定链参数时沿用该 operation 已保存的链选择。`cert renew` 和 daemon 沿用软偏好但在缺失或歧义时回退 CA 默认。世代记录实际发布链的链顶 DN 和 SHA-256 指纹；候选 URL 不落盘。
 
 链软偏好回退原因随世代持久化，并在单次、批量续期和 daemon 的最终 JSON 内通过 `operation.chain_fallback` 暴露：`requested` 为偏好名称，`reason` 为 `unavailable` 或 `ambiguous`；实际使用链的 DN/指纹仍在 `operation.selected_chain`。未回退时省略 `chain_fallback`。JSON 模式继续禁止额外的人类日志或事件文档。
 
@@ -291,7 +291,7 @@ RFC错误证据与恢复：newOrder完整错误响应保存creation_failure（�
 | account register | 新建/继续、账户名、CA、联系人、条款、未来条款更新授权和复用确认 | EAB、密钥算法等高级选项 |
 | account show/switch/recover | 缺名称选择已有账户 | verify 等查询/行为开关 |
 | account update/rotate-key/remove --deactivate | 账户选择、联系人/profile/条款授权输入或操作确认 | key-type 等可选参数使用默认/显式值 |
-| cert issue | 缺域名输入、验证方式选择、webroot目录或standalone/TLS-ALPN监听地址输入；相似申请选择、人工发布确认；多候选链选择和具体链的软偏好确认 | 脚本须-c，至少提供一个-d或--ip，并提供验证方式所需目录或监听地址；链选择用 --chain / --preferred-chain / --default-chain |
+| cert issue | 缺域名输入、验证方式选择、webroot目录或standalone/TLS-ALPN监听地址输入；相似申请选择、人工发布确认；跟随默认或具体链选择（含单链）和软偏好确认 | 脚本须-c，至少提供一个-d或--ip，并提供验证方式所需目录或监听地址；链选择用 --chain / --preferred-chain / --default-chain |
 | cert issue --resume | 缺名称选未完成申请，多版本选择 | 脚本必须精确指明歧义目标 |
 | cert show/revoke/remove/renew | 缺名称选证书，必要时选版本；危险操作确认 | revoke reason、renew --now 等行为选项 |
 | cert deploy add | 选证书、名称建议可确认/修改、输入现有目录、可选 reload；脚本缺省部署名自动生成 | 五种精确文件路径只能显式传入 |

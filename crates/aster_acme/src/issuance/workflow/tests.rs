@@ -1300,20 +1300,76 @@ async fn selector_sees_validated_candidates_and_the_decision_becomes_the_definit
 }
 
 #[tokio::test]
+async fn a_concrete_default_chain_can_be_selected_once_or_as_a_soft_preference() {
+    for with_alternate in [false, true] {
+        for remember in [false, true] {
+            let mut f = Fixture::new().await;
+            mount_protocol(&f).await;
+            mount_certificate(
+                &f,
+                with_alternate.then_some(AlternateResponse::Valid),
+                usize::from(with_alternate),
+            )
+            .await;
+            let selector = Arc::new(FixedSelector {
+                decision: crate::issuance::ChainDecision::Selected { index: 0, remember },
+                seen: Mutex::new(Vec::new()),
+                requested: Mutex::new(None),
+            });
+            let workflow = f.workflow_with_selector(selector.clone());
+            let record = run_to_completion(&mut f, workflow).await;
+            let identity = crate::issuance::chain::chain_identity(&f.issued_chain).unwrap();
+            assert_eq!(record.selected_chain.as_ref(), Some(&identity));
+            assert_eq!(
+                record.chain_selection,
+                Some(crate::issuance::ChainSelection::Named {
+                    chain: crate::issuance::ChainName::new(DEFAULT_DN).unwrap(),
+                    remember,
+                    fingerprint_sha256: Some(identity.fingerprint_sha256),
+                })
+            );
+            assert_eq!(
+                selector.seen.lock().unwrap().len(),
+                1 + usize::from(with_alternate)
+            );
+            assert_eq!(
+                selector.seen.lock().unwrap()[0],
+                (true, DEFAULT_DN.to_owned())
+            );
+            assert_eq!(f.session.1.lock().unwrap().as_ref(), Some(&f.issued_chain));
+            assert_eq!(f.count("/create").await, 1);
+            assert_eq!(f.count("/finalize").await, 1);
+        }
+    }
+}
+
+#[tokio::test]
 async fn selector_default_decision_records_an_explicit_ca_default() {
-    let mut f = Fixture::new().await;
-    mount_chain_ca(&f, AlternateResponse::Valid, 1).await;
-    let selector = Arc::new(FixedSelector {
-        decision: crate::issuance::ChainDecision::DefaultChain,
-        seen: Mutex::new(Vec::new()),
-        requested: Mutex::new(None),
-    });
-    let workflow = f.workflow_with_selector(selector);
-    let record = run_to_completion(&mut f, workflow).await;
-    assert_eq!(
-        record.chain_selection,
-        Some(crate::issuance::ChainSelection::Default)
-    );
+    for with_alternate in [false, true] {
+        let mut f = Fixture::new().await;
+        mount_protocol(&f).await;
+        mount_certificate(
+            &f,
+            with_alternate.then_some(AlternateResponse::Valid),
+            usize::from(with_alternate),
+        )
+        .await;
+        let selector = Arc::new(FixedSelector {
+            decision: crate::issuance::ChainDecision::DefaultChain,
+            seen: Mutex::new(Vec::new()),
+            requested: Mutex::new(None),
+        });
+        let workflow = f.workflow_with_selector(selector);
+        let record = run_to_completion(&mut f, workflow).await;
+        assert_eq!(
+            record.chain_selection,
+            Some(crate::issuance::ChainSelection::Default)
+        );
+        assert_eq!(
+            record.selected_chain,
+            Some(crate::issuance::chain::chain_identity(&f.issued_chain).unwrap())
+        );
+    }
 }
 
 #[tokio::test]
@@ -1353,9 +1409,12 @@ async fn failed_alternates_are_dropped_without_endangering_the_default_chain() {
     let workflow = f.workflow_with_selector(selector.clone());
     let record = run_to_completion(&mut f, workflow).await;
     assert_eq!(f.count("/acme/alt/1").await, 1);
-    // The broken candidate is dropped during fetch; with no valid alternate
-    // left there is no choice to offer, so the selector is never consulted.
-    assert_eq!(*selector.seen.lock().unwrap(), Vec::new());
+    // Following the CA default remains distinct from naming its concrete chain,
+    // even after every alternate was dropped.
+    assert_eq!(
+        *selector.seen.lock().unwrap(),
+        vec![(true, DEFAULT_DN.to_owned())]
+    );
     assert_eq!(
         record
             .selected_chain
@@ -1370,18 +1429,16 @@ async fn a_mismatched_alternate_leaf_is_rejected_before_selection() {
     let mut f = Fixture::new().await;
     mount_chain_ca(&f, AlternateResponse::WrongCertificate, 1).await;
     let selector = Arc::new(FixedSelector {
-        decision: crate::issuance::ChainDecision::Selected {
-            index: 1,
-            remember: false,
-        },
+        decision: crate::issuance::ChainDecision::DefaultChain,
         seen: Mutex::new(Vec::new()),
         requested: Mutex::new(None),
     });
     let workflow = f.workflow_with_selector(selector.clone());
     let record = run_to_completion(&mut f, workflow).await;
-    // The hostile leaf is dropped during validation: with no valid alternates
-    // left there is no choice to offer, so the selector is never consulted.
-    assert_eq!(*selector.seen.lock().unwrap(), Vec::new());
+    assert_eq!(
+        *selector.seen.lock().unwrap(),
+        vec![(true, DEFAULT_DN.to_owned())]
+    );
     assert_eq!(
         record
             .selected_chain
@@ -1396,16 +1453,16 @@ async fn an_alternate_with_a_different_leaf_sharing_the_key_is_rejected() {
     let mut f = Fixture::new().await;
     mount_chain_ca(&f, AlternateResponse::DifferentLeafSameKey, 1).await;
     let selector = Arc::new(FixedSelector {
-        decision: crate::issuance::ChainDecision::Selected {
-            index: 1,
-            remember: false,
-        },
+        decision: crate::issuance::ChainDecision::DefaultChain,
         seen: Mutex::new(Vec::new()),
         requested: Mutex::new(None),
     });
     let workflow = f.workflow_with_selector(selector.clone());
     let record = run_to_completion(&mut f, workflow).await;
-    assert!(selector.seen.lock().unwrap().is_empty());
+    assert_eq!(
+        *selector.seen.lock().unwrap(),
+        vec![(true, DEFAULT_DN.to_owned())]
+    );
     assert_eq!(record.selected_chain.unwrap().dn, DEFAULT_DN);
     assert_eq!(f.count("/acme/alt/1").await, 1);
 }
