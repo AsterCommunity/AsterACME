@@ -50,6 +50,19 @@ pub struct IssueRecord {
     /// CA certificate profile selected at creation; fixed for this generation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Per-operation chain-selection intent. The certificate definition stores
+    /// only the concrete soft preference, separately.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_selection: Option<crate::issuance::chain::ChainSelection>,
+    /// Identity of the chain actually published with this generation
+    /// ([RFC 8555 §7.4.2](https://www.rfc-editor.org/rfc/rfc8555.html#section-7.4.2));
+    /// saved once the selection is durable, never transmitted to the CA.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_chain: Option<crate::issuance::chain::ChainIdentity>,
+    /// Why the published chain fell back to the CA default for this operation.
+    /// Kept with the generation so JSON results and later inspection retain it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_fallback: Option<crate::issuance::chain::ChainFallback>,
     /// Ordered canonical DNS and IP identifiers.
     pub identifiers: Vec<Identifier>,
     /// Local execution stage, independent of order status.
@@ -92,6 +105,16 @@ pub struct IssueRecord {
 }
 
 impl IssueRecord {
+    /// Catalog commitment may precede the final journal phase write. This is
+    /// only a recovery candidate: the execution adapter must validate the saved
+    /// artifacts and finish publication before admitting another renewal.
+    pub(crate) fn publication_recovery_pending(&self) -> bool {
+        self.is_in_use
+            && self.phase == IssuancePhase::Downloading
+            && self.selected_chain.is_some()
+            && self.renewal.is_some()
+    }
+
     /// Long-lived publication carried forward from the confirmed generation.
     /// Current observations replace the same method-owned publication scope;
     /// unrefreshed scopes survive CA authorization reuse without history growth.

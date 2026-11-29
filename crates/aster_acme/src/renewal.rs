@@ -20,11 +20,12 @@ use x509_parser::{extensions::ParsedExtension, pem::parse_x509_pem, prelude::Fro
 use crate::renewal_calculation::fallback_renew_at;
 
 /// Whether a saved generation is eligible for renewal at this instant.
-/// The transaction repeats the current-generation/revocation checks under its lease.
+/// Includes catalog-committed publication recovery candidates. The transaction
+/// must validate/recover those artifacts and repeat admission under its lease.
 #[must_use]
 pub fn renewal_due(record: &IssueRecord, now: OffsetDateTime) -> bool {
     record.is_in_use
-        && !record.unfinished()
+        && (!record.unfinished() || record.publication_recovery_pending())
         && record.revocation.state == aster_acme_core::revocation::RevocationState::NotRequested
         && record.renewal_retry.as_ref().is_none_or(|retry| {
             retry.admission(now, false) == aster_acme_core::renewal::RetryAdmission::Ready

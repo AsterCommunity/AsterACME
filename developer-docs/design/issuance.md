@@ -20,12 +20,19 @@ IssueRequest保存域名集合、账户、密钥算法及固定验证实现/配�
 3. ack前保存Submitted。明确4xx Problem拒绝时恢复NotSubmitted供下次显式调用重试；超时/传输错误/5xx保留Submitted，不重放。
 4. finalize提交固定CSR；未知结果只轮询。明确4xx Problem拒绝后保存未提交状态和Retry-After，显式恢复先查订单再按ready推进；orderNotReady在本次有界流程内继续查询；badCSR拒绝保留原HTTP证据，不能靠resume更换CSR。
 5. valid后下载并检查PEM、SAN、公钥、有效期及相邻链签名，写完整产物与回退计划，再发布in_use视图、提交catalog，最后Completed。提交失败按实际catalog恢复视图。
+5a. 下载阶段（RFC 8555 §7.4.2）先验证默认链。在需要名称匹配或交互选择时，按 RFC 8288 解析响应 `Link; rel="alternate"`，忽略无效、重复及自引用链接，超过 8 条不同的可用链接则失败。候选须通过既有验证并与默认链共用同一张叶子证书。显式默认、无偏好且无选择器均跳过发现。长期偏好保存链顶名称；仅在名称唯一时跟随，名称缺失或歧义时回退 CA 默认并告警。一次性 `--chain` 未命中或歧义时保持 `Downloading`，可在终端恢复同一订单；长期软偏好不会阻塞续期。`complete` 持久化选定链及世代身份后提升 `in_use`；本次接受默认链不创建或清除定义中的长期软偏好，新定义没有偏好时仍保持未设置。候选 URL 不落盘。
+
+链软偏好回退的 `requested` 与类型化 `reason`（`unavailable` / `ambiguous`）随 `IssueRecord.chain_fallback` 保存，CLI JSON 直接复用该记录，不依赖人类进度事件。已验证候选按链顶指纹去重，保留默认候选与同名不同指纹的真实歧义。
+
+catalog 已选择但 journal 仍为 `Downloading` 的世代，在显式恢复和续期准备时共用产物校验与 journal 收敛逻辑，不重写已发布文件。到期库存查询把具有实际链身份和续期计划的此类记录作为待恢复候选返回，保留原阶段且不读取私钥；执行路径必须持锁完成产物校验后才应用续期准入。已提交产物检查固定材料、SAN/公钥、签名、链身份和派生文件字节，不把叶证书当前已过期当作损坏；新下载候选仍须检查当前有效期。
 
 账户ID、directory和kid绑定签发身份；轮换后的当前签名器可继续旧申请。旧thumbprint继续绑定原挑战材料，不被新密钥替换。授权/选中challenge终态保留Problem并拒绝恢复；已valid订单不会因历史challenge记录而错误阻止下载。
 
 `dns-persist-01` 按[固定草案版本](../rfc-reference.md#dns-persist-草案实现2026-11-14)推导域名与账户绑定的哈希URI，不要求token。展示发布材料前用当前账户密钥向精确kid执行空payload的POST-as-GET并要求valid；检查失败不调用solver或ack。`ValidationRequirement::DnsPersist01`保留逻辑TXT，CLI独立展示255字节分片。成功或明确失败均不清理长期记录，也不返回临时cleanup提示。
 
 续期的`RenewalPredecessor.retained_validation`保存来自同一账户/定义的已签发世代快照，保持租约内核验和不可变身份检查；当CA已直接返回valid授权而无需新挑战时，仍将快照带到下一代。服务优先复用仍满足当前issuer/prefix/owner/通配符范围的记录，不因换钥改写已发布hash；无法复用则推导新值并要求重新发布。CLI只自动确认与前任快照完全一致的材料，`--yes`仍不能把首次新材料视作已发布。快照保存类型化`ValidationRequirement`，只保留匹配方法的长期材料；owner/scope相等由材料所有者判断并替换，临时、错配和重复材料不进入复用快照。CLI也只对长期且完全相同的材料免确认，不累积全部历史hash。
+
+链选择与软偏好确认继续使用统一 `inquire::Select` / `Confirm`。由于当前 inquire 输入读取不可注入期限，终端控件在同一可执行文件的内部子进程运行，只接收非敏感显示标签；持有事务的父进程每 25ms 检查退出、取消和期限，返回前终止并回收子进程，再恢复终端模式。子进程不创建 runtime、不打开账户或证书存储，不遗留不可取消的后台提示。
 
 执行在CA发现前建立同一取消令牌/deadline，发现、确认、轮询及自动部署共享剩余预算。request_timeout只限制单次请求，max_polls限制本次订单轮询轮数。默认local poll_interval为5秒，不缩短有效Retry-After；每轮展示计数和等待来源。
 

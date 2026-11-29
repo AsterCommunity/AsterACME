@@ -6,6 +6,8 @@ use std::{
     io::{self, IsTerminal},
 };
 
+pub(crate) mod bounded;
+
 /// A declined prompt or Ctrl-C is a user cancellation, distinct from an operation failure.
 #[derive(Debug)]
 pub(crate) struct Canceled;
@@ -90,6 +92,21 @@ pub(crate) fn select_index_or_back(
     }
 }
 
+/// Ask a styled boolean question, preserving the shared prompt cancellation policy.
+pub(crate) fn confirm_value(
+    message: &str,
+    default: bool,
+    output: &crate::common::session::OutputSession,
+) -> CliResult<bool> {
+    output.interaction_started();
+    prompt_result(
+        inquire::Confirm::new(message)
+            .with_default(default)
+            .with_render_config(prompt_style(output.diagnostic_format().color, false))
+            .prompt(),
+    )
+}
+
 // Keep UI identity separate from labels: two requests may display the same domain,
 // minute and status without selecting the first matching string by mistake.
 struct SelectionItem {
@@ -129,15 +146,7 @@ pub(crate) fn confirm_write(
         yes,
         output.is_json(),
         io::stdin().is_terminal() && io::stderr().is_terminal(),
-        |message| {
-            output.interaction_started();
-            prompt_result(
-                inquire::Confirm::new(message)
-                    .with_default(false)
-                    .with_render_config(prompt_style(output.diagnostic_format().color, false))
-                    .prompt(),
-            )
-        },
+        |message| confirm_value(message, false, output),
     )
 }
 

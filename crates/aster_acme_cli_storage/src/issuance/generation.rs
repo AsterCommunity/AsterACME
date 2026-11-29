@@ -31,13 +31,7 @@ impl CliIssueStore {
         let account = account.clone();
         tokio::task::spawn_blocking(move || {
             let _provider_registry = provider_registry;
-            if let Initialization::Scheduled {
-                expected_in_use,
-                immediate,
-                ..
-            } = &input
-                && let Some(in_use) = check_renewal_schedule(&slot, expected_in_use, *immediate)?
-            {
+            if let Some(in_use) = recover_and_check_schedule(&slot, &input)? {
                 return Ok(RenewalPreparation::NotDue(Box::new(in_use)));
             }
             let renewal_of = prepare_initialization(&slot, &input, &account)?;
@@ -81,6 +75,9 @@ impl CliIssueStore {
                 account_thumbprint: account.key_thumbprint,
                 key_algorithm: request.key_algorithm,
                 profile: request.profile,
+                chain_selection: request.chain_selection,
+                selected_chain: None,
+                chain_fallback: None,
                 identifiers: request.identifiers,
                 phase: IssuancePhase::CreatingOrder,
                 new_order_intent_saved: false,
@@ -114,6 +111,25 @@ impl CliIssueStore {
         })
         .await
         .map_err(|_| failure("issuance initialization worker failed"))?
+    }
+}
+
+// Recovery is an execution-side write, never part of the inventory query.
+fn recover_and_check_schedule(
+    slot: &Path,
+    input: &Initialization,
+) -> Result<Option<IssueRecord>, IssueError> {
+    if matches!(input, Initialization::New(_)) {
+        return Ok(None);
+    }
+    crate::issuance::session::recover_catalog_download(slot)?;
+    match input {
+        Initialization::Scheduled {
+            expected_in_use,
+            immediate,
+            ..
+        } => check_renewal_schedule(slot, expected_in_use, *immediate),
+        Initialization::New(_) | Initialization::Renewal(_) => Ok(None),
     }
 }
 
@@ -278,6 +294,10 @@ fn initialize_definition(
                         identifiers: request.identifiers.clone(),
                         key_algorithm: request.key_algorithm,
                         profile: request.profile.clone(),
+                        preferred_chain: request
+                            .chain_selection
+                            .as_ref()
+                            .and_then(aster_acme::issuance::ChainSelection::persisted),
                         account_name: request.account_name.clone(),
                         account_id: account.account_id.clone(),
                         directory: account.directory_url.clone(),
@@ -317,6 +337,13 @@ fn initialize_definition(
                 identifiers: config.cert.identifiers,
                 key_algorithm: config.cert.key_algorithm,
                 profile: config.cert.profile,
+                chain_selection: config.cert.preferred_chain.map(|chain| {
+                    aster_acme::issuance::ChainSelection::Named {
+                        chain,
+                        remember: true,
+                        fingerprint_sha256: None,
+                    }
+                }),
                 account_name: config.cert.account_name,
             };
             validate_request(&request, account)?;

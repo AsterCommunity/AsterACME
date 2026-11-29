@@ -71,6 +71,28 @@ pub enum IssueEvent {
     Finalizing,
     /// The issued certificate is being downloaded and inspected.
     Downloading,
+    /// Validated candidate chains
+    /// ([RFC 8555 §7.4.2](https://www.rfc-editor.org/rfc/rfc8555.html#section-7.4.2))
+    /// are available for selection; the first entry is the CA default.
+    ChainCandidatesObserved {
+        /// Display labels: RFC 4514 DN followed by ` — sha256:` and the
+        /// chain-top certificate fingerprint, default first. Not bare selectors.
+        available: Vec<String>,
+    },
+    /// A saved soft preference was unavailable or ambiguous, so the valid CA default is used.
+    ChainSelectionUnavailable {
+        /// Requested chain-top name.
+        requested: String,
+        /// CA default chain-top name used for this issuance.
+        using: String,
+        /// Whether multiple candidates matched the saved name.
+        ambiguous: bool,
+    },
+    /// One candidate chain was selected for publication.
+    ChainSelected {
+        /// RFC 4514 name of the selected chain's top-most certificate.
+        chain: String,
+    },
     /// Artifact validation, persistence and `in_use`-generation promotion finished.
     CertificateSaved {
         /// Stable managed certificate name, independent of its domains and generation.

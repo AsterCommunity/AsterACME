@@ -103,3 +103,103 @@ fn authorization_details_escape_materials_and_keep_wildcard_and_status_observati
             .contains("127.0.0.1:80")
     );
 }
+
+#[test]
+fn request_details_display_the_published_chain_and_preference() {
+    use aster_acme::issuance::{ChainIdentity, ChainName, ChainSelection};
+    let mut record = detailed_record();
+    record.chain_selection = Some(ChainSelection::Named {
+        chain: ChainName::new("Root CA").unwrap(),
+        remember: true,
+        fingerprint_sha256: None,
+    });
+    record.selected_chain = Some(ChainIdentity {
+        dn: "CN=Root CA,O=Issuer".into(),
+        common_name: Some("Root CA".into()),
+        fingerprint_sha256: "ab".repeat(32),
+    });
+    let text = request_lines(&record, record.created_at, false).join("\n");
+    assert!(text.contains("Preferred chain:") && text.contains("Published chain:"));
+    assert!(text.contains(&format!("CN=Root CA,O=Issuer (sha256:{})", "ab".repeat(32))));
+    record.chain_selection = Some(ChainSelection::Named {
+        chain: ChainName::new("One-time CA").unwrap(),
+        remember: false,
+        fingerprint_sha256: None,
+    });
+    let once = request_lines(&record, record.created_at, false).join("\n");
+    assert!(once.contains("One-time chain:"));
+    assert!(!once.contains("Preferred chain:"));
+    record.chain_selection = Some(ChainSelection::Default);
+    let default = request_lines(&record, record.created_at, false).join("\n");
+    assert!(default.contains("Chain policy:") && default.contains("CA default"));
+
+    record.phase = aster_acme_core::workflow::IssuancePhase::Downloading;
+    record.is_in_use = false;
+    let pending = request_lines(&record, record.created_at, false).join("\n");
+    assert!(pending.contains("Selected chain:"));
+    assert!(!pending.contains("Published chain:"));
+}
+
+#[test]
+fn chain_fallback_is_preserved_in_single_and_batch_json_results() {
+    use crate::commands::cert::render::{batch::batch, outcome::outcome};
+    use crate::commands::cert::report::{
+        CertificateResult, RenewalBatch, RenewalEntry, RenewalResult,
+    };
+    use crate::common::session::Format;
+    use aster_acme::issuance::{ChainFallback, ChainFallbackReason, ChainName, IssueOutcome};
+
+    for reason in [
+        ChainFallbackReason::Unavailable,
+        ChainFallbackReason::Ambiguous,
+    ] {
+        let mut record = detailed_record();
+        record.chain_fallback = Some(ChainFallback {
+            requested: ChainName::new("CN=Same CA").unwrap(),
+            reason,
+        });
+        let issued = IssueOutcome::Completed {
+            record: Box::new(record),
+            cleanup: Vec::new(),
+        };
+        let root = std::path::Path::new("/data");
+        let json: serde_json::Value =
+            serde_json::from_str(&outcome(&issued, Format::plain(true), root).unwrap()).unwrap();
+        let expected = serde_json::json!({"requested": "CN=Same CA", "reason": reason});
+        assert_eq!(json["operation"]["chain_fallback"], expected);
+        let (output, stdout, stderr) = crate::common::session::tests::session(true);
+        let progress = crate::commands::cert::progress::Progress::new(output.clone());
+        aster_acme::issuance::progress::IssueObserver::observe(
+            &progress,
+            &aster_acme::issuance::progress::IssueEvent::ChainSelectionUnavailable {
+                requested: "CN=Same CA".into(),
+                using: "CN=Same CA".into(),
+                ambiguous: reason == ChainFallbackReason::Ambiguous,
+            },
+        );
+        output
+            .finish(
+                &serde_json::to_string(&json).unwrap(),
+                crate::common::session::FinalChannel::Result,
+            )
+            .unwrap();
+        assert_eq!(stderr.text(), "");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&stdout.text()).unwrap(),
+            json
+        );
+        let report = RenewalBatch {
+            entries: vec![RenewalEntry {
+                name: "example.com".into(),
+                result: RenewalResult::Outcome(CertificateResult::Issuance(issued)),
+            }],
+            cancelled: false,
+        };
+        let batch_json: serde_json::Value =
+            serde_json::from_str(&batch(&report, Format::plain(true), root).unwrap()).unwrap();
+        assert_eq!(
+            batch_json["results"][0]["result"]["operation"]["chain_fallback"],
+            expected
+        );
+    }
+}

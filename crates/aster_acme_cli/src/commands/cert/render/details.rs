@@ -53,6 +53,34 @@ pub(in crate::commands::cert::render) fn request_lines(
     if let Some(profile) = &record.profile {
         lines.push(field("Profile:", &output::safe(profile), color));
     }
+    if let Some(selection) = &record.chain_selection {
+        let (label, name) = match selection {
+            aster_acme::issuance::ChainSelection::Default => ("Chain policy:", "CA default"),
+            aster_acme::issuance::ChainSelection::Named {
+                chain, remember, ..
+            } => (
+                if *remember {
+                    "Preferred chain:"
+                } else {
+                    "One-time chain:"
+                },
+                chain.as_str(),
+            ),
+        };
+        lines.push(field(label, &output::safe(name), color));
+    }
+    if let Some(chain) = &record.selected_chain {
+        let description = format!("{} (sha256:{})", chain.dn, chain.fingerprint_sha256);
+        lines.push(field(
+            if record.phase == aster_acme_core::workflow::IssuancePhase::Completed {
+                "Published chain:"
+            } else {
+                "Selected chain:"
+            },
+            &output::safe(&description),
+            color,
+        ));
+    }
     if matches!(
         crate::commands::cert::validation::ValidationMethod::from_record(record),
         Ok(crate::commands::cert::validation::ValidationMethod::Webroot)

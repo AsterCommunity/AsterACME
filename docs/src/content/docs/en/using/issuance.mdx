@@ -16,8 +16,16 @@ aster-acme cert issue -n example-cert -a default \
 - `-d/--domain`: DNS names, repeatable; wildcards are written `*.example.com` and require DNS validation
 - `--ip`: IP addresses (RFC 8738), repeatable; requires HTTP-01/TLS-ALPN-01, the primary identifier is the first `-d`, else the first `--ip`
 - `--profile`: CA certificate profile (draft-ietf-acme-profiles); `account show --profiles` lists the advertisement, `account update --profile` sets an account default, explicit flags win. Let's Encrypt IP issuance requires `shortlived`
+- `--chain CHAIN`: use a matching candidate for this issuance only; no preference is saved. `CHAIN` is the candidate's top-most certificate RFC 4514 distinguished name or common name. If unavailable or ambiguous, the issued operation remains resumable with `--resume`
+- `--preferred-chain CHAIN`: save a chain name as a soft preference and use it when uniquely available; `CHAIN` accepts the same RFC 4514 distinguished name or common name. A missing or ambiguous preference falls back to the CA default with a warning, including on the invocation that first specifies this option
+- `--default-chain`: follow the CA default for this issuance without changing an existing preference
 - `-c/--challenge`: the validation implementation — see [Validation Methods](/en/using/challenges/)
 - `-k/--key-type`: certificate public key algorithm, ecdsa-p256 by default; also ecdsa-p384/p521, ed25519, rsa-2048/3072/4096/8192. If the CA rejects the choice, the actual error is preserved — AsterACME never retries with a different algorithm
+
+**Chain selection**: the CA advertises same-leaf candidate chains through `Link; rel="alternate"` on the download response. Interactive issuance first selects the chain for this issuance; choosing a concrete chain then asks whether to save it as a soft preference (default No). The first menu item follows the CA default without changing a saved preference. Noninteractive callers use `--chain` for a one-time choice, `--preferred-chain` for a saved soft preference, or `--default-chain` to follow the default without changing an existing preference. A saved name that is missing or matches multiple candidates falls back to the CA default with a warning; an unavailable or ambiguous one-time choice leaves the issued operation resumable, without creating a new order. `cert show` displays the saved preference and the published chain’s DN and fingerprint.
+
+JSON results retain fallback evidence in `operation.chain_fallback` (`requested` and `reason`: `unavailable` or `ambiguous`), alongside the actual chain in `operation.selected_chain`. No extra progress document is emitted; the fallback field is omitted when no fallback occurred.
+
 
 Each generation gets fixed keys and a fixed CSR: recovery never generates replacement material, and renewal reuses the same identifiers, account, and algorithm. Keys and CSRs are generated before any CA request, so cancelling the interactive flow leaves no half-initialized identity.
 
