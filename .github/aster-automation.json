@@ -224,8 +224,7 @@
         "paths": [
           "**/Cargo.toml",
           "**/Cargo.lock",
-          "rust-toolchain.toml",
-          ".github/dependabot.yml"
+          "rust-toolchain.toml"
         ]
       },
       {
@@ -240,7 +239,7 @@
           "crates/aster_acme_protocol/**",
           "scripts/check-iana-acme-errors.py",
           "scripts/tests/test_iana_acme_errors.py",
-          "docs/rfc-reference.md"
+          "developer-docs/rfc-reference.md"
         ]
       },
       {
@@ -311,7 +310,8 @@
       "name": "Repository Automation",
       "paths": [
         ".github/workflows/**",
-        ".github/aster-automation.json"
+        ".github/aster-automation.json",
+        "scripts/check-github-automation-workflows.py"
       ]
     },
     {
@@ -375,7 +375,7 @@
     },
     {
       "pattern": "iana|registry|problem\\.rs",
-      "message": "IANA ACME registry 校验失败；运行 scripts/check-iana-acme-errors.py 并同步 docs/rfc-reference.md。"
+      "message": "IANA ACME registry 校验失败；运行 scripts/check-iana-acme-errors.py 并同步 developer-docs/rfc-reference.md。"
     },
     {
       "pattern": "doc-links|check-doc-links",
