@@ -351,6 +351,9 @@
       ]
     }
   ],
+  "clippyContract": {
+    "path": "clippy.toml"
+  },
   "linkedIssues": {
     "priorityPrefix": "Priority: ",
     "statusPrefix": "Status: ",

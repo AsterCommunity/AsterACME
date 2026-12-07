@@ -1,0 +1,4 @@
+disallowed-methods = [
+  # BEGIN aster-automation managed block (sync with scripts/clippy-contract.mjs; do not edit)
+  # END aster-automation managed block
+]
