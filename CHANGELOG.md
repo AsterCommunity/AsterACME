@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **AsterForge 0.1.0-beta.1 (#68, #69, #70)** — Pin every shared Forge crate at `=0.1.0-beta.1`. The HTTP client no longer selects its TLS backend at runtime: rustls with the AWS-LC provider is chosen at compile time by the workspace `aster_forge_http` features, and the dependency graph keeps a single rustls crypto provider. A reload output stream that fails to read now reports the I/O error kind (for example `[output read failed: broken pipe]`) instead of the error's full text. No code reads `std::time::SystemTime::now` directly any more: CA poll scheduling derives a `Retry-After` date's delay from the same wall-clock reading it schedules from. `chrono` returns to the dependency tree through `aster_forge_utils`; AsterACME code still uses `time` only.
+
 ## [0.1.0-alpha.4] - 2026-11-29
 
 ### Added

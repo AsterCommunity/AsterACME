@@ -89,7 +89,7 @@ pub(super) fn schedule_retry(
         .map_or(fallback, |hint| match hint {
             crate::transport::RetryAfter::Delay(delay) => *delay,
             crate::transport::RetryAfter::At(at) => at
-                .duration_since(std::time::SystemTime::now())
+                .duration_since(std::time::SystemTime::from(now))
                 .unwrap_or(Duration::ZERO),
         })
         .max(Duration::from_millis(100));
@@ -178,5 +178,29 @@ mod tests {
         let record = record_with_profile(None);
         parse_order(&order_body(Some("classic")), &record).unwrap();
         parse_order(&order_body(None), &record).unwrap();
+    }
+
+    #[test]
+    fn retry_after_date_is_measured_from_the_scheduling_reading() {
+        use crate::issuance::{PollWaitSource, service::response::schedule_retry};
+        use crate::transport::RetryAfter;
+        use std::time::{Duration, SystemTime};
+
+        // One clock reading yields both the delay and the schedule, so a future
+        // date lands exactly on itself instead of drifting by a second read.
+        let at = time::OffsetDateTime::now_utc() + time::Duration::hours(1);
+        let mut record = record_with_profile(None);
+        let retry = RetryAfter::At(SystemTime::from(at));
+        schedule_retry(&mut record, Some(&retry), Duration::from_secs(5));
+        assert_eq!(record.next_poll_at, Some(at));
+        assert_eq!(record.poll_wait_source, Some(PollWaitSource::RetryAfter));
+
+        // A date already in the past still waits the minimum delay.
+        let before = time::OffsetDateTime::now_utc();
+        let mut record = record_with_profile(None);
+        let retry = RetryAfter::At(SystemTime::UNIX_EPOCH);
+        schedule_retry(&mut record, Some(&retry), Duration::from_secs(5));
+        let next = record.next_poll_at.unwrap();
+        assert!(next >= before + time::Duration::milliseconds(100));
     }
 }

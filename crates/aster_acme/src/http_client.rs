@@ -2,14 +2,15 @@
 
 use std::time::Duration;
 
-use aster_forge_http::{HttpClient, TlsBackend};
+use aster_forge_http::{HttpClient, HttpClientBuildError};
 
 use crate::transport::TransportError;
 
 /// Construct the reusable ACME HTTP connection pool with its security policy.
 ///
 /// Redirects are disabled because ACME JWS binds an exact URL. TLS validation uses
-/// reqwest's rustls platform roots. Forge owns redirect/retry/pool construction;
+/// reqwest's rustls platform roots; the rustls/AWS-LC backend is selected at compile
+/// time by the workspace `aster_forge_http` features. Forge owns redirect/retry/pool construction;
 /// ACME applies User-Agent and total deadlines per request; connecting is also bounded
 /// by the shorter of that deadline and the pool's ten-second connect limit.
 /// System proxy policy is retained.
@@ -18,13 +19,12 @@ use crate::transport::TransportError;
 /// Reports reqwest client configuration failures. Request-specific agents are validated separately.
 pub(crate) fn build() -> Result<HttpClient, TransportError> {
     HttpClient::builder()
-        .tls_backend(TlsBackend::Rustls)
         .without_read_timeout()
         .without_total_timeout()
         .connect_timeout(Duration::from_secs(10))
         .user_agent(concat!("AsterACME/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(TransportError::Network)
+        .map_err(|HttpClientBuildError::Transport(error)| TransportError::Network(error))
 }
 
 /// Shared validation for an explicit command User-Agent override.

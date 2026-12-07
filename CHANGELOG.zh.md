@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 变更
+
+- **AsterForge 0.1.0-beta.1（#68、#69、#70）** — 全部共享 Forge crate 精确锁定为 `=0.1.0-beta.1`。HTTP 客户端不再在运行时选择 TLS 后端：rustls 与 AWS-LC provider 由 workspace 中 `aster_forge_http` 的 feature 在编译期选定，依赖图中只保留一个 rustls crypto provider。reload 输出流读取失败时报告 I/O 错误类别（例如 `[output read failed: broken pipe]`），不再输出错误全文。代码中不再直接读取 `std::time::SystemTime::now`：CA 轮询调度用同一次墙钟读数计算 `Retry-After` 日期的等待时间。`chrono` 经由 `aster_forge_utils` 重新进入依赖树；AsterACME 自身代码仍只使用 `time`。
+
 ## [0.1.0-alpha.4] - 2026-11-29
 
 ### 新增
