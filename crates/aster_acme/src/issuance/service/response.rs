@@ -89,7 +89,7 @@ pub(super) fn schedule_retry(
         .map_or(fallback, |hint| match hint {
             crate::transport::RetryAfter::Delay(delay) => *delay,
             crate::transport::RetryAfter::At(at) => at
-                .duration_since(std::time::SystemTime::now())
+                .duration_since(std::time::SystemTime::from(now))
                 .unwrap_or(Duration::ZERO),
         })
         .max(Duration::from_millis(100));

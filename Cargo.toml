@@ -20,11 +20,11 @@ aster_acme_dns_builtin = { version = "0.1.0-alpha.4", path = "crates/aster_acme_
 aster_acme_dns_http = { version = "0.1.0-alpha.4", path = "crates/aster_acme_dns_http" }
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
 x509-parser = { version = "0.18.1", features = ["verify-aws"] }
-aster_forge_http = { version = "=0.1.0-alpha.3", default-features = false, features = ["json", "rustls-aws-lc-rs", "system-proxy"] }
-# Shared Forge crates use explicit published alpha versions.
-aster_forge_utils = { version = "=0.1.0-alpha.3" }
-aster_forge_panic = { version = "=0.1.0-alpha.3", default-features = false }
-aster_forge_macros = { version = "=0.1.0-alpha.1" }
+aster_forge_http = { version = "=0.1.0-beta.1", default-features = false, features = ["json", "rustls-aws-lc-rs", "system-proxy"] }
+# Shared Forge crates use exact pinned published versions.
+aster_forge_utils = { version = "=0.1.0-beta.1" }
+aster_forge_panic = { version = "=0.1.0-beta.1", default-features = false }
+aster_forge_macros = { version = "=0.1.0-beta.1" }
 aster_acme_protocol = { version = "0.1.0-alpha.4", path = "crates/aster_acme_protocol" }
 aster_acme_core = { version = "0.1.0-alpha.4", path = "crates/aster_acme_core" }
 aster_acme = { version = "0.1.0-alpha.4", path = "crates/aster_acme", default-features = false }
@@ -71,7 +71,7 @@ aes = { version = "0.8", features = ["zeroize"] }
 httpdate = "1"
 percent-encoding = "2"
 shlex = "2"
-aster_forge_process = { version = "=0.1.0-alpha.4" }
+aster_forge_process = { version = "=0.1.0-beta.1" }
 tempfile = "3"
 rustix = { version = "1.1", features = ["fs", "process"] }
 wiremock = "0.6"

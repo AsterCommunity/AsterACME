@@ -78,7 +78,6 @@ impl HttpExecutor for ForgeDnsHttp {
                 .client
                 .get_or_try_init(|| async {
                     aster_forge_http::HttpClient::builder()
-                        .tls_backend(aster_forge_http::TlsBackend::Rustls)
                         .without_total_timeout()
                         .without_read_timeout()
                         .connect_timeout(Duration::from_secs(10))

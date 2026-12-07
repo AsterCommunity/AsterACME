@@ -232,14 +232,8 @@ async fn check_deadlines_and_cancellation(context: &ProviderContext, records: &[
 
 /// Synchronize with actual request consumption instead of a timing-only sleep.
 async fn check_cancellation_after_start(context: &ProviderContext, records: &[DnsRecord]) {
-    let ready = std::env::temp_dir().join(format!(
-        "aster-acme-adpp-ready-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let ready_dir = tempfile::tempdir().unwrap();
+    let ready = ready_dir.path().join("ready");
     let mut context = context.clone();
     context.provider_custom.insert(
         "test_ready_file".into(),
@@ -272,5 +266,5 @@ async fn check_cancellation_after_start(context: &ProviderContext, records: &[Dn
             side_effect: SideEffect::Unknown,
         })
     ));
-    std::fs::remove_file(ready).unwrap();
+    assert!(ready.exists());
 }
