@@ -657,8 +657,10 @@ fn heartbeat_child(file: &str) {
         std::process::id().to_string(),
     )
     .unwrap();
-    for beat in 0_u64.. {
+    let mut beat = 0_u64;
+    loop {
         std::fs::write(file, beat.to_string()).unwrap();
+        beat = beat.wrapping_add(1);
         std::thread::sleep(Duration::from_millis(25));
     }
 }
