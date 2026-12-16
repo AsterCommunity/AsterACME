@@ -381,9 +381,12 @@ fn missing(response: &HttpResponse) -> bool {
 
 /// Decode a successful envelope or classify the failure.
 ///
-/// Every v4 response carries `success`; `success: false` with an `errors` array is the
-/// API's documented rejection, so it proves the request was refused.
+/// Every v4 response is an envelope with `success`, `errors` and `result`; a refusal answers
+/// `success: false` with coded `errors`, as in Cloudflare's own Terraform provider fixtures
+/// for 400, 403 and 404. Only such a body proves the request was refused; the status then
+/// picks the stable code through the shared table.
 /// <https://developers.cloudflare.com/fundamentals/api/how-to/make-api-calls/>
+/// <https://github.com/cloudflare/terraform-provider-cloudflare/blob/0e040ec1e5f26a6b56da37802cb05bc3457ec65b/internal/services/dns_record/deleted_zone_test.go#L28-L40>
 fn payload<T: DeserializeOwned>(
     response: &HttpResponse,
     kind: RequestKind,

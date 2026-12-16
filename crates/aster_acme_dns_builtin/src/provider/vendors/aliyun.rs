@@ -229,7 +229,8 @@ struct AliRecord {
 struct RecordInfo {
     #[serde(flatten)]
     record: AliRecord,
-    // The live API can omit DomainId even though the documentation lists it.
+    // The live API can omit DomainId even though DescribeDomainRecordInfo lists it.
+    // <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-describedomainrecordinfo>
     domain_id: Option<String>,
 }
 
@@ -252,6 +253,8 @@ impl AliRecord {
             ttl: self.ttl,
             marker: self.remark,
             enabled: matches!(self.status, RecordStatus::Enable),
+            // AddDomainRecord's `Line` defaults to `default` ("解析线路，默认为 default").
+            // <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-adddomainrecord>
             default_line: self.line == "default",
         })
     }
@@ -276,8 +279,9 @@ impl Pagination {
 
 impl IndividualApi for Keys {
     const MARKER_PREFIX: &'static str = "acme-";
-    // Record remarks are limited to 50 characters.
-    // <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-updatedomainrecordremark>
+    // The record management guide caps record remarks at 50 characters ("备注信息输入字符
+    // 上限 50 个字符"); the UpdateDomainRecordRemark page states no limit of its own.
+    // <https://help.aliyun.com/zh/dns/pubz-manage-resolution-records>
     const MARKER_MAX: usize = 50;
     const PAGE_SIZE: u32 = PAGE_SIZE;
 
@@ -513,6 +517,10 @@ fn record_id(response: &HttpResponse) -> Result<String, ProviderError> {
         .ok_or_else(|| invalid(RequestKind::Mutation))
 }
 
+/// The record is gone: `InvalidRR.NoExist` (400, "您操作的解析记录已经不存在") is on the
+/// public error-code list; `InvalidRecordId.NotFound` is not, and is kept from live
+/// DescribeDomainRecordInfo/DeleteDomainRecord answers.
+/// <https://help.aliyun.com/document_detail/2355841.html>
 fn missing(response: &HttpResponse) -> bool {
     matches!(response.status, 400 | 404)
         && serde_json::from_slice::<Value>(&response.body).is_ok_and(|body| {
@@ -542,7 +550,7 @@ fn payload(response: &HttpResponse, kind: RequestKind) -> Result<Value, Provider
         ApiErrorDetails {
             classification: classify(code),
             // Documented common error codes shorter than the generic 16-byte floor.
-            // <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-errorcode>
+            // <https://api.aliyun.com/document/Alidns/2015-01-09/errorCode>
             provider_code: code.and_then(|code| {
                 safe_provider_code(
                     code,
@@ -565,6 +573,13 @@ struct AliyunErrorBody {
     request_id: Option<String>,
 }
 
+/// Error codes that prove the request was refused. Record codes (`DomainRecordDuplicate`,
+/// `DomainRecordConflict`, `InvalidDomainName.NoExist`, the `Invalid*` parameter codes) come
+/// from the Alidns error-code list; `Throttling.*`, `InvalidAccessKeyId.NotFound`,
+/// `SignatureDoesNotMatch`, `InvalidSecurityToken.Expired` and `Forbidden.*` are the
+/// OpenAPI gateway's common codes.
+/// <https://help.aliyun.com/document_detail/2355841.html>
+/// <https://api.aliyun.com/document/Alidns/2015-01-09/errorCode>
 fn classify(code: Option<&str>) -> Option<(ProviderErrorCode, &'static str)> {
     use ProviderErrorCode::{
         AuthenticationFailed, AuthorizationDenied, InvalidRequest, RateLimited, RecordConflict,

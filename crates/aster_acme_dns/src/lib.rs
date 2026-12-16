@@ -333,7 +333,8 @@ impl std::fmt::Display for ProviderError {
         // identifier-shaped values so a field can never carry free text or secrets.
         let text = |value: Option<&'a str>| value.filter(|value| safe_context(value));
         let context = [
-            text(self.api_operation.as_deref()).map(|value| ("API request: ", Context::Text(value))),
+            text(self.api_operation.as_deref())
+                .map(|value| ("API request: ", Context::Text(value))),
             self.http_status
                 .map(|value| ("HTTP ", Context::Status(value))),
             text(self.provider_code.as_deref())

@@ -21,7 +21,7 @@ api_token = "your-cloudflare-api-token"
 # token_file = "/absolute/path/private-cloudflare-token"
 ```
 
-Zone ID 可选：省略时按 CNAME 最终发布目标的最长后缀发现 zone，在任何 DNS 写入前保存发现结果，恢复和清理始终使用同一 zone。显式指定时固定使用该 zone。Token 须覆盖目标 zone，并具备 Zone Read 和 DNS Edit；DNS API 列表逐页读取。API 入口固定为 Cloudflare 官方 HTTPS，不提供生产配置覆盖。`token_file` 由宿主有界读取，Unix 拒绝非私有或链接文件；文件仅允许末尾 CR/LF。
+Zone ID 可选：省略时列出账户下全部活跃 zone（每页 50 个），按 CNAME 最终发布目标取最长后缀 zone，同长度歧义时拒绝；在任何 DNS 写入前保存发现结果，恢复和清理始终使用同一 zone。显式指定时读取该 zone 并核对它包含发布目标，之后固定使用。Token 须覆盖目标 zone，并具备 Zone Read 和 DNS Edit；DNS API 列表逐页读取。创建响应只给出记录 ID，回执在按 ID 读回记录、核对标记后才保存。API 入口固定为 Cloudflare 官方 HTTPS，不提供生产配置覆盖。`token_file` 由宿主有界读取，Unix 拒绝非私有或链接文件；文件仅允许末尾 CR/LF。
 
 创建记录默认使用统一的 `asteracme-<publication_id>` comment/备注标记，provider 可以覆盖格式；阿里云因 50 字符备注上限使用 `acme-<publication_id>`，华为云 RRset 另追加 `=<sha256(txt_value)>` 绑定值。当前分支只使用这些最终格式，不读取实现过程中的中间格式。创建结果不确定且仍查不到本次标记时，不自动重放 POST；须核查远端状态。明确未写入的拒绝会保存证明，之后才允许新尝试。无标记的已有同值记录保留；属于另一个 AsterACME publication 的同值记录拒绝借用。删除前核对 record ID、TXT 类型、域名、值和 comment/备注，并先保存删除意图。Cloudflare API 不提供本实现可用的条件删除：核验与删除之间的外部修改不具备原子隔离保证，操作者应避免并发修改托管记录。
 
@@ -61,9 +61,9 @@ region = "cn-north-4" # 国际站公网 DNS 通常使用 ap-southeast-3
 # project_id 可省略；首次调用会按 region 查询 IAM 项目，唯一匹配才继续
 ```
 
-运行 `provider add huawei --backend com.astercosm.acme.dns.huawei-cloud --settings-file /absolute/path/huawei-settings.toml --json`；交互终端也可隐藏输入 AK/SK。`project_id` 可显式填写，也可留空；留空时按 `region` 调 IAM `/v3/projects?name=<region>`，零个或多个匹配都会失败关闭，唯一项目 ID 会随 publication checkpoint 保存。需要目标公网 zone 的 `dns:zone:list`、`dns:recordset:list`、`dns:recordset:create`、`dns:recordset:update`、`dns:recordset:delete` 及 IAM 项目列表读取权限；以实际 IAM 授权契约为准并限制作用范围。已保存请求从 checkpoint 恢复项目 ID，不能在恢复途中换项目。
+运行 `provider add huawei --backend com.astercosm.acme.dns.huawei-cloud --settings-file /absolute/path/huawei-settings.toml --json`；交互终端也可隐藏输入 AK/SK。`project_id` 可显式填写，也可留空；留空时按 `region` 调 IAM 全局端点 `https://iam.myhuaweicloud.com/v3/projects?name=<region>`（全局端点支持全部 IAM API），零个或多个匹配都会失败关闭，唯一项目 ID 会随 publication checkpoint 保存。需要目标公网 zone 的 `dns:zone:list`、`dns:recordset:list`、`dns:recordset:create`、`dns:recordset:update`、`dns:recordset:delete` 及 IAM 项目列表读取权限；以实际 IAM 授权契约为准并限制作用范围。已保存请求从 checkpoint 恢复项目 ID，不能在恢复途中换项目。
 
-按最终发布 owner 分页发现最长 zone 并落盘，支持 CNAME 委派。新 RRset TTL 请求限制为 300–2147483647 秒，合并已有 RRset 保持厂商现有 TTL；回执记录实际 TTL，Profile 仍显示请求值。创建和清理读取完整集合，仅加入/减去本次值并保留其他值及用户描述。description 存储 publication 与值哈希标记，超过 255 字节时拒绝写入；同值属于其他 publication 时拒绝借用。结构化冲突最多重读合并四次。未知写入结果先对账，无法证明归属时暂停保留记录。详细所有权与非原子边界见[后端契约](design/dns-backends.md#华为云明确不保证原子性的-rrset-后端)。
+按最终发布 owner 分页发现最长 zone 并落盘，支持 CNAME 委派。新 RRset 的请求 TTL 在华为文档范围 1–2147483647 秒内原样发送，合并已有 RRset 保持厂商现有 TTL；回执记录实际 TTL，Profile 仍显示请求值。创建和清理读取完整集合，仅加入/减去本次值并保留其他值及用户描述。description 存储 publication 与值哈希标记，超过 255 字节时拒绝写入；同值属于其他 publication 时拒绝借用。结构化冲突最多重读合并四次。未知写入结果先对账，无法证明归属时暂停保留记录。详细所有权与非原子边界见[后端契约](design/dns-backends.md#华为云明确不保证原子性的-rrset-后端)。
 
 ## 创建和选择 Profile
 
