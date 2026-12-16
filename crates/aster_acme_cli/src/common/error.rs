@@ -217,7 +217,7 @@ fn issue_diagnostic(issue: &aster_acme::issuance::IssueError) -> (String, Option
         IssueError::Transport(error)=>transport_diagnostic(error),
         IssueError::Store(error) => (issue.to_string(), Some(store::certificate_hint(error).into())),
         IssueError::AccountStore(error) => store::account(error),
-        IssueError::InvalidProfile(_) => (issue.to_string(), Some("Run account show --profiles to list the profiles this CA advertises, then pass the exact name with cert issue --profile or account update --profile. Let's Encrypt IP identifiers require the shortlived profile. No order was created.".into())),
+        IssueError::Profile(_) => (issue.to_string(), Some("Run account show --profiles to list the profiles this CA advertises, then pass the exact name with cert issue --profile or account update --profile. Let's Encrypt IP identifiers require the shortlived profile. No order was created.".into())),
         IssueError::ChainUnavailable { requested, .. } => (format!("No unique certificate chain matches {requested:?}. The CA issued the certificate, and it is awaiting publication."), Some("Run cert issue --resume <CERTIFICATE> --chain <CHAIN> to choose one available validated chain by its displayed DN or common name.".into())),
         IssueError::PollLimit { .. } => (issue.to_string(), Some("Resume the saved request, or increase --max-polls. Retry-After and the overall --operation-timeout still apply; no new order is created.".into())),
         IssueError::InvalidOrder { problem } => self::problem::invalid_order(problem.as_deref()),

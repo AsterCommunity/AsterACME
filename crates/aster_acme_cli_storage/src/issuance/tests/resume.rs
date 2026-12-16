@@ -1,4 +1,5 @@
 use crate::issuance::tests::*;
+use aster_acme::storage::issuance::{CertStoreError, StoreFile};
 
 #[tokio::test]
 async fn order_and_authorization_extension_nulls_roundtrip_through_journal() {
@@ -341,13 +342,16 @@ async fn unsafe_material_and_unknown_journal_versions_fail_without_replacing_fil
     let target = fixture.temp.path().join("external");
     atomic_write(&target, &backup).unwrap();
     symlink(&target, &csr).unwrap();
-    assert!(
+    assert!(matches!(
         fixture
             .store
             .open(&record.name, &record.operation_id)
             .await
-            .is_err()
-    );
+            .err(),
+        Some(IssueError::Store(CertStoreError::Unsafe {
+            file: StoreFile::Csr
+        }))
+    ));
     assert_eq!(fs::read(&target).unwrap(), backup);
     fs::remove_file(&csr).unwrap();
     atomic_write(&csr, &backup).unwrap();
@@ -356,12 +360,24 @@ async fn unsafe_material_and_unknown_journal_versions_fail_without_replacing_fil
     let legacy_fields = version_one.replacen("new_order_intent_saved", "creation_submitted", 1);
     assert_ne!(legacy_fields, version_one);
     atomic_write(&journal, legacy_fields.as_bytes()).unwrap();
-    assert!(fixture.store.query(IssueQuery::default()).await.is_err());
+    assert!(matches!(
+        fixture.store.query(IssueQuery::default()).await,
+        Err(IssueError::Store(CertStoreError::Corrupt {
+            file: StoreFile::Journal,
+            ..
+        }))
+    ));
     assert_eq!(fs::read_to_string(&journal).unwrap(), legacy_fields);
     atomic_write(&journal, version_one.as_bytes()).unwrap();
     let text = version_one.replacen("version = 1", "version = 99", 1);
     atomic_write(&journal, text.as_bytes()).unwrap();
-    assert!(fixture.store.query(IssueQuery::default()).await.is_err());
+    assert!(matches!(
+        fixture.store.query(IssueQuery::default()).await,
+        Err(IssueError::Store(CertStoreError::Corrupt {
+            file: StoreFile::Journal,
+            ..
+        }))
+    ));
     assert_eq!(fs::read_to_string(&journal).unwrap(), text);
 }
 

@@ -81,6 +81,16 @@ fn pending_generation_is_retryable_without_claiming_the_previous_generation_was_
     assert!(!value.checkpoint().due("generation-b", now));
 }
 
+/// Definition checks reject before any write, typed as an invalid deployment.
+fn rejected(result: Result<(), IssueError>) -> bool {
+    matches!(
+        result,
+        Err(IssueError::Store(
+            aster_acme::storage::issuance::CertStoreError::InvalidDeployment(_)
+        ))
+    )
+}
+
 #[test]
 fn binding_validation_rejects_invalid_ids_paths_commands_and_limits() {
     let temp = tempfile::tempdir().unwrap();
@@ -91,7 +101,7 @@ fn binding_validation_rejects_invalid_ids_paths_commands_and_limits() {
             path: temp.path().to_path_buf(),
         });
         value.id = id.into();
-        assert!(validate_binding(&value).is_err(), "accepted ID {id:?}");
+        assert!(rejected(validate_binding(&value)), "accepted ID {id:?}");
     }
 
     for (timeout, retries, command) in [
@@ -106,16 +116,16 @@ fn binding_validation_rejects_invalid_ids_paths_commands_and_limits() {
         value.timeout_seconds = timeout;
         value.max_retries = retries;
         value.reload_command = command;
-        assert!(validate_binding(&value).is_err());
+        assert!(rejected(validate_binding(&value)));
     }
 
-    assert!(
+    assert!(rejected(
         validate_binding(&binding(DeploymentTarget::Directory {
             path: PathBuf::from("relative"),
         }))
-        .is_err()
+        )
     );
-    assert!(
+    assert!(rejected(
         validate_binding(&binding(DeploymentTarget::Files {
             pkcs12: None,
             pkcs12_password_env: None,
@@ -126,7 +136,7 @@ fn binding_validation_rejects_invalid_ids_paths_commands_and_limits() {
             certificate: Some(absolute.clone()),
             private_key: Some(absolute),
         }))
-        .is_err()
+        )
     );
 }
 

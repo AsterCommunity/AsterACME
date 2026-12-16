@@ -222,7 +222,12 @@ async fn bad_csr_external_publication_must_be_cleaned_before_certificate_removal
         )
         .await
         .unwrap();
-    assert!(blocked.remove().await.is_err());
+    assert!(matches!(
+        blocked.remove().await,
+        Err(IssueError::Store(
+            aster_acme::storage::issuance::CertStoreError::CleanupPending
+        ))
+    ));
 
     let session = f
         .store

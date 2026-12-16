@@ -4,6 +4,8 @@ use crate::issuance::deployment::pkcs12::{
     OID_LOCAL_KEY_ID, OID_PKCS8_SHROUDED_KEY_BAG, Pfx, SafeBag, aes256_cbc_encrypt, bmp_password,
     build_pkcs12, oid, pbkdf2_sha256, pem_certificates, pkcs12_kdf, resolve_password,
 };
+use aster_acme::issuance::IssueError;
+use aster_acme::storage::issuance::CertStoreError;
 use aes::{
     Aes256,
     cipher::{BlockDecrypt as _, KeyInit as _, generic_array::GenericArray},
@@ -210,9 +212,21 @@ fn bundle_structure_mac_attributes_and_private_key_round_trip() {
 fn password_sources_fail_closed_without_disclosing_values() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("secret");
-    assert!(resolve_password(None, None).is_err());
-    assert!(resolve_password(Some("ASTER_ACME_TEST_ABSENT_P12_9F4387"), None).is_err());
-    assert!(resolve_password(Some("BAD=ENV"), None).is_err());
+    let password_error = |result: Result<_, IssueError>| {
+        matches!(
+            result,
+            Err(IssueError::Store(CertStoreError::Pkcs12Password { .. }))
+        )
+    };
+    assert!(password_error(resolve_password(None, None)));
+    assert!(password_error(resolve_password(
+        Some("ASTER_ACME_TEST_ABSENT_P12_9F4387"),
+        None
+    )));
+    assert!(matches!(
+        resolve_password(Some("BAD=ENV"), None),
+        Err(IssueError::Store(CertStoreError::InvalidDeployment(_)))
+    ));
     assert!(resolve_password(Some("BOTH"), Some(&path)).is_err());
     assert!(resolve_password(None, Some(&path)).is_err());
     for value in [b"".as_slice(), b"\n", b"\xff", b"a\0b", &[42; 4097]] {
@@ -277,7 +291,10 @@ fn external_password_filenames_and_exact_size_boundary_are_supported() {
 
 #[test]
 fn chain_parser_rejects_non_certificate_content() {
-    assert!(pem_certificates(b"junk").is_err());
+    assert!(matches!(
+        pem_certificates(b"junk"),
+        Err(IssueError::Store(CertStoreError::Pkcs12Encoding { .. }))
+    ));
     assert!(
         pem_certificates(b"junk\n-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----")
             .is_err()

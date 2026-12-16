@@ -80,6 +80,36 @@ impl std::fmt::Display for ListenerFailure {
     }
 }
 
+/// An explicitly requested certificate profile
+/// ([draft-ietf-acme-profiles](https://datatracker.ietf.org/doc/html/draft-ietf-acme-profiles))
+/// is not advertised by the CA directory, so no order was created.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub struct ProfileError {
+    /// The operator's profile name.
+    pub requested: String,
+    /// Profile names the directory advertises, in directory order; `None` when
+    /// the directory advertises no usable profile metadata at all.
+    pub advertised: Option<Vec<String>>,
+}
+
+impl std::fmt::Display for ProfileError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.advertised {
+            None => write!(
+                formatter,
+                "CA directory does not advertise certificate profiles; profile {:?} cannot be validated",
+                self.requested
+            ),
+            Some(advertised) => write!(
+                formatter,
+                "CA directory does not advertise profile {:?}; available: {}",
+                self.requested,
+                advertised.join(", ")
+            ),
+        }
+    }
+}
+
 /// Operator decision reported by [`IssueError::Interaction`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InteractionPurpose {
@@ -169,10 +199,9 @@ pub enum IssueError {
         /// chain-top certificate fingerprint, default first. Not bare selectors.
         available: Vec<String>,
     },
-    /// The requested CA certificate profile cannot be validated locally;
-    /// the detail names the request and every advertised alternative.
-    #[error("{0}")]
-    InvalidProfile(String),
+    /// The requested CA certificate profile cannot be validated locally.
+    #[error(transparent)]
+    Profile(#[from] ProfileError),
     /// Validation publication failure, typed where the solver built it.
     #[error("validation publication failed: {0}")]
     Publication(#[from] PublicationError),

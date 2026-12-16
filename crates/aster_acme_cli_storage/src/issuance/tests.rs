@@ -16,6 +16,7 @@ mod resume;
 mod retry;
 mod revocation;
 mod rfc_errors;
+mod store_errors;
 mod workflow;
 use crate::issuance::*;
 use std::time::Duration;

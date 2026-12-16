@@ -7,11 +7,12 @@ async fn daemon_lease_is_exclusive_and_released_on_drop() {
     let lease = DaemonLease::acquire(root.clone())
         .await
         .unwrap();
-    assert!(
-        DaemonLease::acquire(root.clone())
-            .await
-            .is_err()
-    );
+    assert!(matches!(
+        DaemonLease::acquire(root.clone()).await.err(),
+        Some(aster_acme::issuance::IssueError::LeaseUnavailable(
+            aster_acme::issuance::LeaseKind::Daemon
+        ))
+    ));
     drop(lease);
     assert!(
         DaemonLease::acquire(root)

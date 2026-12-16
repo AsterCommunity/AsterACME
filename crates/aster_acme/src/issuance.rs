@@ -23,7 +23,8 @@ pub use chain::{
     ChainSelection, ChainSelector,
 };
 pub use error::{
-    InteractionPurpose, IssueError, LeaseKind, ListenerFailure, ListenerKind, PublicationError,
+    InteractionPurpose, IssueError, LeaseKind, ListenerFailure, ListenerKind, ProfileError,
+    PublicationError,
 };
 pub use record::IssueRecord;
 pub use request::{CertificateName, IssueRequest};

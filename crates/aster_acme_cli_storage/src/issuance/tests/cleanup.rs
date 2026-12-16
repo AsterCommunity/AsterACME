@@ -1,4 +1,5 @@
 use crate::issuance::tests::*;
+use aster_acme::storage::issuance::{CertStoreError, StoreFile};
 
 #[tokio::test]
 async fn certificate_removal_deletes_all_generations_keeps_lock_and_account_without_http() {
@@ -128,13 +129,16 @@ async fn certificate_removal_preserves_extra_content_in_place_and_never_follows_
 async fn removal_drop_missing_target_and_lock_contention_leave_saved_material_unchanged() {
     let fixture = fixture().await;
     let missing = CertificateName::new("missing.example").unwrap();
-    assert!(
+    assert!(matches!(
         fixture
             .store
             .prepare_removal(&missing, removal::RemovalScope::All)
             .await
-            .is_err()
-    );
+            .err(),
+        Some(IssueError::Store(CertStoreError::Missing {
+            file: StoreFile::Catalog
+        }))
+    ));
     assert!(!fixture.store.slot(&missing).exists());
     let session = fixture
         .store
@@ -219,13 +223,35 @@ async fn removal_rejects_unsafe_managed_files_links_and_interrupted_markers_befo
             5 => fs::create_dir(slot.join(".removing")).unwrap(),
             _ => unreachable!(),
         }
-        assert!(
-            fixture
-                .store
-                .prepare_removal(&record.name, removal::RemovalScope::All)
-                .await
-                .is_err()
-        );
+        let error = fixture
+            .store
+            .prepare_removal(&record.name, removal::RemovalScope::All)
+            .await
+            .err()
+            .unwrap();
+        let expected = match case {
+            0..=2 => matches!(
+                error,
+                IssueError::Store(CertStoreError::Unsafe {
+                    file: StoreFile::Artifacts
+                })
+            ),
+            3 => matches!(
+                error,
+                IssueError::Store(CertStoreError::Corrupt {
+                    file: StoreFile::View,
+                    ..
+                })
+            ),
+            4 => matches!(
+                error,
+                IssueError::Store(CertStoreError::Unsafe {
+                    file: StoreFile::View
+                })
+            ),
+            _ => matches!(error, IssueError::Store(CertStoreError::RemovalIncomplete)),
+        };
+        assert!(expected, "case {case}: {error:?}");
         assert_eq!(fs::read(slot.join("cert.toml")).unwrap(), metadata);
         assert_eq!(fs::read_to_string(&external).unwrap(), "keep");
         assert!(generation.join("operation.toml").is_file());

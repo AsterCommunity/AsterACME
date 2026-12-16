@@ -368,15 +368,16 @@ pub(crate) fn validate_profile_availability(
         return Ok(());
     };
     match &meta.profiles {
-        None => Err(IssueError::InvalidProfile(format!(
-            "CA directory does not advertise certificate profiles; profile {profile:?} cannot be validated"
-        ))),
-        Some(advertised) if !advertised.contains_key(profile) => {
-            Err(IssueError::InvalidProfile(format!(
-                "CA directory does not advertise profile {profile:?}; available: {}",
-                advertised.keys().cloned().collect::<Vec<_>>().join(", ")
-            )))
+        None => Err(ProfileError {
+            requested: profile.to_owned(),
+            advertised: None,
         }
+        .into()),
+        Some(advertised) if !advertised.contains_key(profile) => Err(ProfileError {
+            requested: profile.to_owned(),
+            advertised: Some(advertised.keys().cloned().collect()),
+        }
+        .into()),
         Some(_) => Ok(()),
     }
 }
@@ -384,6 +385,7 @@ pub(crate) fn validate_profile_availability(
 #[cfg(test)]
 mod tests {
     use crate::issuance::service::validate_profile_availability;
+    use crate::issuance::{IssueError, ProfileError};
     use aster_acme_protocol::directory::DirectoryMeta;
     use serde_json::json;
 
@@ -399,26 +401,32 @@ mod tests {
         }));
         validate_profile_availability(&advertised, None).unwrap();
         validate_profile_availability(&advertised, Some("shortlived")).unwrap();
+        let profile = |requested: &str, advertised: Option<&[&str]>| {
+            IssueError::Profile(ProfileError {
+                requested: requested.into(),
+                advertised: advertised.map(|names| names.iter().map(|&name| name.into()).collect()),
+            })
+        };
         let error =
             validate_profile_availability(&advertised, Some("classic-premium")).unwrap_err();
-        assert!(error.to_string().contains("classic-premium"));
-        assert!(error.to_string().contains("classic, shortlived"));
+        assert!(matches!(
+            (&error, profile("classic-premium", Some(&["classic", "shortlived"]))),
+            (IssueError::Profile(actual), IssueError::Profile(expected)) if *actual == expected
+        ));
         // A CA without any advertised profile rejects explicit selections early.
         let unadvertised: DirectoryMeta = serde_json::from_value(json!({})).unwrap();
         let error = validate_profile_availability(&unadvertised, Some("shortlived")).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("does not advertise certificate profiles")
-        );
+        assert!(matches!(
+            (&error, profile("shortlived", None)),
+            (IssueError::Profile(actual), IssueError::Profile(expected)) if *actual == expected
+        ));
         // Damaged metadata is unavailable, not silently permissive.
         let broken = meta(&json!({"classic": 7}));
         let error = validate_profile_availability(&broken, Some("classic")).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("does not advertise certificate profiles")
-        );
+        assert!(matches!(
+            (&error, profile("classic", None)),
+            (IssueError::Profile(actual), IssueError::Profile(expected)) if *actual == expected
+        ));
         validate_profile_availability(&broken, None).unwrap();
     }
 }
