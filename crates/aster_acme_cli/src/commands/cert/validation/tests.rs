@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 pub(super) fn execution() -> ExecutionContext {
     ExecutionContext {
         cancellation: CancellationToken::new(),
-        deadline: Instant::now() + Duration::from_secs(2),
+        deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(2)),
     }
 }
 pub(in crate::commands::cert) const THUMBPRINT: &str =

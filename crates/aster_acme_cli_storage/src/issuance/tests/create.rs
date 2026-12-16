@@ -16,7 +16,8 @@ async fn unknown_creation_outcome_is_never_reposted_and_material_survives() {
         .unwrap();
     let initial = session.record().await.unwrap();
     let mut execution = execution();
-    execution.context.deadline = Instant::now() + Duration::from_secs(1);
+    execution.context.deadline =
+        aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(1));
     assert!(
         fixture
             .service

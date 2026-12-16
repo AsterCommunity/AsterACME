@@ -30,7 +30,7 @@ async fn unconfirmed_http_files_warn_within_the_five_second_budget_without_faili
     };
     let context = ExecutionContext {
         cancellation: tokio_util::sync::CancellationToken::new(),
-        deadline: Instant::now() + Duration::from_secs(15),
+        deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(15)),
     };
     let requirements = [crate::commands::cert::validation::tests::http01(
         "precheck.invalid",
@@ -60,12 +60,14 @@ async fn operation_deadline_and_cancellation_still_override_precheck_budget() {
     for cancelled in [false, true] {
         let context = ExecutionContext {
             cancellation: tokio_util::sync::CancellationToken::new(),
-            deadline: Instant::now()
-                + if cancelled {
-                    Duration::from_secs(10)
-                } else {
-                    Duration::ZERO
-                },
+            deadline: aster_acme::solver::Deadline::At(
+                Instant::now()
+                    + if cancelled {
+                        Duration::from_secs(10)
+                    } else {
+                        Duration::ZERO
+                    },
+            ),
         };
         if cancelled {
             context.cancellation.cancel();

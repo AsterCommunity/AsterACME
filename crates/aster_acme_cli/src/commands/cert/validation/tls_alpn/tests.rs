@@ -185,7 +185,9 @@ async fn occupied_socket_cancelled_or_expired_runs_leave_no_listener_or_challeng
     assert!(solver.listener.lock().await.is_none());
     assert!(solver.resolver.certificates.read().unwrap().is_empty());
     let expired = ExecutionContext {
-        deadline: Instant::now().checked_sub(Duration::from_secs(1)).unwrap(),
+        deadline: aster_acme::solver::Deadline::At(
+            Instant::now().checked_sub(Duration::from_secs(1)).unwrap(),
+        ),
         ..execution()
     };
     assert!(matches!(
@@ -209,7 +211,7 @@ async fn cancelling_an_active_tls_handshake_closes_listener_and_idle_connection(
     let cancellation = tokio_util::sync::CancellationToken::new();
     let execution = ExecutionContext {
         cancellation: cancellation.clone(),
-        deadline: Instant::now() + Duration::from_secs(30),
+        deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(30)),
     };
     let solver = TlsAlpn::new(([127, 0, 0, 1], 0).into(), progress());
     solver

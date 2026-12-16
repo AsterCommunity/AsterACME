@@ -73,7 +73,7 @@ async fn stale_daemon_snapshot_cannot_bypass_changed_retry_uncertainty_or_genera
             generation: &generation,
         },
         None,
-        None,
+        &unbounded(),
         Some(&crate::common::session::OutputSession::new(true)),
     )
     .await;
@@ -95,7 +95,7 @@ async fn assert_skipped(fixture: &Fixture, generation: &str, snapshot: &Deployme
             snapshot,
         },
         None,
-        None,
+        &unbounded(),
         Some(&crate::common::session::OutputSession::new(true)),
     )
     .await;
@@ -154,7 +154,7 @@ async fn deployment_retry_child() {
         &snapshot,
         intent,
         None,
-        None,
+        &unbounded(),
         Some(&crate::common::session::OutputSession::new(true)),
     )
     .await;
@@ -474,7 +474,7 @@ async fn explicit_retry_recovers_failed_publication_and_binding_validation_is_du
                 generation: &generation
             },
             Some(&fixture.progress),
-            None,
+            &unbounded(),
             Some(&crate::common::session::OutputSession::new(true))
         )
         .await
@@ -490,7 +490,7 @@ async fn explicit_retry_recovers_failed_publication_and_binding_validation_is_du
         "nginx",
         aster_acme::deployment::DeploymentIntent::Explicit,
         Some(&fixture.progress),
-        None,
+        &unbounded(),
         Some(&crate::common::session::OutputSession::new(true)),
     )
     .await

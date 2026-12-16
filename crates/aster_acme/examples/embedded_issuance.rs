@@ -913,7 +913,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         max_polls: MAX_POLLS,
         context: ExecutionContext {
             cancellation: CancellationToken::new(),
-            deadline: Instant::now() + TOTAL_BUDGET,
+            deadline: aster_acme::solver::Deadline::At(Instant::now() + TOTAL_BUDGET),
         },
         poll_interval: POLL_INTERVAL,
     };

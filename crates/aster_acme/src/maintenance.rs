@@ -235,7 +235,7 @@ async fn run_once(
         } else {
             let context = ExecutionContext {
                 cancellation: cancellation.clone(),
-                deadline: Instant::now() + options.certificate_timeout,
+                deadline: crate::solver::Deadline::At(Instant::now() + options.certificate_timeout),
             };
             let result = refresh_one(store, record, &mut refresh, &context).await;
             match result {

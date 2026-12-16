@@ -99,7 +99,9 @@ async fn external_dns_renewal_uses_the_shared_automatic_deployment_path() {
                 &store,
                 &ExecutionContext {
                     cancellation: CancellationToken::new(),
-                    deadline: Instant::now() + Duration::from_secs(10),
+                    deadline: aster_acme::solver::Deadline::At(
+                        Instant::now() + Duration::from_secs(10),
+                    ),
                 },
                 &crate::common::session::OutputSession::new(true),
             )
@@ -195,7 +197,7 @@ async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_cou
         attempt.save(&record).await.unwrap();
         let execution = ExecutionContext {
             cancellation: CancellationToken::new(),
-            deadline: Instant::now(),
+            deadline: aster_acme::solver::Deadline::At(Instant::now()),
         };
         if cancelled {
             execution.cancellation.cancel();
@@ -259,7 +261,7 @@ async fn rejected_csr_guidance_names_cert_renew_only_for_renewals() {
     };
     let execution = ExecutionContext {
         cancellation: CancellationToken::new(),
-        deadline: Instant::now(),
+        deadline: aster_acme::solver::Deadline::At(Instant::now()),
     };
     let mut renewal = store.renew_now(&current.name, &account).await.unwrap();
     let mut renewal_record = renewal.record().await.unwrap();

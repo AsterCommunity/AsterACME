@@ -270,7 +270,7 @@ fn execution() -> IssueExecution {
         max_polls: 30,
         context: ExecutionContext {
             cancellation: CancellationToken::new(),
-            deadline: Instant::now() + Duration::from_secs(5),
+            deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(5)),
         },
 
         poll_interval: Duration::from_millis(100),

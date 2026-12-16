@@ -129,7 +129,7 @@ async fn observer_preserves_lookup_cause_as_lookup_failure() {
             &"example.com".into(),
             &aster_acme::solver::ExecutionContext {
                 cancellation: CancellationToken::new(),
-                deadline: Instant::now() + Duration::from_secs(1),
+                deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(1)),
             },
         )
         .await

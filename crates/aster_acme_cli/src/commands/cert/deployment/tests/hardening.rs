@@ -2,6 +2,7 @@
 
 use crate::commands::cert::deployment::publication::run_one;
 use crate::commands::cert::deployment::publication::run_target;
+use crate::commands::cert::deployment::tests::unbounded;
 use crate::commands::cert::deployment::{automatic::after_issuance, event};
 use crate::commands::cert::{
     deployment::tests::{Fixture, assert_descendant_exited, child_command, manage_binding},
@@ -53,7 +54,7 @@ async fn reload_observes_complete_files_and_failed_publication_never_reloads() {
         "verify",
         aster_acme::deployment::DeploymentIntent::Explicit,
         None,
-        None,
+        &unbounded(),
         Some(&crate::common::session::OutputSession::new(true)),
     )
     .await
@@ -78,7 +79,9 @@ async fn reload_observes_complete_files_and_failed_publication_never_reloads() {
     std::fs::create_dir(target.join("private-key.pem")).unwrap();
     let context = aster_acme::solver::ExecutionContext {
         cancellation: tokio_util::sync::CancellationToken::new(),
-        deadline: std::time::Instant::now() + Duration::from_secs(10),
+        deadline: aster_acme::solver::Deadline::At(
+            std::time::Instant::now() + Duration::from_secs(10),
+        ),
     };
     let (failed, events) = after_issuance(
         &fixture.store,
@@ -130,7 +133,7 @@ async fn reload_observes_complete_files_and_failed_publication_never_reloads() {
         "verify",
         aster_acme::deployment::DeploymentIntent::Explicit,
         None,
-        None,
+        &unbounded(),
         Some(&crate::common::session::OutputSession::new(true)),
     )
     .await
@@ -400,7 +403,7 @@ async fn inventory_errors_and_old_deployed_states_make_single_and_batch_reports_
         &bindings[0],
         aster_acme::deployment::DeploymentIntent::Explicit,
         None,
-        None,
+        &unbounded(),
         Some(&crate::common::session::OutputSession::new(true)),
     )
     .await;
@@ -419,7 +422,9 @@ async fn inventory_errors_and_old_deployed_states_make_single_and_batch_reports_
         &current.record.generation_name(),
         &aster_acme::solver::ExecutionContext {
             cancellation: tokio_util::sync::CancellationToken::new(),
-            deadline: std::time::Instant::now() + Duration::from_secs(30),
+            deadline: aster_acme::solver::Deadline::At(
+                std::time::Instant::now() + Duration::from_secs(30),
+            ),
         },
         &crate::common::session::OutputSession::new(true),
     )
@@ -759,12 +764,14 @@ async fn automatic_deployment_inherits_cancellation_and_deadline_without_publica
     for cancelled in [false, true] {
         let context = aster_acme::solver::ExecutionContext {
             cancellation: tokio_util::sync::CancellationToken::new(),
-            deadline: std::time::Instant::now()
-                + if cancelled {
-                    Duration::from_secs(30)
-                } else {
-                    Duration::ZERO
-                },
+            deadline: aster_acme::solver::Deadline::At(
+                std::time::Instant::now()
+                    + if cancelled {
+                        Duration::from_secs(30)
+                    } else {
+                        Duration::ZERO
+                    },
+            ),
         };
         if cancelled {
             context.cancellation.cancel();
@@ -812,7 +819,9 @@ async fn automatic_cancellation_after_child_start_reaps_descendants_and_saves_un
         .unwrap();
     let context = aster_acme::solver::ExecutionContext {
         cancellation: tokio_util::sync::CancellationToken::new(),
-        deadline: std::time::Instant::now() + Duration::from_secs(30),
+        deadline: aster_acme::solver::Deadline::At(
+            std::time::Instant::now() + Duration::from_secs(30),
+        ),
     };
     let output = crate::common::session::OutputSession::new(true);
     let mut running = Box::pin(after_issuance(

@@ -225,7 +225,7 @@ async fn cancelled_expired_contexts_do_not_bind_and_active_services_stop() {
     for expired in [false, true] {
         let context = ExecutionContext {
             deadline: if expired {
-                Instant::now()
+                aster_acme::solver::Deadline::At(Instant::now())
             } else {
                 execution().deadline
             },
@@ -246,7 +246,7 @@ async fn cancelled_expired_contexts_do_not_bind_and_active_services_stop() {
     }
     for expired in [false, true] {
         let context = ExecutionContext {
-            deadline: Instant::now() + Duration::from_millis(50),
+            deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_millis(50)),
             ..execution()
         };
         let solver = Standalone::new(([127, 0, 0, 1], 0).into(), progress());

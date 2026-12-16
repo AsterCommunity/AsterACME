@@ -70,7 +70,7 @@ async fn poll_budget_is_exact_preserves_checkpoint_and_resume_does_not_create_an
     let execution = IssueExecution {
         max_polls: 2,
         context: ExecutionContext {
-            deadline: Instant::now() + Duration::from_secs(10),
+            deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(10)),
             ..execution()
         },
         poll_interval: Duration::from_millis(1),

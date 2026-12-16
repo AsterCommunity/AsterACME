@@ -97,7 +97,9 @@ async fn standalone_serves_real_http_and_resumes_acknowledged_challenges_without
         let controls = IssueExecution {
             max_polls: if resume { 1 } else { 30 },
             context: ExecutionContext {
-                deadline: Instant::now() + Duration::from_secs(60),
+                deadline: aster_acme::solver::Deadline::At(
+                    Instant::now() + Duration::from_secs(60),
+                ),
                 ..execution()
             },
             poll_interval: Duration::from_millis(1),
@@ -189,7 +191,9 @@ async fn standalone_ip_identifier_completes_loopback_issuance_and_resumes_withou
         let controls = IssueExecution {
             max_polls: if resume { 1 } else { 30 },
             context: ExecutionContext {
-                deadline: Instant::now() + Duration::from_secs(60),
+                deadline: aster_acme::solver::Deadline::At(
+                    Instant::now() + Duration::from_secs(60),
+                ),
                 ..execution()
             },
             poll_interval: Duration::from_millis(1),
@@ -342,7 +346,9 @@ async fn standalone_releases_listener_on_cancellation_timeout_and_invalid_order(
         let mut controls = IssueExecution {
             max_polls: 30,
             context: ExecutionContext {
-                deadline: Instant::now() + Duration::from_secs(10),
+                deadline: aster_acme::solver::Deadline::At(
+                    Instant::now() + Duration::from_secs(10),
+                ),
                 ..execution()
             },
             poll_interval: Duration::from_millis(1),
@@ -363,7 +369,8 @@ async fn standalone_releases_listener_on_cancellation_timeout_and_invalid_order(
                 Err(IssueError::PollLimit { .. })
             ));
             controls.max_polls = 30;
-            controls.context.deadline = Instant::now() + Duration::from_secs(2);
+            controls.context.deadline =
+                aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(2));
         }
         let observe = async {
             wait_standalone_publication(config.listen_address, &acknowledged).await;

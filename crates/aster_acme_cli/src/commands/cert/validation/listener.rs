@@ -33,14 +33,17 @@ impl Listener {
         F: Fn(TcpStream) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        execution.check().map_err(IssueError::from)?;
-        let listener = tokio::select! {
-            biased;
-            () = execution.cancellation.cancelled() => return Err(IssueError::Cancelled),
-            result = tokio::time::timeout_at(execution.deadline.into(), TcpListener::bind(address)) => {
-                result.map_err(|_| IssueError::TimedOut)?.map_err(|error| PublicationError::Listener { kind, address, failure: ListenerFailure::Bind { detail: error.to_string() } })?
-            }
-        };
+        let listener = execution
+            .run(TcpListener::bind(address))
+            .await
+            .map_err(IssueError::from)?
+            .map_err(|error| PublicationError::Listener {
+                kind,
+                address,
+                failure: ListenerFailure::Bind {
+                    detail: error.to_string(),
+                },
+            })?;
         let address = listener
             .local_addr()
             .map_err(|error| PublicationError::Listener {
@@ -62,7 +65,7 @@ impl Listener {
                     biased;
                     () = stopped.cancelled() => break,
                     () = cancellation.cancelled() => break,
-                    () = tokio::time::sleep_until(deadline.into()) => break,
+                    () = deadline.reached() => break,
                     _ = connections.join_next(), if !connections.is_empty() => {},
                     accepted = async { tokio::time::sleep_until(retry_at).await; listener.accept().await }, if connections.len() < MAX_CONNECTIONS => {
                         match accepted {
@@ -148,7 +151,9 @@ mod tests {
         let active = Arc::new(AtomicUsize::new(0));
         let count = active.clone();
         let controls = ExecutionContext {
-            deadline: std::time::Instant::now() + Duration::from_secs(10),
+            deadline: aster_acme::solver::Deadline::At(
+                std::time::Instant::now() + Duration::from_secs(10),
+            ),
             ..execution()
         };
         let listener = Listener::bind(
@@ -189,7 +194,9 @@ mod tests {
         let active = Arc::new(AtomicUsize::new(0));
         let count = active.clone();
         let controls = ExecutionContext {
-            deadline: std::time::Instant::now() + Duration::from_secs(15),
+            deadline: aster_acme::solver::Deadline::At(
+                std::time::Instant::now() + Duration::from_secs(15),
+            ),
             ..execution()
         };
         let listener = Listener::bind(

@@ -125,7 +125,7 @@ pub(super) async fn inspect_remote(
     let _signal = crate::common::signal::InterruptGuard::new(cancellation.clone());
     let execution = aster_acme::solver::ExecutionContext {
         cancellation,
-        deadline: std::time::Instant::now() + operation_timeout,
+        deadline: aster_acme::solver::Deadline::At(std::time::Instant::now() + operation_timeout),
     };
     let signer = context
         .store

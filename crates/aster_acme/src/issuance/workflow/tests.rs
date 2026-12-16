@@ -350,7 +350,7 @@ fn execution() -> IssueExecution {
         poll_interval: Duration::from_millis(1),
         context: ExecutionContext {
             cancellation: tokio_util::sync::CancellationToken::new(),
-            deadline: Instant::now() + Duration::from_secs(5),
+            deadline: crate::solver::Deadline::At(Instant::now() + Duration::from_secs(5)),
         },
     }
 }

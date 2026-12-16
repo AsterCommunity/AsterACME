@@ -1,7 +1,7 @@
 //! Cross-generation barriers, deployment artifact validation and batch cancellation.
 
 use crate::commands::cert::deployment::publication::run_one;
-use crate::commands::cert::deployment::tests::{Fixture, child_command};
+use crate::commands::cert::deployment::tests::{Fixture, child_command, unbounded};
 use aster_acme::deployment::DeploymentPhase;
 use aster_acme::storage::issuance::IssueStore;
 use aster_acme::storage::query::IssueQuery;
@@ -105,7 +105,7 @@ async fn uncertain_reload_survives_configuration_update_and_a_new_generation() {
             "barrier",
             aster_acme::deployment::DeploymentIntent::Explicit,
             None,
-            None,
+            &unbounded(),
             Some(&crate::common::session::OutputSession::new(true)),
         )
         .await

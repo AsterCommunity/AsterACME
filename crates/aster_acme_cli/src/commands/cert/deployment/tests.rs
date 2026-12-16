@@ -214,7 +214,9 @@ impl Fixture {
             &generation,
             &aster_acme::solver::ExecutionContext {
                 cancellation: tokio_util::sync::CancellationToken::new(),
-                deadline: std::time::Instant::now() + Duration::from_secs(30),
+                deadline: aster_acme::solver::Deadline::At(
+                    std::time::Instant::now() + Duration::from_secs(30),
+                ),
             },
             &crate::common::session::OutputSession::new(true),
         )
@@ -241,6 +243,14 @@ fn as_definition(binding: DeploymentBinding) -> DeploymentDefinition {
         reload_command: binding.reload_command,
         timeout_seconds: binding.timeout_seconds,
         max_retries: binding.max_retries,
+    }
+}
+
+/// Manual deployment's execution: cancellable, without a time budget.
+pub(in crate::commands::cert::deployment) fn unbounded() -> aster_acme::solver::ExecutionContext {
+    aster_acme::solver::ExecutionContext {
+        cancellation: tokio_util::sync::CancellationToken::new(),
+        deadline: aster_acme::solver::Deadline::Unbounded,
     }
 }
 

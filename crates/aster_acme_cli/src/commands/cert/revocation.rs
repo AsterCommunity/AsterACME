@@ -50,14 +50,16 @@ pub(super) async fn execute(
     let _signal = crate::common::signal::InterruptGuard::new(cancellation.clone());
     let execution = ExecutionContext {
         cancellation: cancellation.clone(),
-        deadline: Instant::now()
-            + settings
-                .config
-                .limits(&crate::config::LimitOverrides {
-                    operation_timeout: args.operation_timeout,
-                    ..crate::config::LimitOverrides::default()
-                })
-                .operation_timeout,
+        deadline: aster_acme::solver::Deadline::At(
+            Instant::now()
+                + settings
+                    .config
+                    .limits(&crate::config::LimitOverrides {
+                        operation_timeout: args.operation_timeout,
+                        ..crate::config::LimitOverrides::default()
+                    })
+                    .operation_timeout,
+        ),
     };
     let result = run(&store, &settings, &selected, &args, cli, &execution).await;
     if cancellation.is_cancelled() && result.is_err() {

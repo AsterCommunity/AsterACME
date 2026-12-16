@@ -305,14 +305,14 @@ fn materials_bind_the_account_and_token_to_the_correct_response() {
 fn solver_context_distinguishes_cancellation_and_deadline() {
     let context = ExecutionContext {
         cancellation: CancellationToken::new(),
-        deadline: Instant::now() + Duration::from_secs(60),
+        deadline: crate::solver::Deadline::At(Instant::now() + Duration::from_secs(60)),
     };
     assert!(context.check().is_ok());
     context.cancellation.cancel();
     assert!(matches!(context.check(), Err(SolverError::Cancelled)));
     let expired = ExecutionContext {
         cancellation: CancellationToken::new(),
-        deadline: Instant::now(),
+        deadline: crate::solver::Deadline::At(Instant::now()),
     };
     assert!(matches!(
         expired.check(),

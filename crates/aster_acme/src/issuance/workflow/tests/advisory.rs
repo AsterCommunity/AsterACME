@@ -181,8 +181,9 @@ async fn uncooperative_advice_is_bounded_by_cancellation_and_operation_deadline(
         let advice = Uncooperative(tokio::sync::Notify::new());
         let stage = Stage::new(&advice);
         let mut scope = execution();
-        scope.context.deadline =
-            std::time::Instant::now() + Duration::from_secs(if cancel { 30 } else { 2 });
+        scope.context.deadline = crate::solver::Deadline::At(
+            std::time::Instant::now() + Duration::from_secs(if cancel { 30 } else { 2 }),
+        );
         let signal = scope.context.cancellation.clone();
         let workflow = f.workflow();
         let result = tokio::time::timeout(Duration::from_secs(5), async {

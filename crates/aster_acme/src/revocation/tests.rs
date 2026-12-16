@@ -189,7 +189,7 @@ impl Fixture {
 fn execution() -> ExecutionContext {
     ExecutionContext {
         cancellation: CancellationToken::new(),
-        deadline: Instant::now() + Duration::from_secs(5),
+        deadline: crate::solver::Deadline::At(Instant::now() + Duration::from_secs(5)),
     }
 }
 fn problem(status: u16, name: &str) -> ResponseTemplate {
@@ -550,7 +550,8 @@ async fn timeout_after_send_and_caller_drop_retain_pending_without_automatic_rep
         f.reply(ResponseTemplate::new(200).set_delay(Duration::from_secs(2)))
             .await;
         let mut controls = execution();
-        controls.deadline = Instant::now() + Duration::from_millis(100);
+        controls.deadline =
+            crate::solver::Deadline::At(Instant::now() + Duration::from_millis(100));
         let service = f.service(RevocationSigningMethod::CertificateKey);
         if drop_caller {
             let result = tokio::time::timeout(
@@ -728,7 +729,7 @@ async fn expired_deadline_and_oversized_certificate_never_request_a_nonce_or_sub
         if oversized {
             f.session.target.certificate_der = vec![0; 1024 * 1024 + 1];
         } else {
-            controls.deadline = Instant::now();
+            controls.deadline = crate::solver::Deadline::At(Instant::now());
         }
         let service = f.service(RevocationSigningMethod::CertificateKey);
         assert!(

@@ -39,7 +39,7 @@ fn timed_publication(id: &str, ownership: RecordOwnership) -> ChallengePublicati
 fn short_execution(deadline: Duration) -> aster_acme::solver::ExecutionContext {
     aster_acme::solver::ExecutionContext {
         cancellation: tokio_util::sync::CancellationToken::new(),
-        deadline: std::time::Instant::now() + deadline,
+        deadline: aster_acme::solver::Deadline::At(std::time::Instant::now() + deadline),
     }
 }
 

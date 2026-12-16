@@ -412,7 +412,9 @@ impl Fixture {
                 &IssueExecution {
                     max_polls: 30,
                     context: ExecutionContext {
-                        deadline: Instant::now() + Duration::from_secs(10),
+                        deadline: aster_acme::solver::Deadline::At(
+                            Instant::now() + Duration::from_secs(10),
+                        ),
                         ..execution()
                     },
 
@@ -439,7 +441,9 @@ impl Fixture {
         let controls = IssueExecution {
             max_polls: 30,
             context: ExecutionContext {
-                deadline: Instant::now() + Duration::from_secs(10),
+                deadline: aster_acme::solver::Deadline::At(
+                    Instant::now() + Duration::from_secs(10),
+                ),
                 ..execution()
             },
             poll_interval: Duration::from_millis(1),

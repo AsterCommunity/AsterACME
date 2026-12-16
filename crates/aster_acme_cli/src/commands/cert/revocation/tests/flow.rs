@@ -157,7 +157,7 @@ impl Fixture {
     fn execution() -> ExecutionContext {
         ExecutionContext {
             cancellation: CancellationToken::new(),
-            deadline: Instant::now() + Duration::from_secs(10),
+            deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(10)),
         }
     }
     async fn prepared(&self, mode: &str) -> preparation::PreparedRevocation {

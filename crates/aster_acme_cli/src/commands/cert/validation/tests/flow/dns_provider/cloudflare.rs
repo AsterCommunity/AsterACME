@@ -587,7 +587,9 @@ async fn provider_cleanup_rejects_records_saved_for_a_different_solver() {
         crate::common::session::OutputSession::new(true),
         &aster_acme::solver::ExecutionContext {
             cancellation: tokio_util::sync::CancellationToken::new(),
-            deadline: std::time::Instant::now() + Duration::from_secs(1),
+            deadline: aster_acme::solver::Deadline::At(
+                std::time::Instant::now() + Duration::from_secs(1),
+            ),
         },
         aster_acme_dns_http::ForgeDnsHttp::default(),
     )

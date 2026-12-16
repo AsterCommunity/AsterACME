@@ -288,7 +288,8 @@ async fn cancellation_and_pending_finalization_never_replay_a_mutation() {
         .await
         .unwrap();
     let mut execution = execution();
-    execution.context.deadline = Instant::now() + Duration::from_millis(250);
+    execution.context.deadline =
+        aster_acme::solver::Deadline::At(Instant::now() + Duration::from_millis(250));
     assert!(matches!(
         fixture
             .service

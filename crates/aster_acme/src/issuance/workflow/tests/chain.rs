@@ -30,7 +30,8 @@ async fn run_to_completion(f: &mut Fixture, workflow: Workflow) -> IssueRecord {
     let solver = Solver(AtomicUsize::new(0), true);
     let identity = f.identity();
     let mut context = execution();
-    context.context.deadline = Instant::now() + Duration::from_secs(30);
+    context.context.deadline =
+        crate::solver::Deadline::At(Instant::now() + Duration::from_secs(30));
     let outcome = workflow
         .run(identity, &mut f.session, &solver, &context, None)
         .await
@@ -280,7 +281,8 @@ async fn an_unmatched_one_time_selection_fails_closed_before_interactive_fallbac
     });
     let solver = Solver(AtomicUsize::new(0), true);
     let mut context = execution();
-    context.context.deadline = Instant::now() + Duration::from_secs(30);
+    context.context.deadline =
+        crate::solver::Deadline::At(Instant::now() + Duration::from_secs(30));
     let error = f
         .workflow_with_selector(selector.clone())
         .run(f.identity(), &mut f.session, &solver, &context, None)
@@ -481,7 +483,8 @@ async fn selector_abandon_cancels_resumably_after_the_certificate_was_issued() {
     });
     let solver = Solver(AtomicUsize::new(0), true);
     let mut context = execution();
-    context.context.deadline = Instant::now() + Duration::from_secs(30);
+    context.context.deadline =
+        crate::solver::Deadline::At(Instant::now() + Duration::from_secs(30));
     let error = f
         .workflow_with_selector(selector)
         .run(f.identity(), &mut f.session, &solver, &context, None)
@@ -509,7 +512,8 @@ async fn an_out_of_range_selection_is_a_selector_contract_violation() {
     });
     let solver = Solver(AtomicUsize::new(0), true);
     let mut context = execution();
-    context.context.deadline = Instant::now() + Duration::from_secs(30);
+    context.context.deadline =
+        crate::solver::Deadline::At(Instant::now() + Duration::from_secs(30));
     let error = f
         .workflow_with_selector(selector)
         .run(f.identity(), &mut f.session, &solver, &context, None)
@@ -607,7 +611,8 @@ async fn completion_failure_leaves_the_issued_order_resumable() {
     f.session.3.store(true, Ordering::SeqCst);
     let solver = Solver(AtomicUsize::new(0), true);
     let mut context = execution();
-    context.context.deadline = Instant::now() + Duration::from_secs(30);
+    context.context.deadline =
+        crate::solver::Deadline::At(Instant::now() + Duration::from_secs(30));
     let error = f
         .workflow()
         .run(f.identity(), &mut f.session, &solver, &context, None)

@@ -26,12 +26,14 @@ fn chain_prompt_child() {
     });
     let execution = ExecutionContext {
         cancellation,
-        deadline: Instant::now()
-            + if mode == "timeout" || mode == "confirm-timeout" {
-                Duration::from_millis(700)
-            } else {
-                Duration::from_secs(10)
-            },
+        deadline: aster_acme::solver::Deadline::At(
+            Instant::now()
+                + if mode == "timeout" || mode == "confirm-timeout" {
+                    Duration::from_millis(700)
+                } else {
+                    Duration::from_secs(10)
+                },
+        ),
     };
     let offered = if mode.starts_with("single-") {
         &candidates[..1]
@@ -198,7 +200,9 @@ fn failed_chain_prompt_reports_chain_selection_interaction() {
     });
     let execution = ExecutionContext {
         cancellation: tokio_util::sync::CancellationToken::new(),
-        deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
+        deadline: aster_acme::solver::Deadline::At(
+            std::time::Instant::now() + std::time::Duration::from_secs(30),
+        ),
     };
     let result = prompt_chain(
         launch_without_worker,

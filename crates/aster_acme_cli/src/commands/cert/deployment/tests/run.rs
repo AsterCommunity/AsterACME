@@ -15,7 +15,7 @@ async fn deploy_and_renewal_publish_current_generation_skip_completed_and_keep_b
             generation: &generation,
         },
         Some(&fixture.progress),
-        None,
+        &unbounded(),
         Some(&crate::common::session::OutputSession::new(true)),
     )
     .await
@@ -87,7 +87,7 @@ async fn timeout_is_uncertain_survives_reopen_and_is_not_automatically_replayed(
                 generation: &generation
             },
             Some(&fixture.progress),
-            None,
+            &unbounded(),
             Some(&crate::common::session::OutputSession::new(true))
         )
         .await
@@ -117,6 +117,7 @@ async fn cancelling_reload_preserves_intent_releases_lease_and_prevents_automati
     let catalog = fixture.temp.path().join("certs/web/cert.toml");
     {
         let output = crate::common::session::OutputSession::new(true);
+        let context = unbounded();
         let execution = run_one(
             &fixture.store,
             &fixture.name,
@@ -125,7 +126,7 @@ async fn cancelling_reload_preserves_intent_releases_lease_and_prevents_automati
                 generation: &generation,
             },
             Some(&fixture.progress),
-            None,
+            &context,
             Some(&output),
         );
         tokio::pin!(execution);
@@ -160,7 +161,7 @@ async fn publication_failure_does_not_run_reload_and_missing_program_is_saved() 
             "badpath",
             aster_acme::deployment::DeploymentIntent::Explicit,
             Some(&fixture.progress),
-            None,
+            &unbounded(),
             Some(&crate::common::session::OutputSession::new(true))
         )
         .await
@@ -193,7 +194,7 @@ async fn publication_failure_does_not_run_reload_and_missing_program_is_saved() 
             "missing",
             aster_acme::deployment::DeploymentIntent::Explicit,
             Some(&fixture.progress),
-            None,
+            &unbounded(),
             Some(&crate::common::session::OutputSession::new(true))
         )
         .await
@@ -254,7 +255,9 @@ async fn optional_reload_publishes_and_renews_without_any_process_attempt() {
         &renewal.generation_name(),
         &aster_acme::solver::ExecutionContext {
             cancellation: tokio_util::sync::CancellationToken::new(),
-            deadline: std::time::Instant::now() + Duration::from_secs(30),
+            deadline: aster_acme::solver::Deadline::At(
+                std::time::Instant::now() + Duration::from_secs(30),
+            ),
         },
         &crate::common::session::OutputSession::new(true),
     )

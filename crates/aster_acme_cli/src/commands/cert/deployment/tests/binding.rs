@@ -18,7 +18,7 @@ async fn list_and_remove_bindings_work_after_revocation_or_loss_of_current_versi
             "nginx",
             aster_acme::deployment::DeploymentIntent::Explicit,
             None,
-            None,
+            &unbounded(),
             Some(&crate::common::session::OutputSession::new(true)),
         )
         .await

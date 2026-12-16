@@ -96,7 +96,7 @@ async fn cancellation_after_webroot_publication_keeps_owned_files_and_resumes_wi
     let context = IssueExecution {
         max_polls: 30,
         context: ExecutionContext {
-            deadline: Instant::now() + Duration::from_secs(10),
+            deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(10)),
             ..execution()
         },
         poll_interval: Duration::from_millis(1),

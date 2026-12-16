@@ -39,7 +39,7 @@ pub(in crate::commands::cert) async fn transact(
         .then(|| crate::common::signal::InterruptGuard::new(cancellation.clone()));
     let execution = ExecutionContext {
         cancellation,
-        deadline: Instant::now() + limits.operation_timeout,
+        deadline: aster_acme::solver::Deadline::At(Instant::now() + limits.operation_timeout),
     };
     let signer = context
         .store

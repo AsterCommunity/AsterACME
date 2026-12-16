@@ -233,7 +233,9 @@ async fn cleanup_profile(
     let _signal = crate::common::signal::InterruptGuard::new(cancellation.clone());
     let execution = aster_acme::solver::ExecutionContext {
         cancellation,
-        deadline: std::time::Instant::now() + Duration::from_secs(300),
+        deadline: aster_acme::solver::Deadline::At(
+            std::time::Instant::now() + Duration::from_secs(300),
+        ),
     };
     let mut cleanup = Vec::new();
     let mut incomplete = false;

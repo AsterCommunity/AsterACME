@@ -55,7 +55,9 @@ async fn tls_alpn_completes_acme_order_and_resumes_without_reacknowledging() {
                         &IssueExecution {
                             max_polls: 1,
                             context: ExecutionContext {
-                                deadline: Instant::now() + Duration::from_secs(10),
+                                deadline: aster_acme::solver::Deadline::At(
+                                    Instant::now() + Duration::from_secs(10)
+                                ),
                                 ..execution()
                             },
                             poll_interval: Duration::from_millis(1)
@@ -76,7 +78,9 @@ async fn tls_alpn_completes_acme_order_and_resumes_without_reacknowledging() {
         let controls = IssueExecution {
             max_polls: 30,
             context: ExecutionContext {
-                deadline: Instant::now() + Duration::from_secs(10),
+                deadline: aster_acme::solver::Deadline::At(
+                    Instant::now() + Duration::from_secs(10),
+                ),
                 ..execution()
             },
             poll_interval: Duration::from_millis(1),
@@ -158,7 +162,9 @@ async fn tls_alpn_ip_identifier_completes_loopback_issuance_with_reverse_name_sn
                         &IssueExecution {
                             max_polls: 1,
                             context: ExecutionContext {
-                                deadline: Instant::now() + Duration::from_secs(10),
+                                deadline: aster_acme::solver::Deadline::At(
+                                    Instant::now() + Duration::from_secs(10)
+                                ),
                                 ..execution()
                             },
                             poll_interval: Duration::from_millis(1)
@@ -179,7 +185,9 @@ async fn tls_alpn_ip_identifier_completes_loopback_issuance_with_reverse_name_sn
         let controls = IssueExecution {
             max_polls: 30,
             context: ExecutionContext {
-                deadline: Instant::now() + Duration::from_secs(10),
+                deadline: aster_acme::solver::Deadline::At(
+                    Instant::now() + Duration::from_secs(10),
+                ),
                 ..execution()
             },
             poll_interval: Duration::from_millis(1),

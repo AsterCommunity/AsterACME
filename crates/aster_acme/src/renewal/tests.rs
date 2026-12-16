@@ -138,7 +138,7 @@ async fn fixture(endpoint: bool, timeout: Duration) -> (MockServer, Refresher, S
 fn execution(seconds: u64) -> ExecutionContext {
     ExecutionContext {
         cancellation: CancellationToken::new(),
-        deadline: Instant::now() + Duration::from_secs(seconds),
+        deadline: crate::solver::Deadline::At(Instant::now() + Duration::from_secs(seconds)),
     }
 }
 

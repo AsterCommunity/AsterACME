@@ -39,7 +39,8 @@ async fn finalize_download_and_complete_follow_the_real_http_transport() {
     let workflow = f.workflow();
     let identity = f.identity();
     let mut context = execution();
-    context.context.deadline = Instant::now() + Duration::from_secs(30);
+    context.context.deadline =
+        crate::solver::Deadline::At(Instant::now() + Duration::from_secs(30));
     let cancellation = context.context.cancellation.clone();
     let server = &f.server;
     let session = &mut f.session;
@@ -111,7 +112,7 @@ async fn uncertain_creation_fails_offline_and_cancelled_expired_inputs_never_dis
             limits.context.cancellation.cancel();
         }
         if mode == "expired" {
-            limits.context.deadline = Instant::now();
+            limits.context.deadline = crate::solver::Deadline::At(Instant::now());
         }
         assert!(
             f.workflow()
@@ -148,7 +149,7 @@ async fn inspect_honors_caller_cancellation_and_deadline_without_mutations() {
         let mut scope = execution().context;
         match mode {
             "cancelled" => scope.cancellation.cancel(),
-            "expired" => scope.deadline = Instant::now(),
+            "expired" => scope.deadline = crate::solver::Deadline::At(Instant::now()),
             "timeout" | "during_query" => {
                 let token = scope.cancellation.clone();
                 Mock::given(method("POST"))
@@ -163,7 +164,8 @@ async fn inspect_honors_caller_cancellation_and_deadline_without_mutations() {
                     .mount(&f.server)
                     .await;
                 if mode == "timeout" {
-                    scope.deadline = Instant::now() + Duration::from_millis(100);
+                    scope.deadline =
+                        crate::solver::Deadline::At(Instant::now() + Duration::from_millis(100));
                 }
             }
             _ => unreachable!(),
@@ -337,7 +339,8 @@ async fn discovery_failure_and_deadline_keep_checkpoint_and_shutdown() {
             .await;
         let mut limits = execution();
         if status == 200 {
-            limits.context.deadline = Instant::now() + Duration::from_millis(30);
+            limits.context.deadline =
+                crate::solver::Deadline::At(Instant::now() + Duration::from_millis(30));
         }
         assert!(
             f.workflow()

@@ -26,9 +26,9 @@ pub(super) async fn run(
     attempt: u8,
     events: &mut Vec<DeploymentEvent>,
     progress: Option<&Progress>,
-    execution: Option<&crate::commands::cert::deployment::execution::Execution>,
+    execution: &aster_acme::solver::ExecutionContext,
 ) -> ReloadResult {
-    if execution.is_some_and(|execution| execution.check().is_err()) {
+    if execution.check().is_err() {
         return ReloadResult {
             status: Err(io::Error::new(
                 io::ErrorKind::Interrupted,
@@ -42,20 +42,18 @@ pub(super) async fn run(
     spec.args = command[1..].iter().cloned().map(Into::into).collect();
     spec.stdout_limit = MAX_OUTPUT;
     spec.stderr_limit = MAX_OUTPUT;
-    if let Some(deadline) = execution.and_then(|execution| execution.deadline) {
-        spec.timeout = spec
-            .timeout
-            .min(deadline.saturating_duration_since(std::time::Instant::now()));
+    let now = std::time::Instant::now();
+    if let Some(limit) = now.checked_add(spec.timeout) {
+        spec.timeout = execution
+            .deadline
+            .at_most(limit)
+            .saturating_duration_since(now);
     }
     let stdout_text = Arc::new(Mutex::new(StreamText::default()));
     let stderr_text = Arc::new(Mutex::new(StreamText::default()));
     let stdout_callback = stdout_text.clone();
     let stderr_callback = stderr_text.clone();
-    let cancellation = execution
-        .map_or_else(tokio_util::sync::CancellationToken::new, |execution| {
-            execution.cancellation.clone()
-        });
-    let outcome = aster_forge_process::run(spec, &cancellation, |stream, bytes| {
+    let outcome = aster_forge_process::run(spec, &execution.cancellation, |stream, bytes| {
         let (text, name) = match stream {
             aster_forge_process::ProcessStream::Stdout => (&stdout_callback, "stdout"),
             aster_forge_process::ProcessStream::Stderr => (&stderr_callback, "stderr"),

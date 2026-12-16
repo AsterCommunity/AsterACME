@@ -187,8 +187,14 @@ mod tests {
         let cancellation = tokio_util::sync::CancellationToken::new();
         let execution = ExecutionContext {
             cancellation: cancellation.clone(),
-            deadline: std::time::Instant::now()
-                + std::time::Duration::from_millis(if mode == "timeout" { 600 } else { 10_000 }),
+            deadline: aster_acme::solver::Deadline::At(
+                std::time::Instant::now()
+                    + std::time::Duration::from_millis(if mode == "timeout" {
+                        600
+                    } else {
+                        10_000
+                    }),
+            ),
         };
         let solver = Manual {
             reusable: Vec::new(),

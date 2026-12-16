@@ -25,7 +25,9 @@ async fn selected_profile_flows_through_new_order_and_is_fixed_for_resume() {
                         &IssueExecution {
                             max_polls: 1,
                             context: ExecutionContext {
-                                deadline: Instant::now() + Duration::from_secs(10),
+                                deadline: aster_acme::solver::Deadline::At(
+                                    Instant::now() + Duration::from_secs(10)
+                                ),
                                 ..execution()
                             },
                             poll_interval: Duration::from_millis(1)
@@ -78,7 +80,9 @@ async fn unadvertised_profiles_fail_before_any_order_or_side_effect() {
             &IssueExecution {
                 max_polls: 30,
                 context: ExecutionContext {
-                    deadline: Instant::now() + Duration::from_secs(10),
+                    deadline: aster_acme::solver::Deadline::At(
+                        Instant::now() + Duration::from_secs(10),
+                    ),
                     ..execution()
                 },
                 poll_interval: Duration::from_millis(1),
@@ -101,7 +105,7 @@ async fn mismatched_solver_fails_before_any_order_or_acknowledgement() {
     let context = IssueExecution {
         max_polls: 30,
         context: ExecutionContext {
-            deadline: Instant::now() + Duration::from_secs(10),
+            deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(10)),
             ..execution()
         },
 

@@ -1,13 +1,13 @@
 //! Deployment automatic stage.
 
 use crate::commands::cert::deployment::event;
-use crate::commands::cert::deployment::execution::Execution;
 use crate::commands::cert::deployment::publication::run_target;
 use crate::commands::cert::{
     progress::Progress,
     report::{DeploymentEvent, DeploymentReport},
 };
 use crate::common::output::MessageKind;
+use aster_acme::solver::{Deadline, ExecutionContext};
 use aster_acme::{
     deployment::{DeploymentIntent, DeploymentPhase},
     issuance::CertificateName,
@@ -63,9 +63,11 @@ pub(crate) async fn retry_due(
         if selected.is_empty() {
             continue;
         }
-        let execution = Execution {
+        let execution = ExecutionContext {
             cancellation: cancellation.clone(),
-            deadline: std::time::Instant::now().checked_add(timeout),
+            deadline: std::time::Instant::now()
+                .checked_add(timeout)
+                .map_or(Deadline::Unbounded, Deadline::At),
         };
         let mut events = Vec::new();
         let entries = run_selected(
@@ -96,7 +98,7 @@ pub(super) async fn run_selected(
     name: &CertificateName,
     selected: Vec<DeploymentBinding>,
     progress: &Progress,
-    execution: &Execution,
+    execution: &ExecutionContext,
     execution_events: &mut Vec<DeploymentEvent>,
     retry_generation: Option<&str>,
 ) -> Vec<DeploymentBinding> {
@@ -125,7 +127,7 @@ pub(super) async fn run_selected(
             &definition,
             intent,
             Some(progress),
-            Some(execution),
+            execution,
             Some(&progress.output),
         )
         .await;
@@ -158,7 +160,6 @@ pub(super) async fn automatic_inner(
     execution: &aster_acme::solver::ExecutionContext,
     output: &crate::common::session::OutputSession,
 ) -> (Vec<DeploymentBinding>, Vec<DeploymentEvent>) {
-    let execution = Execution::from(execution);
     let definitions = match store.deployments(name).await {
         Ok(definitions) => definitions,
         Err(error) => {
@@ -214,7 +215,7 @@ pub(super) async fn automatic_inner(
             &definition,
             DeploymentIntent::AfterIssuance { generation },
             None,
-            Some(&execution),
+            execution,
             Some(output),
         ))
         .await;

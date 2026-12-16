@@ -224,7 +224,8 @@ async fn dns_persist_ack_parameter_changes_are_uncertain_and_not_replayed() {
         poll_interval: Duration::from_millis(1),
         context: execution(),
     };
-    execution.context.deadline = Instant::now() + Duration::from_secs(3);
+    execution.context.deadline =
+        aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(3));
     let record = fixture.session.as_ref().unwrap().record().await.unwrap();
     let solver = adapter(&record, false, true, progress()).unwrap();
     assert!(
@@ -430,7 +431,9 @@ async fn publication_lifetime_drives_restore_cleanup_and_completed_instructions(
             max_polls: 30,
             poll_interval: Duration::from_millis(1),
             context: ExecutionContext {
-                deadline: Instant::now() + Duration::from_secs(10),
+                deadline: aster_acme::solver::Deadline::At(
+                    Instant::now() + Duration::from_secs(10),
+                ),
                 ..execution()
             },
         };

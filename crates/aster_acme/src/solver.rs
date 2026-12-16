@@ -89,13 +89,48 @@ pub struct CleanupOutcome {
     pub failure: Option<crate::issuance::IssueError>,
 }
 
+/// Time budget of one invocation, on the monotonic clock (never persisted).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deadline {
+    /// The invocation stops at this instant.
+    At(Instant),
+    /// No time budget: only cancellation stops the invocation. Manual
+    /// deployment uses this because a person, not a timer, ends the wait.
+    Unbounded,
+}
+
+impl Deadline {
+    /// Whether the budget has run out at `now`.
+    #[must_use]
+    pub fn expired(self, now: Instant) -> bool {
+        matches!(self, Self::At(deadline) if now >= deadline)
+    }
+
+    /// The earlier of this deadline and `limit`, for APIs that need a finite instant.
+    #[must_use]
+    pub fn at_most(self, limit: Instant) -> Instant {
+        match self {
+            Self::At(deadline) => deadline.min(limit),
+            Self::Unbounded => limit,
+        }
+    }
+
+    /// Completes when the budget runs out; never completes when unbounded.
+    pub async fn reached(self) {
+        match self {
+            Self::At(deadline) => tokio::time::sleep_until(deadline.into()).await,
+            Self::Unbounded => std::future::pending().await,
+        }
+    }
+}
+
 /// Bounded execution scope, provided separately for preparation, readiness, and cleanup.
 #[derive(Debug, Clone)]
 pub struct ExecutionContext {
     /// Cooperative cancellation signal; solvers must observe it during I/O and waits.
     pub cancellation: CancellationToken,
-    /// Absolute monotonic deadline for this invocation (not a persisted timestamp).
-    pub deadline: Instant,
+    /// Time budget for this invocation.
+    pub deadline: Deadline,
 }
 
 impl ExecutionContext {
@@ -107,7 +142,7 @@ impl ExecutionContext {
         if self.cancellation.is_cancelled() {
             return Err(SolverError::Cancelled);
         }
-        if Instant::now() >= self.deadline {
+        if self.deadline.expired(Instant::now()) {
             return Err(SolverError::DeadlineExceeded);
         }
         Ok(())
@@ -123,9 +158,9 @@ impl ExecutionContext {
         tokio::select! {
             biased;
             () = self.cancellation.cancelled() => Err(SolverError::Cancelled),
-            result = tokio::time::timeout_at(self.deadline.into(), future) => {
-                result.map_err(|_| SolverError::DeadlineExceeded)
-            }
+            // A completed future beats an expiring deadline, as `timeout_at` did.
+            value = future => Ok(value),
+            () = self.deadline.reached() => Err(SolverError::DeadlineExceeded),
         }
     }
 }

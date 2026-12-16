@@ -630,7 +630,8 @@ async fn uncertain_acknowledgement_retry_after_survives_reopen_and_blocks_early_
             .await
             .unwrap();
         let mut retry = execution();
-        retry.context.deadline = Instant::now() + Duration::from_millis(100);
+        retry.context.deadline =
+            aster_acme::solver::Deadline::At(Instant::now() + Duration::from_millis(100));
         assert!(
             fixture
                 .service
@@ -707,7 +708,8 @@ async fn finalize_refusals_preserve_retry_deadline_and_transient_submission_unce
             .await
             .unwrap();
         let mut limits = execution();
-        limits.context.deadline = Instant::now() + Duration::from_millis(100);
+        limits.context.deadline =
+            aster_acme::solver::Deadline::At(Instant::now() + Duration::from_millis(100));
         assert!(
             fixture
                 .service

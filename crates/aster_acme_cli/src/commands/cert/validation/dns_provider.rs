@@ -33,10 +33,18 @@ pub(super) struct ProviderDns {
     pub(super) propagation: PropagationPolicy,
     pub(super) progress: Arc<Progress>,
 }
+/// DNS provider calls need a finite instant. Every request and propagation step
+/// is already bounded by its own timeout, so an unbounded invocation only needs
+/// an outer ceiling. It equals the `operation_timeout` maximum (86400 s), so a
+/// bounded CLI invocation is never shortened.
+const UNBOUNDED_PROVIDER_CEILING: std::time::Duration = std::time::Duration::from_hours(24);
+
 fn scope(execution: &ExecutionContext) -> ProviderExecution {
     ProviderExecution {
         cancellation: execution.cancellation.clone(),
-        deadline: execution.deadline,
+        deadline: execution
+            .deadline
+            .at_most(std::time::Instant::now() + UNBOUNDED_PROVIDER_CEILING),
     }
 }
 
@@ -468,14 +476,14 @@ mod tests {
     fn route_and_propagation_interruptions_recover_caller_reason() {
         let cancelled = ExecutionContext {
             cancellation: CancellationToken::new(),
-            deadline: Instant::now() + Duration::from_secs(1),
+            deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(1)),
         };
         cancelled.cancellation.cancel();
         assert!(matches!(interrupted(&cancelled), IssueError::Cancelled));
 
         let timed_out = ExecutionContext {
             cancellation: CancellationToken::new(),
-            deadline: Instant::now(),
+            deadline: aster_acme::solver::Deadline::At(Instant::now()),
         };
         assert!(matches!(interrupted(&timed_out), IssueError::TimedOut));
     }
@@ -495,7 +503,7 @@ mod tests {
     fn provider_timeout_requires_an_expired_deadline_and_cancellation_wins() {
         let expired = ExecutionContext {
             cancellation: CancellationToken::new(),
-            deadline: Instant::now(),
+            deadline: aster_acme::solver::Deadline::At(Instant::now()),
         };
         assert!(matches!(
             provider_failure(&expired, provider_error(ProviderErrorCode::ProviderTimeout)),
@@ -511,7 +519,7 @@ mod tests {
 
         let active = ExecutionContext {
             cancellation: CancellationToken::new(),
-            deadline: Instant::now() + Duration::from_secs(1),
+            deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(1)),
         };
         assert!(matches!(
             provider_failure(&active, provider_error(ProviderErrorCode::ProviderTimeout)),

@@ -241,7 +241,9 @@ fn solver(dns: Arc<Dns>) -> ProviderDns {
 fn controls() -> IssueExecution {
     IssueExecution {
         context: ExecutionContext {
-            deadline: std::time::Instant::now() + Duration::from_secs(10),
+            deadline: aster_acme::solver::Deadline::At(
+                std::time::Instant::now() + Duration::from_secs(10),
+            ),
             ..execution()
         },
         poll_interval: Duration::from_millis(1),
