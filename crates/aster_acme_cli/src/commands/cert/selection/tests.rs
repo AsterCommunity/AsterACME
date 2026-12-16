@@ -485,7 +485,7 @@ fn verification_source_is_explicit_in_text_and_json() {
         RevocationState::Pending,
         RevocationState::Confirmed,
     ] {
-        record.revocation.state = state;
+        record.revocation = crate::commands::cert::render::tests::revocation_in(state);
         for verified in [false, true] {
             let text = crate::commands::cert::render::inspection::show(
                 std::slice::from_ref(&record),
@@ -557,11 +557,15 @@ fn certificate_yes_has_short_and_long_forms_without_implying_force_or_other_perm
 fn selectors_distinguish_revoked_and_unconfirmed_certificate_generations() {
     let mut request = record('a', "2026-01-01T00:00:00Z");
     request.phase = aster_acme_core::workflow::IssuancePhase::Completed;
-    request.revocation.state = aster_acme_core::revocation::RevocationState::Pending;
+    request.revocation = crate::commands::cert::render::tests::revocation_in(
+        aster_acme_core::revocation::RevocationState::Pending,
+    );
     assert!(
         crate::commands::cert::selection::choice_label(&request).contains("revocation pending")
     );
-    request.revocation.state = aster_acme_core::revocation::RevocationState::Confirmed;
+    request.revocation = crate::commands::cert::render::tests::revocation_in(
+        aster_acme_core::revocation::RevocationState::Confirmed,
+    );
     assert!(crate::commands::cert::selection::choice_label(&request).contains("revoked"));
 }
 

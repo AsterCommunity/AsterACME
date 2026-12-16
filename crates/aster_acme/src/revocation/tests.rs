@@ -4,14 +4,14 @@ use crate::{
     crypto::{CryptoError, JwsSigner, key::SoftwareSigningKey, key_algorithm::KeyAlgorithm},
     issuance::IssueError,
     revocation::{
-        RevocationIssuer, RevocationRecord, RevocationService, RevocationSigner,
+        RevocationError, RevocationIssuer, RevocationRecord, RevocationService, RevocationSigner,
         RevocationSigningMethod, RevocationTarget, authority::RevocationAuthority,
     },
     solver::ExecutionContext,
     storage::revocation::RevocationSession,
     transport::{HttpPool, TransportError, TransportOptions},
 };
-use aster_acme_core::revocation::RevocationState;
+use aster_acme_core::revocation::{Revocation, RevocationState};
 use aster_acme_protocol::{jws::FlattenedJws, revocation::RevocationReason, url::AcmeUrl};
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -50,12 +50,12 @@ impl RevocationSession for Session {
         self.writes.fetch_add(1, Ordering::SeqCst);
         if self.fail_save.load(Ordering::SeqCst)
             || self.fail_confirmation.load(Ordering::SeqCst)
-                && record.state == RevocationState::Confirmed
+                && record.state() == RevocationState::Confirmed
         {
             return Err(IssueError::InvalidInput("injected checkpoint failure"));
         }
         *self.record.lock().await = record.clone();
-        if record.state == RevocationState::Pending
+        if record.state() == RevocationState::Pending
             && let Some(token) = &self.cancel_on_intent
         {
             token.cancel();
@@ -182,7 +182,7 @@ impl Fixture {
                     &execution()
                 )
                 .await,
-            Err(IssueError::RevocationUncertain(_))
+            Err(IssueError::Revocation(RevocationError::Uncertain(_)))
         ));
     }
 }
@@ -230,12 +230,14 @@ async fn both_authorities_sign_exact_der_reason_nonce_and_exclusive_identity() {
             )
             .await
             .unwrap();
-        assert_eq!(record.state, RevocationState::Confirmed);
+        assert_eq!(record.state(), RevocationState::Confirmed);
         assert_eq!(
-            record.certificate_sha256,
+            record
+                .binding()
+                .map(|binding| binding.certificate_sha256.clone()),
             Some(f.session.target.fingerprint().unwrap())
         );
-        assert!(record.requested_at.is_some() && record.confirmed_at.is_some());
+        assert!(record.requested_at().is_some() && record.confirmed_at().is_some());
         let posts = f.posts().await;
         assert_eq!(posts.len(), 1);
         assert_eq!(posts[0].url.path(), "/vendor/revoke");
@@ -300,7 +302,7 @@ async fn certificate_mode_accepts_external_expired_target_without_account_or_iss
             .revoke(&mut f.session, None, &execution())
             .await
             .unwrap()
-            .state,
+            .state(),
         RevocationState::Confirmed
     );
     let posts = f.posts().await;
@@ -453,7 +455,7 @@ async fn unknown_outcome_keeps_target_reason_and_prior_uncertainty_across_author
     let mut f = Fixture::new().await;
     f.pending().await;
     let pending = f.session.revocation().await.unwrap();
-    assert_eq!(pending.state, RevocationState::Pending);
+    assert_eq!(pending.state(), RevocationState::Pending);
     let service = f.service(RevocationSigningMethod::CertificateKey);
     assert!(
         service
@@ -469,10 +471,10 @@ async fn unknown_outcome_keeps_target_reason_and_prior_uncertainty_across_author
     f.reply(problem(403, "unauthorized")).await;
     assert!(matches!(
         service.revoke(&mut f.session, None, &execution()).await,
-        Err(IssueError::RevocationUncertain(_))
+        Err(IssueError::Revocation(RevocationError::Uncertain(_)))
     ));
     assert_eq!(
-        f.session.revocation().await.unwrap().state,
+        f.session.revocation().await.unwrap().state(),
         RevocationState::Pending
     );
     f.reply(problem(400, "alreadyRevoked")).await;
@@ -480,32 +482,38 @@ async fn unknown_outcome_keeps_target_reason_and_prior_uncertainty_across_author
         .revoke(&mut f.session, None, &execution())
         .await
         .unwrap();
-    assert_eq!(confirmed.state, RevocationState::Confirmed);
-    assert_eq!(confirmed.reason, pending.reason);
-    assert_eq!(confirmed.requested_at, pending.requested_at);
+    assert_eq!(confirmed.state(), RevocationState::Confirmed);
+    assert_eq!(
+        confirmed.binding().unwrap().reason,
+        pending.binding().unwrap().reason
+    );
+    assert_eq!(confirmed.requested_at(), pending.requested_at());
     assert!(matches!(
-        confirmed.signer,
-        Some(RevocationSigner::CertificateKey { .. })
+        confirmed.binding().unwrap().signer,
+        RevocationSigner::CertificateKey { .. }
     ));
 }
 
 #[tokio::test]
-async fn checkpoint_target_drift_and_incomplete_requested_state_are_never_replayed() {
-    for case in 0..3 {
+async fn checkpoint_target_drift_is_never_replayed() {
+    for case in 0..2 {
         let mut f = Fixture::new().await;
         f.pending().await;
-        match case {
-            0 => f.session.record.lock().await.certificate_sha256 = Some("different".into()),
-            1 => f.session.record.lock().await.directory = None,
-            _ => f.session.record.lock().await.signer = None,
+        {
+            let mut record = f.session.record.lock().await;
+            let Revocation::Pending { binding, .. } = &mut *record else {
+                panic!("expected a pending checkpoint");
+            };
+            match case {
+                0 => binding.certificate_sha256 = "different".into(),
+                _ => binding.directory = AcmeUrl::new("https://other.example/directory").unwrap(),
+            }
         }
         let service = f.service(RevocationSigningMethod::CertificateKey);
-        assert!(
-            service
-                .revoke(&mut f.session, None, &execution())
-                .await
-                .is_err()
-        );
+        assert!(matches!(
+            service.revoke(&mut f.session, None, &execution()).await,
+            Err(IssueError::Revocation(RevocationError::CheckpointMismatch))
+        ));
         assert_eq!(f.posts().await.len(), 1);
     }
 }
@@ -554,11 +562,11 @@ async fn timeout_after_send_and_caller_drop_retain_pending_without_automatic_rep
         } else {
             assert!(matches!(
                 service.revoke(&mut f.session, None, &controls).await,
-                Err(IssueError::RevocationInterrupted)
+                Err(IssueError::Revocation(RevocationError::Interrupted))
             ));
         }
         assert_eq!(
-            f.session.revocation().await.unwrap().state,
+            f.session.revocation().await.unwrap().state(),
             RevocationState::Pending
         );
         assert_eq!(f.posts().await.len(), 1);
@@ -587,7 +595,7 @@ async fn failed_intent_write_sends_nothing_and_failed_confirmation_preserves_pen
             .is_err()
     );
     assert_eq!(
-        f.session.revocation().await.unwrap().state,
+        f.session.revocation().await.unwrap().state(),
         RevocationState::Pending
     );
     f.session.fail_confirmation.store(false, Ordering::SeqCst);
@@ -597,7 +605,7 @@ async fn failed_intent_write_sends_nothing_and_failed_confirmation_preserves_pen
             .revoke(&mut f.session, None, &execution())
             .await
             .unwrap()
-            .state,
+            .state(),
         RevocationState::Confirmed
     );
 }
@@ -696,18 +704,17 @@ async fn unexpected_success_redirects_nonproblem_errors_and_server_errors_stay_p
         let service = f.service(RevocationSigningMethod::CertificateKey);
         assert!(matches!(
             service.revoke(&mut f.session, None, &execution()).await,
-            Err(IssueError::RevocationUncertain(_))
+            Err(IssueError::Revocation(RevocationError::Uncertain(_)))
         ));
         let pending = f.session.revocation().await.unwrap();
-        assert_eq!(pending.state, RevocationState::Pending);
-        assert!(pending.certificate_sha256.is_some());
-        assert!(pending.signer.is_some());
+        assert_eq!(pending.state(), RevocationState::Pending);
+        assert!(pending.binding().is_some());
         assert_eq!(f.posts().await.len(), 1);
         // A later definite refusal cannot erase this first uncertain attempt.
         f.reply(problem(403, "unauthorized")).await;
         assert!(matches!(
             service.revoke(&mut f.session, None, &execution()).await,
-            Err(IssueError::RevocationUncertain(_))
+            Err(IssueError::Revocation(RevocationError::Uncertain(_)))
         ));
         assert_eq!(f.session.revocation().await.unwrap(), pending);
     }

@@ -122,6 +122,8 @@ async fn timeout_rate_limit_malformed_and_unexpected_status_preserve_uncertain_i
         ResponseTemplate::new(429)
             .set_body_json(serde_json::json!({"type":"urn:ietf:params:acme:error:rateLimited"})),
         ResponseTemplate::new(503).set_body_string("unavailable"),
+        // A bare 4xx may come from a proxy; it does not prove the CA refused.
+        ResponseTemplate::new(403).set_body_string("forbidden"),
         ResponseTemplate::new(200).set_body_string("invalid JSON"),
         ResponseTemplate::new(201).set_body_json(serde_json::json!({"status":"deactivated"})),
         ResponseTemplate::new(200).set_body_json(serde_json::json!({"status":"valid"})),
@@ -270,4 +272,37 @@ async fn only_bad_nonce_is_retried_with_a_fresh_signature() {
         store.record.lock().await.as_ref().unwrap().deactivation,
         DeactivationState::Confirmed
     );
+}
+
+#[tokio::test]
+async fn failure_before_sending_and_explicit_refusal_leave_no_pending_deactivation() {
+    for case in ["nonce", "refused"] {
+        let (server, service, store, key) = fixture(local_options()).await;
+        if case == "nonce" {
+            Mock::given(method("HEAD"))
+                .and(path("/nonce"))
+                .respond_with(ResponseTemplate::new(500))
+                .with_priority(1)
+                .mount(&server)
+                .await;
+        } else {
+            Mock::given(method("POST"))
+                .and(path("/account/1"))
+                .respond_with(ResponseTemplate::new(403).set_body_json(
+                    serde_json::json!({"type":"urn:ietf:params:acme:error:unauthorized"}),
+                ))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        assert!(service.deactivate(&key).await.is_err());
+        let record = store.record.lock().await.clone().unwrap();
+        assert_eq!(
+            record.deactivation,
+            DeactivationState::NotRequested,
+            "{case}"
+        );
+        let sent = posts(&server.received_requests().await.unwrap()).len();
+        assert_eq!(sent, usize::from(case == "refused"));
+    }
 }

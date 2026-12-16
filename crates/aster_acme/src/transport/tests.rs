@@ -9,6 +9,8 @@ use wiremock::{
     matchers::{method, path},
 };
 
+mod submission;
+
 pub(crate) async fn server(options: TransportOptions) -> (MockServer, AcmeClient) {
     let server = MockServer::start().await;
     Mock::given(method("GET")).and(path("/directory")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"newNonce":format!("{}/nonce",server.uri()),"newAccount":format!("{}/account",server.uri()),"keyChange":format!("{}/key-change",server.uri()),"unknownExtension":true}))).mount(&server).await;

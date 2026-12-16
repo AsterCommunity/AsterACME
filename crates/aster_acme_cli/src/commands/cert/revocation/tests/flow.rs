@@ -219,7 +219,7 @@ async fn certificate_key_mode_uses_saved_key_without_any_account_and_preserves_m
     let csr = std::fs::read(f.generation.join("request.der")).unwrap();
     let chain = std::fs::read(f.generation.join("fullchain.pem")).unwrap();
     let record = f.submit("certificate-key").await;
-    assert_eq!(record.revocation.state, RevocationState::Confirmed);
+    assert_eq!(record.revocation.state(), RevocationState::Confirmed);
     assert!(!f.temp.path().join("accounts").exists());
     assert_eq!(
         std::fs::read(f.generation.join("request.der")).unwrap(),
@@ -263,7 +263,7 @@ async fn account_mode_needs_no_certificate_key_or_csr_and_can_revoke_expired_lea
     std::fs::remove_file(f.generation.join("request.der")).unwrap();
     std::fs::remove_file(f.generation.join("material.sha256")).unwrap();
     let record = f.submit("account").await;
-    assert_eq!(record.revocation.state, RevocationState::Confirmed);
+    assert_eq!(record.revocation.state(), RevocationState::Confirmed);
     let posts = f.posts().await;
     assert_eq!(posts.len(), 1);
     let jws: FlattenedJws = serde_json::from_slice(&posts[0].body).unwrap();
@@ -284,7 +284,7 @@ async fn certificate_mode_needs_no_csr_and_accepts_expired_certificate() {
     std::fs::remove_file(f.generation.join("request.der")).unwrap();
     std::fs::remove_file(f.generation.join("material.sha256")).unwrap();
     assert_eq!(
-        f.submit("certificate-key").await.revocation.state,
+        f.submit("certificate-key").await.revocation.state(),
         RevocationState::Confirmed
     );
 }
@@ -321,7 +321,7 @@ async fn missing_certificate_key_does_not_fall_back_to_an_account_and_confirmati
         .await
         .unwrap();
     assert_eq!(
-        session.revocation().await.unwrap().state,
+        session.revocation().await.unwrap().state(),
         RevocationState::NotRequested
     );
 }
@@ -424,7 +424,7 @@ async fn pending_revocation_survives_reopen_keeps_reason_and_reports_actual_sign
         .await
         .unwrap();
     let pending = session.revocation().await.unwrap();
-    assert_eq!(pending.state, RevocationState::Pending);
+    assert_eq!(pending.state(), RevocationState::Pending);
     drop(session);
     let mut changed = f.args("certificate-key", true);
     changed.reason = Some(aster_acme_protocol::revocation::RevocationReason::KeyCompromise);
@@ -458,8 +458,8 @@ async fn pending_revocation_survives_reopen_keeps_reason_and_reports_actual_sign
         .submit(client, &Fixture::execution())
         .await
         .unwrap();
-    assert_eq!(record.revocation.state, RevocationState::Confirmed);
-    assert_eq!(record.revocation.requested_at, pending.requested_at);
+    assert_eq!(record.revocation.state(), RevocationState::Confirmed);
+    assert_eq!(record.revocation.requested_at(), pending.requested_at());
     let text = crate::commands::cert::render::lifecycle::revoked(
         &record,
         crate::common::session::Format::plain(false),
@@ -575,7 +575,13 @@ async fn explicit_reason_reaches_the_single_submission_transaction() {
         .submit(client, &Fixture::execution())
         .await
         .unwrap();
-    assert_eq!(record.revocation.reason, args.reason);
+    assert_eq!(
+        record
+            .revocation
+            .binding()
+            .and_then(|binding| binding.reason),
+        args.reason
+    );
     let posts = f.posts().await;
     let jws: FlattenedJws = serde_json::from_slice(&posts[0].body).unwrap();
     let payload: serde_json::Value =

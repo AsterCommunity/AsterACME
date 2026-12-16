@@ -3,12 +3,19 @@
 use crate::account::{
     AccountError, AccountService, AcmeAccount, ContactUpdateError, validate_contacts,
 };
-use crate::{crypto::JwsSigner, transport::json_payload};
+use crate::{
+    account::AccountRecord,
+    crypto::JwsSigner,
+    storage::account::AccountLease,
+    transport::{AcmeResponse, NotSent, SubmissionOutcome, json_payload},
+};
 use aster_acme_core::{
     account::{AccountAction, AccountOperation, DeactivationState},
     protocol::AccountStatus,
 };
 use aster_acme_protocol::account::{AccountObject, AccountStatusRequest, AccountUpdateRequest};
+use aster_acme_protocol::url::AcmeUrl;
+use std::sync::Arc;
 
 impl AccountService {
     /// Replace the complete account contact list under [RFC 8555 §7.3.2](https://datatracker.ietf.org/doc/html/rfc8555#section-7.3.2).
@@ -53,33 +60,25 @@ impl AccountService {
         }
         .await
         .map_err(|error| ContactUpdateError::NotSubmitted(Box::new(error)))?;
-        let submitted = std::sync::atomic::AtomicBool::new(false);
-        let response = self
+        let response = match self
             .client
-            .signed_observed(
-                &account_url,
-                signer,
-                Some(&account_url),
-                &payload,
-                &submitted,
-                || std::future::ready(Ok(())),
-            )
+            .submit(&account_url, signer, Some(&account_url), &payload, || {
+                std::future::ready(Ok::<(), std::convert::Infallible>(()))
+            })
             .await
-            .map_err(|error| {
-                if matches!(
-                    error,
-                    crate::transport::TransportError::RetryPreparation { .. }
-                ) && error.is_definitive_rejection()
-                {
-                    ContactUpdateError::Rejected(Box::new(error.into()))
-                } else if !submitted.load(std::sync::atomic::Ordering::SeqCst) {
-                    ContactUpdateError::NotSubmitted(Box::new(error.into()))
-                } else if error.is_definitive_rejection() {
-                    ContactUpdateError::Rejected(Box::new(error.into()))
-                } else {
-                    ContactUpdateError::Unconfirmed(Box::new(error.into()))
-                }
-            })?;
+        {
+            SubmissionOutcome::Accepted(response) => response,
+            SubmissionOutcome::NotSent(NotSent::Preparation(error)) => {
+                return Err(ContactUpdateError::NotSubmitted(Box::new(error.into())));
+            }
+            SubmissionOutcome::NotSent(NotSent::Intent(never)) => match never {},
+            SubmissionOutcome::Rejected(error) => {
+                return Err(ContactUpdateError::Rejected(Box::new(error.into())));
+            }
+            SubmissionOutcome::Deferred(error) | SubmissionOutcome::Unknown(error) => {
+                return Err(ContactUpdateError::Unconfirmed(Box::new(error.into())));
+            }
+        };
         if response.status != reqwest::StatusCode::OK {
             return Err(ContactUpdateError::Unconfirmed(Box::new(
                 AccountError::InvalidResponse,
@@ -207,18 +206,8 @@ impl AccountService {
                 return Err(AccountError::InvalidResponse);
             }
         }
-        record.deactivation = DeactivationState::Pending;
-        self.store.save(&record, &lease).await?;
         let response = self
-            .client
-            .signed(
-                &account_url,
-                signer,
-                Some(&account_url),
-                &json_payload(&AccountStatusRequest {
-                    status: AccountStatus::Deactivated,
-                })?,
-            )
+            .send_deactivation(signer, &mut record, &account_url, &lease)
             .await?;
         if response.status != reqwest::StatusCode::OK {
             return Err(AccountError::InvalidResponse);
@@ -240,5 +229,46 @@ impl AccountService {
             contacts: account.contact.unwrap_or_default(),
             recovered: false,
         })
+    }
+
+    /// Submit deactivation with its Pending intent. Nothing sent, or a definitive
+    /// refusal, leaves no pending deactivation; only an uncertain result keeps it.
+    async fn send_deactivation(
+        &self,
+        signer: &dyn JwsSigner,
+        record: &mut AccountRecord,
+        account_url: &AcmeUrl,
+        lease: &Arc<dyn AccountLease>,
+    ) -> Result<AcmeResponse, AccountError> {
+        let payload = json_payload(&AccountStatusRequest {
+            status: AccountStatus::Deactivated,
+        })?;
+        let outcome = self
+            .client
+            .submit(account_url, signer, Some(account_url), &payload, || async {
+                record.deactivation = DeactivationState::Pending;
+                self.store
+                    .save(record, lease)
+                    .await
+                    .map_err(AccountError::from)
+            })
+            .await;
+        match outcome {
+            SubmissionOutcome::Accepted(response) => Ok(response),
+            SubmissionOutcome::NotSent(NotSent::Preparation(error)) => Err(error.into()),
+            SubmissionOutcome::NotSent(NotSent::Intent(error)) => {
+                record.deactivation = DeactivationState::NotRequested;
+                self.store.save(record, lease).await?;
+                Err(error)
+            }
+            SubmissionOutcome::Rejected(error) => {
+                record.deactivation = DeactivationState::NotRequested;
+                self.store.save(record, lease).await?;
+                Err(error.into())
+            }
+            SubmissionOutcome::Deferred(error) | SubmissionOutcome::Unknown(error) => {
+                Err(error.into())
+            }
+        }
     }
 }

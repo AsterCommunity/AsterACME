@@ -98,7 +98,7 @@ pub(in crate::commands::cert) fn list(
                     .as_ref()
                     .filter(|_| {
                         record.is_in_use
-                            && matches!(record.revocation.state, RevocationState::NotRequested)
+                            && matches!(record.revocation.state(), RevocationState::NotRequested)
                     })
                     .map(|plan| plan.renew_at),
             ),
@@ -127,7 +127,7 @@ pub(in crate::commands::cert::render) fn local_status_style(
     record: &IssueRecord,
     now: time::OffsetDateTime,
 ) -> Style {
-    match record.revocation.state {
+    match record.revocation.state() {
         RevocationState::Confirmed => Style::Red,
         RevocationState::Pending => Style::Yellow,
         RevocationState::NotRequested
@@ -177,7 +177,7 @@ pub(in crate::commands::cert) fn show(
                 operation,
                 expired_locally: operation.expired(now),
                 renewal_due: operation.is_in_use
-                    && matches!(operation.revocation.state, RevocationState::NotRequested)
+                    && matches!(operation.revocation.state(), RevocationState::NotRequested)
                     && operation
                         .renewal
                         .as_ref()
@@ -187,7 +187,7 @@ pub(in crate::commands::cert) fn show(
                     order_refreshed: verified,
                     authorizations_refreshed: verified,
                 },
-                revocation_source: operation.revocation.state.into(),
+                revocation_source: operation.revocation.state().into(),
             })
             .collect::<Vec<_>>();
         return Ok(serde_json::to_string_pretty(&views)?);
