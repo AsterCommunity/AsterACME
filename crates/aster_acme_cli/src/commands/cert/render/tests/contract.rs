@@ -182,7 +182,7 @@ fn certificate_reports_match_pre_split_bytes_and_exit_statuses() {
                 result: RenewalResult::Cancelled,
             },
         ],
-        ..RenewalBatch::empty()
+        cancelled: false,
     };
     reports.push((
         "batch",

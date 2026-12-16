@@ -22,6 +22,7 @@
 - 模块文档在前，相关use/mod/常量紧凑组织；同一概念的类型及impl相邻，主要入口在前、辅助函数按调用顺序就近。
 - 相邻函数、类型、impl、trait、测试与内联mod之间留一行空行。注释/属性紧贴条目；函数体按实际阶段分段，不给每条语句机械加空行。
 - 一个文件最多一个末尾cfg(test) mod tests；测试import/helper归该测试区域，外部测试模块按归属拆分，不增加重复verification模块。
+- 生产函数、类型、字段、use和语句不挂cfg(test)/cfg(not(test))/cfg!(test)，测试专用入口由调用方注入或放进测试模块，行为从外部驱动证明；scripts/check-test-cfg.py守卫，范围见其docstring。
 - 使用stable cargo fmt；条目间距仍需审查，不全局打开会分割函数体的空行配置。
 - crate拥有自己的README；内部API变化在同一变更更新声明、调用方、测试和文档。
 

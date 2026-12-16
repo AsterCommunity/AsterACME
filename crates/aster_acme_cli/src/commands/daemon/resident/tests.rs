@@ -1,6 +1,6 @@
 use crate::{
     commands::{
-        cert::report::RenewalBatch,
+        cert::report::tests::empty_batch,
         daemon::{
             DaemonReport,
             resident::{Cycle, interval, run_loop},
@@ -46,7 +46,7 @@ impl Cycle for CancellingCycle {
         }
         Ok(DaemonReport {
             ari: Report::default(),
-            renewals: RenewalBatch::empty(),
+            renewals: empty_batch(),
             deployment_retries: Vec::new(),
             deployment_cancelled: false,
             data_dir: ".".into(),

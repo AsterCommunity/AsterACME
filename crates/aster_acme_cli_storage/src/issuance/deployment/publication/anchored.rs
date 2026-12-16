@@ -12,16 +12,11 @@ use std::{
     path::Path,
 };
 
-#[cfg(test)]
-use std::path::PathBuf;
-
 pub(super) struct Temporary {
     directory: File,
     file: File,
     name: OsString,
     destination: OsString,
-    #[cfg(test)]
-    path: PathBuf,
     committed: bool,
 }
 
@@ -122,8 +117,6 @@ impl Temporary {
         Ok(Self {
             directory,
             file,
-            #[cfg(test)]
-            path: parent(path)?.join(&name),
             name,
             destination: path
                 .file_name()
@@ -138,10 +131,6 @@ impl Temporary {
     }
     pub(super) fn as_file_mut(&mut self) -> &mut File {
         &mut self.file
-    }
-    #[cfg(test)]
-    pub(super) fn path(&self) -> &Path {
-        &self.path
     }
 
     pub(super) fn inspect(&self, path: &Path) -> Result<(), IssueError> {
