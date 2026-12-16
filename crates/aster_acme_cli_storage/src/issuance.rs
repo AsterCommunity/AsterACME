@@ -42,8 +42,6 @@ const JOURNAL_VERSION: u32 = 1;
 pub enum ProviderSolverId {
     /// Current built-in DNS provider solver (`dns_provider`).
     Current,
-    /// Legacy external-script solver saved by older versions (`dns_external`).
-    LegacyExternal,
     /// Any other or unrecognized saved solver ID.
     Other,
 }
@@ -54,7 +52,6 @@ impl ProviderSolverId {
     pub fn from_saved_id(id: &str) -> Self {
         match id {
             "dns_provider" => Self::Current,
-            "dns_external" => Self::LegacyExternal,
             _ => Self::Other,
         }
     }
@@ -599,15 +596,13 @@ pub fn provider_referenced(root: &Path, provider: &str) -> std::io::Result<bool>
         }
         let config = selection(&slot)
             .map_err(|_| std::io::Error::other("cannot verify certificate provider references"))?;
-        if matches!(
-            ProviderSolverId::from_saved_id(&config.cert.solver_id),
-            ProviderSolverId::Current | ProviderSolverId::LegacyExternal
-        ) && config
-            .cert
-            .solver_config
-            .get("provider_instance_id")
-            .and_then(serde_json::Value::as_str)
-            == Some(provider)
+        if ProviderSolverId::from_saved_id(&config.cert.solver_id) == ProviderSolverId::Current
+            && config
+                .cert
+                .solver_config
+                .get("provider_instance_id")
+                .and_then(serde_json::Value::as_str)
+                == Some(provider)
         {
             return Ok(true);
         }
