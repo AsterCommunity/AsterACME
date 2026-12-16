@@ -109,7 +109,8 @@ struct CreateTxtRecordRequest<'a> {
 // CreateTXTRecord accepts TTL 1..=604800 with a plan-dependent minimum, and the
 // official page does not state a default for an omitted TTL:
 // <https://cloud.tencent.com/document/api/1427/112178>
-// The provider default therefore sends 600 explicitly. 600 is the free plan's
+// For the DNS service's default this provider therefore sends 600, a documented
+// value that every plan accepts: 600 is the free plan's
 // minimum and every other plan's minimum is lower, so every plan accepts it; the
 // 604800 maximum is the same for all plans. Requested values are clamped to
 // 600..=604800 so that they are accepted on every plan.

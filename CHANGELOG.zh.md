@@ -12,16 +12,16 @@
 
 - **已保存的 `dns_external` 记录不再按 DNS provider 记录处理（#78）** — `dns_external` solver ID 只由 0.1.0-alpha.1 写出。带此 ID 的记录现在与其他非 provider solver 一样处理：其上待清理的 DNS 发布不再让 `cert remove` 拒绝并提示一条 `provider cleanup` 根本处理不了的命令，也不再算作阻止 `provider remove` 的引用。这类记录发布过的 TXT 值仍留在 DNS 服务商处，需要手动删除。`dns_provider` 记录行为不变。库 API 破坏性变更：删除 `aster_acme_cli_storage::issuance::ProviderSolverId::LegacyExternal`，`ProviderSolverId::from_saved_id("dns_external")` 返回 `Other`。
 
-- **Profile TTL 为 0 现在表示由 provider 使用默认 TTL（#77）** — DNS provider Profile 的 `ttl_seconds = 0` 不再请求 TTL，ADPP 请求省略 `ttl_seconds` 字段。此前宿主会发送 0 并在运行 provider 前将其拒绝，每次 present 都失败，订单无法推进。内置后端对 0 的处理如下；非 0 值行为不变：
+- **Profile TTL 为 0 现在表示使用 DNS 服务的默认 TTL（#77）** — DNS provider Profile 的 `ttl_seconds = 0` 不指定 TTL：DNS 服务有文档化默认值时 provider 省略该字段；没有时发送该服务所有套餐都接受的文档值。ADPP 请求省略 `ttl_seconds` 字段。此前宿主会发送 0 并在运行 provider 前将其拒绝，每次 present 都失败，订单无法推进。内置 provider 对 0 的处理如下；非 0 值行为不变：
 
-  | 后端 | 之前 | 现在 |
+  | DNS 服务 | 之前 | 现在 |
   | --- | --- | --- |
   | Cloudflare | 0 → 60 | 省略 `ttl`，由 Cloudflare 自动 TTL（DNS-only 记录为 300 秒） |
   | 阿里云 DNS | 0 → zone `MinTtl` | 省略 `TTL`，阿里云默认值（600 秒） |
   | DNSPod | 0 → 600 | 0 → 600（所有套餐可用） |
   | 华为云 | 0 → 300 | 省略 `ttl`，华为云默认值（300 秒） |
 
-  Profile 与签发 journal 仍保存整数 TTL；旧版本以 0 冻结的发布计划恢复时按 provider 默认处理。计划 TTL 为 `null` 的 journal（没有任何发布版本写出过）会被拒绝，错误信息指出 `publication_plan.ttl_seconds`。`provider show` 显示 `0 (provider default)`，JSON 输出仍为 `0`。库 API 破坏性变更：`aster_acme_dns::DnsRecord::ttl_seconds` 由 `Option<u32>` 改为新类型 `aster_acme_dns::RequestedTtl`（`ProviderDefault` 或 `Seconds(NonZeroU32)`，序列化为整数，0 即 `ProviderDefault`）；`aster_acme_cli_storage::provider::ProviderProfile::ttl_seconds` 由 `u32` 改为 `RequestedTtl`。
+  Profile 与签发 journal 仍保存整数 TTL；旧版本以 0 冻结的发布计划恢复时使用 DNS 服务的默认值。计划 TTL 为 `null` 的 journal（没有任何发布版本写出过）会被拒绝，错误信息指出 `certs/<name>/<generation>/operation.toml` 中的 `authorizations_json[].publication_plan.ttl_seconds`。`provider show` 显示 `0 (DNS service default)`，JSON 输出仍为 `0`。库 API 破坏性变更：`aster_acme_dns::DnsRecord::ttl_seconds` 由 `Option<u32>` 改为新类型 `aster_acme_dns::RequestedTtl`（`ServiceDefault` 或 `Seconds(NonZeroU32)`，序列化为整数，0 即 `ServiceDefault`）；`aster_acme_cli_storage::provider::ProviderProfile::ttl_seconds` 由 `u32` 改为 `RequestedTtl`。
 
 ### 移除
 

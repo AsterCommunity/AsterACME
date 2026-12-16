@@ -33,8 +33,8 @@ use zeroize::ZeroizeOnDrop;
 pub const BACKEND_ID: &str = "com.astercosm.acme.dns.aliyun";
 const HOST: &str = "alidns.aliyuncs.com";
 const VERSION: &str = "2015-01-09";
-// AddDomainRecord's TTL parameter is optional (default 600 seconds), so the
-// provider default omits it. Requested values up to 86400 seconds are accepted;
+// AddDomainRecord's TTL parameter is optional (default 600 seconds), so the DNS
+// service's default omits it. Requested values up to 86400 seconds are accepted;
 // larger values are clamped to this public maximum.
 // <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-adddomainrecord>
 const MAX_TTL: u32 = 86400;

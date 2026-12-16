@@ -388,7 +388,7 @@ fn explicit_target_is_sent_without_claiming_a_resolved_cname_chain() {
 }
 
 #[test]
-fn provider_default_ttl_is_omitted_from_the_wire_and_seconds_are_sent_as_is() {
+fn service_default_ttl_is_omitted_from_the_wire_and_seconds_are_sent_as_is() {
     for (ttl, expected) in [(0, None), (1, Some(1)), (120, Some(120))] {
         let mut record = record();
         record.ttl_seconds = ttl.into();

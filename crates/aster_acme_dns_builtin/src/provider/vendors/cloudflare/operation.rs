@@ -509,7 +509,7 @@ impl Operation {
             name: self.record().name.trim_end_matches('.'),
             content: &self.record().value,
             // `ttl` is optional and defaults to 1 ("automatic", 300 seconds for
-            // DNS-only records), so the provider default omits it. Requested
+            // DNS-only records), so the DNS service's default omits it. Requested
             // values are clamped to the accepted 60..=86400; this backend
             // never sends 1 itself.
             // <https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/>

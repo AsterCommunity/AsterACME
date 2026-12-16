@@ -34,9 +34,9 @@ async fn released_journal(ttl: &str) -> (crate::issuance::tests::Fixture, std::p
 }
 
 #[tokio::test]
-async fn released_plan_ttls_read_as_provider_default_or_seconds_and_keep_their_integer() {
+async fn released_plan_ttls_read_as_service_default_or_seconds_and_keep_their_integer() {
     for (saved, expected) in [
-        ("0", RequestedTtl::ProviderDefault),
+        ("0", RequestedTtl::ServiceDefault),
         ("120", RequestedTtl::from(120)),
     ] {
         let (_f, path) = released_journal(saved).await;
@@ -61,7 +61,9 @@ async fn null_plan_ttl_is_rejected_with_the_journal_field_named() {
     let (_f, path) = released_journal("null").await;
     let error = read_journal(&path).unwrap_err().to_string();
     assert!(
-        error.contains("publication_plan.ttl_seconds is null"),
+        error.contains(
+            "certs/<name>/<generation>/operation.toml: authorizations_json[].publication_plan.ttl_seconds is null"
+        ),
         "{error}"
     );
 }

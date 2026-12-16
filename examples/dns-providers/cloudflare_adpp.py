@@ -37,7 +37,6 @@ MAX_RECORD_ID_BYTES = 1024
 MAX_TTL = 2147483647
 MAX_MESSAGE_CHARS = 500
 
-DEFAULT_TTL = 120
 CLOUDFLARE_MIN_TTL = 60
 CLOUDFLARE_MAX_TTL = 86400
 COMMENT_MAX_CHARS = 100
@@ -248,7 +247,12 @@ class CloudflareClient:
 
     def create_txt(self, zone_id, name_no_dot, value, ttl, comment):
         body = {"type": "TXT", "name": name_no_dot, "content": value,
-                "ttl": ttl, "comment": comment}
+                "comment": comment}
+        # An omitted ADPP ttl_seconds asks for the DNS service's default; Cloudflare's
+        # ttl is optional and defaults to 1 ("automatic").
+        # https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/
+        if ttl is not None:
+            body["ttl"] = ttl
         payload = self.call("POST", f"/zones/{zone_id}/dns_records",
                             body=body, may_mutate=True)
         record = payload.get("result")
@@ -437,9 +441,8 @@ def present_one(client, entry, pinned_zone_id):
                 code="internal_error", side_effect="unknown")
         log(f"present {name_no_dot}: found existing record {record_id} ({ownership})")
     else:
-        effective_ttl = max(CLOUDFLARE_MIN_TTL,
-                            min(ttl if ttl is not None else DEFAULT_TTL,
-                                CLOUDFLARE_MAX_TTL))
+        effective_ttl = None if ttl is None else max(
+            CLOUDFLARE_MIN_TTL, min(ttl, CLOUDFLARE_MAX_TTL))
         record_id, ownership = create_with_reconcile(
             client, zone_id, name_no_dot, value, effective_ttl, publication_id)
         log(f"present {name_no_dot}: created record {record_id}")

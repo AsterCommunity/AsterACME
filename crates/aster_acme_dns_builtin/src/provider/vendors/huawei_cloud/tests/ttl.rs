@@ -4,7 +4,7 @@ use aster_acme_dns::operation::{OperationFactory, ProviderAction, ProviderEvent}
 use serde_json::Value;
 
 #[test]
-fn provider_default_ttl_is_omitted_and_requested_seconds_are_clamped() {
+fn service_default_ttl_is_omitted_and_requested_seconds_are_clamped() {
     for (requested, expected) in [
         (0, None),
         (1, Some(300)),

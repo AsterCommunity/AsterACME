@@ -46,6 +46,7 @@ struct Dns {
     cancel_during_present_timeout: AtomicBool,
     timeout_cleanup: AtomicBool,
     per_record_timeout: AtomicBool,
+    received_ttls: Mutex<Vec<aster_acme_dns::RequestedTtl>>,
 }
 #[async_trait]
 impl DnsLookup for Dns {
@@ -75,6 +76,10 @@ impl DnsProvider for Dns {
         execution: &ProviderExecution,
     ) -> Result<Vec<PresentResult>, ProviderFailure> {
         self.present_calls.fetch_add(1, Ordering::SeqCst);
+        self.received_ttls
+            .lock()
+            .unwrap()
+            .extend(records.iter().map(|record| record.ttl_seconds));
         let timed_out = self.timeout_present.swap(false, Ordering::SeqCst);
         if timed_out {
             tokio::time::sleep_until(tokio::time::Instant::from_std(execution.deadline)).await;

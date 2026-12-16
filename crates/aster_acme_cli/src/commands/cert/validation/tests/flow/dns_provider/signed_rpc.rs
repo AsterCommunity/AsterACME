@@ -532,7 +532,7 @@ async fn cross_process_contender() {
         cname_chain: vec![],
         name: OWNER.into(),
         value: "other-value".into(),
-        ttl_seconds: aster_acme_dns::RequestedTtl::ProviderDefault,
+        ttl_seconds: aster_acme_dns::RequestedTtl::ServiceDefault,
     };
     let store = ProviderPublicationStore::new(root.into());
     let deadline = Instant::now() + Duration::from_millis(100);

@@ -12,16 +12,16 @@
 
 - **Saved `dns_external` records are no longer DNS provider records (#78)** — The `dns_external` solver ID was written only by 0.1.0-alpha.1. Records that carry it are now treated like any other non-provider solver: a pending DNS cleanup on them no longer makes `cert remove` refuse with a `provider cleanup` hint that command could never act on, and they no longer count as references that block `provider remove`. A TXT value such a record published stays at the DNS provider and has to be removed there by hand. `dns_provider` records behave as before. Library break: `aster_acme_cli_storage::issuance::ProviderSolverId::LegacyExternal` is removed, and `ProviderSolverId::from_saved_id("dns_external")` returns `Other`.
 
-- **A profile TTL of 0 now means the provider's default TTL (#77)** — `ttl_seconds = 0` in a DNS provider profile no longer requests a TTL. ADPP requests omit the `ttl_seconds` field. Previously the host sent 0 and rejected it before running the provider, so every present failed and the order could not advance. For 0, the built-in backends now do the following; non-zero values behave as before:
+- **A profile TTL of 0 now means the DNS service's default TTL (#77)** — `ttl_seconds = 0` in a DNS provider profile specifies no TTL: the provider omits it where the DNS service documents a default, and otherwise sends a documented value that every plan of that service accepts. ADPP requests omit the `ttl_seconds` field. Previously the host sent 0 and rejected it before running the provider, so every present failed and the order could not advance. For 0, the built-in providers now do the following; non-zero values behave as before:
 
-  | Backend | Before | Now |
+  | DNS service | Before | Now |
   | --- | --- | --- |
   | Cloudflare | 0 → 60 | `ttl` omitted; Cloudflare's automatic TTL (300 seconds for DNS-only records) |
   | Alibaba Cloud DNS | 0 → zone `MinTtl` | `TTL` omitted; Alibaba Cloud's default (600 seconds) |
   | DNSPod | 0 → 600 | 0 → 600 (accepted on every plan) |
   | Huawei Cloud | 0 → 300 | `ttl` omitted; Huawei Cloud's default (300 seconds) |
 
-  Profiles and issuance journals keep their integer TTL. A publication plan frozen with 0 by an earlier version resumes with the provider default. A journal whose plan TTL is `null`, which no release writes, is refused with an error that names `publication_plan.ttl_seconds`. `provider show` prints `0 (provider default)`; its JSON output still reports `0`. Library break: `aster_acme_dns::DnsRecord::ttl_seconds` changes from `Option<u32>` to the new `aster_acme_dns::RequestedTtl` (`ProviderDefault` or `Seconds(NonZeroU32)`, serialized as an integer where 0 is `ProviderDefault`), and `aster_acme_cli_storage::provider::ProviderProfile::ttl_seconds` changes from `u32` to `RequestedTtl`.
+  Profiles and issuance journals keep their integer TTL. A publication plan frozen with 0 by an earlier version resumes with the DNS service's default. A journal whose plan TTL is `null`, which no release writes, is refused with an error that names `certs/<name>/<generation>/operation.toml` and `authorizations_json[].publication_plan.ttl_seconds`. `provider show` prints `0 (DNS service default)`; its JSON output still reports `0`. Library break: `aster_acme_dns::DnsRecord::ttl_seconds` changes from `Option<u32>` to the new `aster_acme_dns::RequestedTtl` (`ServiceDefault` or `Seconds(NonZeroU32)`, serialized as an integer where 0 is `ServiceDefault`), and `aster_acme_cli_storage::provider::ProviderProfile::ttl_seconds` changes from `u32` to `RequestedTtl`.
 
 ### Removed
 

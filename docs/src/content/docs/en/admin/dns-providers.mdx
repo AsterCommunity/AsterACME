@@ -93,7 +93,7 @@ executable = "/absolute/path/my-dns-provider"
 args = []
 allowed_zones = []          # empty = unrestricted
 timeout_seconds = 30        # per provider call (1–300)
-ttl_seconds = 120           # requested value; 0 = vendor default TTL; vendors may clamp
+ttl_seconds = 120           # requested value; 0 specifies no TTL: omitted where the DNS service documents a default, otherwise a documented value every plan accepts (DNSPod 600); DNS services may clamp
 propagation_timeout = 5     # single local check budget (1–3600)
 propagation_interval = 5    # wait before the check (1–60)
 ```

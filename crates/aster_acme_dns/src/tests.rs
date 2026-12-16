@@ -583,9 +583,9 @@ async fn default_zone_policy_allows_cross_zone_cname_but_explicit_policy_still_r
 }
 
 #[test]
-fn requested_ttl_reads_zero_as_provider_default_and_keeps_the_integer_shape() {
+fn requested_ttl_reads_zero_as_service_default_and_keeps_the_integer_shape() {
     for (seconds, expected) in [
-        (0, crate::RequestedTtl::ProviderDefault),
+        (0, crate::RequestedTtl::ServiceDefault),
         (1, crate::RequestedTtl::Seconds(std::num::NonZeroU32::MIN)),
         (120, crate::RequestedTtl::from(120)),
     ] {
@@ -605,5 +605,5 @@ fn requested_ttl_reads_zero_as_provider_default_and_keeps_the_integer_shape() {
     let mut plan = serde_json::to_value(record()).unwrap();
     plan["ttl_seconds"] = serde_json::json!(0);
     let decoded: DnsRecord = serde_json::from_value(plan).unwrap();
-    assert_eq!(decoded.ttl_seconds, crate::RequestedTtl::ProviderDefault);
+    assert_eq!(decoded.ttl_seconds, crate::RequestedTtl::ServiceDefault);
 }

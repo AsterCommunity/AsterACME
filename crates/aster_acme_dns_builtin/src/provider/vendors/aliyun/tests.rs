@@ -827,7 +827,7 @@ fn missing_saved_record_exhausts_read_budget_without_creating_again() {
 }
 
 #[test]
-fn provider_default_ttl_omits_the_parameter_and_requested_seconds_are_clamped() {
+fn service_default_ttl_omits_the_parameter_and_requested_seconds_are_clamped() {
     for (requested, ttl_query) in [
         (0, ""),
         (1, "&TTL=300"),

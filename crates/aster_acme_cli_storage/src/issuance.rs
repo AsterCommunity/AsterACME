@@ -253,7 +253,7 @@ fn read_journal(path: &Path) -> Result<IssueRecord, IssueError> {
             .map_err(|_| failure("issuance journal authorization snapshot is corrupt"))?;
         if has_null_plan_ttl(&snapshot) {
             return Err(failure(
-                "issuance journal publication_plan.ttl_seconds is null; no released aster-acme writes null, use 0 for the provider default TTL or the requested seconds",
+                "certs/<name>/<generation>/operation.toml: authorizations_json[].publication_plan.ttl_seconds is null; set it to an integer TTL in seconds (0 = DNS service default). Releases never write null",
             ));
         }
         stored.operation.authorizations = serde_json::from_value(snapshot)
@@ -270,7 +270,7 @@ fn read_journal(path: &Path) -> Result<IssueRecord, IssueError> {
     Ok(stored.operation)
 }
 
-// A requested TTL is an integer where 0 is the provider default; a null plan TTL was
+// A requested TTL is an integer where 0 is the DNS service default; a null plan TTL was
 // never written by a release, so name the field instead of reporting generic corruption.
 fn has_null_plan_ttl(authorizations: &serde_json::Value) -> bool {
     authorizations.as_array().is_some_and(|authorizations| {

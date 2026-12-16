@@ -668,7 +668,7 @@ fn requested_ttl_uses_backend_limits_without_changing_the_saved_record() {
             "POST",
         );
         let body: Value = serde_json::from_slice(&request.body).unwrap();
-        // The provider default omits `ttl`, so Cloudflare applies its automatic TTL.
+        // The DNS service's default omits `ttl`, so Cloudflare applies its automatic TTL.
         assert_eq!(body.get("ttl").cloned(), effective.map(Value::from));
         // Recovery is still bound to the exact requested record, not the vendor clamp.
         assert!(

@@ -467,7 +467,7 @@ fn vendor_error_fields_are_parsed_and_redacted_at_the_tencent_boundary() {
 }
 
 #[test]
-fn provider_default_ttl_sends_the_all_plan_minimum_and_requested_seconds_are_clamped() {
+fn service_default_ttl_sends_the_all_plan_minimum_and_requested_seconds_are_clamped() {
     for (requested, ttl) in [(0, 600), (1, 600), (3600, 3600), (700_000, 604_800)] {
         let mut record = record();
         record.ttl_seconds = requested.into();

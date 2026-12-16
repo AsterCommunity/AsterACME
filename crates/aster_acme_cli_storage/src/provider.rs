@@ -16,8 +16,8 @@ const PROFILE_LIMIT: usize = 64 * 1024;
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderProfile {
-    /// Requested DNS record TTL; `0` lets the provider use its default. Backends own
-    /// provider-specific limits.
+    /// Requested DNS record TTL; `0` uses the DNS service's default. Providers own
+    /// the DNS service's limits.
     #[serde(default = "default_ttl")]
     pub ttl_seconds: RequestedTtl,
     /// Stable backend type selected through the validated provider registry.
@@ -766,7 +766,7 @@ mod tests {
         let mut saved = toml::to_string(&original).unwrap();
         saved = saved.replace("ttl_seconds = 120\n", "ttl_seconds = 0\n");
         let decoded: ProviderProfile = toml::from_str(&saved).unwrap();
-        assert_eq!(decoded.ttl_seconds, RequestedTtl::ProviderDefault);
+        assert_eq!(decoded.ttl_seconds, RequestedTtl::ServiceDefault);
         for ttl in [2_147_483_648, u32::MAX] {
             let mut profile = original.clone();
             profile.ttl_seconds = ttl.into();

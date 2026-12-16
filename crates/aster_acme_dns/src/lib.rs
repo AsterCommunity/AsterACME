@@ -48,23 +48,24 @@ impl std::fmt::Debug for ProviderContext {
 
 /// TTL requested for a published record.
 ///
-/// Persisted as whole seconds, where `0` asks for no TTL so the DNS service applies its
-/// own documented default. Saved plans therefore keep their integer shape.
+/// Persisted as whole seconds, where `0` specifies no TTL: the provider uses the DNS
+/// service's documented default, or, when the DNS service documents none, a documented
+/// value that every plan of that service accepts. Saved plans keep their integer shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "u32", into = "u32")]
 pub enum RequestedTtl {
-    /// Send no TTL; the DNS service applies its documented default.
-    ProviderDefault,
-    /// Request this TTL; backends may clamp it to the vendor's accepted range.
+    /// Specify no TTL; the provider uses the DNS service's default.
+    ServiceDefault,
+    /// Request this TTL; providers may clamp it to the DNS service's accepted range.
     Seconds(NonZeroU32),
 }
 
 impl RequestedTtl {
-    /// Requested seconds, or `None` when the DNS service chooses the TTL.
+    /// Requested seconds, or `None` for the DNS service's default.
     #[must_use]
     pub const fn seconds(self) -> Option<u32> {
         match self {
-            Self::ProviderDefault => None,
+            Self::ServiceDefault => None,
             Self::Seconds(seconds) => Some(seconds.get()),
         }
     }
@@ -72,7 +73,7 @@ impl RequestedTtl {
 
 impl From<u32> for RequestedTtl {
     fn from(seconds: u32) -> Self {
-        NonZeroU32::new(seconds).map_or(Self::ProviderDefault, Self::Seconds)
+        NonZeroU32::new(seconds).map_or(Self::ServiceDefault, Self::Seconds)
     }
 }
 

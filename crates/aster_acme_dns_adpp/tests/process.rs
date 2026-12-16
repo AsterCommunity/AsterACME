@@ -57,7 +57,7 @@ fn fixture(mode: &str) {
     }
     if mode == "ttl" {
         for record in request["records"].as_array().unwrap() {
-            if record["publication_id"] == "default-ttl" {
+            if record["publication_id"] == "service-default-ttl" {
                 assert!(record["record"].get("ttl_seconds").is_none());
             } else {
                 assert_eq!(record["record"]["ttl_seconds"], 120);
@@ -204,11 +204,11 @@ async fn test_process_contract() {
     check_deadlines_and_cancellation(&context, &records).await;
 }
 
-/// The provider default omits `ttl_seconds` on the wire; the fixture exits nonzero
+/// The DNS service's default omits `ttl_seconds` on the wire; the fixture exits nonzero
 /// if it sees the field, and a requested TTL is sent unchanged.
 async fn check_requested_ttl(context: &ProviderContext) {
-    let mut default_ttl = record("default-ttl");
-    default_ttl.ttl_seconds = aster_acme_dns::RequestedTtl::ProviderDefault;
+    let mut default_ttl = record("service-default-ttl");
+    default_ttl.ttl_seconds = aster_acme_dns::RequestedTtl::ServiceDefault;
     let results = provider("ttl")
         .present(
             context,

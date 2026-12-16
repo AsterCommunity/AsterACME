@@ -869,7 +869,7 @@ impl Operation {
                 name: owner,
                 kind: "TXT",
                 // CreateRecordSet's `ttl` is optional (default 300, range
-                // 1~2147483647), so the provider default omits it. Requested
+                // 1~2147483647), so the DNS service's default omits it. Requested
                 // values keep the existing 300 lower bound.
                 // <https://support.huaweicloud.com/api-dns/CreateRecordSet.html>
                 ttl: self
