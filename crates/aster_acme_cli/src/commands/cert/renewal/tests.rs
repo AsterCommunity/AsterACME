@@ -887,3 +887,5 @@ impl LocalFixture {
         record
     }
 }
+
+mod provider_registry;

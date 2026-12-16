@@ -12,6 +12,10 @@
 
 - **Saved `dns_external` records are no longer DNS provider records (#78)** — The `dns_external` solver ID was written only by 0.1.0-alpha.1. Records that carry it are now treated like any other non-provider solver: a pending DNS cleanup on them no longer makes `cert remove` refuse with a `provider cleanup` hint that command could never act on, and they no longer count as references that block `provider remove`. A TXT value such a record published stays at the DNS provider and has to be removed there by hand. `dns_provider` records behave as before. Library break: `aster_acme_cli_storage::issuance::ProviderSolverId::LegacyExternal` is removed, and `ProviderSolverId::from_saved_id("dns_external")` returns `Other`.
 
+### Fixed
+
+- **Provider registry contention no longer advances renewal backoff (#76)** — When another process holds the DNS provider registry (for example `provider add/edit/remove`) through the lock timeout, `cert renew` and the daemon now report `provider registry execution lock is unavailable: lock wait timed out` with the lock-contention hint, and the saved failure count and retry time stay unchanged, as already promised for other lease contention. An unsafe registry lock path is still a storage failure that counts toward backoff, now reported as `Could not access certificate storage: <cause>` with the storage hint instead of the combined `provider registry is busy or unsafe` (or the bare `provider registry is busy`). Lock wait messages for every lease now end in `: lock wait timed out` instead of the inner lock error text. Library break: `IssueError::LeaseUnavailable(&'static str, String)` becomes `IssueError::LeaseUnavailable(LeaseKind)` with `LeaseKind { Account, Certificate, Daemon, ProviderRegistry }`, and `ProviderProfileStore::lease` returns `Result<ProviderLease, IssueError>`.
+
 ## [0.1.0-alpha.4] - 2026-11-29
 
 ### Added

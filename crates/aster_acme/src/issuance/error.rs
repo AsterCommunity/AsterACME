@@ -3,6 +3,30 @@ use crate::issuance::CertificateName;
 use crate::storage::account::AccountStoreError;
 use thiserror::Error;
 
+/// Lease whose lock wait timed out, reported by [`IssueError::LeaseUnavailable`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseKind {
+    /// Per-account lease serializing account key use and mutation.
+    Account,
+    /// Per-certificate lease serializing issuance, renewal and revocation.
+    Certificate,
+    /// Resident daemon lease, one per data directory.
+    Daemon,
+    /// Shared DNS provider registry lease held while certificate references are created or executed.
+    ProviderRegistry,
+}
+
+impl std::fmt::Display for LeaseKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Account => "account",
+            Self::Certificate => "certificate",
+            Self::Daemon => "daemon",
+            Self::ProviderRegistry => "provider registry",
+        })
+    }
+}
+
 /// Protocol/service failures without private key material.
 #[derive(Debug, Error)]
 pub enum IssueError {
@@ -18,9 +42,10 @@ pub enum IssueError {
     /// Renewal policy denied another attempt; this is not a filesystem failure.
     #[error(transparent)]
     RenewalAdmission(#[from] crate::renewal::admission::AdmissionError),
-    /// Another process owns the execution lease; this is not a failed CA attempt.
-    #[error("{0} execution lock is unavailable: {1}")]
-    LeaseUnavailable(&'static str, String),
+    /// Another process held the named lease through the lock timeout; this is not a
+    /// failed CA attempt and never advances renewal backoff.
+    #[error("{0} execution lock is unavailable: lock wait timed out")]
+    LeaseUnavailable(LeaseKind),
     /// Authorization or selected challenge reached a terminal failure independently of order status.
     #[error("CA authorization/challenge failed (authorization status: {status:?})")]
     AuthorizationFailed {
