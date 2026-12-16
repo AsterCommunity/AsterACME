@@ -24,7 +24,9 @@ use std::{
 
 mod binding;
 mod hardening;
+mod lifecycle;
 mod pkcs12;
+mod reliability;
 mod retry;
 mod run;
 
@@ -493,9 +495,6 @@ async fn interactive_selection_child() {
         Err(error) => panic!("unexpected selection error: {error}"),
     }
 }
-
-mod lifecycle;
-mod reliability;
 
 /// Incomplete Darwin process-group cleanup may override a cancellation diagnosis.
 /// This matcher is only diagnostic evidence: callers also assert `ReloadUncertain`
