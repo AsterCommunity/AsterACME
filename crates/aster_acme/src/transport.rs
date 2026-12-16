@@ -464,16 +464,18 @@ impl AcmeClient {
             };
             // After a badNonce rejection the only sent request was refused, so a
             // failed replacement keeps that rejection as the outcome.
-            let preparation_failed = |source: TransportError,
-                                      retry_rejection: Option<TransportError>| {
-                match retry_rejection {
-                    Some(rejection) => SubmissionOutcome::Rejected(TransportError::RetryPreparation {
-                        rejection: Box::new(rejection),
-                        source: Box::new(source),
-                    }),
-                    None => not_sent(source),
-                }
-            };
+            let preparation_failed =
+                |source: TransportError, retry_rejection: Option<TransportError>| {
+                    match retry_rejection {
+                        Some(rejection) => {
+                            SubmissionOutcome::Rejected(TransportError::RetryPreparation {
+                                rejection: Box::new(rejection),
+                                source: Box::new(source),
+                            })
+                        }
+                        None => not_sent(source),
+                    }
+                };
             let jws = match sign_request(signer, identity, &current_nonce, url.as_str(), payload) {
                 Ok(jws) => jws,
                 Err(error) => return preparation_failed(error.into(), retry_rejection),

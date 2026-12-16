@@ -28,11 +28,7 @@ impl IssueRecord {
             && self.creation_failure.is_none()
         {
             Some("newOrder may have been accepted but no Location was saved".into())
-        } else if self
-            .creation_failure
-            .as_ref()
-            .is_some_and(uncertain)
-        {
+        } else if self.creation_failure.as_ref().is_some_and(uncertain) {
             Some("newOrder response does not establish whether the CA accepted the order".into())
         } else {
             None

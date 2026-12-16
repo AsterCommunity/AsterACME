@@ -214,7 +214,7 @@ fn revoked_and_pending_records_suspend_scheduling_without_claiming_fresh_verific
     let record = Box::new(detailed_record());
     for state in [RevocationState::Pending, RevocationState::Confirmed] {
         let mut record = record.as_ref().clone();
-        record.revocation.state() = state;
+        record.revocation = crate::commands::cert::render::tests::revocation_in(state);
         let human = show_text(&record, time::OffsetDateTime::now_utc(), false, false);
         assert!(human.contains(match state {
             RevocationState::Pending => "suspended (revocation unconfirmed)",
@@ -404,7 +404,7 @@ fn final_output_variants_cannot_mix_manual_actions_artifacts_or_not_due_results(
     assert!(json.get("artifacts").is_none());
     for state in [RevocationState::NotRequested, RevocationState::Pending] {
         let mut record = record.clone();
-        record.revocation.state() = state;
+        record.revocation = crate::commands::cert::render::tests::revocation_in(state);
         assert!(revoked(&record, crate::common::session::Format::plain(true)).is_err());
     }
 }
@@ -709,3 +709,31 @@ fn automatic_deployment_uses_same_table_and_orders_events_after_certificate_summ
 
 mod details;
 mod maintenance;
+
+/// A saved revocation in `state`, bound to a placeholder certificate.
+pub(crate) fn revocation_in(
+    state: aster_acme_core::revocation::RevocationState,
+) -> aster_acme::revocation::RevocationRecord {
+    use aster_acme_core::revocation::{Revocation, RevocationState};
+    let binding = aster_acme::revocation::RevocationBinding {
+        reason: None,
+        certificate_sha256: "placeholder".into(),
+        directory: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/directory").unwrap(),
+        signer: aster_acme::revocation::RevocationSigner::CertificateKey {
+            key_thumbprint: "placeholder".into(),
+        },
+    };
+    let at = time::OffsetDateTime::UNIX_EPOCH;
+    match state {
+        RevocationState::NotRequested => Revocation::NotRequested,
+        RevocationState::Pending => Revocation::Pending {
+            binding,
+            requested_at: at,
+        },
+        RevocationState::Confirmed => Revocation::Confirmed {
+            binding,
+            requested_at: at,
+            confirmed_at: at,
+        },
+    }
+}

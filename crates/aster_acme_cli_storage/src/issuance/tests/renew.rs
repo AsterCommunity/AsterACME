@@ -451,7 +451,7 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
         .await
         .unwrap();
     let mut saved = session.record().await.unwrap();
-    saved.revocation.state() = RevocationState::Pending;
+    saved.revocation = crate::issuance::tests::revocation_in(RevocationState::Pending);
     session.save(&saved).await.unwrap();
     drop(session);
     assert!(
@@ -473,7 +473,7 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
         .await
         .unwrap();
     let mut saved = session.record().await.unwrap();
-    saved.revocation.state() = RevocationState::NotRequested;
+    saved.revocation = crate::issuance::tests::revocation_in(RevocationState::NotRequested);
     saved.renewal.as_mut().unwrap().renew_at =
         time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
     session.save(&saved).await.unwrap();

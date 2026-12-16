@@ -50,7 +50,8 @@ fn certificate_reports_match_pre_split_bytes_and_exit_statuses() {
         cleanup: vec![],
     };
     let mut revoked = record.clone();
-    revoked.revocation.state() = RevocationState::Confirmed;
+    revoked.revocation =
+        crate::commands::cert::render::tests::revocation_in(RevocationState::Confirmed);
     let mut reports = vec![
         ("list", CertificateReport::List(vec![record.clone()])),
         ("empty-list", CertificateReport::List(vec![])),

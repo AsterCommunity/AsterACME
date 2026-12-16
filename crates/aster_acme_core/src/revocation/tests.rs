@@ -117,9 +117,8 @@ fn expected(state: &str, event: &str) -> Outcome {
         }
         ("retry-flight", "unsent") => Ok((settled(pending("old", day(0))), Nothing)),
         ("retry-flight", "intent-failed") => Ok((settled(pending("old", day(0))), Persist)),
-        ("retry-flight", "rejected") => Ok((settled(pending("new", day(0))), Nothing)),
         ("fresh-flight", "unknown") => Ok((settled(pending("new", day(1))), Nothing)),
-        ("retry-flight", "unknown") => Ok((settled(pending("new", day(0))), Nothing)),
+        ("retry-flight", "rejected" | "unknown") => Ok((settled(pending("new", day(0))), Nothing)),
         ("fresh-flight", "confirmed" | "already-revoked") => Ok((confirmed(day(1)), Persist)),
         ("retry-flight", "confirmed" | "already-revoked") => Ok((confirmed(day(0)), Persist)),
         _ => Err(RevocationRefusal::Unexpected),
@@ -161,10 +160,22 @@ fn in_flight_requests_persist_as_pending_with_the_inherited_request_time() {
 fn admission_decisions_preserve_uncertain_request_identity() {
     use RevocationAction::{AlreadyConfirmed, ReasonConflict, Submit};
     for (state, reason, action) in [
-        (RevocationState::NotRequested, ReasonMatch::Different, Submit),
+        (
+            RevocationState::NotRequested,
+            ReasonMatch::Different,
+            Submit,
+        ),
         (RevocationState::Pending, ReasonMatch::Same, Submit),
-        (RevocationState::Pending, ReasonMatch::Different, ReasonConflict),
-        (RevocationState::Confirmed, ReasonMatch::Different, AlreadyConfirmed),
+        (
+            RevocationState::Pending,
+            ReasonMatch::Different,
+            ReasonConflict,
+        ),
+        (
+            RevocationState::Confirmed,
+            ReasonMatch::Different,
+            AlreadyConfirmed,
+        ),
     ] {
         assert_eq!(revocation_action(state, reason), action);
     }
@@ -199,10 +210,7 @@ fn records_serialize_as_a_state_tagged_table_with_flattened_binding() {
     assert_eq!(table["state"].as_str(), Some("confirmed"));
     assert_eq!(table["certificate_sha256"].as_str(), Some("sha"));
     assert_eq!(table["reason"].as_integer(), Some(1));
-    assert_eq!(
-        table["confirmed_at"].as_str(),
-        Some("2026-01-02T00:00:00Z")
-    );
+    assert_eq!(table["confirmed_at"].as_str(), Some("2026-01-02T00:00:00Z"));
     assert_eq!(toml::from_str::<Holder>(&text).unwrap(), holder);
     let none: Holder = toml::from_str("[revocation]\nstate = \"not_requested\"\n").unwrap();
     assert_eq!(none.revocation, Revocation::NotRequested);

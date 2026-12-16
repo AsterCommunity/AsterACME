@@ -280,13 +280,9 @@ impl IssueRecord {
                 .order
                 .as_ref()
                 .is_some_and(|order| matches!(order.status, OrderStatus::Valid))
-            && (self
-                .creation_failure
-                .as_ref()
-                .is_some_and(|failure| {
-                    failure.outcome() == crate::transport::ResponseClass::Rejected
-                })
-                || self.finalize_rejection.is_some()
+            && (self.creation_failure.as_ref().is_some_and(|failure| {
+                failure.outcome() == crate::transport::ResponseClass::Rejected
+            }) || self.finalize_rejection.is_some()
                 || self.authorization_failure().is_some()
                 || self
                     .order

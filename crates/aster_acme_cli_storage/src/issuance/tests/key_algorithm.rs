@@ -282,7 +282,9 @@ async fn explicit_key_change_respects_admission_barriers_before_material() {
     type Refusal = fn(&IssueError) -> bool;
     let barriers: [(Barrier, Refusal); 3] = [
         (
-            |record, _| record.revocation.state() = RevocationState::Pending,
+            |record, _| {
+                record.revocation = crate::issuance::tests::revocation_in(RevocationState::Pending);
+            },
             |error| {
                 matches!(
                     error,

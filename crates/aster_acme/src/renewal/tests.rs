@@ -748,10 +748,11 @@ fn renewal_due_requires_current_complete_unrevoked_and_instant_boundary() {
         aster_acme_core::revocation::RevocationState::Pending,
         aster_acme_core::revocation::RevocationState::Confirmed,
     ] {
-        record.revocation.state() = state;
+        record.revocation = crate::tests::revocation_in(state);
         assert!(!renewal_due(&record, now));
     }
-    record.revocation.state() = aster_acme_core::revocation::RevocationState::NotRequested;
+    record.revocation =
+        crate::tests::revocation_in(aster_acme_core::revocation::RevocationState::NotRequested);
     record.renewal = None;
     assert!(!renewal_due(&record, now));
 }

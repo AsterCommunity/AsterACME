@@ -41,7 +41,7 @@ async fn list_and_remove_bindings_work_after_revocation_or_loss_of_current_versi
                 .await
                 .unwrap();
             let mut record = session.record().await.unwrap();
-            record.revocation.state() = state;
+            record.revocation = crate::commands::cert::render::tests::revocation_in(state);
             session.save(&record).await.unwrap();
         } else {
             let path = fixture.temp.path().join("certs/web/cert.toml");
@@ -201,7 +201,9 @@ async fn storage_rechecks_revocation_before_opening_or_adding_deployment() {
         .await
         .unwrap();
     let mut saved = session.record().await.unwrap();
-    saved.revocation.state() = aster_acme_core::revocation::RevocationState::Confirmed;
+    saved.revocation = crate::commands::cert::render::tests::revocation_in(
+        aster_acme_core::revocation::RevocationState::Confirmed,
+    );
     session.save(&saved).await.unwrap();
     drop(session);
     assert!(
@@ -611,7 +613,7 @@ async fn show_works_for_revocation_pending_revoked_and_missing_current_version()
                 .await
                 .unwrap();
             let mut record = session.record().await.unwrap();
-            record.revocation.state() = state;
+            record.revocation = crate::commands::cert::render::tests::revocation_in(state);
             session.save(&record).await.unwrap();
         } else {
             let path = fixture.temp.path().join("certs/web/cert.toml");

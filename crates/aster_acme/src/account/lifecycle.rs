@@ -4,14 +4,18 @@ use crate::account::{
     AccountError, AccountService, AcmeAccount, ContactUpdateError, validate_contacts,
 };
 use crate::{
+    account::AccountRecord,
     crypto::JwsSigner,
-    transport::{NotSent, SubmissionOutcome, json_payload},
+    storage::account::AccountLease,
+    transport::{AcmeResponse, NotSent, SubmissionOutcome, json_payload},
 };
 use aster_acme_core::{
     account::{AccountAction, AccountOperation, DeactivationState},
     protocol::AccountStatus,
 };
 use aster_acme_protocol::account::{AccountObject, AccountStatusRequest, AccountUpdateRequest};
+use aster_acme_protocol::url::AcmeUrl;
+use std::sync::Arc;
 
 impl AccountService {
     /// Replace the complete account contact list under [RFC 8555 §7.3.2](https://datatracker.ietf.org/doc/html/rfc8555#section-7.3.2).
@@ -202,35 +206,9 @@ impl AccountService {
                 return Err(AccountError::InvalidResponse);
             }
         }
-        let payload = json_payload(&AccountStatusRequest {
-            status: AccountStatus::Deactivated,
-        })?;
-        let outcome = self
-            .client
-            .submit(&account_url, signer, Some(&account_url), &payload, || async {
-                record.deactivation = DeactivationState::Pending;
-                self.store.save(&record, &lease).await.map_err(AccountError::from)
-            })
-            .await;
-        let response = match outcome {
-            SubmissionOutcome::Accepted(response) => response,
-            SubmissionOutcome::NotSent(NotSent::Preparation(error)) => return Err(error.into()),
-            // Nothing reached the CA, and a rejected request changed nothing: only
-            // an uncertain result may keep the pending deactivation.
-            SubmissionOutcome::NotSent(NotSent::Intent(error)) => {
-                record.deactivation = DeactivationState::NotRequested;
-                self.store.save(&record, &lease).await?;
-                return Err(error);
-            }
-            SubmissionOutcome::Rejected(error) => {
-                record.deactivation = DeactivationState::NotRequested;
-                self.store.save(&record, &lease).await?;
-                return Err(error.into());
-            }
-            SubmissionOutcome::Deferred(error) | SubmissionOutcome::Unknown(error) => {
-                return Err(error.into());
-            }
-        };
+        let response = self
+            .send_deactivation(signer, &mut record, &account_url, &lease)
+            .await?;
         if response.status != reqwest::StatusCode::OK {
             return Err(AccountError::InvalidResponse);
         }
@@ -251,5 +229,46 @@ impl AccountService {
             contacts: account.contact.unwrap_or_default(),
             recovered: false,
         })
+    }
+
+    /// Submit deactivation with its Pending intent. Nothing sent, or a definitive
+    /// refusal, leaves no pending deactivation; only an uncertain result keeps it.
+    async fn send_deactivation(
+        &self,
+        signer: &dyn JwsSigner,
+        record: &mut AccountRecord,
+        account_url: &AcmeUrl,
+        lease: &Arc<dyn AccountLease>,
+    ) -> Result<AcmeResponse, AccountError> {
+        let payload = json_payload(&AccountStatusRequest {
+            status: AccountStatus::Deactivated,
+        })?;
+        let outcome = self
+            .client
+            .submit(account_url, signer, Some(account_url), &payload, || async {
+                record.deactivation = DeactivationState::Pending;
+                self.store
+                    .save(record, lease)
+                    .await
+                    .map_err(AccountError::from)
+            })
+            .await;
+        match outcome {
+            SubmissionOutcome::Accepted(response) => Ok(response),
+            SubmissionOutcome::NotSent(NotSent::Preparation(error)) => Err(error.into()),
+            SubmissionOutcome::NotSent(NotSent::Intent(error)) => {
+                record.deactivation = DeactivationState::NotRequested;
+                self.store.save(record, lease).await?;
+                Err(error)
+            }
+            SubmissionOutcome::Rejected(error) => {
+                record.deactivation = DeactivationState::NotRequested;
+                self.store.save(record, lease).await?;
+                Err(error.into())
+            }
+            SubmissionOutcome::Deferred(error) | SubmissionOutcome::Unknown(error) => {
+                Err(error.into())
+            }
+        }
     }
 }

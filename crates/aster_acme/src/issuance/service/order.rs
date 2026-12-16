@@ -180,8 +180,7 @@ async fn finalize_rejected(
     if let Some(kind) = kind {
         match kind {
             ProblemKind::BadCsr => {
-                record.finalize_rejection =
-                    crate::issuance::RequestFailure::from_error(&error);
+                record.finalize_rejection = crate::issuance::RequestFailure::from_error(&error);
                 session.save(record).await?;
             }
             ProblemKind::OrderNotReady => {

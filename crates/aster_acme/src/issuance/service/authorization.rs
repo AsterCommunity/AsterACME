@@ -13,7 +13,8 @@ use crate::issuance::{
 use crate::solver::ChallengeSolver;
 use crate::storage::issuance::IssueSession;
 use crate::{
-    challenge::PublicationAccountProof, identifier::authorization_identifier,
+    challenge::PublicationAccountProof,
+    identifier::authorization_identifier,
     transport::{NotSent, SubmissionOutcome, json_payload},
 };
 use aster_acme_core::{

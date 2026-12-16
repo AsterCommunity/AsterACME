@@ -244,7 +244,9 @@ pub fn next<B>(
                 at,
             },
         ) => match revocation_action(previous.state(), reason) {
-            RevocationAction::AlreadyConfirmed => Ok((Settled(previous), RevocationEffect::Nothing)),
+            RevocationAction::AlreadyConfirmed => {
+                Ok((Settled(previous), RevocationEffect::Nothing))
+            }
             RevocationAction::ReasonConflict => Err(RevocationRefusal::ReasonConflict),
             RevocationAction::Submit => {
                 let requested_at = previous.requested_at().unwrap_or(at);

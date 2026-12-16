@@ -34,8 +34,14 @@ async fn confirmed_revocation_is_durable_preserves_in_use_and_suppresses_renewal
     let durable = reopened.record().await.unwrap();
     assert_eq!(durable.revocation.state(), RevocationState::Confirmed);
     let reason = Some(RevocationReason::Superseded);
-    assert_eq!(durable.revocation.reason, reason);
-    assert!(durable.revocation.confirmed_at.is_some());
+    assert_eq!(
+        durable
+            .revocation
+            .binding()
+            .and_then(|binding| binding.reason),
+        reason
+    );
+    assert!(durable.revocation.confirmed_at().is_some());
     drop(reopened);
     let mut revocation = fixture
         .store
@@ -207,5 +213,104 @@ async fn cross_process_revocation_child() {
         assert!(matches!(result, Err(IssueError::LeaseUnavailable(..))));
     } else {
         assert!(result.is_ok());
+    }
+}
+
+/// The `revocation` table exactly as v0.1.0-alpha.4 declared it
+/// (`git show v0.1.0-alpha.4:crates/aster_acme/src/revocation.rs`).
+#[derive(serde::Serialize)]
+struct Alpha4Revocation {
+    state: aster_acme_core::revocation::RevocationState,
+    reason: Option<aster_acme_protocol::revocation::RevocationReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    certificate_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    directory: Option<AcmeUrl>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signer: Option<aster_acme::revocation::RevocationSigner>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    requested_at: Option<time::OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    confirmed_at: Option<time::OffsetDateTime>,
+}
+
+#[derive(serde::Serialize)]
+struct Alpha4Section {
+    revocation: Alpha4Revocation,
+}
+
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Section {
+    revocation: aster_acme::revocation::RevocationRecord,
+}
+
+#[test]
+fn alpha4_revocation_tables_read_into_the_state_enum_and_write_back_unchanged() {
+    use aster_acme::revocation::{RevocationBinding, RevocationSigner};
+    use aster_acme_core::revocation::{Revocation, RevocationState};
+    use aster_acme_protocol::revocation::RevocationReason;
+    let directory = AcmeUrl::new("https://ca.example/directory").unwrap();
+    let account = RevocationSigner::Account {
+        account_id: "stable-account".into(),
+        account_url: AcmeUrl::new("https://ca.example/account/1").unwrap(),
+        key_thumbprint: "account-key".into(),
+    };
+    let certificate = RevocationSigner::CertificateKey {
+        key_thumbprint: "certificate-key".into(),
+    };
+    let requested = time::OffsetDateTime::from_unix_timestamp(1_767_225_600).unwrap();
+    let confirmed = requested + time::Duration::hours(1);
+    let alpha4 = |state, reason, signer: Option<RevocationSigner>, confirmed_at| Alpha4Section {
+        revocation: Alpha4Revocation {
+            state,
+            reason,
+            certificate_sha256: signer.as_ref().map(|_| "sha".into()),
+            directory: signer.as_ref().map(|_| directory.clone()),
+            requested_at: signer.as_ref().map(|_| requested),
+            signer,
+            confirmed_at,
+        },
+    };
+    let binding = |reason, signer| RevocationBinding {
+        reason,
+        certificate_sha256: "sha".into(),
+        directory: directory.clone(),
+        signer,
+    };
+    for (written, expected) in [
+        (
+            alpha4(RevocationState::NotRequested, None, None, None),
+            Revocation::NotRequested,
+        ),
+        (
+            alpha4(
+                RevocationState::Pending,
+                Some(RevocationReason::KeyCompromise),
+                Some(account.clone()),
+                None,
+            ),
+            Revocation::Pending {
+                binding: binding(Some(RevocationReason::KeyCompromise), account.clone()),
+                requested_at: requested,
+            },
+        ),
+        (
+            alpha4(
+                RevocationState::Confirmed,
+                None,
+                Some(certificate.clone()),
+                Some(confirmed),
+            ),
+            Revocation::Confirmed {
+                binding: binding(None, certificate.clone()),
+                requested_at: requested,
+                confirmed_at: confirmed,
+            },
+        ),
+    ] {
+        let text = toml::to_string(&written).unwrap();
+        let read: Section = toml::from_str(&text).unwrap();
+        assert_eq!(read.revocation, expected, "{text}");
+        assert_eq!(toml::to_string(&read).unwrap(), text);
     }
 }

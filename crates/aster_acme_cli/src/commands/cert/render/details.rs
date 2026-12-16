@@ -147,7 +147,11 @@ pub(in crate::commands::cert::render) fn revocation_lines(
     if let Some(at) = record.revocation.requested_at() {
         lines.push(field("Revocation requested:", &timestamp(Some(at)), color));
     }
-    if let Some(reason) = record.revocation.binding().and_then(|binding| binding.reason) {
+    if let Some(reason) = record
+        .revocation
+        .binding()
+        .and_then(|binding| binding.reason)
+    {
         lines.push(field("Revocation reason:", &reason.to_string(), color));
     }
     lines
