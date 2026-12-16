@@ -101,10 +101,10 @@ async fn cleanup_keeps_processing_later_records_after_invalid_saved_routes() {
                 aster_acme::identifier::DnsIdentifier::new("example.com").unwrap(),
             ),
             publication_id: id.into(),
-            requirement: ValidationRequirement::Dns01 {
-                name: name.into(),
-                value: value.into(),
-            },
+            requirement: ChallengeMaterial::Dns01(aster_acme::challenge::dns01::Dns01Record {
+                record_name: aster_acme::identifier::DnsName::new(name).unwrap(),
+                txt_value: value.into(),
+            }),
             receipt: Some(receipt),
             plan,
         }

@@ -1,7 +1,8 @@
 //! Saved CA constraints and authorization instructions stay visible after module moves.
 use crate::commands::cert::render::details::{authorization_lines, renewal_lines, request_lines};
 use crate::commands::cert::render::tests::detailed_record;
-use aster_acme::issuance::{RenewalRetryState, ValidationRequirement};
+use aster_acme::challenge::ChallengeMaterial;
+use aster_acme::issuance::RenewalRetryState;
 use time::Duration;
 
 #[test]
@@ -50,28 +51,40 @@ fn renewal_details_show_saved_ari_and_effective_retry_without_rescheduling_histo
 #[test]
 fn authorization_details_escape_materials_and_keep_wildcard_and_status_observations() {
     let mut record = detailed_record();
+    let token = aster_acme::challenge::ChallengeToken::new("token-with-enough-entropy-01").unwrap();
+    let identifier = aster_acme::identifier::Identifier::new("example.com").unwrap();
+    let thumbprint = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     for (status, requirement) in [
         (
             "pending",
-            ValidationRequirement::Http01 {
-                url: "http://example.com/path\n".into(),
-                path: "/.well-known/acme-challenge/token".into(),
-                content: "exact\nbytes".into(),
-            },
+            ChallengeMaterial::Http01(
+                aster_acme::challenge::http01::Http01Response::derive(
+                    &identifier,
+                    &token,
+                    thumbprint,
+                )
+                .unwrap(),
+            ),
         ),
         (
             "valid",
-            ValidationRequirement::TlsAlpn01 {
-                identifier: "example.com\n".into(),
-                digest: [0; 32],
-            },
+            ChallengeMaterial::TlsAlpn01(
+                aster_acme::challenge::tls_alpn01::TlsAlpn01Response::derive(
+                    &identifier,
+                    &token,
+                    thumbprint,
+                )
+                .unwrap(),
+            ),
         ),
         (
             "expired",
-            ValidationRequirement::Dns01 {
-                name: "_acme-challenge.example.com".into(),
-                value: "value".into(),
-            },
+            // TXT values are free text in a saved journal; they must be escaped.
+            ChallengeMaterial::Dns01(aster_acme::challenge::dns01::Dns01Record {
+                record_name: aster_acme::identifier::DnsName::new("_acme-challenge.example.com")
+                    .unwrap(),
+                txt_value: "exact\nbytes".into(),
+            }),
         ),
     ] {
         record.authorizations = vec![serde_json::from_value(serde_json::json!({
@@ -83,7 +96,9 @@ fn authorization_details_escape_materials_and_keep_wildcard_and_status_observati
         assert!(lines.contains("Saved validation:"));
         assert!(!lines.contains("exact\nbytes"));
         if status == "pending" {
-            assert!(lines.contains("File: .well-known/acme-challenge/token"));
+            assert!(
+                lines.contains("File: .well-known/acme-challenge/token-with-enough-entropy-01")
+            );
             assert!(lines.contains("Content (exact, no newline required):"));
         }
     }

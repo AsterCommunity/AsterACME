@@ -29,7 +29,7 @@ pub use error::{
 pub use record::IssueRecord;
 pub use request::{CertificateName, IssueRequest};
 pub use retry::{PollWaitSource, RenewalPredecessor, RenewalRetryState, RequestFailure};
-pub use validation::{AuthorizationRecord, ValidationRequirement};
+pub use validation::AuthorizationRecord;
 
 /// One invocation's controls; deadlines are monotonic and never persisted as Instants.
 pub struct IssueExecution {
@@ -50,14 +50,14 @@ pub enum IssueOutcome {
         /// Durable issuance record to resume once publications are in place.
         record: Box<IssueRecord>,
         /// Outstanding manual publication requirements, one per required record.
-        records: Vec<ValidationRequirement>,
+        records: Vec<crate::challenge::ChallengeMaterial>,
     },
     /// Persisted certificate and independent manual cleanup instructions.
     Completed {
         /// Durable issuance record holding the saved certificate.
         record: Box<IssueRecord>,
         /// Manual cleanup instructions the caller may apply independently.
-        cleanup: Vec<ValidationRequirement>,
+        cleanup: Vec<crate::challenge::ChallengeMaterial>,
     },
 }
 

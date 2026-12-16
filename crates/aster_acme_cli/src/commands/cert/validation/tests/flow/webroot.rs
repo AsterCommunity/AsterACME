@@ -10,7 +10,7 @@ async fn webroot_issues_without_prompt_cleans_only_owned_files_and_preserves_def
     let IssueOutcome::Completed { record, cleanup } = outcome else {
         panic!("expected completion");
     };
-    assert_eq!(cleanup, Vec::<ValidationRequirement>::new());
+    assert_eq!(cleanup, Vec::<ChallengeMaterial>::new());
     assert!(
         record
             .authorizations

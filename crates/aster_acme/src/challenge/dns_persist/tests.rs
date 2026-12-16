@@ -305,8 +305,9 @@ fn long_txt_records_use_multiple_strings_and_respect_dns_size_limits() {
 
 #[test]
 fn confirmed_snapshot_retains_wildcard_when_only_base_authorization_needs_refresh() {
-    use crate::issuance::{IssueRecord, RenewalPredecessor, ValidationRequirement};
-    let retained = |record| ValidationRequirement::DnsPersist01 { record };
+    use crate::challenge::ChallengeMaterial;
+    use crate::issuance::{IssueRecord, RenewalPredecessor};
+    let retained = ChallengeMaterial::DnsPersist01;
     let base = derive("example.com", &meta(), &parameters()).unwrap();
     let wildcard = derive("*.example.com", &meta(), &parameters()).unwrap();
     let mut operation: IssueRecord = serde_json::from_value(json!({

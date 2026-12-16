@@ -12,11 +12,14 @@ async fn manual_http_yields_public_file_material_then_resumes_without_another_or
     assert_eq!(fixture.count("/http-challenge").await, 0);
     assert_eq!(
         records,
-        vec![ValidationRequirement::Http01 {
-            url: format!("http://example.com/.well-known/acme-challenge/{TOKEN}"),
-            path: format!("/.well-known/acme-challenge/{TOKEN}"),
-            content: format!("{TOKEN}.{}", fixture.account.key_thumbprint)
-        }]
+        vec![ChallengeMaterial::Http01(
+            aster_acme::challenge::http01::Http01Response::derive(
+                &fixture.identifier,
+                &aster_acme::challenge::ChallengeToken::new(TOKEN).unwrap(),
+                &fixture.account.key_thumbprint,
+            )
+            .unwrap()
+        )]
     );
     fixture.reopen().await;
     let outcome = fixture.run(true).await.unwrap();
@@ -147,7 +150,7 @@ async fn standalone_serves_real_http_and_resumes_acknowledged_challenges_without
         else {
             panic!("expected certificate");
         };
-        assert_eq!(cleanup, Vec::<ValidationRequirement>::new());
+        assert_eq!(cleanup, Vec::<ChallengeMaterial>::new());
         assert_eq!(completed.solver_config, record.solver_config);
         assert_eq!(fixture.count("/orders/create").await, 1);
         assert_eq!(fixture.count("/http-challenge").await, 1);
@@ -239,7 +242,7 @@ async fn standalone_ip_identifier_completes_loopback_issuance_and_resumes_withou
         else {
             panic!("expected certificate");
         };
-        assert_eq!(cleanup, Vec::<ValidationRequirement>::new());
+        assert_eq!(cleanup, Vec::<ChallengeMaterial>::new());
         assert_eq!(fixture.count("/orders/create").await, 1);
         assert_eq!(fixture.count("/http-challenge").await, 1);
         assert_eq!(fixture.count("/finalize").await, 1);

@@ -6,10 +6,12 @@ use std::time::{Duration, Instant};
 
 #[tokio::test]
 async fn generates_one_critical_challenge_certificate_per_identifier() {
-    let requirements = vec![ValidationRequirement::TlsAlpn01 {
-        identifier: "Example.COM".into(),
-        digest: [7; 32],
-    }];
+    let requirements = vec![ChallengeMaterial::TlsAlpn01(
+        aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("Example.COM").unwrap(),
+            authorization_digest: [7; 32],
+        },
+    )];
     let provider = rustls::crypto::aws_lc_rs::default_provider();
     let desired = validated_requirements(&requirements).unwrap();
     let map = desired
@@ -40,14 +42,14 @@ async fn generates_one_critical_challenge_certificate_per_identifier() {
 #[tokio::test]
 async fn rejects_mixed_methods_duplicates_and_wildcards() {
     let mut duplicate = vec![
-        ValidationRequirement::TlsAlpn01 {
-            identifier: "example.com".into(),
-            digest: [1; 32],
-        },
-        ValidationRequirement::TlsAlpn01 {
-            identifier: "example.com".into(),
-            digest: [2; 32],
-        },
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("example.com").unwrap(),
+            authorization_digest: [1; 32],
+        }),
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("example.com").unwrap(),
+            authorization_digest: [2; 32],
+        }),
     ];
     assert!(matches!(
         validated_requirements(&duplicate),
@@ -55,11 +57,10 @@ async fn rejects_mixed_methods_duplicates_and_wildcards() {
             aster_acme::issuance::PublicationError::Material { .. }
         ))
     ));
-    duplicate.push(ValidationRequirement::Http01 {
-        url: "http://example.com/".into(),
-        path: "/".into(),
-        content: "x".into(),
-    });
+    duplicate.push(crate::commands::cert::validation::tests::http01(
+        "example.com",
+        crate::commands::cert::validation::tests::HTTP_TOKEN,
+    ));
     assert!(matches!(
         validated_requirements(&duplicate),
         Err(aster_acme::issuance::IssueError::Publication(
@@ -67,10 +68,12 @@ async fn rejects_mixed_methods_duplicates_and_wildcards() {
         ))
     ));
     assert!(
-        validated_requirements(&[ValidationRequirement::TlsAlpn01 {
-            identifier: "*.example.com".into(),
-            digest: [1; 32]
-        }])
+        validated_requirements(&[ChallengeMaterial::TlsAlpn01(
+            aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+                identifier: aster_acme::identifier::Identifier::new("*.example.com").unwrap(),
+                authorization_digest: [1; 32],
+            }
+        )])
         .is_err()
     );
     let solver = TlsAlpn::new(([127, 0, 0, 1], 0).into(), progress());
@@ -85,14 +88,16 @@ async fn rejects_mixed_methods_duplicates_and_wildcards() {
 #[test]
 fn resolver_incrementally_adds_material_and_rejects_digest_replacement() {
     let resolver = SniResolver::default();
-    let first = ValidationRequirement::TlsAlpn01 {
-        identifier: "one.example".into(),
-        digest: [1; 32],
-    };
-    let second = ValidationRequirement::TlsAlpn01 {
-        identifier: "two.example".into(),
-        digest: [2; 32],
-    };
+    let first =
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("one.example").unwrap(),
+            authorization_digest: [1; 32],
+        });
+    let second =
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("two.example").unwrap(),
+            authorization_digest: [2; 32],
+        });
     resolver.publish(std::slice::from_ref(&first)).unwrap();
     let original = resolver
         .certificates
@@ -110,19 +115,23 @@ fn resolver_incrementally_adds_material_and_rejects_digest_replacement() {
         &entries.get("one.example").unwrap().certificate
     ));
     drop(entries);
-    let changed = ValidationRequirement::TlsAlpn01 {
-        identifier: "one.example".into(),
-        digest: [9; 32],
-    };
+    let changed =
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("one.example").unwrap(),
+            authorization_digest: [9; 32],
+        });
     assert!(resolver.publish(&[first, changed]).is_err());
     let entries = resolver.certificates.read().unwrap();
     assert_eq!(entries.get("one.example").unwrap().digest, [1; 32]);
     assert_eq!(entries.get("two.example").unwrap().digest, [2; 32]);
     assert!(resolver.publish(&[]).is_err());
     let too_many = (0..101)
-        .map(|index| ValidationRequirement::TlsAlpn01 {
-            identifier: format!("{index}.example"),
-            digest: [u8::try_from(index).unwrap(); 32],
+        .map(|index| {
+            ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+                identifier: aster_acme::identifier::Identifier::new(&format!("{index}.example"))
+                    .unwrap(),
+                authorization_digest: [u8::try_from(index).unwrap(); 32],
+            })
         })
         .collect::<Vec<_>>();
     assert!(resolver.publish(&too_many).is_err());
@@ -132,10 +141,11 @@ fn resolver_incrementally_adds_material_and_rejects_digest_replacement() {
 async fn occupied_socket_cancelled_or_expired_runs_leave_no_listener_or_challenge_material() {
     let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = occupied.local_addr().unwrap();
-    let requirement = ValidationRequirement::TlsAlpn01 {
-        identifier: "example.com".into(),
-        digest: [3; 32],
-    };
+    let requirement =
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("example.com").unwrap(),
+            authorization_digest: [3; 32],
+        });
     let solver = TlsAlpn::new(address, progress());
     assert!(matches!(
         solver
@@ -191,10 +201,11 @@ async fn occupied_socket_cancelled_or_expired_runs_leave_no_listener_or_challeng
 
 #[tokio::test]
 async fn cancelling_an_active_tls_handshake_closes_listener_and_idle_connection() {
-    let requirement = ValidationRequirement::TlsAlpn01 {
-        identifier: "example.com".into(),
-        digest: [5; 32],
-    };
+    let requirement =
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("example.com").unwrap(),
+            authorization_digest: [5; 32],
+        });
     let cancellation = tokio_util::sync::CancellationToken::new();
     let execution = ExecutionContext {
         cancellation: cancellation.clone(),
@@ -241,14 +252,14 @@ async fn cancelling_an_active_tls_handshake_closes_listener_and_idle_connection(
 #[tokio::test]
 async fn ip_identifiers_route_by_reverse_arpa_sni_and_serve_ipaddress_sans() {
     let requirements = vec![
-        ValidationRequirement::TlsAlpn01 {
-            identifier: "192.0.2.1".into(),
-            digest: [4; 32],
-        },
-        ValidationRequirement::TlsAlpn01 {
-            identifier: "2001:db8::1".into(),
-            digest: [6; 32],
-        },
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("192.0.2.1").unwrap(),
+            authorization_digest: [4; 32],
+        }),
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("2001:db8::1").unwrap(),
+            authorization_digest: [6; 32],
+        }),
     ];
     let solver = TlsAlpn::new(([127, 0, 0, 1], 0).into(), progress());
     solver
@@ -268,10 +279,11 @@ async fn ip_identifiers_route_by_reverse_arpa_sni_and_serve_ipaddress_sans() {
 
     // A digest change on a routed IP entry keeps the active challenge stable
     // and fails the publication exactly like DNS entries.
-    let changed = ValidationRequirement::TlsAlpn01 {
-        identifier: "192.0.2.1".into(),
-        digest: [7; 32],
-    };
+    let changed =
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("192.0.2.1").unwrap(),
+            authorization_digest: [7; 32],
+        });
     assert!(
         solver
             .ready(&publications(std::slice::from_ref(&changed)), &execution())
@@ -360,14 +372,14 @@ async fn assert_valid_ip_tls_alpn_certificate(
 #[tokio::test]
 async fn tls_handshake_requires_matching_sni_and_acme_alpn_and_serves_per_domain_certificates() {
     let requirements = vec![
-        ValidationRequirement::TlsAlpn01 {
-            identifier: "first.example".into(),
-            digest: [1; 32],
-        },
-        ValidationRequirement::TlsAlpn01 {
-            identifier: "second.example".into(),
-            digest: [2; 32],
-        },
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("first.example").unwrap(),
+            authorization_digest: [1; 32],
+        }),
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("second.example").unwrap(),
+            authorization_digest: [2; 32],
+        }),
     ];
     let solver = TlsAlpn::new(([127, 0, 0, 1], 0).into(), progress());
     solver
@@ -381,19 +393,21 @@ async fn tls_handshake_requires_matching_sni_and_acme_alpn_and_serves_per_domain
     }
 
     let first = requirements[0].clone();
-    let third = ValidationRequirement::TlsAlpn01 {
-        identifier: "third.example".into(),
-        digest: [3; 32],
-    };
+    let third =
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("third.example").unwrap(),
+            authorization_digest: [3; 32],
+        });
     solver
         .ready(&publications(&[first.clone(), third.clone()]), &execution())
         .await
         .unwrap();
     assert_valid_tls_alpn_certificate(address, "third.example", [3; 32]).await;
-    let changed = ValidationRequirement::TlsAlpn01 {
-        identifier: "first.example".into(),
-        digest: [8; 32],
-    };
+    let changed =
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("first.example").unwrap(),
+            authorization_digest: [8; 32],
+        });
     assert!(
         solver
             .ready(&publications(&[changed]), &execution())
@@ -629,9 +643,11 @@ impl rustls::client::danger::ServerCertVerifier for ChallengeVerifier {
 
 #[tokio::test]
 async fn listener_stopped_while_challenges_are_outstanding_reports_its_own_failure() {
-    let requirement = |digest| ValidationRequirement::TlsAlpn01 {
-        identifier: "example.com".into(),
-        digest: [digest; 32],
+    let requirement = |digest| {
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("example.com").unwrap(),
+            authorization_digest: [digest; 32],
+        })
     };
     let solver = TlsAlpn::new(([127, 0, 0, 1], 0).into(), progress());
     let first = execution();
@@ -662,10 +678,11 @@ async fn listener_stopped_while_challenges_are_outstanding_reports_its_own_failu
 #[test]
 fn poisoned_challenge_table_still_publishes_and_clears_consistently() {
     let resolver = Arc::new(SniResolver::default());
-    let first = ValidationRequirement::TlsAlpn01 {
-        identifier: "example.com".into(),
-        digest: [1; 32],
-    };
+    let first =
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("example.com").unwrap(),
+            authorization_digest: [1; 32],
+        });
     resolver.publish(std::slice::from_ref(&first)).unwrap();
     // A writer that panics while holding the lock poisons it; the table itself
     // keeps the last completed write.
@@ -679,10 +696,11 @@ fn poisoned_challenge_table_still_publishes_and_clears_consistently() {
         .is_err()
     );
     assert!(resolver.certificates.is_poisoned());
-    let second = ValidationRequirement::TlsAlpn01 {
-        identifier: "other.example".into(),
-        digest: [2; 32],
-    };
+    let second =
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new("other.example").unwrap(),
+            authorization_digest: [2; 32],
+        });
     resolver.publish(&[first, second]).unwrap();
     let names = resolver
         .certificates
@@ -695,10 +713,10 @@ fn poisoned_challenge_table_still_publishes_and_clears_consistently() {
     // Whatever happens inside one publish, the table holds all of its new
     // entries or none of them.
     let batch = ["a.example", "b.example", "c.example"].map(|identifier| {
-        ValidationRequirement::TlsAlpn01 {
-            identifier: identifier.into(),
-            digest: [3; 32],
-        }
+        ChallengeMaterial::TlsAlpn01(aster_acme::challenge::tls_alpn01::TlsAlpn01Response {
+            identifier: aster_acme::identifier::Identifier::new(identifier).unwrap(),
+            authorization_digest: [3; 32],
+        })
     });
     let attempt =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| resolver.publish(&batch)));

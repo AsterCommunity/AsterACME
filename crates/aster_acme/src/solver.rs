@@ -16,7 +16,7 @@ pub struct ChallengePublication {
     /// Stable ID persisted before invoking any external provider.
     pub publication_id: String,
     /// Exact ACME-derived public validation material.
-    pub requirement: crate::issuance::ValidationRequirement,
+    pub requirement: crate::challenge::ChallengeMaterial,
     /// Provider receipt saved from an earlier successful present operation.
     pub receipt: Option<aster_acme_dns::PublicationReceipt>,
     /// DNS route saved before the first provider side effect.

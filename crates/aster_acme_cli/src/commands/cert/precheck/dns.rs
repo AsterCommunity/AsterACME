@@ -3,14 +3,12 @@ use crate::commands::cert::progress::Progress;
 use crate::common::output::MessageKind;
 use aster_acme::issuance::PublicationError;
 use aster_acme::{
-    issuance::{IssueError, ValidationRequirement},
-    precheck::Runner,
-    solver::ExecutionContext,
+    challenge::ChallengeMaterial, issuance::IssueError, precheck::Runner, solver::ExecutionContext,
 };
 use aster_acme_validation::{resolver::InitializationError, txt::Txt};
 
 pub(in crate::commands::cert) async fn run(
-    requirements: &[ValidationRequirement],
+    requirements: &[ChallengeMaterial],
     execution: &ExecutionContext,
     progress: &Progress,
 ) -> Result<(), IssueError> {
@@ -28,7 +26,7 @@ pub(in crate::commands::cert) async fn run(
 // Accept a constructed checker so initialization-failure policy is independently testable.
 async fn observe(
     check: Result<Txt, InitializationError>,
-    requirements: &[ValidationRequirement],
+    requirements: &[ChallengeMaterial],
     execution: &ExecutionContext,
     progress: &Progress,
 ) -> Result<(), IssueError> {

@@ -7,7 +7,8 @@ use crate::common::output::MessageKind;
 use aster_acme::issuance::PublicationError;
 use aster_acme::{
     challenge::ChallengeKind,
-    issuance::{IssueError, ValidationRequirement},
+    challenge::ChallengeMaterial,
+    issuance::IssueError,
     solver::{
         ChallengePublication, ChallengeSolver, CleanupResult, ExecutionContext,
         PublicationPlanUpdate, PublicationReceiptUpdate, ReadyResult, RestoreResult,
@@ -215,12 +216,12 @@ impl ChallengeSolver for ProviderDns {
             if publication.plan.is_some() {
                 continue;
             }
-            let ValidationRequirement::Dns01 { name, value } = &publication.requirement else {
+            let ChallengeMaterial::Dns01(record) = &publication.requirement else {
                 return Err(IssueError::from(PublicationError::Material {
                     detail: "external DNS solver received non-DNS material",
                 }));
             };
-            let owner = absolute_name(name).map_err(IssueError::from)?;
+            let owner = absolute_name(record.record_name.as_str()).map_err(IssueError::from)?;
             let (target, chain) =
                 if let Some(target) = self.dns_targets.get(&publication.identifier.value()) {
                     self.progress.output.progress(
@@ -246,7 +247,7 @@ impl ChallengeSolver for ProviderDns {
                     );
                     let chain = resolve(
                         self.lookup.as_ref(),
-                        name,
+                        record.record_name.as_str(),
                         &self.allowed_zones,
                         &scope(execution),
                     )
@@ -266,10 +267,11 @@ impl ChallengeSolver for ProviderDns {
                 publication_id: publication.publication_id.clone(),
                 plan: aster_acme_dns::DnsRecord {
                     publication_id: publication.publication_id.clone(),
-                    challenge_name: absolute_name(name).map_err(IssueError::from)?,
+                    challenge_name: absolute_name(record.record_name.as_str())
+                        .map_err(IssueError::from)?,
                     cname_chain: chain,
                     name: target,
-                    value: value.clone(),
+                    value: record.txt_value.clone(),
                     ttl_seconds: self.ttl_seconds,
                 },
             });

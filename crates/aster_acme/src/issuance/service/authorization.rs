@@ -1,5 +1,6 @@
 //! Issuance authorization stage.
 
+use crate::challenge::ChallengeMaterial;
 use crate::issuance::ViolationKind;
 use crate::issuance::progress::IssueEvent;
 use crate::issuance::publication::{checkpoint, outstanding_publications};
@@ -9,9 +10,7 @@ use crate::issuance::service::{
     execution::{bounded, check},
     response::{schedule, schedule_retry},
 };
-use crate::issuance::{
-    AuthorizationRecord, IssueError, IssueExecution, IssueRecord, ValidationRequirement,
-};
+use crate::issuance::{AuthorizationRecord, IssueError, IssueExecution, IssueRecord};
 use crate::solver::ChallengeSolver;
 use crate::storage::issuance::IssueSession;
 use crate::{
@@ -107,7 +106,7 @@ impl IssueService {
         record: &mut IssueRecord,
         solver: &dyn ChallengeSolver,
         execution: &IssueExecution,
-    ) -> Result<Option<Vec<ValidationRequirement>>, IssueError> {
+    ) -> Result<Option<Vec<ChallengeMaterial>>, IssueError> {
         record.phase = IssuancePhase::Authorizing;
         let urls = record
             .order

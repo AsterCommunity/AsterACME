@@ -1,6 +1,6 @@
 //! Optional HTTP content checker; operator proxy policy and TLS verification apply.
 use crate::{
-    issuance::ValidationRequirement,
+    challenge::ChallengeMaterial,
     precheck::{Check, Failure},
     solver::ExecutionContext,
     transport::HttpPool,
@@ -20,21 +20,25 @@ impl<'a> Http<'a> {
 }
 #[async_trait]
 impl Check for Http<'_> {
-    type Input = ValidationRequirement;
+    type Input = ChallengeMaterial;
     type Output = bool;
     async fn observe(
         &self,
         input: &Self::Input,
         execution: &ExecutionContext,
     ) -> Result<bool, Failure> {
-        let ValidationRequirement::Http01 { url, content, .. } = input else {
+        let ChallengeMaterial::Http01(response) = input else {
             return Err(Failure::UnsupportedInput);
         };
         let remaining = execution
             .deadline
             .saturating_duration_since(std::time::Instant::now());
         self.pool
-            .check_http_challenge(url, content.as_bytes(), remaining)
+            .check_http_challenge(
+                &response.url(),
+                response.key_authorization.as_str().as_bytes(),
+                remaining,
+            )
             .await
             .map_err(|error| Failure::LookupFailed {
                 cause: crate::precheck::LookupCause::Http,
@@ -46,7 +50,7 @@ impl Check for Http<'_> {
 #[cfg(test)]
 mod tests {
     use crate::precheck::{Check, Failure, http::Http};
-    use crate::{issuance::ValidationRequirement, solver::ExecutionContext, transport::HttpPool};
+    use crate::{challenge::ChallengeMaterial, solver::ExecutionContext, transport::HttpPool};
     #[tokio::test]
     async fn wrong_method_is_reported_without_an_http_request() {
         let pool = HttpPool::default();
@@ -57,10 +61,11 @@ mod tests {
         assert_eq!(
             Http::new(&pool)
                 .observe(
-                    &ValidationRequirement::Dns01 {
-                        name: "_acme-challenge.example.com".into(),
-                        value: "txt".into()
-                    },
+                    &ChallengeMaterial::Dns01(crate::challenge::dns01::Dns01Record {
+                        record_name: crate::identifier::DnsName::new("_acme-challenge.example.com")
+                            .unwrap(),
+                        txt_value: "txt".into()
+                    }),
                     &context
                 )
                 .await,

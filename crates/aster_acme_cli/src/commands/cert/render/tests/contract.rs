@@ -90,10 +90,15 @@ fn certificate_reports_match_pre_split_bytes_and_exit_statuses() {
             CertificateReport::Result {
                 result: CertificateResult::Issuance(IssueOutcome::ActionRequired {
                     record: Box::new(record.clone()),
-                    records: vec![aster_acme::issuance::ValidationRequirement::Dns01 {
-                        name: "_acme-challenge.example.com".into(),
-                        value: "txt-value".into(),
-                    }],
+                    records: vec![aster_acme::challenge::ChallengeMaterial::Dns01(
+                        aster_acme::challenge::dns01::Dns01Record {
+                            record_name: aster_acme::identifier::DnsName::new(
+                                "_acme-challenge.example.com",
+                            )
+                            .unwrap(),
+                            txt_value: "txt-value".into(),
+                        },
+                    )],
                 }),
                 data_dir: "/data".into(),
             },

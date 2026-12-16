@@ -6,7 +6,7 @@ use crate::commands::cert::validation::{
 use crate::common::output::MessageKind;
 use aster_acme::issuance::PublicationError;
 use aster_acme::{
-    issuance::ValidationRequirement,
+    challenge::ChallengeMaterial,
     solver::{ChallengePublication, ExecutionContext, ReadyResult},
 };
 use async_trait::async_trait;
@@ -14,7 +14,7 @@ use async_trait::async_trait;
 mod confirmation;
 
 pub(super) struct Manual {
-    pub(super) reusable: Vec<ValidationRequirement>,
+    pub(super) reusable: Vec<ChallengeMaterial>,
     pub(super) method: ChallengeKind,
     pub(super) saved: bool,
     pub(super) interactive: bool,
@@ -203,11 +203,10 @@ mod tests {
             ))),
             prompt: std::sync::Mutex::new(None),
         };
-        let requirements = [ValidationRequirement::Http01 {
-            url: "http://example.com/.well-known/acme-challenge/token".into(),
-            path: "/.well-known/acme-challenge/token".into(),
-            content: "token.thumbprint".into(),
-        }];
+        let requirements = [crate::commands::cert::validation::tests::http01(
+            "example.com",
+            crate::commands::cert::validation::tests::HTTP_TOKEN,
+        )];
         let cancel_task = if mode == "cancel" {
             Some(tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(600)).await;

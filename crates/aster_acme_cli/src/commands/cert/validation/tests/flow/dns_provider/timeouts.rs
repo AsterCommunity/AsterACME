@@ -26,10 +26,11 @@ fn timed_publication(id: &str, ownership: RecordOwnership) -> ChallengePublicati
             aster_acme::identifier::DnsIdentifier::new("example.com").unwrap(),
         ),
         publication_id: id.into(),
-        requirement: ValidationRequirement::Dns01 {
-            name: "_acme-challenge.example.com".into(),
-            value: "expected".into(),
-        },
+        requirement: ChallengeMaterial::Dns01(aster_acme::challenge::dns01::Dns01Record {
+            record_name: aster_acme::identifier::DnsName::new("_acme-challenge.example.com")
+                .unwrap(),
+            txt_value: "expected".into(),
+        }),
         receipt: Some(receipt),
         plan: Some(plan),
     }

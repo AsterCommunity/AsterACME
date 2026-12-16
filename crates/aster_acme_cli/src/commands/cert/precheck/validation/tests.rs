@@ -1,11 +1,6 @@
 use crate::commands::cert::precheck::validation::*;
 use crate::commands::cert::validation::tests::publications;
-use aster_acme::issuance::ValidationRequirement;
 use std::time::{Duration, Instant};
-use wiremock::{
-    Mock, MockServer, ResponseTemplate,
-    matchers::{method, path},
-};
 
 struct Ready;
 #[async_trait]
@@ -25,19 +20,11 @@ impl ChallengeSolver for Ready {
     }
 }
 
+// HTTP-01 material always names port 80 of the identifier, so this check
+// cannot reach a loopback fixture; `Runner` budgets and HTTP matching are
+// covered in the library with injected checks and direct URLs.
 #[tokio::test]
-async fn five_second_precheck_accepts_response_after_old_two_second_limit() {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/challenge"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_delay(Duration::from_millis(2200))
-                .set_body_string("token.thumb"),
-        )
-        .expect(1)
-        .mount(&server)
-        .await;
+async fn unconfirmed_http_files_warn_within_the_five_second_budget_without_failing() {
     let (output, _, diagnostics) = crate::common::session::tests::session(false);
     let checked = Checked {
         inner: Box::new(Ready),
@@ -46,21 +33,22 @@ async fn five_second_precheck_accepts_response_after_old_two_second_limit() {
     };
     let context = ExecutionContext {
         cancellation: tokio_util::sync::CancellationToken::new(),
-        deadline: Instant::now() + Duration::from_secs(10),
+        deadline: Instant::now() + Duration::from_secs(15),
     };
-    let requirements = [ValidationRequirement::Http01 {
-        url: format!("{}/challenge", server.uri()),
-        path: "/challenge".into(),
-        content: "token.thumb".into(),
-    }];
+    let requirements = [crate::commands::cert::validation::tests::http01(
+        "precheck.invalid",
+        crate::commands::cert::validation::tests::HTTP_TOKEN,
+    )];
+    let started = Instant::now();
     checked
         .wait_ready(&publications(&requirements), &context)
         .await
         .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(8));
     assert_eq!(Runner::default().timeout(), Duration::from_secs(5));
     assert!(diagnostics.text().contains("up to 5 seconds"));
-    assert!(diagnostics.text().contains("HTTP files match locally"));
-    assert!(!diagnostics.text().contains("could not be confirmed"));
+    assert!(diagnostics.text().contains("could not be confirmed"));
+    assert!(!diagnostics.text().contains("HTTP files match locally"));
 }
 
 #[tokio::test]
@@ -92,49 +80,5 @@ async fn operation_deadline_and_cancellation_still_override_precheck_budget() {
             ),
             (true, Err(IssueError::Cancelled)) | (false, Err(IssueError::TimedOut))
         ));
-    }
-}
-
-#[tokio::test]
-async fn fixed_five_second_limit_warns_but_shorter_operation_deadline_interrupts() {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_delay(Duration::from_secs(10))
-                .set_body_string("token.thumb"),
-        )
-        .mount(&server)
-        .await;
-    let requirements = [ValidationRequirement::Http01 {
-        url: server.uri(),
-        path: "/".into(),
-        content: "token.thumb".into(),
-    }];
-    for operation_budget in [Duration::from_secs(15), Duration::from_millis(100)] {
-        let (output, _, diagnostics) = crate::common::session::tests::session(false);
-        let progress = Arc::new(Progress::new(output));
-        let checked = Checked {
-            inner: Box::new(Ready),
-            pool: HttpPool::default(),
-            progress,
-        };
-        let context = ExecutionContext {
-            cancellation: tokio_util::sync::CancellationToken::new(),
-            deadline: Instant::now() + operation_budget,
-        };
-        let started = Instant::now();
-        let result = checked
-            .wait_ready(&publications(&requirements), &context)
-            .await;
-        if operation_budget > Runner::default().timeout() {
-            result.unwrap();
-            assert!(started.elapsed() >= Runner::default().timeout());
-            assert!(started.elapsed() < Duration::from_secs(8));
-            assert!(diagnostics.text().contains("could not be confirmed"));
-        } else {
-            assert!(matches!(result, Err(IssueError::TimedOut)));
-            assert!(started.elapsed() < Duration::from_secs(2));
-        }
     }
 }

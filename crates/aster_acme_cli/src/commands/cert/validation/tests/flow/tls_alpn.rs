@@ -104,7 +104,7 @@ async fn tls_alpn_completes_acme_order_and_resumes_without_reacknowledging() {
         let IssueOutcome::Completed { record, cleanup } = outcome else {
             panic!("expected completed TLS-ALPN order");
         };
-        assert_eq!(cleanup, Vec::<ValidationRequirement>::new());
+        assert_eq!(cleanup, Vec::<ChallengeMaterial>::new());
         assert_eq!(record.solver_id, "tls_alpn");
         assert_eq!(record.solver_config, original.solver_config);
         assert_eq!(fixture.count("/orders/create").await, 1);
@@ -207,7 +207,7 @@ async fn tls_alpn_ip_identifier_completes_loopback_issuance_with_reverse_name_sn
         let IssueOutcome::Completed { record, cleanup } = outcome else {
             panic!("expected completed IP TLS-ALPN order");
         };
-        assert_eq!(cleanup, Vec::<ValidationRequirement>::new());
+        assert_eq!(cleanup, Vec::<ChallengeMaterial>::new());
         assert_eq!(fixture.count("/orders/create").await, 1);
         assert_eq!(fixture.count("/tls-challenge").await, 1);
         assert_eq!(fixture.count("/finalize").await, 1);

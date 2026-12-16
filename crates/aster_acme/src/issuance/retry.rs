@@ -1,5 +1,6 @@
 //! Issuance retry contracts.
-use crate::issuance::{IssueError, ValidationRequirement};
+use crate::challenge::ChallengeMaterial;
+use crate::issuance::IssueError;
 use serde::{Deserialize, Serialize};
 
 /// Immutable predecessor linking a renewal generation to its original `in_use` certificate.
@@ -13,7 +14,7 @@ pub struct RenewalPredecessor {
     /// They retain historical-key binding across account rollover without
     /// assuming that a freshly derived record has already been published.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub retained_validation: Vec<ValidationRequirement>,
+    pub retained_validation: Vec<ChallengeMaterial>,
 }
 
 /// Why the next CA query must wait. This records the winning deadline, not an

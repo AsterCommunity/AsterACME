@@ -1,16 +1,25 @@
 //! Real loopback sockets exercise parsing, publication, bounds and release semantics.
 use crate::commands::cert::validation::standalone::*;
 use crate::commands::cert::validation::tests::publications;
-use crate::commands::cert::validation::tests::{execution, progress};
+use crate::commands::cert::validation::tests::{THUMBPRINT, execution, http01, progress};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-fn material(domain: &str, token: &str) -> ValidationRequirement {
-    ValidationRequirement::Http01 {
-        url: format!("http://{domain}/.well-known/acme-challenge/{token}"),
-        path: format!("/.well-known/acme-challenge/{token}"),
-        content: format!("{token}.account_thumbprint"),
-    }
+fn material(domain: &str, token: &str) -> ChallengeMaterial {
+    http01(domain, token)
+}
+
+/// Same host and token bound to another account key: different response content.
+fn rebound(domain: &str, token: &str) -> ChallengeMaterial {
+    let ChallengeMaterial::Http01(mut response) = http01(domain, token) else {
+        unreachable!("http01 builds HTTP-01 material");
+    };
+    response.key_authorization = aster_acme::challenge::KeyAuthorization::new(
+        &response.token,
+        "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA",
+    )
+    .unwrap();
+    ChallengeMaterial::Http01(response)
 }
 
 const TOKEN: &str = "abcdefghijklmnopqrstuvwxyz012345";
@@ -67,7 +76,7 @@ async fn exact_host_path_get_multiple_domains_and_tokens_only() {
         )
         .await;
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-        assert!(response.ends_with(&format!("{token}.account_thumbprint")));
+        assert!(response.ends_with(&format!("{token}.{THUMBPRINT}")));
         assert!(response.contains("cache-control: no-store"));
     }
     for (host, path) in [
@@ -97,7 +106,7 @@ async fn exact_host_path_get_multiple_domains_and_tokens_only() {
         )
         .await;
         assert!(response.starts_with("HTTP/1.1 404"), "{response}");
-        assert!(!response.contains("account_thumbprint"));
+        assert!(!response.contains(THUMBPRINT));
     }
     solver.shutdown().await;
     assert_released(address).await;
@@ -115,7 +124,7 @@ async fn rejects_other_methods_proxy_requests_bodies_and_ambiguous_hosts() {
         )
         .await;
         assert!(response.starts_with("HTTP/1.1 405"), "{response}");
-        assert!(!response.contains("account_thumbprint"));
+        assert!(!response.contains(THUMBPRINT));
     }
     for raw in [
         format!(
@@ -135,7 +144,7 @@ async fn rejects_other_methods_proxy_requests_bodies_and_ambiguous_hosts() {
         let response = request(address, &raw).await;
         assert!(!response.starts_with("HTTP/1.1 200"));
         assert!(!response.starts_with("HTTP/1.0 200"));
-        assert!(!response.contains("account_thumbprint"));
+        assert!(!response.contains(THUMBPRINT));
     }
     solver.shutdown().await;
 }
@@ -161,10 +170,7 @@ async fn idempotent_publication_can_add_material_but_never_replace_it() {
         solver.listener.lock().await.as_ref().unwrap().address,
         address
     );
-    let mut changed = material("example.com", TOKEN);
-    if let ValidationRequirement::Http01 { content, .. } = &mut changed {
-        content.push('x');
-    }
+    let changed = rebound("example.com", TOKEN);
     assert!(
         solver
             .ready(&publications(&[changed]), &execution())
@@ -176,7 +182,7 @@ async fn idempotent_publication_can_add_material_but_never_replace_it() {
         &format!("GET /.well-known/acme-challenge/{TOKEN} HTTP/1.1\r\nHost: example.com\r\n\r\n"),
     )
     .await;
-    assert!(response.ends_with(&format!("{TOKEN}.account_thumbprint")));
+    assert!(response.ends_with(&format!("{TOKEN}.{THUMBPRINT}")));
     assert!(
         solver
             .cleanup(&publications(&[]), &execution())
@@ -321,65 +327,33 @@ async fn oversized_headers_are_rejected_without_stopping_listener() {
 }
 
 #[test]
-fn material_validation_rejects_other_methods_bad_paths_urls_and_conflicts() {
+fn material_validation_rejects_other_methods_oversized_responses_and_conflicts() {
     assert!(validate(&[]).is_err());
     assert!(
-        validate(&[ValidationRequirement::Dns01 {
-            name: "x".into(),
-            value: "y".into()
-        }])
+        validate(&[ChallengeMaterial::Dns01(
+            aster_acme::challenge::dns01::Dns01Record {
+                record_name: aster_acme::identifier::DnsName::new("x").unwrap(),
+                txt_value: "y".into()
+            }
+        )])
         .is_err()
     );
-    for path in [
-        "/",
-        "/.well-known/acme-challenge/../key",
-        "/.well-known/acme-challenge/%20",
-    ] {
-        let mut requirement = material("example.com", TOKEN);
-        if let ValidationRequirement::Http01 { path: p, .. } = &mut requirement {
-            *p = path.into();
-        }
-        assert!(validate(&[requirement]).is_err());
-    }
-    for url in [
-        "https://example.com",
-        "http://example.com:8080",
-        "http://u:p@example.com",
-        "http://example.com/",
-    ] {
-        let mut requirement = material("example.com", TOKEN);
-        if let ValidationRequirement::Http01 { url: u, .. } = &mut requirement {
-            *u = format!("{url}/.well-known/acme-challenge/{TOKEN}");
-        }
-        assert!(validate(&[requirement]).is_err());
-    }
     // RFC 8738 section 5: IP-literal hosts are valid challenge material. The
     // bracketed IPv6 form normalizes to the same routing key a CA's Host
     // header uses.
-    for host in ["127.0.0.1", "192.0.2.1", "[2001:db8::1]"] {
-        let requirement = ValidationRequirement::Http01 {
-            url: format!("http://{host}/.well-known/acme-challenge/{TOKEN}"),
-            path: format!("/.well-known/acme-challenge/{TOKEN}"),
-            content: format!("{TOKEN}.thumbprint"),
-        };
-        assert!(validate(&[requirement]).is_ok(), "accepted {host}");
+    for host in ["127.0.0.1", "192.0.2.1", "2001:db8::1"] {
+        let table = validate(&[material(host, TOKEN)]).unwrap();
+        assert!(
+            table.contains_key(&(
+                host.to_owned(),
+                format!("/.well-known/acme-challenge/{TOKEN}")
+            )),
+            "accepted {host}"
+        );
     }
-    for content in [
-        "wrong".to_owned(),
-        format!("{TOKEN}.\r\nx"),
-        format!("{TOKEN}.{}", "a".repeat(8192)),
-    ] {
-        let mut requirement = material("example.com", TOKEN);
-        if let ValidationRequirement::Http01 { content: c, .. } = &mut requirement {
-            *c = content;
-        }
-        assert!(validate(&[requirement]).is_err());
-    }
+    assert!(validate(&[material("example.com", &"a".repeat(8192))]).is_err());
     let first = material("example.com", TOKEN);
-    let mut other = first.clone();
-    if let ValidationRequirement::Http01 { content, .. } = &mut other {
-        content.push('x');
-    }
+    let other = rebound("example.com", TOKEN);
     assert!(validate(&[first.clone(), other]).is_err());
     assert_eq!(validate(&[first.clone(), first]).unwrap().len(), 1);
 }

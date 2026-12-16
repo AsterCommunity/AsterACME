@@ -20,10 +20,7 @@ async fn lost_present_response_reuses_saved_route_and_id_then_cleans_owned_recor
     else {
         panic!("issuance did not complete");
     };
-    assert_eq!(
-        cleanup,
-        [] as [aster_acme::issuance::ValidationRequirement; 0]
-    );
+    assert_eq!(cleanup, [] as [aster_acme::challenge::ChallengeMaterial; 0]);
     assert_eq!(record.authorizations[0].publication_id, publication_id);
     assert_eq!(dns.writes.load(Ordering::SeqCst), 1);
     assert_eq!(dns.route_queries.load(Ordering::SeqCst), 2);
@@ -136,10 +133,10 @@ async fn multiple_owners_use_explicit_mapping_or_independent_dns_resolution() {
             .unwrap(),
         ),
         publication_id: id.into(),
-        requirement: ValidationRequirement::Dns01 {
-            name: name.into(),
-            value: format!("value-{id}"),
-        },
+        requirement: ChallengeMaterial::Dns01(aster_acme::challenge::dns01::Dns01Record {
+            record_name: aster_acme::identifier::DnsName::new(name).unwrap(),
+            txt_value: format!("value-{id}"),
+        }),
         receipt: None,
         plan: None,
     };

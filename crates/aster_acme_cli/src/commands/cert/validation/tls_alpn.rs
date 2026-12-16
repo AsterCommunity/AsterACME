@@ -10,7 +10,8 @@ use crate::commands::cert::validation::{
 };
 use crate::common::output::MessageKind;
 use aster_acme::{
-    issuance::{ListenerFailure, ListenerKind, PublicationError, ValidationRequirement},
+    challenge::ChallengeMaterial,
+    issuance::{ListenerFailure, ListenerKind, PublicationError},
     solver::{ChallengePublication, CleanupResult, ExecutionContext, ReadyResult, RestoreResult},
 };
 use async_trait::async_trait;
@@ -50,7 +51,7 @@ impl TlsAlpn {
 
     async fn publish(
         &self,
-        requirements: &[ValidationRequirement],
+        requirements: &[ChallengeMaterial],
         execution: &ExecutionContext,
     ) -> Result<(), IssueError> {
         execution.check().map_err(IssueError::from)?;
@@ -206,7 +207,7 @@ impl SniResolver {
     /// Validate and construct every new entry before changing the active table.
     /// Repeated publication keeps keys stable; conflicting digests never replace
     /// an active challenge and new SANs become visible to later handshakes.
-    fn publish(&self, requirements: &[ValidationRequirement]) -> Result<(), IssueError> {
+    fn publish(&self, requirements: &[ChallengeMaterial]) -> Result<(), IssueError> {
         let desired = validated_requirements(requirements)?;
         let mut entries = self
             .certificates
@@ -269,7 +270,7 @@ impl rustls::server::ResolvesServerCert for SniResolver {
 }
 
 fn validated_requirements(
-    requirements: &[ValidationRequirement],
+    requirements: &[ChallengeMaterial],
 ) -> Result<BTreeMap<String, ([u8; 32], aster_acme::identifier::Identifier)>, IssueError> {
     if requirements.is_empty() || requirements.len() > 100 {
         return Err(IssueError::from(PublicationError::Material {
@@ -278,16 +279,12 @@ fn validated_requirements(
     }
     let mut result = BTreeMap::new();
     for requirement in requirements {
-        let ValidationRequirement::TlsAlpn01 {
-            identifier: value,
-            digest,
-        } = requirement
-        else {
+        let ChallengeMaterial::TlsAlpn01(response) = requirement else {
             return Err(IssueError::from(PublicationError::Material {
                 detail: "TLS-ALPN received another validation method",
             }));
         };
-        let identifier = aster_acme::identifier::Identifier::new(value)?;
+        let (identifier, digest) = (response.identifier.clone(), &response.authorization_digest);
         if identifier.is_wildcard() {
             return Err(IssueError::from(PublicationError::Material {
                 detail: "TLS-ALPN does not support wildcard identifiers",

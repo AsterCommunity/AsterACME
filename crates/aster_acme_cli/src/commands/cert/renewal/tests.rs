@@ -3,7 +3,8 @@
 use crate::commands::cert::render;
 use crate::commands::cert::renewal::*;
 use crate::commands::cert::validation::ValidationMethod;
-use aster_acme::issuance::{IssueOutcome, ValidationRequirement};
+use aster_acme::challenge::ChallengeMaterial;
+use aster_acme::issuance::IssueOutcome;
 use aster_acme::storage::account::KeyAccess;
 use aster_acme::storage::query::IssueQuery;
 use std::cell::RefCell;
@@ -32,10 +33,15 @@ impl RenewalExecutor for Executor {
             "not-due" => Ok(CertificateResult::NotDue(Box::new(record.clone()))),
             "manual" => Ok(CertificateResult::Issuance(IssueOutcome::ActionRequired {
                 record: Box::new(record.clone()),
-                records: vec![ValidationRequirement::Dns01 {
-                    name: "_acme-challenge.example.com".into(),
-                    value: "value".into(),
-                }],
+                records: vec![ChallengeMaterial::Dns01(
+                    aster_acme::challenge::dns01::Dns01Record {
+                        record_name: aster_acme::identifier::DnsName::new(
+                            "_acme-challenge.example.com",
+                        )
+                        .unwrap(),
+                        txt_value: "value".into(),
+                    },
+                )],
             })),
             "blocked" => {
                 tokio::time::sleep(Duration::from_millis(50)).await;

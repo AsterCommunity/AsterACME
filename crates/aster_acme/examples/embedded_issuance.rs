@@ -40,12 +40,12 @@ use std::{
 
 use aster_acme::{
     account::{AccountRecord, AccountService, AccountTimes, RegistrationOptions},
-    challenge::ChallengeKind,
+    challenge::{ChallengeKind, ChallengeMaterial},
     crypto::{JwsSigner, key::SoftwareSigningKey, key_algorithm::KeyAlgorithm},
     identifier::Identifier,
     issuance::{
         CertificateName, IssueError, IssueExecution, IssueIdentity, IssueOutcome, IssueRecord,
-        IssueRequest, PublicationError, RenewalRetryState, ValidationRequirement, certificate,
+        IssueRequest, PublicationError, RenewalRetryState, certificate,
         progress::{IssueEvent, IssueObserver},
         workflow::{Workflow, WorkflowObserver},
     },
@@ -592,18 +592,17 @@ impl EmbeddedWebroot {
         }
     }
 
-    fn target(&self, requirement: &ValidationRequirement) -> Option<(PathBuf, String)> {
+    fn target(&self, requirement: &ChallengeMaterial) -> Option<(PathBuf, String)> {
         // Accept only the library-derived HTTP-01 path; other challenge material is out of scope.
-        let ValidationRequirement::Http01 { path, content, .. } = requirement else {
+        let ChallengeMaterial::Http01(response) = requirement else {
             return None;
         };
-        let token = path.strip_prefix("/.well-known/acme-challenge/")?;
         Some((
             self.root
                 .join(".well-known")
                 .join("acme-challenge")
-                .join(token),
-            content.clone(),
+                .join(response.token.as_str()),
+            response.key_authorization.as_str().to_owned(),
         ))
     }
 }

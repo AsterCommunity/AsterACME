@@ -1,7 +1,7 @@
 //! CLI policy does not become protocol logic; persisted definitions are authoritative.
 use crate::commands::cert::validation::provider::provider_configuration;
 use crate::commands::cert::validation::*;
-use aster_acme::{issuance::ValidationRequirement, solver::ExecutionContext};
+use aster_acme::{challenge::ChallengeMaterial, solver::ExecutionContext};
 use clap::Parser;
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
@@ -12,6 +12,22 @@ pub(super) fn execution() -> ExecutionContext {
         deadline: Instant::now() + Duration::from_secs(2),
     }
 }
+pub(in crate::commands::cert) const THUMBPRINT: &str =
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+pub(in crate::commands::cert) const HTTP_TOKEN: &str = "abcdefghijklmnopqrstuvwxyz012345";
+
+/// HTTP-01 material derived exactly as issuance derives it.
+pub(in crate::commands::cert) fn http01(host: &str, token: &str) -> ChallengeMaterial {
+    ChallengeMaterial::Http01(
+        aster_acme::challenge::http01::Http01Response::derive(
+            &aster_acme::identifier::Identifier::new(host).unwrap(),
+            &aster_acme::challenge::ChallengeToken::new(token).unwrap(),
+            THUMBPRINT,
+        )
+        .unwrap(),
+    )
+}
+
 pub(super) fn progress() -> Arc<Progress> {
     Arc::new(Progress::new(crate::common::session::OutputSession::new(
         true,
@@ -20,11 +36,7 @@ pub(super) fn progress() -> Arc<Progress> {
 
 #[tokio::test]
 async fn manual_http_scripts_first_expose_material_then_confirm_without_dns_bypass() {
-    let requirements = [ValidationRequirement::Http01 {
-        url: "http://example.com/path".into(),
-        path: "/.well-known/acme-challenge/token".into(),
-        content: "key.authorization".into(),
-    }];
+    let requirements = [http01("example.com", HTTP_TOKEN)];
     for yes in [false, true] {
         let manual = manual::Manual {
             reusable: Vec::new(),
@@ -170,11 +182,7 @@ async fn webroot_honors_cancellation_and_keeps_material_when_cleanup_cannot_fini
         operation: "a".repeat(43),
         progress: progress(),
     };
-    let requirements = [ValidationRequirement::Http01 {
-        url: "http://example.com/file".into(),
-        path: "/.well-known/acme-challenge/abcdefghijklmnopqrstuvwxyz012345".into(),
-        content: "key.authorization".into(),
-    }];
+    let requirements = [http01("example.com", HTTP_TOKEN)];
     assert!(
         handler
             .ready(&publications(&requirements), &execution())
@@ -204,11 +212,11 @@ async fn webroot_honors_cancellation_and_keeps_material_when_cleanup_cannot_fini
             .is_none()
     );
 }
-fn requirements_path(requirement: &ValidationRequirement) -> &str {
-    let ValidationRequirement::Http01 { path, .. } = requirement else {
+fn requirements_path(requirement: &ChallengeMaterial) -> String {
+    let ChallengeMaterial::Http01(response) = requirement else {
         panic!("expected HTTP");
     };
-    path.trim_start_matches('/')
+    response.path().trim_start_matches('/').to_owned()
 }
 
 #[test]
@@ -536,11 +544,7 @@ async fn webroot_rejects_replaced_directory_components_and_removes_only_inside_p
         operation: "b".repeat(43),
         progress: progress(),
     };
-    let requirement = [ValidationRequirement::Http01 {
-        url: "http://example.com/file".into(),
-        path: "/.well-known/acme-challenge/abcdefghijklmnopqrstuvwxyz012345".into(),
-        content: "key.authorization".into(),
-    }];
+    let requirement = [http01("example.com", HTTP_TOKEN)];
     handler
         .ready(&publications(&requirement), &execution())
         .await
@@ -606,15 +610,11 @@ fn only_saved_noninteractive_validation_methods_are_eligible_for_automatic_renew
 
 #[tokio::test]
 async fn retained_material_can_only_skip_confirmation_for_unchanged_persistent_publication() {
-    let temporary = ValidationRequirement::Http01 {
-        url: "http://example.com/.well-known/acme-challenge/token".into(),
-        path: "/.well-known/acme-challenge/token".into(),
-        content: "token.thumb".into(),
-    };
-    let persistent = ValidationRequirement::DnsPersist01 { record: aster_acme::challenge::dns_persist::DnsPersistRecord {
+    let temporary = http01("example.com", HTTP_TOKEN);
+    let persistent = ChallengeMaterial::DnsPersist01(aster_acme::challenge::dns_persist::DnsPersistRecord {
         name:aster_acme::identifier::DnsName::new("_validation-persist.example.com").unwrap(),
         value:"ca.example; accounturi=https://ca.example/hash/sha-256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
-    }};
+    });
     for (requirement, expected) in [(temporary, false), (persistent.clone(), true)] {
         let solver = manual::Manual {
             reusable: vec![requirement.clone()],
@@ -653,7 +653,7 @@ async fn retained_material_can_only_skip_confirmation_for_unchanged_persistent_p
         );
     }
     let mut changed = persistent.clone();
-    if let ValidationRequirement::DnsPersist01 { record } = &mut changed {
+    if let ChallengeMaterial::DnsPersist01(record) = &mut changed {
         record.value.push_str("; policy=wildcard");
     }
     let solver = manual::Manual {
@@ -676,7 +676,7 @@ async fn retained_material_can_only_skip_confirmation_for_unchanged_persistent_p
 
 /// Build receipt-free publication fixtures while keeping each test's material explicit.
 pub(crate) fn publications(
-    requirements: &[ValidationRequirement],
+    requirements: &[ChallengeMaterial],
 ) -> Vec<aster_acme::solver::ChallengePublication> {
     requirements
         .iter()

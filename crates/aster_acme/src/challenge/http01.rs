@@ -7,7 +7,10 @@ use crate::{
 use std::net::IpAddr;
 
 /// Exact token response to publish for one non-wildcard hostname or address.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Saved journals hold the derived `url`, `path` and `content`; reading them back
+/// recovers the identifier and token and rejects any field that disagrees.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "SavedResponse", into = "SavedResponse")]
 pub struct Http01Response {
     /// Non-wildcard certificate identifier.
     pub identifier: Identifier,
@@ -37,6 +40,18 @@ impl Http01Response {
         })
     }
 
+    /// Absolute request path, also the file path below a webroot.
+    #[must_use]
+    pub fn path(&self) -> String {
+        format!("{PATH_PREFIX}{}", self.token.as_str())
+    }
+
+    /// Public URL the CA fetches on port 80, built from the identifier, never a CA URL.
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("http://{}{}", self.host(), self.path())
+    }
+
     /// Host authority for the HTTP-01 URL and request Host header. IPv6 uses
     /// the bracketed form required by [RFC 3986](https://datatracker.ietf.org/doc/html/rfc3986) and [RFC 8738 §5](https://datatracker.ietf.org/doc/html/rfc8738#section-5).
     #[must_use]
@@ -48,6 +63,61 @@ impl Http01Response {
                 IpAddr::V6(_) => format!("[{}]", self.identifier.value()),
             },
         }
+    }
+}
+
+const PATH_PREFIX: &str = "/.well-known/acme-challenge/";
+
+/// Journal spelling of an HTTP-01 response, unchanged since v0.1.0-alpha.2.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedResponse {
+    url: String,
+    path: String,
+    content: String,
+}
+
+impl From<Http01Response> for SavedResponse {
+    fn from(response: Http01Response) -> Self {
+        Self {
+            url: response.url(),
+            path: response.path(),
+            content: response.key_authorization.as_str().to_owned(),
+        }
+    }
+}
+
+impl TryFrom<SavedResponse> for Http01Response {
+    type Error = ChallengeError;
+
+    fn try_from(saved: SavedResponse) -> Result<Self, Self::Error> {
+        let token = ChallengeToken::new(
+            saved
+                .path
+                .strip_prefix(PATH_PREFIX)
+                .ok_or(ChallengeError::InvalidToken)?,
+        )?;
+        let (content_token, thumbprint) = saved
+            .content
+            .split_once('.')
+            .ok_or(ChallengeError::InvalidThumbprint)?;
+        if content_token != token.as_str() {
+            return Err(ChallengeError::InvalidToken);
+        }
+        let host = saved
+            .url
+            .strip_prefix("http://")
+            .and_then(|rest| rest.strip_suffix(saved.path.as_str()))
+            .ok_or(ChallengeError::InvalidHttp01Url)?;
+        let address = host
+            .strip_prefix('[')
+            .and_then(|inner| inner.strip_suffix(']'))
+            .unwrap_or(host);
+        let response = Self::derive(&Identifier::new(address)?, &token, thumbprint)?;
+        // Only the canonical spelling is accepted, so a read-then-write cycle is byte-identical.
+        if response.url() != saved.url {
+            return Err(ChallengeError::InvalidHttp01Url);
+        }
+        Ok(response)
     }
 }
 

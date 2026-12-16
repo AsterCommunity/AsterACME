@@ -5,8 +5,8 @@ use crate::commands::cert::validation::{
 };
 use crate::common::output::MessageKind;
 use aster_acme::{
-    challenge::ChallengeToken,
-    issuance::{ListenerFailure, ListenerKind, PublicationError, ValidationRequirement},
+    challenge::ChallengeMaterial,
+    issuance::{ListenerFailure, ListenerKind, PublicationError},
     solver::{ChallengePublication, CleanupResult, ExecutionContext, ReadyResult, RestoreResult},
 };
 use async_trait::async_trait;
@@ -41,7 +41,7 @@ impl Standalone {
 
     async fn publish(
         &self,
-        requirements: &[ValidationRequirement],
+        requirements: &[ChallengeMaterial],
         execution: &ExecutionContext,
     ) -> Result<(), IssueError> {
         execution.check().map_err(IssueError::from)?;
@@ -175,7 +175,7 @@ fn normalize_host(host: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn validate(requirements: &[ValidationRequirement]) -> Result<Requirements, IssueError> {
+fn validate(requirements: &[ChallengeMaterial]) -> Result<Requirements, IssueError> {
     if requirements.is_empty() {
         return Err(IssueError::from(PublicationError::Material {
             detail: "standalone requires HTTP challenge material",
@@ -183,51 +183,24 @@ fn validate(requirements: &[ValidationRequirement]) -> Result<Requirements, Issu
     }
     let mut table = Requirements::new();
     for requirement in requirements {
-        let ValidationRequirement::Http01 { url, path, content } = requirement else {
+        let ChallengeMaterial::Http01(response) = requirement else {
             return Err(IssueError::from(PublicationError::Material {
                 detail: "standalone received another validation method",
             }));
         };
-        let token = path
-            .strip_prefix("/.well-known/acme-challenge/")
-            .ok_or(IssueError::from(PublicationError::Material {
-                detail: "invalid standalone challenge path",
-            }))?;
-        ChallengeToken::new(token)?;
-        let parsed = url::Url::parse(url).map_err(|_| {
-            IssueError::from(PublicationError::Material {
-                detail: "invalid standalone public URL",
-            })
-        })?;
-        // RFC 8738: the host may be an IP literal; IPv6 arrives bracketed in
-        // the URL and in the CA's Host header. Normalize both to one bare,
-        // lowercase form so routing never depends on bracket spelling.
-        let host = parsed
-            .host_str()
-            .ok_or(IssueError::from(PublicationError::Material {
-                detail: "standalone requires a URL host",
-            }))?;
-        let host = normalize_host(host);
-        if parsed.scheme() != "http"
-            || parsed.port_or_known_default() != Some(80)
-            || !parsed.username().is_empty()
-            || parsed.password().is_some()
-            || parsed.fragment().is_some()
-            || parsed.query().is_some()
-            || parsed.path() != path
-            || content.len() > 8192
-            || !content.starts_with(&format!("{token}."))
-            || !content
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        {
+        let content = response.key_authorization.as_str();
+        // The token has no protocol length limit; bound what one response holds.
+        if content.len() > 8192 {
             return Err(IssueError::from(PublicationError::Material {
                 detail: "invalid standalone HTTP challenge material",
             }));
         }
-        let key = (host, path.clone());
+        // RFC 8738: the host may be an IP literal; IPv6 arrives bracketed in
+        // the URL and in the CA's Host header. Normalize both to one bare,
+        // lowercase form so routing never depends on bracket spelling.
+        let key = (normalize_host(&response.host()), response.path());
         if table
-            .insert(key, content.clone())
+            .insert(key, content.to_owned())
             .is_some_and(|previous| previous != *content)
         {
             return Err(IssueError::from(PublicationError::Material {

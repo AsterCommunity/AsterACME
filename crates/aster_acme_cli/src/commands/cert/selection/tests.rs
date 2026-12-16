@@ -213,10 +213,13 @@ fn manual_action_is_a_warning_but_json_retains_a_typed_action_result() {
     let record = record('a', "2026-01-01T00:00:00Z");
     let outcome = aster_acme::issuance::IssueOutcome::ActionRequired {
         record: Box::new(record),
-        records: vec![aster_acme::issuance::ValidationRequirement::Dns01 {
-            name: "_acme-challenge.example.com".into(),
-            value: "opaque-TXT-value".into(),
-        }],
+        records: vec![aster_acme::challenge::ChallengeMaterial::Dns01(
+            aster_acme::challenge::dns01::Dns01Record {
+                record_name: aster_acme::identifier::DnsName::new("_acme-challenge.example.com")
+                    .unwrap(),
+                txt_value: "opaque-TXT-value".into(),
+            },
+        )],
     };
     let root = std::path::Path::new("/private/tmp/fixture");
     let text = crate::commands::cert::render::outcome::outcome(
@@ -244,10 +247,13 @@ fn manual_action_is_a_warning_but_json_retains_a_typed_action_result() {
 fn issued_certificate_has_a_done_summary_and_independent_manual_cleanup() {
     let outcome = aster_acme::issuance::IssueOutcome::Completed {
         record: Box::new(record('a', "2026-01-01T00:00:00Z")),
-        cleanup: vec![aster_acme::issuance::ValidationRequirement::Dns01 {
-            name: "_acme-challenge.example.com".into(),
-            value: "manual-value".into(),
-        }],
+        cleanup: vec![aster_acme::challenge::ChallengeMaterial::Dns01(
+            aster_acme::challenge::dns01::Dns01Record {
+                record_name: aster_acme::identifier::DnsName::new("_acme-challenge.example.com")
+                    .unwrap(),
+                txt_value: "manual-value".into(),
+            },
+        )],
     };
     let text = crate::commands::cert::render::outcome::outcome(
         &outcome,

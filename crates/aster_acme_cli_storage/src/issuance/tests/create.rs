@@ -328,8 +328,8 @@ async fn issuance_reports_typed_progress_in_order_without_private_or_txt_materia
     ));
     let formatted = format!("{observed:?}");
     for requirement in records {
-        if let ValidationRequirement::Dns01 { value, .. } = requirement {
-            assert!(!formatted.contains(&value));
+        if let ChallengeMaterial::Dns01(record) = requirement {
+            assert!(!formatted.contains(&record.txt_value));
         }
     }
     assert!(!observed.iter().any(|event| matches!(

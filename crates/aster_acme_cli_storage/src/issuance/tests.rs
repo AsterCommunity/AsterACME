@@ -1,6 +1,7 @@
 //! Loopback CA exercises real journals, fixed CSR and restartable foreground execution.
 mod artifacts;
 mod chain;
+mod challenge_material;
 mod cleanup;
 mod create;
 mod deployment_checkpoint;
@@ -28,8 +29,9 @@ use aster_acme::storage::account::KeyAccess;
 use aster_acme::storage::account::{AccountKeyStore, AccountStore};
 use aster_acme::storage::query::IssueQuery;
 use aster_acme::{
+    challenge::ChallengeMaterial,
     deployment::DeploymentPhase,
-    issuance::{IssueExecution, IssueIdentity, IssueOutcome, ValidationRequirement},
+    issuance::{IssueExecution, IssueIdentity, IssueOutcome},
     solver::ExecutionContext,
     transport::TransportOptions,
 };
@@ -150,22 +152,14 @@ impl ChallengeSolver for Dns {
         _execution: &ExecutionContext,
     ) -> Result<aster_acme::solver::ReadyResult, IssueError> {
         assert_eq!(records.len(), 2);
-        let ValidationRequirement::Dns01 {
-            name: first_name,
-            value: first_value,
-        } = &records[0].requirement
-        else {
+        let ChallengeMaterial::Dns01(first) = &records[0].requirement else {
             panic!("expected DNS");
         };
-        let ValidationRequirement::Dns01 {
-            name: second_name,
-            value: second_value,
-        } = &records[1].requirement
-        else {
+        let ChallengeMaterial::Dns01(second) = &records[1].requirement else {
             panic!("expected DNS");
         };
-        assert_eq!(first_name, second_name);
-        assert_ne!(first_value, second_value);
+        assert_eq!(first.record_name, second.record_name);
+        assert_ne!(first.txt_value, second.txt_value);
         Ok(aster_acme::solver::ReadyResult {
             ready: self.0,
             ..Default::default()

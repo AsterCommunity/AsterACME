@@ -159,6 +159,9 @@ pub enum ChallengeError {
     /// [RFC 7638](https://datatracker.ietf.org/doc/html/rfc7638) SHA-256 JWK thumbprints must decode to 32 bytes.
     #[error("invalid SHA-256 JWK thumbprint")]
     InvalidThumbprint,
+    /// A saved HTTP-01 URL does not match its identifier and path.
+    #[error("saved HTTP-01 URL does not match its identifier and path")]
+    InvalidHttp01Url,
     /// Wildcards require a supported DNS validation method.
     #[error("wildcard identifiers require DNS-01 or DNS-PERSIST-01")]
     WildcardMethod,
@@ -230,16 +233,22 @@ impl KeyAuthorization {
     }
 }
 
-/// Method-specific response materials. No account private key is passed to a solver.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Method-specific response material, persisted unchanged in the issuance journal
+/// so publication never changes on recovery. No account private key is passed to a solver.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "method")]
 pub enum ChallengeMaterial {
-    /// Temporary DNS TXT publication.
+    /// Temporary DNS TXT publication; values at a shared owner must coexist.
+    #[serde(rename = "dns-01")]
     Dns01(dns01::Dns01Record),
     /// Long-lived DNS authorization, retained across renewal.
+    #[serde(rename = "dns-persist-01")]
     DnsPersist01(dns_persist::DnsPersistRecord),
-    /// Exact HTTP token response.
+    /// Exact HTTP token response on public port 80.
+    #[serde(rename = "http-01")]
     Http01(http01::Http01Response),
     /// Inputs for a dedicated ALPN validation certificate.
+    #[serde(rename = "tls-alpn-01")]
     TlsAlpn01(tls_alpn01::TlsAlpn01Response),
 }
 
@@ -252,6 +261,15 @@ impl ChallengeMaterial {
             Self::DnsPersist01(_) => ChallengeKind::DnsPersist01,
             Self::Http01(_) => ChallengeKind::Http01,
             Self::TlsAlpn01(_) => ChallengeKind::TlsAlpn01,
+        }
+    }
+
+    pub(crate) fn same_publication_scope(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::DnsPersist01(record), Self::DnsPersist01(other)) => record.same_scope(other),
+            (Self::DnsPersist01(_) | Self::Dns01(_) | Self::Http01(_) | Self::TlsAlpn01(_), _) => {
+                false
+            }
         }
     }
 }

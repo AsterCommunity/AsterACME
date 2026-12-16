@@ -12,7 +12,8 @@ use crate::commands::cert::report::{CertificateResult, RenewalBatch};
 use crate::common::output;
 use crate::common::output::Style;
 use crate::common::session::Format;
-use aster_acme::issuance::{IssueOutcome, IssueRecord, ValidationRequirement};
+use aster_acme::challenge::ChallengeMaterial;
+use aster_acme::issuance::{IssueOutcome, IssueRecord};
 use aster_acme_core::revocation::RevocationState;
 
 mod contract;
@@ -335,10 +336,13 @@ fn final_output_variants_cannot_mix_manual_actions_artifacts_or_not_due_results(
         })).unwrap();
     let pending = IssueOutcome::ActionRequired {
         record: Box::new(record.clone()),
-        records: vec![ValidationRequirement::Dns01 {
-            name: "_acme-challenge.example.com".into(),
-            value: "txt-value".into(),
-        }],
+        records: vec![ChallengeMaterial::Dns01(
+            aster_acme::challenge::dns01::Dns01Record {
+                record_name: aster_acme::identifier::DnsName::new("_acme-challenge.example.com")
+                    .unwrap(),
+                txt_value: "txt-value".into(),
+            },
+        )],
     };
     let root = std::path::Path::new("/data");
     let json: serde_json::Value = serde_json::from_str(

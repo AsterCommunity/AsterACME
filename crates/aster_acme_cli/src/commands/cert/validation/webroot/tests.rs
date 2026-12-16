@@ -2,12 +2,8 @@
 use crate::commands::cert::validation::webroot::*;
 const OP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const TOKEN: &str = "abcdefghijklmnopqrstuvwxyz012345";
-fn requirement() -> ValidationRequirement {
-    ValidationRequirement::Http01 {
-        url: format!("http://example.com/.well-known/acme-challenge/{TOKEN}"),
-        path: format!("/.well-known/acme-challenge/{TOKEN}"),
-        content: format!("{TOKEN}.account-thumbprint"),
-    }
+fn requirement() -> ChallengeMaterial {
+    crate::commands::cert::validation::tests::http01("example.com", TOKEN)
 }
 
 #[test]
@@ -87,28 +83,17 @@ fn restart_after_intent_before_final_link_reuses_the_same_publication_identity()
 }
 
 #[test]
-fn invalid_paths_wrong_methods_changed_receipts_and_nonregular_files_are_rejected() {
+fn wrong_methods_operations_and_changed_receipts_are_rejected() {
     let temp = tempfile::tempdir().unwrap();
-    for path in [
-        "../../key",
-        "/.well-known/acme-challenge/../../key",
-        "/.well-known/acme-challenge/",
-    ] {
-        let mut bad = requirement();
-        if let ValidationRequirement::Http01 { path: stored, .. } = &mut bad {
-            *stored = path.into();
-        }
-        assert!(publish(temp.path(), OP, &bad).is_err());
-    }
     assert!(publish(temp.path(), "../bad", &requirement()).is_err());
     assert!(
         publish(
             temp.path(),
             OP,
-            &ValidationRequirement::Dns01 {
-                name: "example.com".into(),
-                value: "value".into()
-            }
+            &ChallengeMaterial::Dns01(aster_acme::challenge::dns01::Dns01Record {
+                record_name: aster_acme::identifier::DnsName::new("example.com").unwrap(),
+                txt_value: "value".into()
+            })
         )
         .is_err()
     );
@@ -157,21 +142,14 @@ fn symlinked_challenge_directories_and_files_are_not_followed() {
 }
 
 #[test]
-fn overlong_tokens_and_control_or_oversized_contents_fail_without_creating_files() {
+fn overlong_tokens_fail_without_creating_files() {
     let temp = tempfile::tempdir().unwrap();
-    for (token, content) in [
-        ("a".repeat(256), "body".into()),
-        (TOKEN.into(), "line\nsecret".into()),
-        (TOKEN.into(), "a".repeat(4097)),
-    ] {
-        let requirement = ValidationRequirement::Http01 {
-            url: "http://example.com/unused".into(),
-            path: format!("/.well-known/acme-challenge/{token}"),
-            content,
-        };
-        assert!(publish(temp.path(), OP, &requirement).is_err());
-        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
-    }
+    // Tokens and key authorizations are validated by their types; only the
+    // unbounded token length is a webroot limit.
+    let requirement =
+        crate::commands::cert::validation::tests::http01("example.com", &"a".repeat(256));
+    assert!(publish(temp.path(), OP, &requirement).is_err());
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
 }
 
 #[cfg(unix)]
@@ -194,7 +172,14 @@ fn only_new_public_files_get_serving_permissions_and_existing_user_modes_are_ret
         0o755
     );
     remove_owned(temp.path(), OP, &requirement()).unwrap();
-    fs::write(&target, format!("{TOKEN}.account-thumbprint")).unwrap();
+    fs::write(
+        &target,
+        format!(
+            "{TOKEN}.{}",
+            crate::commands::cert::validation::tests::THUMBPRINT
+        ),
+    )
+    .unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
     publish(temp.path(), OP, &requirement()).unwrap();
     remove_owned(temp.path(), OP, &requirement()).unwrap();

@@ -1,7 +1,7 @@
 //! Durable publication plans, provider receipts, and terminal owned-resource cleanup.
 use crate::{
-    challenge::PublicationLifetime,
-    issuance::{AuthorizationRecord, IssueError, IssueRecord, ValidationRequirement},
+    challenge::{ChallengeMaterial, PublicationLifetime},
+    issuance::{AuthorizationRecord, IssueError, IssueRecord},
     solver::{ChallengePublication, ChallengeSolver},
     storage::issuance::IssueSession,
 };
@@ -36,13 +36,13 @@ pub(super) async fn prepare(
             .iter_mut()
             .find(|auth| auth.publication_id.as_ref() == Some(&update.publication_id))
             .ok_or(IssueError::InvalidInput("unknown DNS plan identity"))?;
-        let Some(ValidationRequirement::Dns01 { name, value }) = &auth.validation_requirement
-        else {
+        let Some(ChallengeMaterial::Dns01(record)) = &auth.validation_requirement else {
             return Err(IssueError::InvalidInput("DNS route for non-DNS material"));
         };
         if update.plan.publication_id != update.publication_id
-            || update.plan.value != *value
-            || update.plan.challenge_name.trim_end_matches('.') != name.trim_end_matches('.')
+            || update.plan.value != record.txt_value
+            || crate::identifier::DnsName::new(&update.plan.challenge_name).as_ref()
+                != Ok(&record.record_name)
             || (!update.plan.cname_chain.is_empty()
                 && (update.plan.cname_chain.first() != Some(&update.plan.challenge_name)
                     || update.plan.cname_chain.last() != Some(&update.plan.name)))
@@ -84,7 +84,7 @@ pub(super) fn publication(auth: &AuthorizationRecord) -> Result<ChallengePublica
 
 pub(super) fn outstanding_publications(
     record: &IssueRecord,
-    requirements: &[ValidationRequirement],
+    requirements: &[ChallengeMaterial],
 ) -> Result<Vec<ChallengePublication>, IssueError> {
     let mut selected = std::collections::BTreeSet::new();
     requirements

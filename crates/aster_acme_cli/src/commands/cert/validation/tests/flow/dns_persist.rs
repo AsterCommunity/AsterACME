@@ -11,10 +11,7 @@ async fn dns_persist_initial_setup_restart_and_unattended_renewal_keep_exact_txt
         panic!("expected setup");
     };
     assert_eq!(records.len(), 1);
-    let ValidationRequirement::DnsPersist01 {
-        record: publication,
-    } = &records[0]
-    else {
+    let ChallengeMaterial::DnsPersist01(publication) = &records[0] else {
         panic!("expected persistent TXT");
     };
     assert_eq!(publication.name.as_str(), "_validation-persist.example.com");
@@ -43,12 +40,10 @@ async fn dns_persist_initial_setup_restart_and_unattended_renewal_keep_exact_txt
     let IssueOutcome::Completed { record, cleanup } = fixture.run(true).await.unwrap() else {
         panic!("expected issued certificate");
     };
-    assert_eq!(cleanup, Vec::<ValidationRequirement>::new());
+    assert_eq!(cleanup, Vec::<ChallengeMaterial>::new());
     assert_eq!(
         record.retained_validation_requirements(),
-        vec![ValidationRequirement::DnsPersist01 {
-            record: publication.clone()
-        }]
+        vec![ChallengeMaterial::DnsPersist01(publication.clone())]
     );
     assert_eq!(fixture.count("/orders/create").await, 1);
     assert_eq!(fixture.count("/persist-challenge").await, 1);
@@ -70,9 +65,7 @@ async fn dns_persist_initial_setup_restart_and_unattended_renewal_keep_exact_txt
     let renewal = session.record().await.unwrap();
     assert_eq!(
         renewal.renewal_of.as_ref().unwrap().retained_validation,
-        vec![ValidationRequirement::DnsPersist01 {
-            record: publication.clone()
-        }]
+        vec![ChallengeMaterial::DnsPersist01(publication.clone())]
     );
     assert_ne!(renewal.account_thumbprint, record.account_thumbprint);
     *fixture.generation.lock().unwrap() = fixture
@@ -90,12 +83,10 @@ async fn dns_persist_initial_setup_restart_and_unattended_renewal_keep_exact_txt
     else {
         panic!("expected unattended renewal");
     };
-    assert_eq!(cleanup, Vec::<ValidationRequirement>::new());
+    assert_eq!(cleanup, Vec::<ChallengeMaterial>::new());
     assert_eq!(
         renewed.retained_validation_requirements(),
-        vec![ValidationRequirement::DnsPersist01 {
-            record: publication.clone()
-        }]
+        vec![ChallengeMaterial::DnsPersist01(publication.clone())]
     );
     assert_eq!(fixture.count("/orders/create").await, 2);
     assert_eq!(fixture.count("/persist-challenge").await, 2);
@@ -111,7 +102,7 @@ async fn persistent_completion_reports_retention_and_no_cleanup_permission_in_te
     let IssueOutcome::Completed { record, cleanup } = fixture.run(true).await.unwrap() else {
         panic!("expected completion");
     };
-    assert_eq!(cleanup, Vec::<ValidationRequirement>::new());
+    assert_eq!(cleanup, Vec::<ChallengeMaterial>::new());
     let rendered = crate::commands::cert::render::outcome::outcome(
         &IssueOutcome::Completed {
             record: record.clone(),
@@ -295,10 +286,7 @@ async fn dns_persist_changed_prefix_requires_manual_publication_and_account_reta
     let IssueOutcome::ActionRequired { records, .. } = fixture.run(true).await.unwrap() else {
         panic!("new hash needs publication");
     };
-    let ValidationRequirement::DnsPersist01 {
-        record: publication,
-    } = &records[0]
-    else {
+    let ChallengeMaterial::DnsPersist01(publication) = &records[0] else {
         panic!("expected TXT");
     };
     assert!(publication.value.contains("/new-prefix/sha-256/"));

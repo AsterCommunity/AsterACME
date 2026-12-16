@@ -1,7 +1,8 @@
 //! Unix publication resolves the trusted root once and pins every child directory.
 use crate::commands::cert::validation::webroot::{FileAction, failure, paths};
+use aster_acme::challenge::ChallengeMaterial;
+use aster_acme::issuance::IssueError;
 use aster_acme::issuance::PublicationError;
-use aster_acme::issuance::{IssueError, ValidationRequirement};
 use aster_acme_cli_storage::state_file::{self, public_directory::PublicDirectory};
 use std::path::Path;
 
@@ -15,7 +16,7 @@ fn directory(root: &Path, create: bool) -> Result<PublicDirectory, IssueError> {
 pub(super) fn publish(
     root: &Path,
     operation: &str,
-    requirement: &ValidationRequirement,
+    requirement: &ChallengeMaterial,
 ) -> Result<FileAction, IssueError> {
     let (target, receipt_path, content) = paths(root, operation, requirement, true)?;
     let directory = directory(root, true)?;
@@ -82,7 +83,7 @@ pub(super) fn publish(
 pub(super) fn remove(
     root: &Path,
     operation: &str,
-    requirement: &ValidationRequirement,
+    requirement: &ChallengeMaterial,
 ) -> Result<FileAction, IssueError> {
     let (target, receipt_path, content) = paths(root, operation, requirement, false)?;
     let directory = directory(root, false)?;

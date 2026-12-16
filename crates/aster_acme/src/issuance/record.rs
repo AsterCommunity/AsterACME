@@ -1,9 +1,9 @@
 //! Issuance record contracts.
 use crate::issuance::{
     AuthorizationRecord, CertificateName, IssueError, IssueRequest, PollWaitSource,
-    RenewalPredecessor, RenewalRetryState, RequestFailure, ValidationRequirement,
+    RenewalPredecessor, RenewalRetryState, RequestFailure,
 };
-use crate::{account::AccountRecord, identifier::Identifier};
+use crate::{account::AccountRecord, challenge::ChallengeMaterial, identifier::Identifier};
 use aster_acme_core::workflow::{IssuancePhase, SubmissionState};
 use aster_acme_protocol::{order::OrderObject, url::AcmeUrl};
 use serde::{Deserialize, Serialize};
@@ -119,8 +119,8 @@ impl IssueRecord {
     /// Current observations replace the same method-owned publication scope;
     /// unrefreshed scopes survive CA authorization reuse without history growth.
     #[must_use]
-    pub fn retained_validation_requirements(&self) -> Vec<ValidationRequirement> {
-        let retain = |requirement: &&ValidationRequirement| {
+    pub fn retained_validation_requirements(&self) -> Vec<ChallengeMaterial> {
+        let retain = |requirement: &&ChallengeMaterial| {
             requirement.kind() == self.challenge
                 && requirement.kind().publication_lifetime()
                     == crate::challenge::PublicationLifetime::Persistent

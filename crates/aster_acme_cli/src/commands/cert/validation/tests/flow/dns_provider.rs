@@ -6,7 +6,8 @@ use crate::commands::cert::validation::{
     tests::{execution, progress},
 };
 use aster_acme::{
-    issuance::{IssueError, IssueExecution, IssueOutcome, ValidationRequirement},
+    challenge::ChallengeMaterial,
+    issuance::{IssueError, IssueExecution, IssueOutcome},
     solver::{
         ChallengePublication, ChallengeSolver, CleanupResult as SolverCleanupResult,
         ExecutionContext, PublicationReceiptUpdate, ReadyResult,

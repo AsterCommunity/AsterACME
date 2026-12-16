@@ -9,7 +9,8 @@ use crate::commands::cert::validation::{
 };
 use crate::common::output::MessageKind;
 use aster_acme::{
-    issuance::{PublicationError, ValidationRequirement},
+    challenge::ChallengeMaterial,
+    issuance::PublicationError,
     solver::{ChallengePublication, CleanupResult, ExecutionContext, ReadyResult},
 };
 use aster_acme_cli_storage::state_file;
@@ -96,9 +97,9 @@ impl ChallengeSolver for Webroot {
             for requirement in &requirements {
                 execution.check().map_err(IssueError::from)?;
                 let (target, _, _) = paths(&root, &operation, requirement, true)?;
-                if let ValidationRequirement::Http01 { url, path, .. } = requirement {
-                    tracing::debug!(webroot = %root.display(), local_file = %target.display(), public_url = %url, "HTTP-01 server mapping: serve this local file at the public URL; HTTP port 80 must be reachable, permitted redirects may lead to HTTPS");
-                    tracing::debug!(request_path = %path, "Server setup: map /.well-known/acme-challenge/ to this webroot's matching directory; bypass authentication and application rewrites for this location");
+                if let ChallengeMaterial::Http01(response) = requirement {
+                    tracing::debug!(webroot = %root.display(), local_file = %target.display(), public_url = %response.url(), "HTTP-01 server mapping: serve this local file at the public URL; HTTP port 80 must be reachable, permitted redirects may lead to HTTPS");
+                    tracing::debug!(request_path = %response.path(), "Server setup: map /.well-known/acme-challenge/ to this webroot's matching directory; bypass authentication and application rewrites for this location");
                 }
                 let action = publish(&root, &operation, requirement)?;
                 progress.output.progress(MessageKind::Info, &action.message(&target));
@@ -157,7 +158,7 @@ impl ChallengeSolver for Webroot {
 fn paths(
     root: &Path,
     operation: &str,
-    requirement: &ValidationRequirement,
+    requirement: &ChallengeMaterial,
     create: bool,
 ) -> Result<(PathBuf, PathBuf, String), IssueError> {
     if !aster_acme_cli_storage::issuance::valid_operation_id(operation) {
@@ -165,18 +166,14 @@ fn paths(
             detail: "invalid webroot publication identity".into(),
         }));
     }
-    let ValidationRequirement::Http01 { path, content, .. } = requirement else {
+    let ChallengeMaterial::Http01(response) = requirement else {
         return Err(IssueError::from(PublicationError::Material {
             detail: "webroot received another validation method",
         }));
     };
-    let token = path
-        .strip_prefix("/.well-known/acme-challenge/")
-        .ok_or(IssueError::from(PublicationError::Webroot {
-            detail: "invalid HTTP challenge path".into(),
-        }))?;
-    aster_acme::challenge::ChallengeToken::new(token)?;
-    if token.len() > 255 || content.len() > 4096 || content.chars().any(char::is_control) {
+    let token = response.token.as_str();
+    // One path component; the token has no protocol length limit.
+    if token.len() > 255 {
         return Err(IssueError::from(PublicationError::Webroot {
             detail: "HTTP challenge file exceeds supported bounds".into(),
         }));
@@ -200,7 +197,7 @@ fn paths(
     Ok((
         directory.join(token),
         directory.join(receipt),
-        content.clone(),
+        response.key_authorization.as_str().to_owned(),
     ))
 }
 
@@ -298,7 +295,7 @@ fn read(path: &Path) -> Result<Option<(File, Vec<u8>)>, IssueError> {
 fn publish(
     root: &Path,
     operation: &str,
-    requirement: &ValidationRequirement,
+    requirement: &ChallengeMaterial,
 ) -> Result<FileAction, IssueError> {
     anchored::publish(root, operation, requirement)
 }
@@ -306,7 +303,7 @@ fn publish(
 fn remove_owned(
     root: &Path,
     operation: &str,
-    requirement: &ValidationRequirement,
+    requirement: &ChallengeMaterial,
 ) -> Result<FileAction, IssueError> {
     anchored::remove(root, operation, requirement)
 }
@@ -327,7 +324,7 @@ fn pin_directories(root: &Path) -> Result<state_file::windows_guard::DirectoryGu
 fn publish(
     root: &Path,
     operation: &str,
-    requirement: &ValidationRequirement,
+    requirement: &ChallengeMaterial,
 ) -> Result<FileAction, IssueError> {
     let (target, receipt, content) = paths(root, operation, requirement, true)?;
     #[cfg(windows)]
@@ -422,7 +419,7 @@ fn publish(
 fn remove_owned(
     root: &Path,
     operation: &str,
-    requirement: &ValidationRequirement,
+    requirement: &ChallengeMaterial,
 ) -> Result<FileAction, IssueError> {
     let (target, receipt, content) = paths(root, operation, requirement, false)?;
     #[cfg(windows)]
