@@ -53,7 +53,7 @@ async fn observe(
                 .check()
                 .map_or_else(IssueError::from, |()| IssueError::Cancelled),
             aster_acme::precheck::Error::InvalidBudget => {
-                IssueError::InvalidInput("invalid DNS precheck budget")
+                IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "invalid DNS precheck budget" })
             }
         })?;
     if report

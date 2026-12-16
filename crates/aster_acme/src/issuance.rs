@@ -24,7 +24,7 @@ pub use chain::{
 };
 pub use error::{
     InteractionPurpose, IssueError, LeaseKind, ListenerFailure, ListenerKind, ProfileError,
-    PublicationError,
+    PublicationError, ViolationKind,
 };
 pub use record::IssueRecord;
 pub use request::{CertificateName, IssueRequest};

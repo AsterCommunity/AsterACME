@@ -15,7 +15,7 @@ impl Workers {
             let mut workers = self
                 .0
                 .lock()
-                .map_err(|_| IssueError::InvalidInput("webroot worker state poisoned"))?;
+                .map_err(|_| IssueError::from(aster_acme::issuance::PublicationError::Webroot { detail: "webroot worker state poisoned".into() }))?;
             workers.retain(|worker| !worker.is_finished());
             workers.push(tokio::task::spawn_blocking(move || {
                 let _ = sender.send(work());
@@ -23,7 +23,7 @@ impl Workers {
         }
         receiver
             .await
-            .map_err(|_| IssueError::InvalidInput("webroot worker failed"))?
+            .map_err(|_| IssueError::from(aster_acme::issuance::PublicationError::Webroot { detail: "webroot worker failed".into() }))?
     }
     pub(super) async fn shutdown(&self) {
         let workers = self

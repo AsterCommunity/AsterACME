@@ -53,6 +53,17 @@ pub(crate) fn exit_status(
     }
 }
 
+/// A command argument, or the validation configuration built from it, was
+/// rejected by the CLI before any library call.
+#[derive(Debug)]
+pub(crate) struct InputError(pub(crate) &'static str);
+impl std::fmt::Display for InputError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+impl std::error::Error for InputError {}
+
 /// Missing local identity, distinct from a CA rejecting an existing signing key.
 #[derive(Debug)]
 pub(crate) struct MissingLocalAccount {
@@ -217,6 +228,9 @@ fn issue_diagnostic(issue: &aster_acme::issuance::IssueError) -> (String, Option
         IssueError::Transport(error)=>transport_diagnostic(error),
         IssueError::Store(error) => (issue.to_string(), Some(store::certificate_hint(error).into())),
         IssueError::AccountStore(error) => store::account(error),
+        IssueError::ProtocolViolation { .. } => (issue.to_string(), Some("The CA's response broke RFC 8555; nothing was decided from it. The saved request is retained: resume it later with cert issue --resume <CERTIFICATE>, and report persistent failures to the CA.".into())),
+        IssueError::IdentifierKindMismatch { .. } => (issue.to_string(), Some("IP identifiers need an HTTP-01 or TLS-ALPN-01 method (RFC 8738): -c webroot, standalone, manual_http or tls_alpn. No order was created for a new request.".into())),
+        IssueError::SolverContract(_) => (issue.to_string(), Some("This is a defect in a validation adapter, not in your configuration. The saved request is retained; report it with the command and its output.".into())),
         IssueError::Profile(_) => (issue.to_string(), Some("Run account show --profiles to list the profiles this CA advertises, then pass the exact name with cert issue --profile or account update --profile. Let's Encrypt IP identifiers require the shortlived profile. No order was created.".into())),
         IssueError::ChainUnavailable { requested, .. } => (format!("No unique certificate chain matches {requested:?}. The CA issued the certificate, and it is awaiting publication."), Some("Run cert issue --resume <CERTIFICATE> --chain <CHAIN> to choose one available validated chain by its displayed DN or common name.".into())),
         IssueError::PollLimit { .. } => (issue.to_string(), Some("Resume the saved request, or increase --max-polls. Retry-After and the overall --operation-timeout still apply; no new order is created.".into())),

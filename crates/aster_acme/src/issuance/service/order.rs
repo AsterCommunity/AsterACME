@@ -31,7 +31,7 @@ impl IssueService {
             .directory()
             .new_order
             .as_ref()
-            .ok_or(IssueError::InvalidInput("CA directory omitted newOrder"))?;
+            .ok_or(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Directory, detail: "CA directory omitted newOrder" })?;
         let identifiers = record
             .identifiers
             .iter()
@@ -73,7 +73,7 @@ impl IssueService {
         };
         tracing::debug!(operation_id = %record.operation_id, status = response.status.as_u16(), elapsed_ms = started.elapsed().as_millis(), has_location = response.headers.contains_key(reqwest::header::LOCATION), "newOrder response received");
         if response.status != reqwest::StatusCode::CREATED {
-            return Err(IssueError::InvalidInput("newOrder must return HTTP 201"));
+            return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Order, detail: "newOrder must return HTTP 201" });
         }
         // Save the Location before parsing its body; malformed JSON must not lose recovery.
         let location = self.client.account_location(&response)?;
@@ -188,7 +188,7 @@ impl IssueService {
             Ok(response) => response,
         };
         if response.status != reqwest::StatusCode::OK {
-            return Err(IssueError::InvalidInput("finalize must return 200"));
+            return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Finalization, detail: "finalize must return 200" });
         }
         record.order = Some(parse_order(&response, record)?);
         record.phase = IssuancePhase::AwaitingCertificate;

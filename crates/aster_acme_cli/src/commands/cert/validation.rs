@@ -79,16 +79,14 @@ impl ValidationMethod {
     }
     pub(crate) fn from_id(id: &str) -> Result<Self, IssueError> {
         serde_json::from_value(serde_json::Value::String(id.to_owned())).map_err(|_| {
-            IssueError::InvalidInput("saved validation implementation is not supported")
+            IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "saved validation implementation is not supported" })
         })
     }
 
     pub(super) fn from_record(record: &IssueRecord) -> Result<Self, IssueError> {
         let method = Self::from_id(&record.solver_id)?;
         if method.kind() != record.challenge {
-            return Err(IssueError::InvalidInput(
-                "saved implementation does not match its ACME method",
-            ));
+            return Err(IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "saved implementation does not match its ACME method" }));
         }
         Ok(method)
     }
@@ -117,66 +115,56 @@ pub(super) fn configuration(
     method: ValidationMethod,
     root: Option<&std::path::Path>,
     listen_address: Option<std::net::SocketAddr>,
-) -> Result<serde_json::Value, IssueError> {
+) -> Result<serde_json::Value, crate::common::error::InputError> {
     if !matches!(
         method,
         ValidationMethod::Standalone | ValidationMethod::TlsAlpn
     ) && listen_address.is_some()
     {
-        return Err(IssueError::InvalidInput(
-            "--listen-address is only valid with -c standalone or -c tls_alpn",
-        ));
+        return Err(crate::common::error::InputError("--listen-address is only valid with -c standalone or -c tls_alpn"));
     }
     match (method, root) {
         (ValidationMethod::Standalone, None) => {
             let address =
                 listen_address.unwrap_or_else(|| std::net::SocketAddr::from(([0, 0, 0, 0], 80)));
             if address.port() == 0 {
-                return Err(IssueError::InvalidInput(
-                    "standalone listen port must be nonzero",
-                ));
+                return Err(crate::common::error::InputError("standalone listen port must be nonzero"));
             }
             serde_json::to_value(StandaloneConfig {
                 listen_address: address,
             })
-            .map_err(|_| IssueError::InvalidInput("cannot encode standalone configuration"))
+            .map_err(|_| crate::common::error::InputError("cannot encode standalone configuration"))
         }
         (ValidationMethod::TlsAlpn, None) => {
             let address =
                 listen_address.unwrap_or_else(|| std::net::SocketAddr::from(([0, 0, 0, 0], 443)));
             if address.port() == 0 {
-                return Err(IssueError::InvalidInput(
-                    "TLS-ALPN listen port must be nonzero",
-                ));
+                return Err(crate::common::error::InputError("TLS-ALPN listen port must be nonzero"));
             }
             serde_json::to_value(StandaloneConfig {
                 listen_address: address,
             })
-            .map_err(|_| IssueError::InvalidInput("cannot encode TLS-ALPN configuration"))
+            .map_err(|_| crate::common::error::InputError("cannot encode TLS-ALPN configuration"))
         }
         (ValidationMethod::Webroot, Some(path)) => {
             let root = path.canonicalize().map_err(|_| {
-                IssueError::InvalidInput("webroot must be an existing readable directory")
+                crate::common::error::InputError("webroot must be an existing readable directory")
             })?;
             if !root.is_dir() {
-                return Err(IssueError::InvalidInput("webroot must be a directory"));
+                return Err(crate::common::error::InputError("webroot must be a directory"));
             }
             serde_json::to_value(WebrootConfig { root })
-                .map_err(|_| IssueError::InvalidInput("cannot encode webroot configuration"))
+                .map_err(|_| crate::common::error::InputError("cannot encode webroot configuration"))
         }
-        (ValidationMethod::Webroot, None) => Err(IssueError::InvalidInput(
-            "webroot validation requires --webroot <PATH>",
-        )),
-        (ValidationMethod::DnsProvider, _) => Err(IssueError::InvalidInput(
-            "dns_provider requires its provider profile configuration",
-        )),
+        (ValidationMethod::Webroot, None) => Err(crate::common::error::InputError("webroot validation requires --webroot <PATH>")),
+        (ValidationMethod::DnsProvider, _) => Err(crate::common::error::InputError("dns_provider requires its provider profile configuration")),
         (
             ValidationMethod::ManualDns
             | ValidationMethod::DnsPersist
             | ValidationMethod::ManualHttp,
             None,
         ) => serde_json::to_value(ManualConfig {})
-            .map_err(|_| IssueError::InvalidInput("cannot encode manual validation configuration")),
+            .map_err(|_| crate::common::error::InputError("cannot encode manual validation configuration")),
         (
             ValidationMethod::ManualDns
             | ValidationMethod::DnsPersist
@@ -184,9 +172,7 @@ pub(super) fn configuration(
             | ValidationMethod::Standalone
             | ValidationMethod::TlsAlpn,
             Some(_),
-        ) => Err(IssueError::InvalidInput(
-            "--webroot is only valid with -c webroot",
-        )),
+        ) => Err(crate::common::error::InputError("--webroot is only valid with -c webroot")),
     }
 }
 
@@ -199,27 +185,21 @@ pub(super) fn adapter(
     match ValidationMethod::from_record(record)? {
         ValidationMethod::Standalone => {
             let config: StandaloneConfig = serde_json::from_value(record.solver_config.clone())
-                .map_err(|_| IssueError::InvalidInput("invalid saved standalone configuration"))?;
+                .map_err(|_| IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "invalid saved standalone configuration" }))?;
             if config.listen_address.port() == 0 {
-                return Err(IssueError::InvalidInput(
-                    "saved standalone listen port must be nonzero",
-                ));
+                return Err(IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "saved standalone listen port must be nonzero" }));
             }
             Ok(Box::new(standalone::Standalone::new(
                 config.listen_address,
                 progress,
             )))
         }
-        ValidationMethod::DnsProvider => Err(IssueError::InvalidInput(
-            "dns_provider requires its saved provider profile to be loaded by the CLI",
-        )),
+        ValidationMethod::DnsProvider => Err(IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "dns_provider requires its saved provider profile to be loaded by the CLI" })),
         ValidationMethod::TlsAlpn => {
             let config: StandaloneConfig = serde_json::from_value(record.solver_config.clone())
-                .map_err(|_| IssueError::InvalidInput("invalid saved TLS-ALPN configuration"))?;
+                .map_err(|_| IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "invalid saved TLS-ALPN configuration" }))?;
             if config.listen_address.port() == 0 {
-                return Err(IssueError::InvalidInput(
-                    "saved TLS-ALPN listen port must be nonzero",
-                ));
+                return Err(IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "saved TLS-ALPN listen port must be nonzero" }));
             }
             Ok(Box::new(tls_alpn::TlsAlpn::new(
                 config.listen_address,
@@ -231,7 +211,7 @@ pub(super) fn adapter(
         | ValidationMethod::ManualHttp => {
             let _: ManualConfig =
                 serde_json::from_value(record.solver_config.clone()).map_err(|_| {
-                    IssueError::InvalidInput("invalid saved manual validation configuration")
+                    IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "invalid saved manual validation configuration" })
                 })?;
             Ok(Box::new(manual::Manual {
                 reusable: record
@@ -251,9 +231,9 @@ pub(super) fn adapter(
         }
         ValidationMethod::Webroot => {
             let config: WebrootConfig = serde_json::from_value(record.solver_config.clone())
-                .map_err(|_| IssueError::InvalidInput("invalid saved webroot configuration"))?;
+                .map_err(|_| IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "invalid saved webroot configuration" }))?;
             if !config.root.is_absolute() {
-                return Err(IssueError::InvalidInput("saved webroot must be absolute"));
+                return Err(IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "saved webroot must be absolute" }));
             }
             Ok(Box::new(webroot::Webroot {
                 workers: crate::commands::cert::validation::webroot::workers::Workers::default(),

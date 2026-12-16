@@ -23,6 +23,19 @@ pub enum PublicationError {
         /// Sanitized cause, including any retained cleanup path.
         detail: String,
     },
+    /// The solver's saved or requested configuration cannot be used.
+    #[error("validation configuration is invalid: {detail}")]
+    Configuration {
+        /// Sanitized description of the failed check.
+        detail: &'static str,
+    },
+    /// Challenge material handed to the solver cannot be published by it,
+    /// including deriving a TLS-ALPN-01 validation certificate.
+    #[error("challenge material cannot be published: {detail}")]
+    Material {
+        /// Sanitized description of the failed check.
+        detail: &'static str,
+    },
     /// The saved DNS provider profile bound to the certificate could not be loaded.
     #[error("cannot load DNS provider profile '{profile}': {detail}")]
     Provider {
@@ -110,6 +123,43 @@ impl std::fmt::Display for ProfileError {
     }
 }
 
+/// CA resource whose response broke a protocol rule, reported by
+/// [`IssueError::ProtocolViolation`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViolationKind {
+    /// The directory object.
+    Directory,
+    /// An order object or its creation/query response.
+    Order,
+    /// An authorization object.
+    Authorization,
+    /// A challenge object or its acknowledgement response.
+    Challenge,
+    /// The finalize response.
+    Finalization,
+    /// The certificate download or an alternate chain.
+    Certificate,
+    /// A renewal information (ARI) response.
+    RenewalInfo,
+    /// The account control proof used by dns-persist-01.
+    AccountControlProof,
+}
+
+impl std::fmt::Display for ViolationKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Directory => "directory",
+            Self::Order => "order",
+            Self::Authorization => "authorization",
+            Self::Challenge => "challenge",
+            Self::Finalization => "finalize",
+            Self::Certificate => "certificate",
+            Self::RenewalInfo => "renewal information",
+            Self::AccountControlProof => "account control proof",
+        })
+    }
+}
+
 /// Operator decision reported by [`IssueError::Interaction`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InteractionPurpose {
@@ -182,9 +232,30 @@ pub enum IssueError {
         /// The CA's selected challenge explanation when provided.
         problem: Option<Box<aster_acme_protocol::problem::Problem>>,
     },
-    /// Input invariant or CA resource mismatch.
+    /// Caller input or saved checkpoint invariant violated locally.
     #[error("{0}")]
     InvalidInput(&'static str),
+    /// A CA response did not follow [RFC 8555](https://www.rfc-editor.org/rfc/rfc8555.html);
+    /// nothing was decided from it and the saved request is unchanged.
+    #[error("CA {kind} response is not RFC 8555 conformant: {detail}")]
+    ProtocolViolation {
+        /// Which CA resource response was rejected.
+        kind: ViolationKind,
+        /// Sanitized description of the failed check.
+        detail: &'static str,
+    },
+    /// The validation method cannot validate an identifier of this kind:
+    /// [RFC 8738 §7](https://www.rfc-editor.org/rfc/rfc8738.html#section-7)
+    /// allows only HTTP-01 and TLS-ALPN-01 for IP identifiers.
+    #[error("{} cannot validate IP identifiers", method.name())]
+    IdentifierKindMismatch {
+        /// The method that was selected or saved.
+        method: crate::challenge::ChallengeKind,
+    },
+    /// A challenge solver or chain selector broke its contract with the
+    /// service, for example by returning an unknown receipt or candidate.
+    #[error("challenge solver or chain selector contract violated: {0}")]
+    SolverContract(&'static str),
     /// An explicitly selected certificate chain was not among the validated
     /// [RFC 8555 §7.4.2](https://www.rfc-editor.org/rfc/rfc8555.html#section-7.4.2)
     /// candidates; the certificate stays issued and resumable.

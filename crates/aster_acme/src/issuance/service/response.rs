@@ -10,7 +10,7 @@ pub(super) fn parse_order(
     record: &IssueRecord,
 ) -> Result<OrderObject, IssueError> {
     let order: OrderObject = serde_json::from_slice(&response.body)
-        .map_err(|_| IssueError::InvalidInput("malformed order"))?;
+        .map_err(|_| IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Order, detail: "malformed order" })?;
     let expected = record
         .identifiers
         .iter()
@@ -20,7 +20,7 @@ pub(super) fn parse_order(
     for wire in &order.identifiers {
         let identifier = Identifier::try_from(wire.clone())?;
         if !actual.insert(identifier) {
-            return Err(IssueError::InvalidInput("duplicate order identifiers"));
+            return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Order, detail: "duplicate order identifiers" });
         }
     }
     // The order identity is fixed at request time. When the request carries
@@ -29,9 +29,7 @@ pub(super) fn parse_order(
     // under its default — rejected instead of silently downgraded. A profile
     // on a request that asked for none is informational.
     if record.profile.is_some() && order.profile.as_ref() != record.profile.as_ref() {
-        return Err(IssueError::InvalidInput(
-            "CA order omitted or selected a different certificate profile than requested",
-        ));
+        return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Order, detail: "CA order omitted or selected a different certificate profile than requested" });
     }
     if expected != actual
         || order.authorizations.len() > 100
@@ -45,25 +43,19 @@ pub(super) fn parse_order(
         || matches!(order.status, OrderStatus::Pending | OrderStatus::Valid)
             && order.expires.is_none()
     {
-        return Err(IssueError::InvalidInput(
-            "CA order identifiers, authorization URLs or expiry are invalid",
-        ));
+        return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Order, detail: "CA order identifiers, authorization URLs or expiry are invalid" });
     }
     if let Some(previous) = &record.order
         && (previous.finalize != order.finalize || previous.authorizations != order.authorizations)
     {
-        return Err(IssueError::InvalidInput(
-            "order's immutable resource URLs changed",
-        ));
+        return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Order, detail: "order's immutable resource URLs changed" });
     }
     // RFC 9773 section 5 requires the exact submitted predecessor on every order
     // observation. Use durable request identity even if directory capabilities change.
     if let Some(expected) = &record.submitted_replaces
         && order.replaces.as_ref() != Some(expected)
     {
-        return Err(IssueError::InvalidInput(
-            "CA order omitted or changed the renewal replaces identifier",
-        ));
+        return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Order, detail: "CA order omitted or changed the renewal replaces identifier" });
     }
     Ok(order)
 }

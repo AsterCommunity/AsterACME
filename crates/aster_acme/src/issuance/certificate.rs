@@ -29,9 +29,7 @@ fn parse_san_address(bytes: &[u8]) -> Result<IpAddr, IssueError> {
                 segments[7],
             )))
         }
-        _ => Err(IssueError::InvalidInput(
-            "issued certificate has a malformed iPAddress SAN",
-        )),
+        _ => Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Certificate, detail: "issued certificate has a malformed iPAddress SAN" }),
     }
 }
 

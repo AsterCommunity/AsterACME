@@ -86,7 +86,7 @@ impl ChallengeSolver for Checked {
                     .check()
                     .map_or_else(IssueError::from, |()| IssueError::Cancelled),
                 aster_acme::precheck::Error::InvalidBudget => {
-                    IssueError::InvalidInput("invalid HTTP precheck budget")
+                    IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "invalid HTTP precheck budget" })
                 }
             })?;
         if report

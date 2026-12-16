@@ -397,22 +397,25 @@ pub(super) async fn allocate_certificate(
     account: &aster_acme::account::AccountRecord,
     naming: Naming,
 ) -> Result<Box<dyn IssueSession>, IssueError> {
-    for _ in 0..16 {
+    // Sixteen random suffixes make a collision streak a storage anomaly; the
+    // last collision is reported as is.
+    let mut attempts = 1;
+    loop {
         match store.create(&request, account).await {
-            Err(IssueError::NameAlreadyExists(_)) if matches!(naming, Naming::Automatic) => {
-                request.name = CertificateName::generated(
-                    request
-                        .identifiers
-                        .first()
-                        .ok_or(IssueError::InvalidInput("missing primary identifier"))?,
-                )?;
+            Err(IssueError::NameAlreadyExists(taken))
+                if matches!(naming, Naming::Automatic) && attempts < 16 =>
+            {
+                attempts += 1;
+                // A request always has a primary identifier; validation runs
+                // before the store reports a name collision.
+                let Some(primary) = request.identifiers.first() else {
+                    return Err(IssueError::NameAlreadyExists(taken));
+                };
+                request.name = CertificateName::generated(primary)?;
             }
             result => return result,
         }
     }
-    Err(IssueError::InvalidInput(
-        "automatic certificate name allocation exceeded its collision budget",
-    ))
 }
 
 #[cfg(test)]

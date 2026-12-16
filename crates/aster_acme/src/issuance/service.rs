@@ -99,7 +99,7 @@ impl IssueService {
             .ok_or(IssueError::CreationUncertain)?;
         let response = bounded_context(execution, self.post(&url, b"")).await?;
         if response.status != reqwest::StatusCode::OK {
-            return Err(IssueError::InvalidInput("order query must return HTTP 200"));
+            return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Order, detail: "order query must return HTTP 200" });
         }
         record.order = Some(parse_order(&response, &record)?);
         let urls = record
@@ -178,7 +178,7 @@ impl IssueService {
                 .ok_or(IssueError::CreationUncertain)?;
             let response = bounded(execution, self.post(&url, b"")).await?;
             if response.status != reqwest::StatusCode::OK {
-                return Err(IssueError::InvalidInput("order query must return HTTP 200"));
+                return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Order, detail: "order query must return HTTP 200" });
             }
             record.order = Some(parse_order(&response, &record)?);
             let order = record
@@ -230,9 +230,7 @@ impl IssueService {
                 OrderAction::Finalize => self.finalize(session, &mut record, execution).await?,
                 OrderAction::PollOrder | OrderAction::RefreshOrder => {}
                 OrderAction::DownloadCertificate => {
-                    let url = order.certificate.as_ref().ok_or(IssueError::InvalidInput(
-                        "valid order omitted certificate URL",
-                    ))?;
+                    let url = order.certificate.as_ref().ok_or(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Order, detail: "valid order omitted certificate URL" })?;
                     record = self.download(session, &mut record, url, execution).await?;
                     return self.completed(session, record, solver, execution).await;
                 }
@@ -268,14 +266,12 @@ impl IssueService {
             .iter()
             .all(|identifier| record.challenge.validates_identifier(identifier))
         {
-            return Err(IssueError::InvalidInput(
-                "the saved method cannot validate a saved identifier kind",
-            ));
+            return Err(IssueError::IdentifierKindMismatch {
+                method: record.challenge,
+            });
         }
         if solver.kind() != record.challenge {
-            return Err(IssueError::InvalidInput(
-                "publication adapter does not implement the saved challenge method",
-            ));
+            return Err(IssueError::SolverContract("publication adapter does not implement the saved challenge method"));
         }
         record.check_recovery(time::OffsetDateTime::now_utc())?;
         if !record.new_order_intent_saved && record.order_url.is_none() {

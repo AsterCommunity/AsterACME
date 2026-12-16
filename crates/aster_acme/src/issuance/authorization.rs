@@ -48,9 +48,7 @@ pub(super) fn prepare(
                         crate::challenge::known_method(&challenge.kind) == Some(record.challenge)
                     }),
                 }
-                .ok_or(IssueError::InvalidInput(
-                    "CA did not offer the selected challenge method",
-                ))?;
+                .ok_or(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Authorization, detail: "CA did not offer the selected challenge method" })?;
                 if crate::challenge::known_method(&challenge.kind) != Some(record.challenge) {
                     return Err(IssueError::InvalidInput("saved challenge method changed"));
                 }
@@ -61,9 +59,9 @@ pub(super) fn prepare(
                 if !record.challenge.validates_identifier(&identifier) {
                     // No acknowledgement for a method that cannot validate this
                     // identifier kind (RFC 8738 section 7).
-                    return Err(IssueError::InvalidInput(
-                        "the selected method cannot validate this authorization identifier",
-                    ));
+                    return Err(IssueError::IdentifierKindMismatch {
+                        method: record.challenge,
+                    });
                 }
                 let requirement = materials.derive(
                     &identifier,
@@ -133,16 +131,14 @@ impl AuthorizationMaterials<'_> {
     ) -> Result<ValidationRequirement, IssueError> {
         let dns = || match identifier {
             crate::identifier::Identifier::Dns(dns) => Ok(dns),
-            crate::identifier::Identifier::Ip(_) => Err(IssueError::InvalidInput(
-                "DNS validation methods cannot validate an IP identifier",
-            )),
+            crate::identifier::Identifier::Ip(_) => Err(IssueError::IdentifierKindMismatch {
+                method: self.method,
+            }),
         };
         let material = match self.method {
             ChallengeKind::DnsPersist01 => {
                 let parameters = challenge.dns_persist_parameters().map_err(|_| {
-                    IssueError::InvalidInput(
-                        "selected dns-persist-01 omitted draft-02 issuerDomainNames",
-                    )
+                    IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Challenge, detail: "selected dns-persist-01 omitted draft-02 issuerDomainNames" }
                 })?;
                 ChallengeMaterial::DnsPersist01(DnsPersistRecord::derive(
                     dns()?,
@@ -187,9 +183,7 @@ fn token(challenge: &ChallengeObject) -> Result<ChallengeToken, IssueError> {
         .parameters
         .get("token")
         .and_then(serde_json::Value::as_str)
-        .ok_or(IssueError::InvalidInput(
-            "selected challenge omitted its required string token",
-        ))?;
+        .ok_or(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Challenge, detail: "selected challenge omitted its required string token" })?;
     Ok(ChallengeToken::new(value)?)
 }
 

@@ -50,9 +50,7 @@ impl Standalone {
         let mut table = self.requirements.write().await;
         for (key, value) in &additions {
             if table.get(key).is_some_and(|previous| previous != value) {
-                return Err(IssueError::InvalidInput(
-                    "standalone challenge content changed",
-                ));
+                return Err(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "standalone challenge content changed" }));
             }
         }
         table.extend(additions);
@@ -177,31 +175,25 @@ fn normalize_host(host: &str) -> String {
 
 fn validate(requirements: &[ValidationRequirement]) -> Result<Requirements, IssueError> {
     if requirements.is_empty() {
-        return Err(IssueError::InvalidInput(
-            "standalone requires HTTP challenge material",
-        ));
+        return Err(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "standalone requires HTTP challenge material" }));
     }
     let mut table = Requirements::new();
     for requirement in requirements {
         let ValidationRequirement::Http01 { url, path, content } = requirement else {
-            return Err(IssueError::InvalidInput(
-                "standalone received another validation method",
-            ));
+            return Err(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "standalone received another validation method" }));
         };
         let token =
             path.strip_prefix("/.well-known/acme-challenge/")
-                .ok_or(IssueError::InvalidInput(
-                    "invalid standalone challenge path",
-                ))?;
+                .ok_or(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "invalid standalone challenge path" }))?;
         ChallengeToken::new(token)?;
         let parsed = url::Url::parse(url)
-            .map_err(|_| IssueError::InvalidInput("invalid standalone public URL"))?;
+            .map_err(|_| IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "invalid standalone public URL" }))?;
         // RFC 8738: the host may be an IP literal; IPv6 arrives bracketed in
         // the URL and in the CA's Host header. Normalize both to one bare,
         // lowercase form so routing never depends on bracket spelling.
         let host = parsed
             .host_str()
-            .ok_or(IssueError::InvalidInput("standalone requires a URL host"))?;
+            .ok_or(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "standalone requires a URL host" }))?;
         let host = normalize_host(host);
         if parsed.scheme() != "http"
             || parsed.port_or_known_default() != Some(80)
@@ -216,18 +208,14 @@ fn validate(requirements: &[ValidationRequirement]) -> Result<Requirements, Issu
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
         {
-            return Err(IssueError::InvalidInput(
-                "invalid standalone HTTP challenge material",
-            ));
+            return Err(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "invalid standalone HTTP challenge material" }));
         }
         let key = (host, path.clone());
         if table
             .insert(key, content.clone())
             .is_some_and(|previous| previous != *content)
         {
-            return Err(IssueError::InvalidInput(
-                "conflicting standalone challenge material",
-            ));
+            return Err(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "conflicting standalone challenge material" }));
         }
     }
     Ok(table)

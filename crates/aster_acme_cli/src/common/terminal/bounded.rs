@@ -120,11 +120,9 @@ pub(crate) fn prompt(
 ) -> Result<usize, IssueError> {
     execution.check()?;
     let payload = serde_json::to_string(prompt)
-        .map_err(|_| IssueError::InvalidInput("cannot encode terminal prompt"))?;
+        .map_err(|_| IssueError::Interaction { purpose, detail: "cannot encode terminal prompt".into() })?;
     if payload.len() > 16384 {
-        return Err(IssueError::InvalidInput(
-            "terminal prompt exceeds its size limit",
-        ));
+        return Err(IssueError::Interaction { purpose, detail: "terminal prompt exceeds its size limit".into() });
     }
     output.interaction_started();
     let restore_raw =
@@ -181,7 +179,7 @@ fn wait_for_prompt(
             return match status.code() {
                 Some(2) => Err(IssueError::Cancelled),
                 Some(code @ 10..=249) => usize::try_from(code - 10)
-                    .map_err(|_| IssueError::InvalidInput("invalid terminal selection")),
+                    .map_err(|_| IssueError::Interaction { purpose, detail: "invalid terminal selection".into() }),
                 _ => Err(IssueError::Interaction {
                     purpose,
                     detail: "prompt process failed".into(),

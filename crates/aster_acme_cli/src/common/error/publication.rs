@@ -19,6 +19,8 @@ pub(super) fn publication_hint(error: &PublicationError) -> String {
                 address.port()
             )
         }
+        PublicationError::Configuration { .. } => "The saved validation settings of this certificate cannot be used. Inspect cert show <CERTIFICATE> and its -c method and options; start a new request with corrected options if needed.".into(),
+        PublicationError::Material { .. } => "The selected validation method cannot publish this request's challenge material. Choose another -c method for these identifiers and start a new request.".into(),
         PublicationError::Webroot { .. } => "Inspect the webroot file state and the exact path reported in the error. Retain any isolated cleanup entry until ownership can be verified, then correct the webroot state and retry/resume.".into(),
         PublicationError::Provider { profile, .. } => format!(
             "Inspect provider show '{profile}' and the permissions of its private TOML file, then resume the saved request with cert issue --resume <CERTIFICATE>. Publication receipts are retained."

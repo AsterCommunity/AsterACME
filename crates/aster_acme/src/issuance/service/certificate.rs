@@ -34,9 +34,7 @@ impl IssueService {
         session.save(record).await?;
         let response = bounded(execution, self.post(url, b"")).await?;
         if !Self::is_chain_response(&response) {
-            return Err(IssueError::InvalidInput(
-                "CA returned an invalid certificate media type or status",
-            ));
+            return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Certificate, detail: "CA returned an invalid certificate media type or status" });
         }
         let key = zeroize::Zeroizing::new(session.certificate_key().await?);
         // The CA's default chain is the issuance baseline; a broken default
@@ -180,9 +178,7 @@ impl IssueService {
                     )
                     .and_then(|_| {
                         if chain::leaf_der(&response.body)? != leaf {
-                            return Err(IssueError::InvalidInput(
-                                "alternate chain has a different leaf",
-                            ));
+                            return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Certificate, detail: "alternate chain has a different leaf" });
                         }
                         chain::chain_identity(&response.body)
                     });
@@ -251,9 +247,7 @@ impl IssueService {
                     }),
                 ))
             }
-            ChainDecision::Selected { .. } => Err(IssueError::InvalidInput(
-                "chain selector returned an out-of-range candidate index",
-            )),
+            ChainDecision::Selected { .. } => Err(IssueError::SolverContract("chain selector returned an out-of-range candidate index")),
             ChainDecision::Abandon => Err(IssueError::Cancelled),
         }
     }

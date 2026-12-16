@@ -142,9 +142,9 @@ impl IssueRequest {
             .iter()
             .all(|identifier| self.challenge.validates_identifier(identifier))
         {
-            return Err(IssueError::InvalidInput(
-                "DNS validation methods cannot validate IP identifiers; RFC 8738 allows HTTP-01 and TLS-ALPN-01 only",
-            ));
+            return Err(IssueError::IdentifierKindMismatch {
+                method: self.challenge,
+            });
         }
         if let Some(profile) = &self.profile
             && (profile.is_empty() || profile.chars().any(char::is_control))

@@ -165,9 +165,7 @@ impl RenewalPlan {
     fn apply(&mut self, info: RenewalInfo) -> Result<(), IssueError> {
         let window = &info.suggested_window;
         if window.end <= window.start || window.start >= self.not_after {
-            return Err(IssueError::InvalidInput(
-                "invalid ARI suggested renewal window",
-            ));
+            return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::RenewalInfo, detail: "invalid ARI suggested renewal window" });
         }
         if self.suggested_window.as_ref() != Some(window) {
             // RFC 9773 §4.2 permits windows spanning certificate expiry.
@@ -220,9 +218,9 @@ fn certificate_identifier(cert: &x509_parser::certificate::X509Certificate<'_>) 
 // keeps the durable fallback rather than choosing the same window start for every client.
 fn sample(window: &SuggestedWindow) -> Result<OffsetDateTime, IssueError> {
     let width = u128::try_from((window.end - window.start).whole_nanoseconds())
-        .map_err(|_| IssueError::InvalidInput("invalid ARI interval"))?;
+        .map_err(|_| IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::RenewalInfo, detail: "invalid ARI interval" })?;
     if width == 0 {
-        return Err(IssueError::InvalidInput("empty ARI interval"));
+        return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::RenewalInfo, detail: "empty ARI interval" });
     }
     let threshold = width.wrapping_neg() % width;
     loop {
@@ -232,11 +230,11 @@ fn sample(window: &SuggestedWindow) -> Result<OffsetDateTime, IssueError> {
         let value = u128::from_be_bytes(bytes);
         if value >= threshold {
             let offset = i128::try_from(value % width)
-                .map_err(|_| IssueError::InvalidInput("invalid ARI interval width"))?;
+                .map_err(|_| IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::RenewalInfo, detail: "invalid ARI interval width" })?;
             return OffsetDateTime::from_unix_timestamp_nanos(
                 window.start.unix_timestamp_nanos() + offset,
             )
-            .map_err(|_| IssueError::InvalidInput("ARI time out of range"));
+            .map_err(|_| IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::RenewalInfo, detail: "ARI time out of range" });
         }
     }
 }

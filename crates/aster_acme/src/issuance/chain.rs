@@ -417,9 +417,7 @@ pub fn parse_alternate_links(
             }
             urls.push(parsed);
             if urls.len() > MAX_ALTERNATE_CHAINS {
-                return Err(IssueError::InvalidInput(
-                    "CA advertised an implausible number of alternate certificate chains",
-                ));
+                return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Certificate, detail: "CA advertised an implausible number of alternate certificate chains" });
             }
         }
     }
