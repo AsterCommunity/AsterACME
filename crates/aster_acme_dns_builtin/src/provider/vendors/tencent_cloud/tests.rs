@@ -74,7 +74,7 @@ fn reconcile_failure(
     let mut result = reply(machine, &list(records.to_owned()));
     loop {
         match result {
-            Err(error) => return error,
+            Err(error) => return fail(Err(error)),
             Ok(ProviderEffect::WaitUntil(_)) => {
                 let ProviderEffect::Http(request) = machine.advance(ProviderEvent::Timer).unwrap()
                 else {
@@ -387,7 +387,7 @@ fn unmarked_values_are_retained_and_other_publications_cannot_be_borrowed() {
                     ProviderErrorCode::RecordConflict
                 );
             }
-            Err(failure) => assert_eq!(failure.code, ProviderErrorCode::RecordNotOwned),
+            Err(failure) => assert_eq!(fail(Err(failure)).code, ProviderErrorCode::RecordNotOwned),
         }
     }
 }
@@ -425,7 +425,7 @@ fn http_200_structured_throttling_is_durable_and_unrecognized_failures_are_uncer
         (200, json!({"Response":{"Error":{"Code":"dummysecret"}}})),
         (404, json!({})),
     ] {
-        let failure = payload(&response(status, &body), true).unwrap_err();
+        let failure = payload(&response(status, &body), aster_acme_dns::operation::RequestKind::Mutation).unwrap_err();
         assert_eq!(failure.side_effect, SideEffect::Unknown);
         assert!(!format!("{failure:?}").contains("dummysecret"));
     }
@@ -455,15 +455,18 @@ fn vendor_error_fields_are_parsed_and_redacted_at_the_tencent_boundary() {
             "RequestId":"req-1234567890123456"
         }
     });
-    let failure = payload(&response(200, &body), true).unwrap_err();
+    let failure = payload(&response(200, &body), aster_acme_dns::operation::RequestKind::Mutation).unwrap_err();
     assert_eq!(failure.code, ProviderErrorCode::RateLimited);
     assert_eq!(
         failure.provider_code.as_deref(),
         Some("RequestLimitExceeded.RequestLimitExceeded")
     );
-    assert!(failure.message.contains("req-1234567890123456"));
-    assert!(!failure.message.contains("secret text"));
-    assert_eq!(super::safe_provider_code("dummysecret"), None);
+    assert_eq!(failure.request_id.as_deref(), Some("req-1234567890123456"));
+    assert!(!failure.to_string().contains("secret text"));
+    assert_eq!(
+        crate::provider::common::native::safe_provider_code("dummysecret", &[]),
+        None
+    );
 }
 
 #[test]

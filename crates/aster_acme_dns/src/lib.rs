@@ -323,13 +323,16 @@ impl ProviderError {
 }
 
 impl std::fmt::Display for ProviderError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt<'a>(&'a self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.code, self.message)?;
+        // Context fields come from providers, including external ones: render only
+        // identifier-shaped values so a field can never carry free text or secrets.
+        let text = |value: Option<&'a str>| value.filter(|value| safe_context(value));
         let context = [
-            self.api_operation.as_deref().map(|value| ("API request ", Context::Text(value))),
+            text(self.api_operation.as_deref()).map(|value| ("API request ", Context::Text(value))),
             self.http_status.map(|value| ("HTTP ", Context::Status(value))),
-            self.provider_code.as_deref().map(|value| ("provider code ", Context::Text(value))),
-            self.request_id.as_deref().map(|value| ("request ID ", Context::Text(value))),
+            text(self.provider_code.as_deref()).map(|value| ("provider code ", Context::Text(value))),
+            text(self.request_id.as_deref()).map(|value| ("request ID ", Context::Text(value))),
         ];
         let mut separator = " (";
         for (label, value) in context.into_iter().flatten() {
@@ -349,6 +352,17 @@ impl std::fmt::Display for ProviderError {
 }
 
 impl std::error::Error for ProviderError {}
+
+/// An action name, `METHOD /path`, error code or request ID: 1..=160 bytes of
+/// `[A-Za-z0-9._-/{} ]` with no leading or trailing space.
+fn safe_context(value: &str) -> bool {
+    (1..=160).contains(&value.len())
+        && !value.starts_with(' ')
+        && !value.ends_with(' ')
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-/{} ".contains(&byte))
+}
 
 enum Context<'a> {
     Text(&'a str),

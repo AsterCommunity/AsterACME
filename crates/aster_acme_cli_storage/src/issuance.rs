@@ -249,8 +249,9 @@ fn read_journal(path: &Path) -> Result<IssueRecord, IssueError> {
         );
     }
     if let Some(encoded) = stored.authorizations_json {
-        let snapshot: serde_json::Value = serde_json::from_str(&encoded)
+        let mut snapshot: serde_json::Value = serde_json::from_str(&encoded)
             .map_err(|_| failure("issuance journal authorization snapshot is corrupt"))?;
+        upgrade_alpha4_receipts(&mut snapshot)?;
         if has_null_plan_ttl(&snapshot) {
             return Err(failure(
                 "certs/<name>/<generation>/operation.toml: authorizations_json[].publication_plan.ttl_seconds is null; set it to an integer TTL in seconds (0 = DNS service default). Releases never write null",
@@ -272,6 +273,37 @@ fn read_journal(path: &Path) -> Result<IssueRecord, IssueError> {
 
 // A requested TTL is an integer where 0 is the DNS service default; a null plan TTL was
 // never written by a release, so name the field instead of reporting generic corruption.
+/// Receipts written by v0.1.0-alpha.4 repeated the plan's route (`record_name`,
+/// `cname_chain`). The plan is frozen before any write, so check the copy still matches it
+/// and drop it.
+// TODO(v0.1.0-beta.1): remove with alpha.4 journal support.
+fn upgrade_alpha4_receipts(authorizations: &mut serde_json::Value) -> Result<(), IssueError> {
+    let Some(authorizations) = authorizations.as_array_mut() else {
+        return Ok(());
+    };
+    for authorization in authorizations {
+        let plan = authorization.get("publication_plan").cloned();
+        let Some(receipt) = authorization
+            .get_mut("publication_receipt")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        match (receipt.remove("record_name"), receipt.remove("cname_chain")) {
+            (None, None) => {}
+            (Some(name), Some(chain))
+                if plan.as_ref().and_then(|plan| plan.get("name")) == Some(&name)
+                    && plan.as_ref().and_then(|plan| plan.get("cname_chain")) == Some(&chain) => {}
+            _ => {
+                return Err(failure(
+                    "issuance journal publication receipt does not match its saved DNS plan",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn has_null_plan_ttl(authorizations: &serde_json::Value) -> bool {
     authorizations.as_array().is_some_and(|authorizations| {
         authorizations.iter().any(|authorization| {

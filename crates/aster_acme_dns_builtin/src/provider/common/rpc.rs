@@ -1,5 +1,8 @@
 //! Signing primitives shared by the HMAC-signed vendor APIs (Alibaba, Tencent, Huawei).
-use aster_acme_dns::{ProviderError, backend::configuration_error};
+use aster_acme_dns::{
+    ProviderError,
+    backend::{ConfigField, ConfigFieldKind, configuration_error},
+};
 use aws_lc_rs::{digest, hmac};
 use std::fmt::Write;
 
@@ -34,6 +37,18 @@ pub(in crate::provider) fn validate_keys(id: &str, secret: &str) -> Result<(), P
     Ok(())
 }
 
+/// A required, sensitive key-pair field.
+pub(in crate::provider) const fn key_field(name: &'static str, label: &'static str) -> ConfigField {
+    ConfigField {
+        name,
+        label,
+        required: true,
+        sensitive: true,
+        kind: ConfigFieldKind::Text,
+    }
+}
+
+#[cfg(any(feature = "aliyun", feature = "huawei_cloud"))]
 /// Percent-encode everything outside the RFC 3986 unreserved set, upper-case hex.
 /// <https://www.rfc-editor.org/rfc/rfc3986#section-2.3>
 pub(in crate::provider) fn percent(value: &str) -> String {
@@ -48,6 +63,7 @@ pub(in crate::provider) fn percent(value: &str) -> String {
     output
 }
 
+#[cfg(any(feature = "aliyun", feature = "huawei_cloud"))]
 /// Canonical query used by both ACS3 and HWS signing: encode each name and value, sort
 /// the encoded pairs, join with `&`.
 pub(in crate::provider) fn canonical_query(parameters: &[(&str, &str)]) -> String {

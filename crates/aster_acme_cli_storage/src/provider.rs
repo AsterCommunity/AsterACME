@@ -475,12 +475,22 @@ fn list_names(root: &Path) -> io::Result<Vec<String>> {
 }
 
 impl From<&ProviderProfile> for aster_acme_dns::backend::BackendConfig {
+    /// A profile names an executable only for an external backend; the registry refuses
+    /// settings whose kind does not match the backend.
     fn from(profile: &ProviderProfile) -> Self {
+        use aster_acme_dns::backend::BackendSettings;
         Self {
             version: profile.backend_config_version,
-            executable: profile.executable.clone(),
-            args: profile.args.clone(),
-            custom: profile.provider_custom.clone(),
+            settings: if profile.executable.as_os_str().is_empty() && profile.args.is_empty() {
+                BackendSettings::Native {
+                    custom: profile.provider_custom.clone(),
+                }
+            } else {
+                BackendSettings::External {
+                    executable: profile.executable.clone(),
+                    args: profile.args.clone(),
+                }
+            },
         }
     }
 }

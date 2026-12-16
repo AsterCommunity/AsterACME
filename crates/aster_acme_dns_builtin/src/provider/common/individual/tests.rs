@@ -1,12 +1,16 @@
-use crate::provider::common::individual::{
-    api::{IndividualApi, Page, Record, RecordMarking, Zone},
-    lifecycle::IndividualFactory,
+use crate::provider::common::{
+    individual::{
+        api::{IndividualApi, Marking, MinimumTtl, Page, Record, Zone, ZoneSource, decimal_id},
+        lifecycle::IndividualFactory,
+    },
+    marker::ASTERACME,
+    tests::fail,
 };
 use aster_acme_dns::{
     CleanupRequest, DnsRecord, ProviderError, PublicationReceipt, RecordOwnership, SideEffect,
     operation::{
         HttpRequest, HttpResponse, OperationFactory, ProviderAction, ProviderEffect, ProviderEvent,
-        ProviderOperation, ProviderOutcome, RecoveryState,
+        ProviderOperation, ProviderOutcome, RecoveryState, RequestKind,
     },
 };
 use serde_json::{Value, json};
@@ -30,14 +34,14 @@ impl FakeApi {
         }
     }
 
-    fn request(action: &str, mutation: bool) -> HttpRequest {
+    fn request(action: &str, kind: RequestKind) -> HttpRequest {
         HttpRequest {
             operation: None,
             method: aster_acme_dns::operation::HttpMethod::Get,
             url: format!("https://provider.test/{action}"),
             headers: vec![("x-test-action".into(), action.into())],
             body: Vec::new(),
-            mutation,
+            kind,
         }
     }
 
@@ -64,10 +68,28 @@ impl FakeApi {
 }
 
 impl IndividualApi for FakeApi {
-    const MARKING: RecordMarking = RecordMarking::Inline;
+    const MARKER_PREFIX: &'static str = ASTERACME;
+    const MARKER_MAX: usize = 100;
+    const PAGE_SIZE: u32 = 100;
+
+    fn valid_record_id(id: &str) -> bool {
+        decimal_id(id)
+    }
+
+    fn marking(&self) -> Marking<'_> {
+        Marking::Inline
+    }
+
+    fn minimum_ttl(&self) -> MinimumTtl<'_> {
+        MinimumTtl::Documented
+    }
+
+    fn zone_source(&self) -> ZoneSource<'_> {
+        ZoneSource::Discover
+    }
 
     fn discover(&self, _: u32) -> Result<HttpRequest, ProviderError> {
-        Ok(Self::request("discover", false))
+        Ok(Self::request("discover", RequestKind::Read))
     }
 
     fn zones(&self, _: HttpResponse, _: u32) -> Result<Page<Zone>, ProviderError> {
@@ -77,7 +99,7 @@ impl IndividualApi for FakeApi {
     }
 
     fn list(&self, _: &Zone, _: &str, _: u32) -> Result<HttpRequest, ProviderError> {
-        Ok(Self::request("list", false))
+        Ok(Self::request("list", RequestKind::Read))
     }
 
     fn records(&self, _: HttpResponse, _: &Zone, _: u32) -> Result<Page<Record>, ProviderError> {
@@ -96,7 +118,7 @@ impl IndividualApi for FakeApi {
     }
 
     fn inspect(&self, _: &Zone, _: &str) -> Result<HttpRequest, ProviderError> {
-        Ok(Self::request("inspect", false))
+        Ok(Self::request("inspect", RequestKind::Read))
     }
 
     fn inspected(&self, _: HttpResponse, _: &Zone) -> Result<Option<Record>, ProviderError> {
@@ -109,13 +131,13 @@ impl IndividualApi for FakeApi {
         relative: &str,
         record: &DnsRecord,
         marker: &str,
-        _: u32,
+        _: Option<u32>,
     ) -> Result<HttpRequest, ProviderError> {
         *self.pending_create.lock().unwrap() = Some(json!({
             "id":"123", "relative":relative, "kind":"TXT", "value":record.value,
             "marker":marker, "ttl":300, "enabled":true, "default_line":true
         }));
-        Ok(Self::request("create", true))
+        Ok(Self::request("create", RequestKind::Mutation))
     }
 
     fn created(&self, _: HttpResponse) -> Result<String, ProviderError> {
@@ -125,7 +147,7 @@ impl IndividualApi for FakeApi {
 
     fn delete(&self, _: &Zone, id: &str) -> Result<HttpRequest, ProviderError> {
         self.delete_ids.lock().unwrap().push(id.to_owned());
-        Ok(Self::request("delete", true))
+        Ok(Self::request("delete", RequestKind::Mutation))
     }
 
     fn deleted(
@@ -173,7 +195,7 @@ fn advance_http(
         request.headers,
         vec![("x-test-action".into(), action.into())]
     );
-    assert_eq!(request.mutation, mutation);
+    assert_eq!(request.kind == RequestKind::Mutation, mutation);
     request
 }
 
@@ -206,10 +228,7 @@ fn assert_saved_create_readback_is_uncertain(
         )
         .unwrap();
     advance_http(disabled.as_mut(), ProviderEvent::Start, "inspect", false);
-    let failure = disabled
-        .advance(ProviderEvent::Http(Ok(FakeApi::response(&json!({})))))
-        .err()
-        .expect("disabled readback must fail");
+    let failure = fail(disabled.advance(ProviderEvent::Http(Ok(FakeApi::response(&json!({}))))));
     assert_eq!(
         failure.code,
         aster_acme_dns::ProviderErrorCode::RecordNotOwned
@@ -262,7 +281,6 @@ fn shared_lifecycle_checkpoints_create_inspects_and_cleans_exact_record() {
     assert_saved_create_readback_is_uncertain(&factory, &api, &publication, &created);
 
     let cleanup = CleanupRequest {
-        publication_id: publication.publication_id.clone(),
         record: publication.clone(),
         receipt: receipt.clone(),
     };
@@ -290,7 +308,6 @@ fn shared_lifecycle_checkpoints_create_inspects_and_cleans_exact_record() {
     let mut restored_cleanup = factory
         .start(
             ProviderAction::Cleanup(CleanupRequest {
-                publication_id: publication.publication_id.clone(),
                 record: publication,
                 receipt,
             }),
@@ -414,20 +431,6 @@ fn invalid_recovery_and_receipts_are_rejected_before_effects() {
 }
 
 #[test]
-fn api_defaults_reject_unsupported_remarking_and_zone_verification() {
-    let api = FakeApi::new();
-    let zone = Zone::new("zone-1".into(), ZONE).unwrap();
-    assert!(api.validate_marker("marker").is_ok());
-    assert!(api.verify_zone(&zone).unwrap().is_none());
-    assert!(api.set_remark("123", "marker").is_err());
-    assert!(api.remarked(FakeApi::response(&json!({}))).is_err());
-    assert!(
-        api.checked_zone(FakeApi::response(&json!({})), &zone)
-            .is_err()
-    );
-}
-
-#[test]
 fn discovery_rejects_duplicate_zone_ids_and_prefers_the_most_specific_zone() {
     let duplicate_api = Arc::new(FakeApi::new());
     *duplicate_api.zones.lock().unwrap() = vec![
@@ -464,13 +467,10 @@ fn cleanup_retry_rereads_marker_and_never_deletes_changed_ownership() {
     let api = Arc::new(FakeApi::new());
     let factory = IndividualFactory(api.clone());
     let request = CleanupRequest {
-        publication_id: record().publication_id,
         record: record(),
         receipt: PublicationReceipt {
             record_id: "123".into(),
             ownership: RecordOwnership::Created,
-            record_name: record().name,
-            cname_chain: record().cname_chain,
             effective_ttl_seconds: Some(300),
         },
     };
@@ -490,10 +490,7 @@ fn cleanup_retry_rereads_marker_and_never_deletes_changed_ownership() {
             )
             .unwrap();
         advance_http(operation.as_mut(), ProviderEvent::Start, "inspect", false);
-        let failure = operation
-            .advance(ProviderEvent::Http(Ok(FakeApi::response(&json!({})))))
-            .err()
-            .unwrap();
+        let failure = fail(operation.advance(ProviderEvent::Http(Ok(FakeApi::response(&json!({}))))));
         assert_eq!(
             failure.code,
             aster_acme_dns::ProviderErrorCode::RecordNotOwned
@@ -502,7 +499,7 @@ fn cleanup_retry_rereads_marker_and_never_deletes_changed_ownership() {
         assert!(api.remote.lock().unwrap().is_some());
     }
     let mut mismatched = request;
-    mismatched.receipt.record_name = "other.example.test.".into();
+    mismatched.receipt.record_id = "other".into();
     assert!(
         factory
             .start(

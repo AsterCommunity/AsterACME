@@ -4,7 +4,7 @@
 //! the safe-diagnostic filters exist once. No raw vendor message ever escapes.
 use aster_acme_dns::{
     ProviderError, ProviderErrorCode, SideEffect,
-    backend::{BackendSettings, ConfigField, ConfigFieldKind, configuration_error},
+    backend::{BackendSettings, configuration_error},
     operation::{HttpFailure, HttpResponse, RequestKind},
 };
 use serde::de::DeserializeOwned;
@@ -21,16 +21,6 @@ pub(in crate::provider) fn settings<T: DeserializeOwned>(
     };
     serde_json::from_value(serde_json::Value::Object(custom.clone()))
         .map_err(|_| configuration_error("invalid native DNS backend settings"))
-}
-
-pub(in crate::provider) const fn key_field(name: &'static str, label: &'static str) -> ConfigField {
-    ConfigField {
-        name,
-        label,
-        required: true,
-        sensitive: true,
-        kind: ConfigFieldKind::Text,
-    }
 }
 
 /// A response that does not match the documented shape. For a mutation this proves

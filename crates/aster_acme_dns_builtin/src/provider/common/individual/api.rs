@@ -58,6 +58,10 @@ pub(in crate::provider) enum Marking<'a> {
     /// The create request carries the marker.
     Inline,
     /// The marker is set by a separate request after the record exists.
+    #[cfg_attr(
+        not(feature = "aliyun"),
+        expect(dead_code, reason = "only Alibaba Cloud DNS marks after create")
+    )]
     AfterCreate(&'a dyn RemarkApi),
 }
 
@@ -66,6 +70,10 @@ pub(in crate::provider) enum MinimumTtl<'a> {
     /// The vendor's create request applies its own documented range.
     Documented,
     /// The bound depends on the zone's plan; read it once per operation.
+    #[cfg_attr(
+        not(feature = "aliyun"),
+        expect(dead_code, reason = "only Alibaba Cloud DNS has per-zone TTL bounds")
+    )]
     PerZone(&'a dyn ZoneTtlApi),
 }
 
@@ -74,6 +82,10 @@ pub(in crate::provider) enum ZoneSource<'a> {
     /// List every zone and take the longest containing one.
     Discover,
     /// Read the one configured zone and check it contains the owner.
+    #[cfg_attr(
+        not(feature = "cloudflare"),
+        expect(dead_code, reason = "only Cloudflare pins a configured zone")
+    )]
     Pinned(&'a dyn PinnedZoneApi),
 }
 
@@ -134,6 +146,7 @@ pub(in crate::provider) trait IndividualApi: Send + Sync {
 }
 
 /// Decimal record IDs as issued by Alibaba Cloud DNS and `DNSPod`.
+#[cfg(any(feature = "aliyun", feature = "tencent_cloud", test))]
 pub(in crate::provider) fn decimal_id(id: &str) -> bool {
     id.len() <= 24
         && id.bytes().all(|b| b.is_ascii_digit())

@@ -209,7 +209,7 @@ fn issue_diagnostic(issue: &aster_acme::issuance::IssueError) -> (String, Option
         IssueError::MaintenanceReadback { .. } => (issue.to_string(), Some("Inspect certificate storage and permissions. The latest saved renewal state is unavailable; other certificates are processed independently.".into())),
         IssueError::LeaseUnavailable(..) => (issue.to_string(), Some("Let the running operation finish, then check the saved certificate state and lock permissions. Lock contention does not advance renewal backoff.".into())),
         IssueError::AuthorizationFailed { status, problem } => self::problem::authorization_failed(status, problem.as_deref()),
-        IssueError::DnsProvider(failure) => dns_provider_diagnostic(issue, failure),
+        IssueError::DnsProvider(_) => dns_provider_diagnostic(issue),
         IssueError::DnsRouting(_) | IssueError::DnsPropagation(_) | IssueError::DnsRetryAt(_) => (issue.to_string(), Some("Inspect provider show <PROFILE> and its private TOML configuration, allowed DNS zones, resolver diagnostic and provider error code. Retain the saved request and publication receipts; resume the same request after correcting the cause or waiting for the saved retry time. For a terminal request use provider cleanup <PROFILE>.".into())),
         IssueError::Publication(error) => (issue.to_string(), Some(publication::publication_hint(error))),
         IssueError::Interaction { purpose, .. } => (issue.to_string(), Some(publication::interaction_hint(*purpose).into())),
@@ -232,29 +232,11 @@ fn issue_diagnostic(issue: &aster_acme::issuance::IssueError) -> (String, Option
 
 fn dns_provider_diagnostic(
     issue: &aster_acme::issuance::IssueError,
-    failure: &aster_acme_dns::ProviderFailure,
 ) -> (String, Option<String>) {
-    let mut message = issue.to_string();
-    if let aster_acme_dns::ProviderFailure::Provider(provider) = failure
-        && let Some(code) = provider
-            .provider_code
-            .as_deref()
-            .filter(|code| safe_provider_code(code))
-        && !message.contains(code)
-    {
-        let _ = write!(message, " (provider code: {code})");
-    }
     (
-        message,
+        issue.to_string(),
         Some("Inspect provider show <PROFILE> and its private TOML configuration and allowed DNS zones. The error includes the API request, HTTP status and safe provider code when available. Retain the saved request and publication receipts; resume the same request after correcting the cause or waiting for the saved retry time. For a terminal request use provider cleanup <PROFILE>.".into()),
     )
-}
-
-fn safe_provider_code(code: &str) -> bool {
-    (1..=128).contains(&code.len())
-        && code
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 fn storage_message(message: &str) -> (String, Option<String>) {

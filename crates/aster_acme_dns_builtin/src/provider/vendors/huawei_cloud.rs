@@ -8,8 +8,8 @@
 //! <https://github.com/huaweicloud/huaweicloud-sdk-go-v3/blob/3da3be180a23bcbf8f6e668606c6ef26e76e95af/services/dns/v2/dns_meta.go#L1711>
 use crate::provider::{
     common::{
-        native::{key_field, settings},
-        rpc::validate_keys,
+        native::settings,
+        rpc::{key_field, validate_keys},
     },
     vendors::huawei_cloud::operation::Factory,
 };

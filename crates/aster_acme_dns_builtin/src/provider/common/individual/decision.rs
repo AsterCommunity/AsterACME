@@ -185,6 +185,9 @@ pub(in crate::provider) fn next(
     phase: &Phase,
     observation: Observation,
 ) -> Decision {
+    if !context.cleanup && matches!(phase, Phase::DeleteIntent { .. }) {
+        return Decision::Invariant("publication after its cleanup started");
+    }
     match observation {
         Observation::Resumed
             if context.cleanup && context.receipt == Some(RecordOwnership::Preexisting) =>
@@ -204,6 +207,9 @@ pub(in crate::provider) fn next(
             Some(id) => inspected(context, phase, id, record),
             None => Decision::Invariant("record inspection without a tracked record"),
         },
+        Observation::Created(_) if context.cleanup => {
+            Decision::Invariant("create response during cleanup")
+        }
         Observation::Created(result) => match (phase, result) {
             (Phase::CreateIntent, Ok(id)) => Decision::Save {
                 phase: match context.mark {
@@ -223,14 +229,16 @@ pub(in crate::provider) fn next(
             _ => Decision::Invariant("create response without a create intent"),
         },
         Observation::Remarked => match phase {
-            Phase::RemarkIntent { id } => Decision::Save {
+            Phase::RemarkIntent { id } if !context.cleanup => Decision::Save {
                 phase: Phase::Marked { id: id.clone() },
                 then: Then::Read,
             },
             _ => Decision::Invariant("remark response without a remark intent"),
         },
         Observation::Deleted(status) => match phase {
-            Phase::DeleteIntent { .. } => Decision::Finish(Ok(Outcome::Cleaned(status))),
+            Phase::DeleteIntent { .. } if context.cleanup => {
+                Decision::Finish(Ok(Outcome::Cleaned(status)))
+            }
             _ => Decision::Invariant("delete response without a delete intent"),
         },
     }
@@ -285,6 +293,9 @@ fn listed(context: &Context, phase: &Phase, listing: Listing) -> Decision {
 }
 
 fn inspected(context: &Context, phase: &Phase, id: &str, record: Option<Facts>) -> Decision {
+    if context.cleanup && matches!(phase, Phase::RemarkIntent { .. }) {
+        return Decision::Invariant("cleanup of a record that was never marked");
+    }
     let Some(record) = record else {
         return if context.cleanup {
             Decision::Finish(Ok(Outcome::Cleaned(CleanupStatus::AlreadyAbsent)))
@@ -346,3 +357,6 @@ pub(in crate::provider) fn not_owned(uncertain: bool) -> ProviderError {
         },
     )
 }
+
+#[cfg(test)]
+mod tests;

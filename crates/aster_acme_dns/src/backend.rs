@@ -227,18 +227,40 @@ impl ProviderRegistry {
                 "DNS provider timeout must be within 1..=300 seconds",
             ));
         }
-        let (binding, implementation) = self.configure(id, config)?;
-        if &binding != expected {
-            return Err(configuration_error(
-                "DNS provider backend or remote scope differs from the saved binding",
-            ));
-        }
+        let (binding, implementation) = self.configure_bound(id, config, expected)?;
         Ok(Arc::new(RegisteredProvider::new(
             binding.backend_id,
             binding.binding,
             implementation,
             host,
         )))
+    }
+
+    /// Check that a configuration is still bound to `expected` without building a provider.
+    /// # Errors
+    /// Rejects what [`Self::bind`] rejects, and a binding that differs from `expected`.
+    pub fn check(
+        &self,
+        id: &str,
+        config: &BackendConfig,
+        expected: &Binding,
+    ) -> Result<(), ProviderError> {
+        self.configure_bound(id, config, expected).map(|_| ())
+    }
+
+    fn configure_bound(
+        &self,
+        id: &str,
+        config: &BackendConfig,
+        expected: &Binding,
+    ) -> Result<(Binding, BackendImplementation), ProviderError> {
+        let configured = self.configure(id, config)?;
+        if &configured.0 != expected {
+            return Err(configuration_error(
+                "DNS provider backend or remote scope differs from the saved certificate definition",
+            ));
+        }
+        Ok(configured)
     }
 
     fn configure(

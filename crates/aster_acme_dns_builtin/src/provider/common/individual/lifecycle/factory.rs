@@ -26,6 +26,10 @@ pub(in crate::provider) enum Resume {
     Saved(RecoveryState),
     /// A converted legacy checkpoint without the zone name: the zone is resolved again
     /// and must have this ID when one was saved.
+    #[cfg_attr(
+        not(feature = "cloudflare"),
+        expect(dead_code, reason = "only Cloudflare converts legacy checkpoints")
+    )]
     Unresolved {
         zone_id: Option<String>,
         phase: Phase,

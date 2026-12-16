@@ -6,7 +6,7 @@ use crate::provider::{
     common::{
         individual::{
             decision::Phase,
-            lifecycle::{IndividualFactory, Resume},
+            lifecycle::{IndividualFactory, factory::Resume},
         },
         native::settings,
     },

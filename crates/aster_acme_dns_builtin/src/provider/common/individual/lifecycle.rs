@@ -1,7 +1,7 @@
 //! Executor for individual-record publications: I/O, pagination and persistence around
 //! the pure decisions in `decision`.
 mod discovery;
-mod factory;
+pub(in crate::provider) mod factory;
 use crate::provider::common::{
     individual::{
         api::{IndividualApi, Marking, MinimumTtl, Record, Zone},
@@ -23,7 +23,6 @@ use aster_acme_dns::{
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, sync::Arc};
-pub(in crate::provider) use factory::Resume;
 const MAX_PAGES: u32 = 100;
 
 pub(in crate::provider) struct IndividualFactory<A>(pub Arc<A>);
@@ -303,7 +302,13 @@ fn mark<A: IndividualApi>(api: &A) -> Mark {
 impl<A: IndividualApi> ProviderOperation for Operation<A> {
     fn advance(&mut self, event: ProviderEvent) -> Result<ProviderEffect, OperationError> {
         match (std::mem::replace(&mut self.stage, Stage::Done), event) {
-            (Stage::Start, ProviderEvent::Start) if self.zone.is_some() => self.resumed(),
+            // A borrowed value is retained without reading anything, zone included.
+            (Stage::Start, ProviderEvent::Start)
+                if self.zone.is_some()
+                    || self.context().receipt == Some(RecordOwnership::Preexisting) =>
+            {
+                self.resumed()
+            }
             (Stage::Start, ProviderEvent::Start) => self.resolve_zone(),
             (Stage::Zones(page), ProviderEvent::Http(response)) => {
                 self.discovered(response.map_err(transport)?, page)

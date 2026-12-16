@@ -1,5 +1,5 @@
 use crate::provider::common::native::{
-    ApiErrorDetails, api_error, key_field, safe_provider_code, safe_request_id, settings,
+    ApiErrorDetails, api_error, safe_provider_code, safe_request_id, settings,
 };
 use aster_acme_dns::{
     ProviderErrorCode, SideEffect,
@@ -134,5 +134,4 @@ fn native_settings_refuse_external_commands() {
         args: vec!["--flag".into()],
     };
     assert!(settings::<serde_json::Value>(&external).is_err());
-    assert!(key_field("id", "label").sensitive);
 }

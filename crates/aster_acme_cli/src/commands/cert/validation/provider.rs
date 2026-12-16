@@ -22,6 +22,16 @@ pub(in crate::commands::cert) struct DnsProviderConfig {
     pub(in crate::commands::cert) provider_profile_version: u32,
 }
 
+impl DnsProviderConfig {
+    fn binding(&self) -> aster_acme_dns::backend::Binding {
+        aster_acme_dns::backend::Binding {
+            backend_id: self.backend_id.clone(),
+            config_version: self.backend_config_version,
+            binding: self.backend_binding.clone(),
+        }
+    }
+}
+
 pub(in crate::commands::cert) fn parse_dns_targets(
     values: &[String],
 ) -> Result<std::collections::BTreeMap<String, String>, IssueError> {
@@ -88,20 +98,12 @@ pub(in crate::commands) async fn bound_provider_configuration(
         .get(config.provider_instance_id.clone())
         .await
         .map_err(|_| IssueError::InvalidInput("cannot load DNS provider profile"))?;
-    let registry = crate::commands::provider::runtime::registry()
+    let binding = crate::commands::provider::runtime::registry()
+        .and_then(|registry| registry.bind(&profile.backend_id, &(&profile).into()))
         .map_err(aster_acme_dns::ProviderFailure::from)?;
-    let backend = registry
-        .require(&profile.backend_id)
-        .map_err(aster_acme_dns::ProviderFailure::from)?;
-    let options = (&profile).into();
-    backend
-        .validate(&options)
-        .map_err(aster_acme_dns::ProviderFailure::from)?;
-    config.backend_id = profile.backend_id;
-    config.backend_binding = backend
-        .binding(&options)
-        .map_err(aster_acme_dns::ProviderFailure::from)?;
-    config.backend_config_version = backend.descriptor().config_version;
+    config.backend_id = binding.backend_id;
+    config.backend_binding = binding.binding;
+    config.backend_config_version = binding.config_version;
     serde_json::to_value(config)
         .map_err(|_| IssueError::InvalidInput("cannot encode bound DNS provider reference"))
 }
@@ -110,20 +112,27 @@ pub(in crate::commands::cert) async fn validate_provider_binding(
     saved: &serde_json::Value,
     root: &std::path::Path,
 ) -> Result<(), IssueError> {
-    let mut config: DnsProviderConfig = serde_json::from_value(saved.clone())
+    let config: DnsProviderConfig = serde_json::from_value(saved.clone())
         .map_err(|_| IssueError::InvalidInput("invalid saved DNS provider profile reference"))?;
-    let mappings = config.dns_targets;
-    let expected = bound_provider_configuration(Some(&config.provider_instance_id), root).await?;
-    config = serde_json::from_value(expected)
-        .map_err(|_| IssueError::InvalidInput("cannot validate DNS provider binding"))?;
-    config.dns_targets = mappings;
-    let expected = serde_json::to_value(config)
-        .map_err(|_| IssueError::InvalidInput("cannot validate DNS provider binding"))?;
-    if &expected != saved {
+    if config.provider_profile_version
+        != aster_acme_cli_storage::provider::ProviderProfile::CURRENT_VERSION
+    {
         return Err(IssueError::InvalidInput(
             "DNS provider backend or remote scope changed before request creation",
         ));
     }
+    let profile = aster_acme_cli_storage::provider::ProviderProfileStore::new(
+        root.into(),
+        std::time::Duration::from_secs(5),
+    )
+    .get(config.provider_instance_id.clone())
+    .await
+    .map_err(|_| IssueError::InvalidInput("cannot load DNS provider profile"))?;
+    crate::commands::provider::runtime::registry()
+        .and_then(|registry| {
+            registry.check(&profile.backend_id, &(&profile).into(), &config.binding())
+        })
+        .map_err(aster_acme_dns::ProviderFailure::from)?;
     Ok(())
 }
 
@@ -169,24 +178,8 @@ pub(in crate::commands::cert) async fn provider_adapter(
             "provider profile version differs from saved certificate definition",
         ));
     }
-    let registry = crate::commands::provider::runtime::registry()
-        .map_err(aster_acme_dns::ProviderFailure::from)?;
-    let backend = registry
-        .require(&profile.backend_id)
-        .map_err(aster_acme_dns::ProviderFailure::from)?;
-    let options = (&profile).into();
-    if config.backend_id != profile.backend_id
-        || config.backend_config_version != backend.descriptor().config_version
-        || config.backend_binding
-            != backend
-                .binding(&options)
-                .map_err(aster_acme_dns::ProviderFailure::from)?
-    {
-        return Err(IssueError::InvalidInput(
-            "DNS provider backend or remote scope differs from saved certificate definition",
-        ));
-    }
     let lookup = aster_acme_dns_resolver::SystemDns::new();
+    let binding = config.binding();
     Ok(Box::new(dns_provider::ProviderDns {
         ttl_seconds: profile.ttl_seconds,
         context: aster_acme_dns::ProviderContext {
@@ -199,6 +192,7 @@ pub(in crate::commands::cert) async fn provider_adapter(
             .provider(
                 &profile.backend_id,
                 &(&profile).into(),
+                &binding,
                 aster_acme_dns::operation::ProviderHost {
                     timeout: std::time::Duration::from_secs(profile.timeout_seconds),
                     http: Arc::new(http),
