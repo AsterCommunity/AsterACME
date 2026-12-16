@@ -18,7 +18,7 @@ DNS provider records use the protocol-neutral contracts in `aster_acme_dns`. The
 
 `issuance::workflow::Workflow` is the composed issuance entry point: it discovers the directory, then drives a saved issuance to completion or to the next manual step. The host supplies the account identity, a storage session and a solver; [`examples/embedded_issuance.rs`](examples/embedded_issuance.rs) wires all of them end to end.
 
-```rust
+```rust,ignore
 use aster_acme::issuance::{IssueOutcome, workflow::Workflow};
 
 let workflow = Workflow::new(pool, directory, transport)?;

@@ -1,4 +1,4 @@
-//! Account query pushdown and metadata-only behavior.
+//! Account query filtering and metadata-only behavior.
 use crate::{account::CliAccountStore, inventory::query_accounts};
 use aster_acme::storage::{
     account::{AccountKeyStore, AccountStore, KeyAccess},

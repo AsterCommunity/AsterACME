@@ -1,4 +1,4 @@
-//! Input, method selection, response derivation and solver contract boundary tests.
+//! Input, response derivation and solver contract boundary tests.
 use aster_acme_protocol::order::{WireChallengeKind, WireIdentifier};
 
 use base64::Engine as _;
