@@ -55,11 +55,7 @@ async fn service(fixture: &Fixture, step: Step) -> IssueService {
         )
         .await
         .unwrap();
-    let accounts = crate::account::CliAccountStore::open(
-        fixture.temp.path(),
-        "default",
-    )
-    .unwrap();
+    let accounts = crate::account::CliAccountStore::open(fixture.temp.path(), "default").unwrap();
     let signer = accounts
         .signer(&directory, "default", KeyAccess::Existing)
         .await
