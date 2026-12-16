@@ -1,18 +1,13 @@
 //! Recovery hints for validation publication and operator prompt failures,
 //! chosen by the error's type and filled with the values it carries.
-use aster_acme::issuance::{InteractionPurpose, ListenerFailure, ListenerKind, PublicationError};
+use aster_acme::issuance::{InteractionPurpose, ListenerKind, PublicationError};
 
 pub(super) fn publication_hint(error: &PublicationError) -> String {
     match error {
         PublicationError::Listener {
-            failure: ListenerFailure::ChallengeTable,
-            ..
-        } => "The TLS-ALPN-01 challenge state in this process was corrupted by an internal failure; the listen address needs no change. Run cert issue --resume <CERTIFICATE> again.".into(),
-        PublicationError::Listener {
             kind,
             address,
-            failure:
-                ListenerFailure::Bind { .. } | ListenerFailure::Address { .. } | ListenerFailure::Stopped,
+            ..
         } => {
             // The CA always connects to the standard port of the method.
             let public_port = match kind {

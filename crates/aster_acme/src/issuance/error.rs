@@ -65,8 +65,6 @@ pub enum ListenerFailure {
     },
     /// The listener task ended before cleanup.
     Stopped,
-    /// The in-memory challenge table was poisoned by a panicked writer.
-    ChallengeTable,
 }
 
 impl std::fmt::Display for ListenerFailure {
@@ -77,7 +75,6 @@ impl std::fmt::Display for ListenerFailure {
                 write!(formatter, "cannot read its bound address: {detail}")
             }
             Self::Stopped => formatter.write_str("stopped unexpectedly"),
-            Self::ChallengeTable => formatter.write_str("challenge table is unavailable"),
         }
     }
 }

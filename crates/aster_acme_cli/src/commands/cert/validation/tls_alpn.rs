@@ -20,7 +20,12 @@ use rcgen::{
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, crypto::CryptoProvider, sign::CertifiedKey};
-use std::{collections::BTreeMap, fmt, net::SocketAddr, sync::RwLock};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    net::SocketAddr,
+    sync::{PoisonError, RwLock},
+};
 use tokio::sync::Mutex;
 use tokio_rustls::TlsAcceptor;
 
@@ -50,7 +55,7 @@ impl TlsAlpn {
     ) -> Result<(), IssueError> {
         execution.check().map_err(IssueError::from)?;
         let mut listener = self.listener.lock().await;
-        self.resolver.publish(requirements, self.address)?;
+        self.resolver.publish(requirements)?;
         if let Err(error) = execution.check() {
             self.resolver.clear();
             return Err(error.into());
@@ -178,6 +183,10 @@ struct Entry {
 
 #[derive(Default)]
 struct SniResolver {
+    /// Every write is one step over fully built values (`extend` of prepared
+    /// entries, or `clear`), so a writer that panics leaves either the old or
+    /// the new table, never half of a change. A poisoned lock therefore holds a
+    /// consistent table, and every access recovers it with `into_inner`.
     certificates: RwLock<BTreeMap<String, Entry>>,
 }
 
@@ -193,20 +202,12 @@ impl SniResolver {
     /// Validate and construct every new entry before changing the active table.
     /// Repeated publication keeps keys stable; conflicting digests never replace
     /// an active challenge and new SANs become visible to later handshakes.
-    fn publish(
-        &self,
-        requirements: &[ValidationRequirement],
-        address: SocketAddr,
-    ) -> Result<(), IssueError> {
+    fn publish(&self, requirements: &[ValidationRequirement]) -> Result<(), IssueError> {
         let desired = validated_requirements(requirements)?;
         let mut entries = self
             .certificates
             .write()
-            .map_err(|_| PublicationError::Listener {
-                kind: ListenerKind::TlsAlpn,
-                address,
-                failure: ListenerFailure::ChallengeTable,
-            })?;
+            .unwrap_or_else(PoisonError::into_inner);
         let provider = rustls::crypto::aws_lc_rs::default_provider();
         let mut additions = BTreeMap::new();
         for (sni, (digest, identifier)) in desired {
@@ -234,9 +235,10 @@ impl SniResolver {
     }
 
     fn clear(&self) {
-        if let Ok(mut entries) = self.certificates.write() {
-            entries.clear();
-        }
+        self.certificates
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 }
 
@@ -254,7 +256,7 @@ impl rustls::server::ResolvesServerCert for SniResolver {
             .to_ascii_lowercase();
         self.certificates
             .read()
-            .ok()?
+            .unwrap_or_else(PoisonError::into_inner)
             .get(&name)
             .map(|entry| entry.certificate.clone())
     }

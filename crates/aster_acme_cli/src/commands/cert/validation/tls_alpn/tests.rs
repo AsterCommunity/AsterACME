@@ -4,9 +4,6 @@ use crate::commands::cert::validation::tests::{execution, progress};
 use crate::commands::cert::validation::tls_alpn::*;
 use std::time::{Duration, Instant};
 
-const ADDRESS: SocketAddr =
-    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 443);
-
 #[tokio::test]
 async fn generates_one_critical_challenge_certificate_per_identifier() {
     let requirements = vec![ValidationRequirement::TlsAlpn01 {
@@ -86,9 +83,7 @@ fn resolver_incrementally_adds_material_and_rejects_digest_replacement() {
         identifier: "two.example".into(),
         digest: [2; 32],
     };
-    resolver
-        .publish(std::slice::from_ref(&first), ADDRESS)
-        .unwrap();
+    resolver.publish(std::slice::from_ref(&first)).unwrap();
     let original = resolver
         .certificates
         .read()
@@ -97,7 +92,7 @@ fn resolver_incrementally_adds_material_and_rejects_digest_replacement() {
         .unwrap()
         .certificate
         .clone();
-    resolver.publish(&[first.clone(), second], ADDRESS).unwrap();
+    resolver.publish(&[first.clone(), second]).unwrap();
     let entries = resolver.certificates.read().unwrap();
     assert_eq!(entries.len(), 2);
     assert!(Arc::ptr_eq(
@@ -109,18 +104,18 @@ fn resolver_incrementally_adds_material_and_rejects_digest_replacement() {
         identifier: "one.example".into(),
         digest: [9; 32],
     };
-    assert!(resolver.publish(&[first, changed], ADDRESS).is_err());
+    assert!(resolver.publish(&[first, changed]).is_err());
     let entries = resolver.certificates.read().unwrap();
     assert_eq!(entries.get("one.example").unwrap().digest, [1; 32]);
     assert_eq!(entries.get("two.example").unwrap().digest, [2; 32]);
-    assert!(resolver.publish(&[], ADDRESS).is_err());
+    assert!(resolver.publish(&[]).is_err());
     let too_many = (0..101)
         .map(|index| ValidationRequirement::TlsAlpn01 {
             identifier: format!("{index}.example"),
             digest: [u8::try_from(index).unwrap(); 32],
         })
         .collect::<Vec<_>>();
-    assert!(resolver.publish(&too_many, ADDRESS).is_err());
+    assert!(resolver.publish(&too_many).is_err());
 }
 
 #[tokio::test]
@@ -652,4 +647,67 @@ async fn listener_stopped_while_challenges_are_outstanding_reports_its_own_failu
         })
     ));
     solver.shutdown().await;
+}
+
+#[test]
+fn poisoned_challenge_table_still_publishes_and_clears_consistently() {
+    let resolver = Arc::new(SniResolver::default());
+    let first = ValidationRequirement::TlsAlpn01 {
+        identifier: "example.com".into(),
+        digest: [1; 32],
+    };
+    resolver.publish(std::slice::from_ref(&first)).unwrap();
+    // A writer that panics while holding the lock poisons it; the table itself
+    // keeps the last completed write.
+    let poisoner = resolver.clone();
+    assert!(
+        std::thread::spawn(move || {
+            let _entries = poisoner.certificates.write().unwrap();
+            panic!("injected panic while holding the challenge table");
+        })
+        .join()
+        .is_err()
+    );
+    assert!(resolver.certificates.is_poisoned());
+    let second = ValidationRequirement::TlsAlpn01 {
+        identifier: "other.example".into(),
+        digest: [2; 32],
+    };
+    resolver.publish(&[first, second]).unwrap();
+    let names = resolver
+        .certificates
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["example.com", "other.example"]);
+    // Whatever happens inside one publish, the table holds all of its new
+    // entries or none of them.
+    let batch = ["a.example", "b.example", "c.example"].map(|identifier| {
+        ValidationRequirement::TlsAlpn01 {
+            identifier: identifier.into(),
+            digest: [3; 32],
+        }
+    });
+    let attempt =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| resolver.publish(&batch)));
+    let names = resolver
+        .certificates
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .len();
+    assert!(
+        names == 2 || names == 5,
+        "a publish left a partial challenge table with {names} entries"
+    );
+    assert!(matches!(attempt, Ok(Ok(()))));
+    resolver.clear();
+    assert!(
+        resolver
+            .certificates
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    );
 }

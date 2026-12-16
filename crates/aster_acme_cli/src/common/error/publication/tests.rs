@@ -77,23 +77,6 @@ fn tls_alpn_listener_failures_name_port_443_and_their_cause() {
 }
 
 #[test]
-fn corrupted_tls_alpn_challenge_state_is_not_a_listen_address_problem() {
-    let (_, message, hint) = rendered(&listener(
-        ListenerKind::TlsAlpn,
-        443,
-        ListenerFailure::ChallengeTable,
-    ));
-    assert_eq!(
-        message,
-        "validation publication failed: TLS-ALPN-01 listener on 0.0.0.0:443 challenge table is unavailable"
-    );
-    assert_eq!(
-        hint,
-        "The TLS-ALPN-01 challenge state in this process was corrupted by an internal failure; the listen address needs no change. Run cert issue --resume <CERTIFICATE> again."
-    );
-}
-
-#[test]
 fn webroot_failures_keep_the_webroot_and_isolation_guidance() {
     let (_, message, hint) = rendered(
         &PublicationError::Webroot {
@@ -206,11 +189,6 @@ fn every_suggested_command_parses() {
             address: ([0, 0, 0, 0], 80).into(),
             failure: ListenerFailure::Stopped,
         }),
-        crate::common::error::publication::publication_hint(&PublicationError::Listener {
-            kind: ListenerKind::TlsAlpn,
-            address: ([0, 0, 0, 0], 443).into(),
-            failure: ListenerFailure::ChallengeTable,
-        }),
         crate::common::error::publication::publication_hint(&PublicationError::Provider {
             profile: "prod".into(),
             detail: String::new(),
@@ -232,6 +210,6 @@ fn every_suggested_command_parses() {
             parsed += 1;
         }
     }
-    // Listener, table, provider, show + resume --yes, --chain and --default-chain.
-    assert_eq!(parsed, 7);
+    // Listener, provider, show + resume --yes, --chain and --default-chain.
+    assert_eq!(parsed, 6);
 }
