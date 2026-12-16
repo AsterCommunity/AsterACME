@@ -168,7 +168,7 @@ fn untrusted_profile_view() -> crate::commands::provider::report::ProfileView {
 #[test]
 fn profile_and_cleanup_reports_escape_untrusted_fields_and_keep_machine_output_pure() {
     for report in [
-        ProviderReport::Shown(untrusted_profile_view()),
+        ProviderReport::Shown(Box::new(untrusted_profile_view())),
         ProviderReport::Listed(vec![untrusted_profile_view()]),
     ] {
         let text = render(&report, Format::plain(false)).unwrap();

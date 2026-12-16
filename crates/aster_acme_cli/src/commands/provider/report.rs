@@ -29,9 +29,12 @@ pub(crate) struct CleanupView {
 pub(crate) enum ProviderReport {
     Backends(Vec<aster_acme_dns::backend::BackendDescriptor>),
     Listed(Vec<ProfileView>),
-    Shown(ProfileView),
-    Added(ProfileView),
-    Updated(ProfileView),
+    // One profile is a large owned snapshot (paths are wider on Windows); it
+    // stays on the heap, as it did in the list this report replaced, so the
+    // command report frame keeps the size of the small variants.
+    Shown(Box<ProfileView>),
+    Added(Box<ProfileView>),
+    Updated(Box<ProfileView>),
     Removed(String),
     Cleanup {
         entries: Vec<CleanupView>,
@@ -90,15 +93,15 @@ impl Serialize for ProviderReport {
             }
             Self::Shown(profile) => {
                 json.operation = "shown";
-                json.profiles = std::slice::from_ref(profile);
+                json.profiles = std::slice::from_ref(&**profile);
             }
             Self::Added(profile) => {
                 json.operation = "added";
-                json.profiles = std::slice::from_ref(profile);
+                json.profiles = std::slice::from_ref(&**profile);
             }
             Self::Updated(profile) => {
                 json.operation = "updated";
-                json.profiles = std::slice::from_ref(profile);
+                json.profiles = std::slice::from_ref(&**profile);
             }
             Self::Removed(name) => {
                 json.operation = "removed";

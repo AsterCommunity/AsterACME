@@ -58,9 +58,9 @@ fn reports() -> Vec<(&'static str, ProviderReport)> {
         ),
         ("listed", ProviderReport::Listed(vec![profile(), profile()])),
         ("listed-empty", ProviderReport::Listed(Vec::new())),
-        ("shown", ProviderReport::Shown(profile())),
-        ("added", ProviderReport::Added(profile())),
-        ("updated", ProviderReport::Updated(profile())),
+        ("shown", ProviderReport::Shown(Box::new(profile()))),
+        ("added", ProviderReport::Added(Box::new(profile()))),
+        ("updated", ProviderReport::Updated(Box::new(profile()))),
         ("removed", ProviderReport::Removed("prod".into())),
         ("cleanup-none", cleanup(Vec::new(), CleanupStatus::Complete)),
         (

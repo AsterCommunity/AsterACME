@@ -39,11 +39,11 @@ pub(crate) async fn execute(
         }
         ProviderCommand::Show(args) => {
             let name = target(args.name, &store, &cli.output, "show", interactive).await?;
-            Ok(ProviderReport::Shown(view(
+            Ok(ProviderReport::Shown(Box::new(view(
                 name.clone(),
                 store.path(&name)?,
                 store.get(name).await?,
-            )))
+            ))))
         }
         ProviderCommand::Update(args) => update_profile(args, &store, interactive, cli).await,
         ProviderCommand::Cleanup(args) => {
@@ -105,11 +105,11 @@ async fn add_profile(
         .require(&profile.backend_id)?
         .validate(&(&profile).into())?;
     store.add(name.clone(), profile.clone()).await?;
-    Ok(ProviderReport::Added(view(
+    Ok(ProviderReport::Added(Box::new(view(
         name.clone(),
         store.path(&name)?,
         profile,
-    )))
+    ))))
 }
 
 async fn update_profile(
@@ -177,11 +177,11 @@ async fn update_profile(
         )?;
         save_interactive_edit(store, name.clone(), expected, edited).await?
     };
-    Ok(ProviderReport::Updated(view(
+    Ok(ProviderReport::Updated(Box::new(view(
         name.clone(),
         store.path(&name)?,
         profile,
-    )))
+    ))))
 }
 
 pub(super) async fn save_interactive_edit(
