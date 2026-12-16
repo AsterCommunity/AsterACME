@@ -3,7 +3,7 @@ use crate::{
     challenge::{ChallengeMaterial, PublicationLifetime},
     issuance::{AuthorizationRecord, IssueError, IssueRecord},
     solver::{ChallengePublication, ChallengeSolver, ReadyOutcome},
-    storage::issuance::IssueSession,
+    storage::issuance::{IssueSession, ObservationSession},
 };
 use aster_acme_core::workflow::SubmissionState;
 
@@ -164,11 +164,11 @@ pub(super) fn apply_receipts(
 /// Rejects nonterminal CA state, invalid receipts, cancellation and provider failures.
 /// Successful per-record cleanup is durably retained even when another record fails.
 pub async fn cleanup(
-    session: &dyn IssueSession,
+    session: &dyn ObservationSession,
     solver: &dyn ChallengeSolver,
     execution: &crate::solver::ExecutionContext,
 ) -> Result<IssueRecord, IssueError> {
-    let mut record = session.record().await?;
+    let mut record = session.generation().await?.record;
     if solver.kind() != record.challenge
         || !record.publication_cleanup_eligible(time::OffsetDateTime::now_utc())
     {
@@ -181,7 +181,7 @@ pub async fn cleanup(
 }
 
 pub(super) async fn cleanup_saved(
-    session: &dyn IssueSession,
+    session: &dyn ObservationSession,
     record: &mut IssueRecord,
     solver: &dyn ChallengeSolver,
     execution: &crate::solver::ExecutionContext,

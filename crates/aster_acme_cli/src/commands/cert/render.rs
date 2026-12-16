@@ -88,7 +88,11 @@ pub(super) fn phase_label(phase: aster_acme_core::workflow::IssuancePhase) -> &'
 }
 
 /// Shared request status for tables and generation selectors; revocation is explicit.
-pub(super) fn request_status(record: &IssueRecord, now: time::OffsetDateTime) -> &'static str {
+pub(super) fn request_status(
+    record: &IssueRecord,
+    selection: aster_acme::issuance::Selection,
+    now: time::OffsetDateTime,
+) -> &'static str {
     match record.revocation.state() {
         RevocationState::Confirmed => "revoked",
         RevocationState::Pending => "revocation pending",
@@ -119,7 +123,9 @@ pub(super) fn request_status(record: &IssueRecord, now: time::OffsetDateTime) ->
         RevocationState::NotRequested if record.authorization_failure().is_some() => {
             "authorization failed"
         }
-        RevocationState::NotRequested if !record.unfinished() && !record.is_in_use => {
+        RevocationState::NotRequested
+            if !record.unfinished() && selection == aster_acme::issuance::Selection::Historical =>
+        {
             "completed (historical)"
         }
         RevocationState::NotRequested => phase_label(record.phase),

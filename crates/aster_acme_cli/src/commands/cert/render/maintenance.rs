@@ -46,20 +46,23 @@ pub(in crate::commands::cert::render) fn ari_log_events(
     report: &aster_acme::maintenance::Report,
 ) -> Vec<MaintenanceLogEvent> {
     use aster_acme::maintenance::Outcome;
+    use aster_acme::renewal::refresh::RefreshStatus;
     report
         .entries
         .iter()
         .map(|entry| {
             let (kind, status) = match &entry.outcome {
-                Outcome::Refreshed => (output::MessageKind::Success, "ARI refreshed".to_owned()),
-                Outcome::RetryScheduled => (
+                Outcome::Refresh(RefreshStatus::Refreshed) => {
+                    (output::MessageKind::Success, "ARI refreshed".to_owned())
+                }
+                Outcome::Refresh(RefreshStatus::RetryScheduled) => (
                     output::MessageKind::Warning,
                     "ARI retry scheduled".to_owned(),
                 ),
-                Outcome::Unavailable => {
+                Outcome::Refresh(RefreshStatus::Unavailable) => {
                     (output::MessageKind::Warning, "ARI unavailable".to_owned())
                 }
-                Outcome::Skipped => (
+                Outcome::Refresh(RefreshStatus::Skipped) => (
                     output::MessageKind::Info,
                     "ARI refresh no longer due".to_owned(),
                 ),

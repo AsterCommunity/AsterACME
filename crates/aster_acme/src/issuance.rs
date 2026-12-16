@@ -13,6 +13,7 @@ pub mod service;
 pub mod workflow;
 
 mod error;
+mod generation;
 mod record;
 mod request;
 mod retry;
@@ -26,6 +27,7 @@ pub use error::{
     InteractionPurpose, IssueError, LeaseKind, ListenerFailure, ListenerKind, ProfileError,
     PublicationError, ViolationKind,
 };
+pub use generation::{Generation, Selection};
 pub use record::IssueRecord;
 pub use request::{CertificateName, IssueRequest};
 pub use retry::{PollWaitSource, RenewalPredecessor, RenewalRetryState, RequestFailure};

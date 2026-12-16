@@ -55,6 +55,7 @@ pub(super) async fn execute(
         Some(scope) => scope,
         None => RemovalScope::Operation(
             selection::choose(records, &name, target.operation.as_deref(), &cli.output)?
+                .record
                 .operation_id,
         ),
     };

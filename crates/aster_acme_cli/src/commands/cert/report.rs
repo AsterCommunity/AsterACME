@@ -1,6 +1,6 @@
 //! Certificate command outcomes, independent of terminal rendering and batch traversal.
 
-use aster_acme::issuance::{IssueOutcome, IssueRecord};
+use aster_acme::issuance::{Generation, IssueOutcome, IssueRecord};
 use serde::Serialize;
 
 pub(crate) enum CertificateReport {
@@ -12,9 +12,9 @@ pub(crate) enum CertificateReport {
         report: RenewalBatch,
         data_dir: std::path::PathBuf,
     },
-    List(Vec<IssueRecord>),
+    List(Vec<Generation>),
     Show {
-        record: Box<IssueRecord>,
+        record: Box<Generation>,
         verified: bool,
         view: crate::commands::cert::render::inspection::DetailView,
     },
@@ -207,8 +207,8 @@ pub(super) struct RenewalWork {
 
 impl RenewalWork {
     pub(super) fn from_records(
-        records: &[IssueRecord],
-        immediate: bool,
+        generations: &[Generation],
+        timing: aster_acme_core::renewal::RenewalTiming,
         now: time::OffsetDateTime,
     ) -> Self {
         use aster_acme::renewal::admission::RenewalAdmission;
@@ -216,9 +216,14 @@ impl RenewalWork {
             scheduled: 0,
             not_due: 0,
         };
-        for record in records.iter().filter(|record| record.is_in_use) {
-            match aster_acme::renewal::admission::request(record, records, immediate, None, now) {
-                Ok(RenewalAdmission::Start | RenewalAdmission::Resume) => work.scheduled += 1,
+        let records = generations
+            .iter()
+            .map(|generation| generation.record.clone())
+            .collect::<Vec<_>>();
+        for generation in generations.iter().filter(|generation| generation.in_use()) {
+            match aster_acme::renewal::admission::evaluate(generation, &records, timing, None, now)
+            {
+                Ok(RenewalAdmission::Start | RenewalAdmission::Resume(_)) => work.scheduled += 1,
                 Ok(RenewalAdmission::NotDue) => work.not_due += 1,
                 Err(_) => {}
             }

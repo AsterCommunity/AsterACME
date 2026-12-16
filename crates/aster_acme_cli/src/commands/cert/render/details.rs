@@ -12,6 +12,7 @@ use aster_acme_core::revocation::RevocationState;
 
 pub(in crate::commands::cert::render) fn request_lines(
     record: &IssueRecord,
+    selection: aster_acme::issuance::Selection,
     now: time::OffsetDateTime,
     color: bool,
 ) -> Vec<String> {
@@ -42,7 +43,7 @@ pub(in crate::commands::cert::render) fn request_lines(
         field(
             "Status:",
             &output::styled(
-                request_status(record, now),
+                request_status(record, selection, now),
                 local_status_style(record, now),
                 color,
             ),
@@ -159,6 +160,7 @@ pub(in crate::commands::cert::render) fn revocation_lines(
 
 pub(in crate::commands::cert::render) fn renewal_lines(
     record: &IssueRecord,
+    selection: aster_acme::issuance::Selection,
     now: time::OffsetDateTime,
     color: bool,
 ) -> Vec<String> {
@@ -182,7 +184,7 @@ pub(in crate::commands::cert::render) fn renewal_lines(
     let Some(plan) = &record.renewal else {
         return Vec::new();
     };
-    if !record.is_in_use {
+    if selection == aster_acme::issuance::Selection::Historical {
         return vec![
             field("Next renewal:", "not scheduled (historical version)", color),
             field(

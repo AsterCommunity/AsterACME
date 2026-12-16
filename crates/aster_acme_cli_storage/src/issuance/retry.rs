@@ -14,7 +14,7 @@ impl CliIssueStore {
     pub async fn record_renewal_preparation_failure(
         &self,
         snapshot: &IssueRecord,
-        immediate: bool,
+        timing: aster_acme_core::renewal::RenewalTiming,
         now: time::OffsetDateTime,
     ) -> Result<Option<RenewalRetryState>, IssueError> {
         let lease = self.lease(&snapshot.name).await?;
@@ -31,7 +31,8 @@ impl CliIssueStore {
                     ..IssueQuery::default()
                 },
             )?
-            .pop() else {
+            .pop()
+            .map(|generation| generation.record) else {
                 return Ok(None);
             };
             // Compare under the same lease as issue/renew. Do not count the
@@ -42,7 +43,7 @@ impl CliIssueStore {
                 return Ok(None);
             }
             let Some(state) =
-                aster_acme::renewal::admission::preparation_failure(&current, immediate, now)
+                aster_acme::renewal::admission::preparation_failure(&current, timing, now)
             else {
                 return Ok(None);
             };

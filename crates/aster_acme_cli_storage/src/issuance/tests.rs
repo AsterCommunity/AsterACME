@@ -28,6 +28,7 @@ use aster_acme::issuance::workflow::Workflow;
 use aster_acme::solver::ChallengeSolver;
 use aster_acme::storage::account::KeyAccess;
 use aster_acme::storage::account::{AccountKeyStore, AccountStore};
+use aster_acme::storage::issuance::RenewalPreparation;
 use aster_acme::storage::query::IssueQuery;
 use aster_acme::{
     challenge::ChallengeMaterial,
@@ -36,6 +37,7 @@ use aster_acme::{
     solver::ExecutionContext,
     transport::TransportOptions,
 };
+use aster_acme_core::workflow::SubmissionState;
 use aster_acme_core::{account::AccountRecordState, protocol::AccountStatus};
 use aster_acme_protocol::{jws::FlattenedJws, url::AcmeUrl};
 use std::time::Duration;
@@ -121,6 +123,67 @@ impl Issuance {
     ) -> Result<IssueRecord, IssueError> {
         self.service.inspect(session, execution).await
     }
+}
+
+impl CliIssueStore {
+    /// Renew `name` now, resuming an unfinished renewal, through the public entry.
+    async fn renew_now(
+        &self,
+        name: &CertificateName,
+        account: &AccountRecord,
+    ) -> Result<Box<dyn IssueSession>, IssueError> {
+        let in_use = selection(&self.slot(name))?
+            .cert
+            .in_use
+            .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::InUse)))?;
+        match self
+            .renew(name, &renewal(&in_use, true, None), account)
+            .await?
+        {
+            RenewalPreparation::Ready(session) => Ok(session),
+            RenewalPreparation::NotDue(_) => Err(IssueError::InvalidInput("renewal not due")),
+        }
+    }
+}
+
+/// A renewal request for `expected_in_use` at its saved time or now.
+fn renewal(
+    expected_in_use: &str,
+    now: bool,
+    key_algorithm: Option<aster_acme::crypto::key_algorithm::KeyAlgorithm>,
+) -> aster_acme::renewal::admission::RenewalRequest {
+    aster_acme::renewal::admission::RenewalRequest {
+        expected_in_use: expected_in_use.into(),
+        timing: if now {
+            aster_acme_core::renewal::RenewalTiming::Now
+        } else {
+            aster_acme_core::renewal::RenewalTiming::Scheduled
+        },
+        key_algorithm,
+    }
+}
+
+/// One ARI maintenance pass through the public cycle, with no host tasks.
+async fn run_maintenance(
+    store: &dyn IssueStore,
+    pool: &aster_acme::transport::HttpPool,
+    options: &aster_acme::maintenance::Options,
+    cancellation: &CancellationToken,
+    observer: Option<&dyn aster_acme::maintenance::Observer>,
+) -> Result<aster_acme::maintenance::Report, IssueError> {
+    struct NoTasks;
+    #[async_trait::async_trait(?Send)]
+    impl aster_acme::maintenance::AutomaticTasks for NoTasks {
+        type Renewals = ();
+        type Deployments = ();
+        async fn renew(&self, _: Vec<aster_acme::issuance::Generation>, _: &CancellationToken) {}
+        async fn deploy(&self, _: Vec<aster_acme::issuance::Generation>, _: &CancellationToken) {}
+    }
+    Ok(
+        aster_acme::maintenance::run_cycle(store, pool, options, cancellation, observer, &NoTasks)
+            .await?
+            .ari,
+    )
 }
 
 /// Requests that act on the CA: everything except directory discovery, which
@@ -364,10 +427,15 @@ async fn completed_generation(fixture: &Fixture) -> IssueRecord {
     } else {
         fixture
             .store
-            .renew(&request().name, &fixture.account)
+            .renew_now(&request().name, &fixture.account)
             .await
             .unwrap()
     };
+    complete(fixture, session.as_ref()).await
+}
+
+/// Issue the session's fixed key with a local leaf and promote it to `in_use`.
+async fn complete(fixture: &Fixture, session: &dyn IssueSession) -> IssueRecord {
     let mut record = session.record().await.unwrap();
     let generation = fixture
         .store

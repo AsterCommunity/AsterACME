@@ -1,5 +1,6 @@
 //! HTTP-01 over manual publication and the standalone listener.
 
+use crate::commands::cert::test_support::RenewNow as _;
 use crate::commands::cert::validation::tests::flow::*;
 
 #[tokio::test]
@@ -161,7 +162,7 @@ async fn standalone_serves_real_http_and_resumes_acknowledged_challenges_without
         drop(fixture.session.take());
         let renewed = fixture
             .store
-            .renew(&completed.name, &fixture.account)
+            .renew_now(&completed.name, &fixture.account)
             .await
             .unwrap();
         let renewal = renewed.record().await.unwrap();
@@ -252,7 +253,7 @@ async fn standalone_ip_identifier_completes_loopback_issuance_and_resumes_withou
         drop(fixture.session.take());
         let renewed = fixture
             .store
-            .renew(&completed.name, &fixture.account)
+            .renew_now(&completed.name, &fixture.account)
             .await
             .unwrap();
         let renewal = renewed.record().await.unwrap();

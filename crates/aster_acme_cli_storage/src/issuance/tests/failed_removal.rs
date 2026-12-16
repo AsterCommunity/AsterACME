@@ -35,7 +35,7 @@ async fn failed_scope_selects_definitive_failures_but_preserves_unknown_outcomes
     ] {
         let f = fixture().await;
         let current = completed_generation(&f).await;
-        let session = f.store.renew(&current.name, &f.account).await.unwrap();
+        let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
         let mut record = session.record().await.unwrap();
         record.new_order_intent_saved = true;
         record.creation_failure = Some(failure);
@@ -71,7 +71,7 @@ async fn failed_scope_selects_definitive_failures_but_preserves_unknown_outcomes
                 .await
                 .unwrap()
                 .iter()
-                .any(|candidate| candidate.operation_id == current.operation_id)
+                .any(|candidate| candidate.record.operation_id == current.operation_id)
         );
     }
 }
@@ -81,7 +81,7 @@ async fn failed_renewal_cleanup_retains_current_history_user_files_and_lock_iden
     let f = fixture().await;
     let history = completed_generation(&f).await;
     let current = completed_generation(&f).await;
-    let session = f.store.renew(&current.name, &f.account).await.unwrap();
+    let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
     let mut failed = session.record().await.unwrap();
     failed.creation_failure = Some(rejection(400));
     failed.new_order_intent_saved = true;
@@ -319,7 +319,7 @@ async fn preview_query_selects_exactly_what_prepared_removal_deletes() {
     let f = fixture().await;
     let history = completed_generation(&f).await;
     let current = completed_generation(&f).await;
-    let session = f.store.renew(&current.name, &f.account).await.unwrap();
+    let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
     let mut failed = session.record().await.unwrap();
     failed.creation_failure = Some(rejection(400));
     failed.new_order_intent_saved = true;
@@ -340,7 +340,7 @@ async fn preview_query_selects_exactly_what_prepared_removal_deletes() {
             .await
             .unwrap()
             .into_iter()
-            .map(|record| record.operation_id)
+            .map(|record| record.record.operation_id)
             .collect::<Vec<_>>();
         let removal = f
             .store

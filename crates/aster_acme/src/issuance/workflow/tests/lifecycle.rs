@@ -212,7 +212,6 @@ async fn inspect_returns_cancellation_during_ari_query() {
     {
         let mut record = f.session.record().await.unwrap();
         record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
-        record.is_in_use = true;
         record.order_url = Some(AcmeUrl::new(&url("/order")).unwrap());
         record.renewal = Some(RenewalPlan {
             certificate_id: Some("aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE".into()),

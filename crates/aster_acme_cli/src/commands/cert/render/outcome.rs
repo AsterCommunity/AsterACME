@@ -224,6 +224,7 @@ pub(in crate::commands::cert) fn outcome(
     if let IssueOutcome::Completed { .. } = outcome {
         lines.extend(renewal_lines(
             record,
+            aster_acme::issuance::Selection::InUse,
             time::OffsetDateTime::now_utc(),
             color,
         ));
@@ -278,6 +279,7 @@ pub(in crate::commands::cert) fn not_due(
     )];
     lines.extend(renewal_lines(
         record,
+        aster_acme::issuance::Selection::InUse,
         time::OffsetDateTime::now_utc(),
         color,
     ));

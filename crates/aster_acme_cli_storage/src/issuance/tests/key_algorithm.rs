@@ -1,12 +1,14 @@
 //! Explicit key algorithm changes on renewal: admission barriers, conflicts and history.
+use crate::issuance::tests::renewal;
 use crate::issuance::tests::{
     Dns, Fixture, completed_generation, execution, fixture, leaf_for, mount_flow,
 };
-use crate::issuance::{IssuancePhase, RenewalPreparation, selection};
+use crate::issuance::{IssuancePhase, selection};
 use aster_acme::crypto::key_algorithm::KeyAlgorithm;
 use aster_acme::issuance::{IssueError, RenewalRetryState};
 use aster_acme::renewal::admission::AdmissionError;
 use aster_acme::storage::issuance::IssueStore;
+use aster_acme::storage::issuance::RenewalPreparation;
 use aster_acme::storage::query::IssueQuery;
 use std::fs;
 
@@ -27,11 +29,9 @@ async fn explicit_key_change_issues_a_new_generation_immediately_and_keeps_old_h
     assert!(matches!(
         fixture
             .store
-            .prepare_renewal(
+            .renew(
                 &current.name,
-                &current.operation_id,
-                false,
-                None,
+                &renewal(&current.operation_id, false, None),
                 &fixture.account
             )
             .await,
@@ -40,11 +40,9 @@ async fn explicit_key_change_issues_a_new_generation_immediately_and_keeps_old_h
     // A different algorithm ignores the saved renewal time and issues at once.
     let RenewalPreparation::Ready(session) = fixture
         .store
-        .prepare_renewal(
+        .renew(
             &current.name,
-            &current.operation_id,
-            false,
-            Some(KeyAlgorithm::EcdsaP384),
+            &renewal(&current.operation_id, false, Some(KeyAlgorithm::EcdsaP384)),
             &fixture.account,
         )
         .await
@@ -101,11 +99,9 @@ async fn explicit_key_change_issues_a_new_generation_immediately_and_keeps_old_h
     // Repeating the same explicit request resumes that same generation, never a second one.
     let RenewalPreparation::Ready(resumed) = fixture
         .store
-        .prepare_renewal(
+        .renew(
             &current.name,
-            &current.operation_id,
-            false,
-            Some(KeyAlgorithm::EcdsaP384),
+            &renewal(&current.operation_id, false, Some(KeyAlgorithm::EcdsaP384)),
             &fixture.account,
         )
         .await
@@ -135,11 +131,9 @@ async fn explicit_key_change_refuses_stale_in_use_and_unfinished_renewals_before
     let first = completed_generation(&fixture).await;
     let RenewalPreparation::Ready(pending) = fixture
         .store
-        .prepare_renewal(
+        .renew(
             &first.name,
-            &first.operation_id,
-            false,
-            Some(KeyAlgorithm::EcdsaP384),
+            &renewal(&first.operation_id, false, Some(KeyAlgorithm::EcdsaP384)),
             &fixture.account,
         )
         .await
@@ -155,11 +149,9 @@ async fn explicit_key_change_refuses_stale_in_use_and_unfinished_renewals_before
     // P-384 renewal.
     let error = fixture
         .store
-        .prepare_renewal(
+        .renew(
             &first.name,
-            &first.operation_id,
-            false,
-            Some(KeyAlgorithm::EcdsaP521),
+            &renewal(&first.operation_id, false, Some(KeyAlgorithm::EcdsaP521)),
             &fixture.account,
         )
         .await
@@ -195,11 +187,9 @@ async fn explicit_key_change_refuses_stale_in_use_and_unfinished_renewals_before
     assert!(
         fixture
             .store
-            .prepare_renewal(
+            .renew(
                 &first.name,
-                "stale",
-                false,
-                Some(KeyAlgorithm::EcdsaP521),
+                &renewal("stale", false, Some(KeyAlgorithm::EcdsaP521)),
                 &fixture.account
             )
             .await
@@ -208,11 +198,9 @@ async fn explicit_key_change_refuses_stale_in_use_and_unfinished_renewals_before
     // Same algorithm as the unfinished child resumes it instead of starting a new one.
     let RenewalPreparation::Ready(resumed) = fixture
         .store
-        .prepare_renewal(
+        .renew(
             &first.name,
-            &first.operation_id,
-            false,
-            Some(KeyAlgorithm::EcdsaP384),
+            &renewal(&first.operation_id, false, Some(KeyAlgorithm::EcdsaP384)),
             &fixture.account,
         )
         .await
@@ -234,11 +222,9 @@ async fn explicit_key_change_to_same_algorithm_keeps_scheduled_renewal_semantics
     assert!(matches!(
         fixture
             .store
-            .prepare_renewal(
+            .renew(
                 &current.name,
-                &current.operation_id,
-                false,
-                Some(KeyAlgorithm::EcdsaP256),
+                &renewal(&current.operation_id, false, Some(KeyAlgorithm::EcdsaP256)),
                 &fixture.account
             )
             .await,
@@ -256,11 +242,9 @@ async fn explicit_key_change_to_same_algorithm_keeps_scheduled_renewal_semantics
     // An explicit early request is honoured with the same algorithm too.
     let RenewalPreparation::Ready(session) = fixture
         .store
-        .prepare_renewal(
+        .renew(
             &current.name,
-            &current.operation_id,
-            true,
-            Some(KeyAlgorithm::EcdsaP256),
+            &renewal(&current.operation_id, true, Some(KeyAlgorithm::EcdsaP256)),
             &fixture.account,
         )
         .await
@@ -339,11 +323,9 @@ async fn explicit_key_change_respects_admission_barriers_before_material() {
         drop(session);
         let error = fixture
             .store
-            .prepare_renewal(
+            .renew(
                 &current.name,
-                &current.operation_id,
-                false,
-                Some(KeyAlgorithm::EcdsaP384),
+                &renewal(&current.operation_id, false, Some(KeyAlgorithm::EcdsaP384)),
                 &fixture.account,
             )
             .await
@@ -377,11 +359,9 @@ async fn completed_key_change_promotes_p384_and_definition_drives_future_renewal
     let slot = fixture.store.slot(&current.name);
     let RenewalPreparation::Ready(interrupted) = fixture
         .store
-        .prepare_renewal(
+        .renew(
             &current.name,
-            &current.operation_id,
-            false,
-            Some(KeyAlgorithm::EcdsaP384),
+            &renewal(&current.operation_id, false, Some(KeyAlgorithm::EcdsaP384)),
             &fixture.account,
         )
         .await
@@ -396,11 +376,9 @@ async fn completed_key_change_promotes_p384_and_definition_drives_future_renewal
     // than the definition's P-256.
     let RenewalPreparation::Ready(session) = fixture
         .store
-        .prepare_renewal(
+        .renew(
             &current.name,
-            &current.operation_id,
-            false,
-            None,
+            &renewal(&current.operation_id, false, None),
             &fixture.account,
         )
         .await
@@ -430,11 +408,9 @@ async fn completed_key_change_promotes_p384_and_definition_drives_future_renewal
     // Now the definition targets P-384: a later scheduled renewal inherits it.
     let RenewalPreparation::Ready(renewal) = fixture
         .store
-        .prepare_renewal(
+        .renew(
             &current.name,
-            &record.operation_id,
-            true,
-            None,
+            &renewal(&record.operation_id, true, None),
             &fixture.account,
         )
         .await
@@ -457,7 +433,7 @@ async fn completed_key_change_promotes_p384_and_definition_drives_future_renewal
         .await
         .unwrap()
         .into_iter()
-        .map(|record| (record.operation_id, record.key_algorithm))
+        .map(|record| (record.record.operation_id, record.record.key_algorithm))
         .collect::<Vec<_>>();
     by_id.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(by_id.len(), 3);
@@ -497,11 +473,9 @@ async fn ca_rejected_key_change_leaves_automatic_renewal_on_the_saved_algorithm(
         .await;
     let RenewalPreparation::Ready(mut session) = fixture
         .store
-        .prepare_renewal(
+        .renew(
             &current.name,
-            &current.operation_id,
-            false,
-            Some(KeyAlgorithm::EcdsaP384),
+            &renewal(&current.operation_id, false, Some(KeyAlgorithm::EcdsaP384)),
             &fixture.account,
         )
         .await
@@ -547,14 +521,12 @@ async fn ca_rejected_key_change_leaves_automatic_renewal_on_the_saved_algorithm(
         .await
         .unwrap();
     assert_eq!(selected.len(), 1);
-    assert_eq!(selected[0].operation_id, current.operation_id);
+    assert_eq!(selected[0].record.operation_id, current.operation_id);
     let RenewalPreparation::Ready(renewal) = fixture
         .store
-        .prepare_renewal(
+        .renew(
             &current.name,
-            &current.operation_id,
-            false,
-            None,
+            &renewal(&current.operation_id, false, None),
             &fixture.account,
         )
         .await

@@ -5,32 +5,29 @@ async fn ari_due_query_has_exact_boundaries_and_excludes_noneligible_states() {
     let f = fixture().await;
     let base = completed(&f, "eligible").await;
     let now = OffsetDateTime::now_utc();
-    assert!(aster_acme::renewal::refresh_due(&base, now));
+    assert!(aster_acme::renewal::refresh_due(&in_use(base.clone()), now));
     let mut at = base.clone();
     at.renewal.as_mut().unwrap().next_check_at = Some(now);
-    assert!(aster_acme::renewal::refresh_due(&at, now));
+    assert!(aster_acme::renewal::refresh_due(&in_use(at.clone()), now));
     at.renewal.as_mut().unwrap().next_check_at = Some(now + time::Duration::nanoseconds(1));
-    assert!(!aster_acme::renewal::refresh_due(&at, now));
-    let mut variants = vec![];
-    let mut r = base.clone();
-    r.is_in_use = false;
-    variants.push(r);
+    assert!(!aster_acme::renewal::refresh_due(&in_use(at.clone()), now));
+    let mut variants = vec![historical(base.clone())];
     let mut r = base.clone();
     r.phase = IssuancePhase::Authorizing;
-    variants.push(r);
+    variants.push(in_use(r));
     let mut r = base.clone();
     r.renewal = None;
-    variants.push(r);
+    variants.push(in_use(r));
     let mut r = base.clone();
     r.renewal.as_mut().unwrap().certificate_id = None;
-    variants.push(r);
+    variants.push(in_use(r));
     let mut r = base.clone();
     r.renewal.as_mut().unwrap().not_after = now;
-    variants.push(r);
+    variants.push(in_use(r));
     for state in [RevocationState::Pending, RevocationState::Confirmed] {
         let mut r = base.clone();
         r.revocation = crate::issuance::tests::revocation_in(state);
-        variants.push(r);
+        variants.push(in_use(r));
     }
     for r in variants {
         assert!(
@@ -86,12 +83,10 @@ async fn refresh_is_unsigned_reuses_directory_and_retains_keys_artifacts_and_gen
     .unwrap();
     let report = cycle(&f).await;
     assert_eq!(report.entries.len(), 2);
-    assert!(
-        report
-            .entries
-            .iter()
-            .all(|e| matches!(e.outcome, Outcome::Refreshed))
-    );
+    assert!(report.entries.iter().all(|e| matches!(
+        e.outcome,
+        Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Refreshed)
+    )));
     assert_eq!(count(&f, "/directory").await - before, 1);
     assert_eq!(count(&f, "/ari/").await, 2);
     for r in f
@@ -107,7 +102,13 @@ async fn refresh_is_unsigned_reuses_directory_and_retains_keys_artifacts_and_gen
         assert!(!r.headers.contains_key("authorization"));
     }
     let selected = read(&f, &a).await;
-    assert!(selected.is_in_use);
+    assert_eq!(
+        crate::issuance::selection(&f.store.slot(&a.name))
+            .unwrap()
+            .cert
+            .in_use,
+        Some(a.operation_id.clone())
+    );
     assert_eq!(selected.operation_id, a.operation_id);
     let plan = selected.renewal.unwrap();
     assert!(plan.suggested_window.as_ref().unwrap().start <= plan.renew_at);
@@ -126,7 +127,7 @@ async fn refresh_is_unsigned_reuses_directory_and_retains_keys_artifacts_and_gen
     save(&f, &selected).await;
     assert!(matches!(
         cycle(&f).await.entries[0].outcome,
-        Outcome::Refreshed
+        Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Refreshed)
     ));
     assert_eq!(read(&f, &a).await.renewal.unwrap().renew_at, plan.renew_at);
 }
@@ -151,7 +152,7 @@ async fn metadata_observation_does_not_load_certificate_private_key_or_csr() {
     assert!(f.store.open(&r.name, &r.operation_id).await.is_err());
     assert!(matches!(
         cycle(&f).await.entries[0].outcome,
-        Outcome::Refreshed
+        Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Refreshed)
     ));
 }
 
@@ -161,7 +162,10 @@ async fn unavailable_ca_defers_discovery_and_keeps_fallback() {
     let r = completed(&f, "test").await;
     let before = r.renewal.as_ref().unwrap();
     let report = cycle(&f).await;
-    assert!(matches!(report.entries[0].outcome, Outcome::Unavailable));
+    assert!(matches!(
+        report.entries[0].outcome,
+        Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Unavailable)
+    ));
     let saved = read(&f, &r).await.renewal.unwrap();
     assert_eq!(saved.renew_at, before.renew_at);
     assert_eq!(saved.last_checked_at, before.last_checked_at);
@@ -182,7 +186,10 @@ async fn failed_or_malformed_ari_preserves_plan_and_schedules_retry() {
         directory(&f, true).await;
         ari(&f, &r, response).await;
         let report = cycle(&f).await;
-        assert!(matches!(report.entries[0].outcome, Outcome::RetryScheduled));
+        assert!(matches!(
+            report.entries[0].outcome,
+            Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::RetryScheduled)
+        ));
         let saved = read(&f, &r).await.renewal.unwrap();
         assert_eq!(saved.renew_at, r.renewal.unwrap().renew_at);
         assert!(saved.last_query_failed);
@@ -203,7 +210,7 @@ async fn missing_retry_after_keeps_valid_window_with_conservative_recheck() {
     }}))).await;
     assert!(matches!(
         cycle(&f).await.entries[0].outcome,
-        Outcome::RetryScheduled
+        Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::RetryScheduled)
     ));
     assert!(
         read(&f, &r)
@@ -232,7 +239,10 @@ async fn discovery_failure_is_durable_and_does_not_abort_other_certificates() {
     ari(&f, &b, response()).await;
     let report = cycle(&f).await;
     assert!(matches!(report.entries[0].outcome, Outcome::Failed(_)));
-    assert!(matches!(report.entries[1].outcome, Outcome::Refreshed));
+    assert!(matches!(
+        report.entries[1].outcome,
+        Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Refreshed)
+    ));
     assert_eq!(
         read(&f, &a).await.renewal.unwrap().renew_at,
         a.renewal.unwrap().renew_at
@@ -251,7 +261,7 @@ async fn per_certificate_deadline_retains_saved_retry_and_continues() {
     // runner. Keep the stalled response well beyond each fresh item budget.
     ari(&f, &a, response().set_delay(Duration::from_secs(30))).await;
     ari(&f, &b, response()).await;
-    let report = maintenance::run_once(
+    let report = run_maintenance(
         &f.store,
         &HttpPool::default(),
         &Options {
@@ -273,7 +283,10 @@ async fn per_certificate_deadline_retains_saved_retry_and_continues() {
     );
     assert!(report.entries[0].next_check_at.is_some());
     assert!(
-        matches!(report.entries[1].outcome, Outcome::Refreshed),
+        matches!(
+            report.entries[1].outcome,
+            Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Refreshed)
+        ),
         "second certificate must have its own execution budget: {report:?}"
     );
     assert_eq!(count(&f, "/ari/").await, 2);
@@ -286,7 +299,7 @@ async fn pre_cancelled_cycle_never_contacts_ca() {
     let token = CancellationToken::new();
     token.cancel();
     let before = f.server.received_requests().await.unwrap().len();
-    let report = maintenance::run_once(&f.store, &HttpPool::default(), &options(), &token, None)
+    let report = run_maintenance(&f.store, &HttpPool::default(), &options(), &token, None)
         .await
         .unwrap();
     assert!(report.cancelled);
@@ -319,7 +332,7 @@ async fn cancellation_during_get_retains_retry_intent_and_does_not_start_next_it
     let pool = HttpPool::default();
     let opts = options();
     let (result, ()) = tokio::join!(
-        maintenance::run_once(&f.store, &pool, &opts, &token, None),
+        run_maintenance(&f.store, &pool, &opts, &token, None),
         cancel
     );
     let report = result.unwrap();
@@ -342,29 +355,23 @@ async fn overlapping_cycles_recheck_under_lease_and_only_one_refresh_occurs() {
     let opts = options();
     let token = CancellationToken::new();
     // Both queries see a due snapshot before either obtains its execution lease.
-    let held = f
-        .store
-        .open_observation(&r.name, &r.operation_id)
-        .await
-        .unwrap();
+    let held = f.store.observe(&r.name, &r.operation_id).await.unwrap();
     let release = async {
         tokio::time::sleep(Duration::from_millis(30)).await;
         drop(held);
     };
     let (a, b, ()) = tokio::join!(
-        maintenance::run_once(&f.store, &pool, &opts, &token, None),
-        maintenance::run_once(&f.store, &pool, &opts, &token, None),
+        run_maintenance(&f.store, &pool, &opts, &token, None),
+        run_maintenance(&f.store, &pool, &opts, &token, None),
         release
     );
     let a = a.unwrap();
     let b = b.unwrap();
     assert_eq!(count(&f, "/ari/").await, 1);
-    assert!(
-        a.entries
-            .iter()
-            .chain(&b.entries)
-            .any(|e| matches!(e.outcome, Outcome::Refreshed))
-    );
+    assert!(a.entries.iter().chain(&b.entries).any(|e| matches!(
+        e.outcome,
+        Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Refreshed)
+    )));
     // With the fixture's short lock budget the other cycle may be contended;
     // after release a fresh invocation is empty, never a duplicate query.
     assert!(cycle(&f).await.entries.is_empty());
@@ -375,7 +382,7 @@ async fn invalid_cycle_settings_fail_before_storage_or_network_work() {
     let f = fixture().await;
     for timeout in [Duration::ZERO, Duration::MAX] {
         assert!(
-            maintenance::run_once(
+            run_maintenance(
                 &f.store,
                 &HttpPool::default(),
                 &Options {
@@ -414,9 +421,10 @@ impl IssueStore for ChangedAfterQuery<'_> {
     async fn renew(
         &self,
         n: &CertificateName,
+        r: &aster_acme::renewal::admission::RenewalRequest,
         a: &aster_acme::account::AccountRecord,
-    ) -> Result<Box<dyn aster_acme::storage::issuance::IssueSession>, IssueError> {
-        self.f.store.renew(n, a).await
+    ) -> Result<RenewalPreparation, IssueError> {
+        self.f.store.renew(n, r, a).await
     }
     async fn open(
         &self,
@@ -425,15 +433,23 @@ impl IssueStore for ChangedAfterQuery<'_> {
     ) -> Result<Box<dyn aster_acme::storage::issuance::IssueSession>, IssueError> {
         self.f.store.open(n, id).await
     }
-    async fn open_observation(
+    async fn observe(
         &self,
         n: &CertificateName,
         id: &str,
-    ) -> Result<Box<dyn aster_acme::storage::issuance::IssueSession>, IssueError> {
-        self.f.store.open_observation(n, id).await
+    ) -> Result<Box<dyn aster_acme::storage::issuance::ObservationSession>, IssueError> {
+        self.f.store.observe(n, id).await
     }
-    async fn query(&self, q: IssueQuery) -> Result<Vec<IssueRecord>, IssueError> {
+    async fn query(
+        &self,
+        q: IssueQuery,
+    ) -> Result<Vec<aster_acme::issuance::Generation>, IssueError> {
+        // Only the ARI stage's snapshot goes stale; later cycle stages read as is.
+        let ari = q.ari_due_at.is_some();
         let snapshots = self.f.store.query(q).await?;
+        if !ari {
+            return Ok(snapshots);
+        }
         match self.change {
             Change::Replace => {
                 crate::issuance::tests::completed_generation(self.f).await;
@@ -442,16 +458,16 @@ impl IssueStore for ChangedAfterQuery<'_> {
                 let mut updated = snapshots[0].clone();
                 match self.change {
                     Change::Defer => {
-                        updated.renewal.as_mut().unwrap().next_check_at =
+                        updated.record.renewal.as_mut().unwrap().next_check_at =
                             Some(OffsetDateTime::now_utc() + time::Duration::days(1));
                     }
                     Change::Revoke => {
-                        updated.revocation =
+                        updated.record.revocation =
                             crate::issuance::tests::revocation_in(RevocationState::Pending);
                     }
                     Change::Replace => unreachable!(),
                 }
-                save(self.f, &updated).await;
+                save(self.f, &updated.record).await;
             }
         }
         Ok(snapshots)
@@ -464,7 +480,7 @@ async fn stale_snapshot_is_revalidated_for_due_revocation_and_current_generation
         let f = fixture().await;
         crate::issuance::tests::completed_generation(&f).await;
         let before = f.server.received_requests().await.unwrap().len();
-        let report = maintenance::run_once(
+        let report = run_maintenance(
             &ChangedAfterQuery { f: &f, change },
             &HttpPool::default(),
             &options(),
@@ -473,7 +489,10 @@ async fn stale_snapshot_is_revalidated_for_due_revocation_and_current_generation
         )
         .await
         .unwrap();
-        assert!(matches!(report.entries[0].outcome, Outcome::Skipped));
+        assert!(matches!(
+            report.entries[0].outcome,
+            Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Skipped)
+        ));
         assert_eq!(f.server.received_requests().await.unwrap().len(), before);
     }
 }
@@ -485,14 +504,13 @@ async fn lock_contention_is_an_item_failure_and_next_certificate_is_processed() 
     let b = completed(&f, "b").await;
     directory(&f, true).await;
     ari(&f, &b, response()).await;
-    let held = f
-        .store
-        .open_observation(&a.name, &a.operation_id)
-        .await
-        .unwrap();
+    let held = f.store.observe(&a.name, &a.operation_id).await.unwrap();
     let report = cycle(&f).await;
     assert!(matches!(report.entries[0].outcome, Outcome::Failed(_)));
-    assert!(matches!(report.entries[1].outcome, Outcome::Refreshed));
+    assert!(matches!(
+        report.entries[1].outcome,
+        Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Refreshed)
+    ));
     assert_eq!(count(&f, "/ari/").await, 1);
     drop(held);
 }
@@ -511,7 +529,7 @@ async fn completed_entries_survive_cancellation_between_certificates() {
     directory(&f, true).await;
     ari(&f, &a, response()).await;
     let token = CancellationToken::new();
-    let report = maintenance::run_once(
+    let report = run_maintenance(
         &f.store,
         &HttpPool::default(),
         &options(),
@@ -521,7 +539,10 @@ async fn completed_entries_survive_cancellation_between_certificates() {
     .await
     .unwrap();
     assert!(report.cancelled);
-    assert!(matches!(report.entries[0].outcome, Outcome::Refreshed));
+    assert!(matches!(
+        report.entries[0].outcome,
+        Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Refreshed)
+    ));
     assert!(matches!(report.entries[1].outcome, Outcome::NotStarted));
     assert_eq!(
         read(&f, &a).await.renewal.unwrap().next_check_at,

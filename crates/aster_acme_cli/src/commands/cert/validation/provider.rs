@@ -249,12 +249,12 @@ pub(in crate::commands::cert) async fn provider_adapter(
 /// Retry a saved provider's terminal publication cleanup without any CA/account key.
 pub(crate) async fn cleanup_provider(
     root: &std::path::Path,
-    session: &dyn aster_acme::storage::issuance::IssueSession,
+    session: &dyn aster_acme::storage::issuance::ObservationSession,
     output: crate::common::session::OutputSession,
     execution: &aster_acme::solver::ExecutionContext,
     http: aster_acme_dns_http::ForgeDnsHttp,
 ) -> Result<IssueRecord, IssueError> {
-    let saved = session.record().await?;
+    let saved = session.generation().await?.record;
     if ValidationMethod::from_record(&saved)? != ValidationMethod::DnsProvider {
         return Err(IssueError::from(PublicationError::Configuration {
             detail: "provider cleanup requires DNS provider validation",

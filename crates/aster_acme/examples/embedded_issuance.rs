@@ -44,19 +44,19 @@ use aster_acme::{
     crypto::{JwsSigner, key::SoftwareSigningKey, key_algorithm::KeyAlgorithm},
     identifier::Identifier,
     issuance::{
-        CertificateName, IssueError, IssueExecution, IssueIdentity, IssueOutcome, IssueRecord,
-        IssueRequest, PublicationError, RenewalRetryState, certificate,
+        CertificateName, Generation, IssueError, IssueExecution, IssueIdentity, IssueOutcome,
+        IssueRecord, IssueRequest, PublicationError, RenewalRetryState, Selection, certificate,
         progress::{IssueEvent, IssueObserver},
         workflow::{Workflow, WorkflowObserver},
     },
-    renewal::RenewalPlan,
+    renewal::{RenewalPlan, admission::RenewalRequest},
     solver::{
         ChallengePublication, ChallengeSolver, CleanupOutcome, ExecutionContext, PublicationReport,
         ReadyOutcome,
     },
     storage::{
         account::{AccountKeyStore, AccountLease, AccountStore, AccountStoreError, KeyAccess},
-        issuance::{IssueSession, IssueStore},
+        issuance::{IssueSession, IssueStore, ObservationSession, RenewalPreparation},
         query::IssueQuery,
     },
     transport::{HttpPool, TransportOptions},
@@ -311,10 +311,24 @@ fn same_generation_identity(saved: &IssueRecord, candidate: &IssueRecord) -> boo
         && saved.identifiers == candidate.identifiers
 }
 
+/// One generation per name: once completed it is the selected certificate.
+fn embedded_generation(record: IssueRecord) -> Generation {
+    let selection = if record.phase == IssuancePhase::Completed {
+        Selection::InUse
+    } else {
+        Selection::Historical
+    };
+    Generation {
+        record,
+        selection,
+        deployments: 0,
+    }
+}
+
 #[async_trait]
-impl IssueSession for EmbeddedIssueSession {
-    async fn record(&self) -> Result<IssueRecord, IssueError> {
-        self.with_generation(|generation| Ok(generation.record.clone()))
+impl ObservationSession for EmbeddedIssueSession {
+    async fn generation(&self) -> Result<Generation, IssueError> {
+        self.with_generation(|generation| Ok(embedded_generation(generation.record.clone())))
     }
 
     async fn save(&self, record: &IssueRecord) -> Result<(), IssueError> {
@@ -327,6 +341,13 @@ impl IssueSession for EmbeddedIssueSession {
             generation.record = record.clone();
             Ok(())
         })
+    }
+}
+
+#[async_trait]
+impl IssueSession for EmbeddedIssueSession {
+    async fn record(&self) -> Result<IssueRecord, IssueError> {
+        self.with_generation(|generation| Ok(generation.record.clone()))
     }
 
     async fn certificate_key(&self) -> Result<Vec<u8>, IssueError> {
@@ -388,7 +409,6 @@ impl IssueSession for EmbeddedIssueSession {
                 return Err(account_store_error("cannot expose example artifacts").into());
             }
             let mut completed = record.clone();
-            completed.is_in_use = true;
             completed.renewal = Some(renewal);
             generation.record = completed.clone();
             Ok(completed)
@@ -429,8 +449,6 @@ impl IssueStore for EmbeddedIssueStore {
             chain_fallback: None,
             challenge: request.challenge,
             solver_config: request.solver_config.clone(),
-            is_in_use: false,
-            deployment_count: None,
             renewal_of: None,
             solver_id: request.solver_id.clone(),
             operation_id: operation_id.clone(),
@@ -486,8 +504,9 @@ impl IssueStore for EmbeddedIssueStore {
     async fn renew(
         &self,
         _name: &CertificateName,
+        _request: &RenewalRequest,
         _account: &AccountRecord,
-    ) -> Result<Box<dyn IssueSession>, IssueError> {
+    ) -> Result<RenewalPreparation, IssueError> {
         Err(IssueError::InvalidInput(
             "renewal is outside this example store's scope",
         ))
@@ -498,20 +517,18 @@ impl IssueStore for EmbeddedIssueStore {
         name: &CertificateName,
         operation_id: &str,
     ) -> Result<Box<dyn IssueSession>, IssueError> {
-        self.session(name, operation_id)
+        Ok(self.session(name, operation_id)?)
     }
 
-    async fn open_observation(
+    async fn observe(
         &self,
-        _name: &CertificateName,
-        _operation_id: &str,
-    ) -> Result<Box<dyn IssueSession>, IssueError> {
-        Err(IssueError::InvalidInput(
-            "observation sessions are outside this example store's scope",
-        ))
+        name: &CertificateName,
+        operation_id: &str,
+    ) -> Result<Box<dyn ObservationSession>, IssueError> {
+        Ok(self.session(name, operation_id)?)
     }
 
-    async fn query(&self, query: IssueQuery) -> Result<Vec<IssueRecord>, IssueError> {
+    async fn query(&self, query: IssueQuery) -> Result<Vec<Generation>, IssueError> {
         let generations = self
             .generations
             .lock()
@@ -521,13 +538,13 @@ impl IssueStore for EmbeddedIssueStore {
             .project(
                 generations
                     .iter()
-                    .map(|generation| generation.record.clone())
+                    .map(|generation| embedded_generation(generation.record.clone()))
                     .collect(),
             )
-            .map(|records| {
-                records
+            .map(|generations| {
+                generations
                     .into_iter()
-                    .filter(|record| query.matches(record))
+                    .filter(|generation| query.matches(generation))
                     .collect()
             })
     }
@@ -538,7 +555,7 @@ impl EmbeddedIssueStore {
         &self,
         name: &CertificateName,
         operation_id: &str,
-    ) -> Result<Box<dyn IssueSession>, IssueError> {
+    ) -> Result<Box<EmbeddedIssueSession>, IssueError> {
         let generations = self
             .generations
             .lock()
@@ -892,6 +909,7 @@ async fn open_or_create(
         .await?;
     match saved.into_iter().next() {
         Some(saved) => {
+            let saved = saved.record;
             println!("resuming saved request {}", saved.operation_id);
             Ok(store.open(&saved.name, &saved.operation_id).await?)
         }

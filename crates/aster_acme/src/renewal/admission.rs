@@ -1,7 +1,7 @@
 //! Renewal eligibility and recovery from saved observations; no clocks, locks or files.
 use crate::crypto::key_algorithm::KeyAlgorithm;
-use crate::issuance::{IssueError, IssueRecord, RenewalPredecessor, RenewalRetryState};
-use aster_acme_core::renewal::{RenewalDecision, RetryAdmission, renewal_decision};
+use crate::issuance::{Generation, IssueError, IssueRecord, RenewalRetryState};
+use aster_acme_core::renewal::{RenewalDecision, RenewalTiming, RetryAdmission, renewal_decision};
 use time::OffsetDateTime;
 
 /// Failure evidence the execution host asks the storage session to checkpoint.
@@ -70,6 +70,9 @@ fn uncertain(failure: &crate::issuance::RequestFailure) -> bool {
 /// A renewal admission failure, independent of storage and publication adapters.
 #[derive(Debug, thiserror::Error)]
 pub enum AdmissionError {
+    /// Only the definition's completed `in_use` generation can be renewed.
+    #[error("only the in_use certificate can be renewed")]
+    NotInUse,
     /// An earlier attempt may have changed the CA and needs explicit reconciliation.
     #[error("automatic renewal is blocked by an uncertain prior result: {0}")]
     Uncertain(String),
@@ -101,75 +104,137 @@ pub enum AdmissionError {
     },
 }
 
-/// An admitted foreground action; refusals are returned as typed errors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RenewalAdmission {
-    /// Preserve the selected certificate without allocating another generation.
-    NotDue,
-    /// Allocate a new fixed key/CSR generation after checking saved child evidence.
-    Start,
-    /// Reuse an existing generation without regenerating its material.
-    Resume,
+/// What storage needs to prepare a renewal under its certificate lease.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenewalRequest {
+    /// Operation ID the caller observed as `in_use`; a different live selection
+    /// is stale and rejected before anything is written.
+    pub expected_in_use: String,
+    /// At the saved time, or now.
+    pub timing: RenewalTiming,
+    /// Explicit algorithm for a new generation; `None` keeps the definition's.
+    pub key_algorithm: Option<KeyAlgorithm>,
 }
 
-/// Decide whether the selected certificate may start or resume a foreground renewal.
-/// The adapter must first revalidate the live selection under its certificate lease.
+/// An admitted renewal action; refusals are returned as typed errors.
+#[derive(Debug, Clone, Copy)]
+pub enum RenewalAdmission<'a> {
+    /// Preserve the selected certificate without allocating another generation.
+    NotDue,
+    /// Allocate a new fixed key/CSR generation.
+    Start,
+    /// Reuse this unfinished renewal without regenerating its material.
+    Resume(&'a IssueRecord),
+}
+
+/// The one renewal admission rule. `generations` are the certificate's saved
+/// generations, or empty when only the due time matters (inventory filters);
+/// storage repeats this under its certificate lease with the live snapshot.
 ///
-/// `key_algorithm` is an explicit key choice for the new generation. One that
-/// differs from `current` is an early request like `immediate`: it bypasses the
-/// saved renewal time and local backoff, never the other barriers.
+/// A `key_algorithm` that differs from the current one is an early request
+/// like `RenewalTiming::Now`: it bypasses the saved renewal time and local
+/// backoff, never the other barriers.
 ///
 /// # Errors
-/// Rejects uncertain attempts, unelapsed CA deadlines, missing plans and uncertain revocation.
-pub fn request(
-    current: &IssueRecord,
-    generations: &[IssueRecord],
-    immediate: bool,
+/// Rejects a generation that is not the completed `in_use` one, uncertain
+/// attempts, unelapsed CA deadlines, missing plans, uncertain revocation,
+/// unknown newOrder results of an unfinished renewal, ambiguous unfinished
+/// renewals and one generated for another explicitly requested algorithm.
+pub fn evaluate<'a>(
+    current: &Generation,
+    generations: &'a [IssueRecord],
+    timing: RenewalTiming,
     key_algorithm: Option<KeyAlgorithm>,
     now: OffsetDateTime,
-) -> Result<RenewalAdmission, IssueError> {
-    let immediate =
-        immediate || key_algorithm.is_some_and(|requested| requested != current.key_algorithm);
-    if let Some(retry) = &current.renewal_retry {
-        match retry.admission(now, immediate) {
+) -> Result<RenewalAdmission<'a>, IssueError> {
+    let record = &current.record;
+    if !current.in_use() || (record.unfinished() && !current.publication_recovery_pending()) {
+        return Err(AdmissionError::NotInUse.into());
+    }
+    let timing = if key_algorithm.is_some_and(|requested| requested != record.key_algorithm) {
+        RenewalTiming::Now
+    } else {
+        timing
+    };
+    if let Some(retry) = &record.renewal_retry {
+        match retry.admission(now, timing) {
             RetryAdmission::Uncertain => {
                 return Err(AdmissionError::Uncertain(
                     retry.blocked_reason.clone().unwrap_or_default(),
                 )
                 .into());
             }
-            RetryAdmission::CaBackoff => {
-                return Err(AdmissionError::CaBackoff.into());
-            }
+            RetryAdmission::CaBackoff => return Err(AdmissionError::CaBackoff.into()),
             RetryAdmission::LocalBackoff => return Ok(RenewalAdmission::NotDue),
             RetryAdmission::Ready => {}
         }
     }
-    let pending = generations.iter().any(|record| {
-        record.resume_candidate()
-            && !record.expired(now)
-            && record
-                .renewal_of
-                .as_ref()
-                .is_some_and(|previous| previous.operation_id == current.operation_id)
-    });
-    let due = current
-        .renewal
-        .as_ref()
-        .ok_or(AdmissionError::MissingPlan)?;
-    let decision = renewal_decision(
-        pending,
-        current.revocation.state(),
-        due.renew_at,
+    let children = generations
+        .iter()
+        .filter(|child| {
+            child.unfinished()
+                && child
+                    .renewal_of
+                    .as_ref()
+                    .is_some_and(|previous| previous.operation_id == record.operation_id)
+        })
+        .collect::<Vec<_>>();
+    let mut pending = children
+        .iter()
+        .copied()
+        .filter(|child| child.resume_candidate() && !child.expired(now));
+    let resumable = pending.next();
+    let plan = record.renewal.as_ref().ok_or(AdmissionError::MissingPlan)?;
+    match renewal_decision(
+        resumable.is_some(),
+        record.revocation.state(),
+        plan.renew_at,
         now,
-        immediate,
-    );
-    match decision {
-        RenewalDecision::RevocationUncertain => Err(AdmissionError::RevocationUncertain.into()),
-        RenewalDecision::NotDue => Ok(RenewalAdmission::NotDue),
-        RenewalDecision::Start => Ok(RenewalAdmission::Start),
-        RenewalDecision::Resume => Ok(RenewalAdmission::Resume),
+        timing,
+    ) {
+        RenewalDecision::RevocationUncertain => {
+            return Err(AdmissionError::RevocationUncertain.into());
+        }
+        RenewalDecision::NotDue => return Ok(RenewalAdmission::NotDue),
+        RenewalDecision::Start | RenewalDecision::Resume => {}
     }
+    // A child that may already have reached the CA blocks both resuming and
+    // starting over until its outcome or deadline is known.
+    for child in &children {
+        if let Some(response) = &child.finalize_rejection
+            && response.retry_at.is_some_and(|at| at > now)
+        {
+            return Err(response.error());
+        }
+        if let Some(response) = &child.creation_failure {
+            if uncertain(response) {
+                return Err(IssueError::MutationUncertain(
+                    "previous newOrder outcome is unconfirmed",
+                ));
+            }
+            if response.retry_at.is_some_and(|at| at > now) {
+                return Err(response.error());
+            }
+        } else if child.new_order_intent_saved && child.order_url.is_none() {
+            return Err(IssueError::CreationUncertain);
+        }
+    }
+    if pending.next().is_some() {
+        return Err(AdmissionError::Ambiguous.into());
+    }
+    let Some(child) = resumable else {
+        return Ok(RenewalAdmission::Start);
+    };
+    if let Some(requested) = key_algorithm
+        && child.key_algorithm != requested
+    {
+        return Err(AdmissionError::KeyAlgorithmConflict {
+            pending: child.key_algorithm,
+            requested,
+        }
+        .into());
+    }
+    Ok(RenewalAdmission::Resume(child))
 }
 
 /// Calculate a retry checkpoint for one admitted preparation failure.
@@ -177,18 +242,18 @@ pub fn request(
 #[must_use]
 pub fn preparation_failure(
     current: &IssueRecord,
-    immediate: bool,
+    timing: RenewalTiming,
     now: OffsetDateTime,
 ) -> Option<RenewalRetryState> {
     if !current.deployment_eligible()
         || current
             .renewal
             .as_ref()
-            .is_none_or(|plan| !immediate && plan.renew_at > now)
+            .is_none_or(|plan| timing == RenewalTiming::Scheduled && plan.renew_at > now)
         || current
             .renewal_retry
             .as_ref()
-            .is_some_and(|retry| retry.admission(now, immediate) != RetryAdmission::Ready)
+            .is_some_and(|retry| retry.admission(now, timing) != RetryAdmission::Ready)
     {
         return None;
     }
@@ -200,63 +265,67 @@ pub fn preparation_failure(
     ))
 }
 
-/// Choose one resumable child, retaining submission barriers even if the parent
-/// retry checkpoint was never written. The adapter supplies observations from its lease.
-/// An explicit `key_algorithm` never resumes material generated for another algorithm.
-///
-/// # Errors
-/// Rejects unknown newOrder results, outstanding CA deadlines, ambiguous children
-/// and a resumable child whose algorithm differs from the explicit `key_algorithm`.
-pub fn existing<'a>(
-    generations: &'a [IssueRecord],
-    previous: Option<&RenewalPredecessor>,
-    key_algorithm: Option<KeyAlgorithm>,
-    now: OffsetDateTime,
-) -> Result<Option<&'a IssueRecord>, IssueError> {
-    let Some(previous) = previous else {
-        return Ok(None);
-    };
-    for record in generations
-        .iter()
-        .filter(|record| record.unfinished() && record.renewal_of.as_ref() == Some(previous))
-    {
-        if let Some(response) = &record.finalize_rejection
-            && response.retry_at.is_some_and(|at| at > now)
-        {
-            return Err(response.error());
-        }
-        if let Some(response) = &record.creation_failure {
-            if uncertain(response) {
-                return Err(IssueError::MutationUncertain(
-                    "previous newOrder outcome is unconfirmed",
-                ));
+/// Whether a failed renewal attempt advances the certificate's retry backoff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttemptOutcome {
+    /// The attempt failed and delays the next one.
+    Counted,
+    /// The attempt was refused or interrupted before it could fail; the caller
+    /// corrects or retries it without delay.
+    NotCounted,
+}
+
+impl IssueError {
+    /// Whether this failure of a renewal attempt counts toward its backoff.
+    /// Cancellation, lease contention and a refused key-type change happen
+    /// before any material or CA request and never delay the certificate.
+    #[must_use]
+    pub const fn attempt_outcome(&self) -> AttemptOutcome {
+        match self {
+            Self::Cancelled
+            | Self::LeaseUnavailable(_)
+            | Self::RenewalAdmission(AdmissionError::KeyAlgorithmConflict { .. }) => {
+                AttemptOutcome::NotCounted
             }
-            if response.retry_at.is_some_and(|at| at > now) {
-                return Err(response.error());
-            }
-        } else if record.new_order_intent_saved && record.order_url.is_none() {
-            return Err(IssueError::CreationUncertain);
+            Self::RenewalAdmission(
+                AdmissionError::NotInUse
+                | AdmissionError::Uncertain(_)
+                | AdmissionError::CaBackoff
+                | AdmissionError::MissingPlan
+                | AdmissionError::RevocationUncertain
+                | AdmissionError::Ambiguous,
+            )
+            | Self::MaintenanceReadback { .. }
+            | Self::AuthorizationFailed { .. }
+            | Self::InvalidInput(_)
+            | Self::ProtocolViolation(..)
+            | Self::IdentifierKindMismatch { .. }
+            | Self::SolverContract(_)
+            | Self::ChainUnavailable { .. }
+            | Self::Profile(_)
+            | Self::Publication(_)
+            | Self::Interaction { .. }
+            | Self::DnsProvider(_)
+            | Self::DnsRouting(_)
+            | Self::DnsPropagation(_)
+            | Self::DnsRetryAt(_)
+            | Self::NameAlreadyExists(_)
+            | Self::Revocation(_)
+            | Self::CreationUncertain
+            | Self::MutationUncertain(_)
+            | Self::Expired
+            | Self::PollLimit { .. }
+            | Self::InvalidOrder { .. }
+            | Self::TimedOut
+            | Self::Transport(_)
+            | Self::Store(_)
+            | Self::AccountStore(_)
+            | Self::Identifier(_)
+            | Self::State(_)
+            | Self::Challenge(_)
+            | Self::Crypto(_) => AttemptOutcome::Counted,
         }
     }
-    let mut pending = generations.iter().filter(|record| {
-        record.resume_candidate()
-            && !record.expired(now)
-            && record.renewal_of.as_ref() == Some(previous)
-    });
-    let first = pending.next();
-    if pending.next().is_some() {
-        return Err(AdmissionError::Ambiguous.into());
-    }
-    if let (Some(child), Some(requested)) = (first, key_algorithm)
-        && child.key_algorithm != requested
-    {
-        return Err(AdmissionError::KeyAlgorithmConflict {
-            pending: child.key_algorithm,
-            requested,
-        }
-        .into());
-    }
-    Ok(first)
 }
 
 #[cfg(test)]

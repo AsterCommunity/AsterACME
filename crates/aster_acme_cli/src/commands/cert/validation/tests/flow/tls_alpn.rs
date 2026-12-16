@@ -1,5 +1,6 @@
 //! TLS-ALPN-01 through the real listener, including IP identifiers.
 
+use crate::commands::cert::test_support::RenewNow as _;
 use crate::commands::cert::validation::tests::flow::*;
 
 async fn await_tls_alpn_validation<Fut>(
@@ -115,7 +116,7 @@ async fn tls_alpn_completes_acme_order_and_resumes_without_reacknowledging() {
         drop(fixture.session.take());
         let renewal = fixture
             .store
-            .renew(&record.name, &fixture.account)
+            .renew_now(&record.name, &fixture.account)
             .await
             .unwrap()
             .record()
@@ -217,7 +218,7 @@ async fn tls_alpn_ip_identifier_completes_loopback_issuance_with_reverse_name_sn
         drop(fixture.session.take());
         let renewal = fixture
             .store
-            .renew(&record.name, &fixture.account)
+            .renew_now(&record.name, &fixture.account)
             .await
             .unwrap()
             .record()

@@ -39,6 +39,17 @@ pub enum RenewalDecision {
     RevocationUncertain,
 }
 
+/// When the operator wants a renewal: at its saved time, or now. `Now` bypasses
+/// the saved renewal time and the local retry delay, never a CA deadline,
+/// an uncertain earlier attempt or an uncertain revocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenewalTiming {
+    /// At the saved renewal time, after any local retry delay.
+    Scheduled,
+    /// As an explicit early request.
+    Now,
+}
+
 /// Delay after a failed issuance attempt, capped at one retry per day.
 /// `failure_count` is one-based: the first failure schedules the first retry.
 #[must_use]
@@ -51,7 +62,7 @@ pub const fn renewal_retry_delay_seconds(failure_count: u32) -> i64 {
     }
 }
 
-/// Resume a durable renewal before considering a new one; --now never bypasses an
+/// Resume a durable renewal before considering a new one; `Now` never bypasses an
 /// uncertain revocation. Confirmed revoked certificates require an explicit early request.
 #[must_use]
 pub fn renewal_decision<T: Ord + Copy>(
@@ -59,9 +70,10 @@ pub fn renewal_decision<T: Ord + Copy>(
     revocation: crate::revocation::RevocationState,
     renew_at: T,
     now: T,
-    immediate: bool,
+    timing: RenewalTiming,
 ) -> RenewalDecision {
     use crate::revocation::RevocationState;
+    let immediate = timing == RenewalTiming::Now;
     match revocation {
         RevocationState::Pending => RenewalDecision::RevocationUncertain,
         RevocationState::NotRequested | RevocationState::Confirmed if pending => {
@@ -97,13 +109,13 @@ pub fn retry_admission<T: Ord + Copy>(
     local_deadline: Option<T>,
     ca_deadline: Option<T>,
     now: T,
-    immediate: bool,
+    timing: RenewalTiming,
 ) -> RetryAdmission {
     if uncertain {
         RetryAdmission::Uncertain
     } else if ca_deadline.is_some_and(|at| at > now) {
         RetryAdmission::CaBackoff
-    } else if !immediate && local_deadline.is_some_and(|at| at > now) {
+    } else if timing == RenewalTiming::Scheduled && local_deadline.is_some_and(|at| at > now) {
         RetryAdmission::LocalBackoff
     } else {
         RetryAdmission::Ready
@@ -130,23 +142,47 @@ mod tests {
     fn renewal_boundaries_keep_now_dns_and_uncertain_revocation_independent() {
         use crate::revocation::RevocationState;
         assert_eq!(
-            renewal_decision(false, RevocationState::NotRequested, 100, 99, false),
+            renewal_decision(
+                false,
+                RevocationState::NotRequested,
+                100,
+                99,
+                RenewalTiming::Scheduled
+            ),
             RenewalDecision::NotDue
         );
         assert_eq!(
-            renewal_decision(false, RevocationState::NotRequested, 100, 100, false),
+            renewal_decision(
+                false,
+                RevocationState::NotRequested,
+                100,
+                100,
+                RenewalTiming::Scheduled
+            ),
             RenewalDecision::Start
         );
         assert_eq!(
-            renewal_decision(false, RevocationState::NotRequested, 100, 99, true),
+            renewal_decision(
+                false,
+                RevocationState::NotRequested,
+                100,
+                99,
+                RenewalTiming::Now
+            ),
             RenewalDecision::Start
         );
         assert_eq!(
-            renewal_decision(true, RevocationState::NotRequested, 100, 99, false),
+            renewal_decision(
+                true,
+                RevocationState::NotRequested,
+                100,
+                99,
+                RenewalTiming::Scheduled
+            ),
             RenewalDecision::Resume
         );
         for pending in [false, true] {
-            for now in [false, true] {
+            for now in [RenewalTiming::Scheduled, RenewalTiming::Now] {
                 assert_eq!(
                     renewal_decision(pending, RevocationState::Pending, 0, 100, now),
                     RenewalDecision::RevocationUncertain
@@ -154,11 +190,23 @@ mod tests {
             }
         }
         assert_eq!(
-            renewal_decision(false, RevocationState::Confirmed, 0, 100, false),
+            renewal_decision(
+                false,
+                RevocationState::Confirmed,
+                0,
+                100,
+                RenewalTiming::Scheduled
+            ),
             RenewalDecision::NotDue
         );
         assert_eq!(
-            renewal_decision(false, RevocationState::Confirmed, 0, 100, true),
+            renewal_decision(
+                false,
+                RevocationState::Confirmed,
+                0,
+                100,
+                RenewalTiming::Now
+            ),
             RenewalDecision::Start
         );
     }

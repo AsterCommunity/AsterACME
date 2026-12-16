@@ -8,6 +8,7 @@ use crate::common::{
     time::timestamp,
 };
 use aster_acme::maintenance::Outcome;
+use aster_acme::renewal::refresh::RefreshStatus;
 
 pub(crate) fn started(
     output_session: &crate::common::session::OutputSession,
@@ -168,10 +169,10 @@ pub(crate) fn render_stopped(
 
 pub(crate) fn status(outcome: &Outcome) -> &'static str {
     match outcome {
-        Outcome::Refreshed => "refreshed",
-        Outcome::RetryScheduled => "retry scheduled",
-        Outcome::Unavailable => "ARI unavailable",
-        Outcome::Skipped => "no longer due",
+        Outcome::Refresh(RefreshStatus::Refreshed) => "refreshed",
+        Outcome::Refresh(RefreshStatus::RetryScheduled) => "retry scheduled",
+        Outcome::Refresh(RefreshStatus::Unavailable) => "ARI unavailable",
+        Outcome::Refresh(RefreshStatus::Skipped) => "no longer due",
         Outcome::Failed(_) => "failed",
         Outcome::Cancelled => "cancelled",
         Outcome::NotStarted => "not started",
@@ -263,7 +264,7 @@ fn render_ari(report: &aster_acme::maintenance::Report, format: Format) -> CliRe
     } else if report.entries.iter().any(|entry| {
         matches!(
             entry.outcome,
-            Outcome::RetryScheduled | Outcome::Unavailable
+            Outcome::Refresh(RefreshStatus::RetryScheduled | RefreshStatus::Unavailable)
         )
     }) {
         MessageKind::Warning
@@ -279,13 +280,12 @@ fn render_ari(report: &aster_acme::maintenance::Report, format: Format) -> CliRe
         format.color,
         |row, column| match column {
             1 => match report.entries[row].outcome {
-                Outcome::Refreshed => Style::Green,
+                Outcome::Refresh(RefreshStatus::Refreshed) => Style::Green,
                 Outcome::Failed(_) => Style::Red,
-                Outcome::RetryScheduled
-                | Outcome::Unavailable
+                Outcome::Refresh(RefreshStatus::RetryScheduled | RefreshStatus::Unavailable)
                 | Outcome::Cancelled
                 | Outcome::NotStarted => Style::Yellow,
-                Outcome::Skipped => Style::Cyan,
+                Outcome::Refresh(RefreshStatus::Skipped) => Style::Cyan,
             },
             _ => Style::Plain,
         },

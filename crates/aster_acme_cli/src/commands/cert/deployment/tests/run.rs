@@ -69,7 +69,7 @@ async fn reload_failures_are_bounded_and_other_targets_continue() {
             .await
             .unwrap()
             .iter()
-            .any(|r| r.is_in_use && !r.unfinished())
+            .any(|r| r.in_use() && !r.record.unfinished())
     );
 }
 
@@ -385,7 +385,7 @@ async fn every_nonempty_exact_artifact_subset_publishes_only_selected_files_and_
             .temp
             .path()
             .join("certs/web")
-            .join(current.generation_name());
+            .join(current.record.generation_name());
         for mask in 1_u32..16 {
             let root = fixture.temp.path().join(format!("subset-{mask}"));
             for (bit, (_, file)) in artifacts.iter().enumerate() {

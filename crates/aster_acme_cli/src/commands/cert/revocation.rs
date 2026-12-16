@@ -33,7 +33,9 @@ pub(super) async fn execute(
 ) -> CliResult<CertificateReport> {
     let settings = CliSettings::load(&options(&args.local, &args.http, None)).await?;
     let store = CliIssueStore::new(settings.data_dir.clone());
-    let selected = selected_record(&store, &args.target, cli, RequestSelection::Completed).await?;
+    let selected = selected_record(&store, &args.target, cli, RequestSelection::Completed)
+        .await?
+        .record;
     // Preserve the existing local-only idempotent path, validating its exact leaf binding.
     if selected.revocation.state() == RevocationState::Confirmed {
         let session = store

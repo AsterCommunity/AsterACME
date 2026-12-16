@@ -11,7 +11,7 @@ async fn query_predicates_are_conjunctive_and_projection_preserves_current_selec
     let f = fixture().await;
     let old = completed_generation(&f).await;
     let current = completed_generation(&f).await;
-    let session = f.store.renew(&current.name, &f.account).await.unwrap();
+    let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
     let pending = session.record().await.unwrap();
     drop(session);
     let all = f.store.query(IssueQuery::default()).await.unwrap();
@@ -91,7 +91,7 @@ async fn query_predicates_are_conjunctive_and_projection_preserves_current_selec
             .await
             .unwrap()
             .into_iter()
-            .map(|r| r.operation_id)
+            .map(|r| r.record.operation_id)
             .collect::<Vec<_>>();
         assert_eq!(actual, ids);
     }
@@ -113,7 +113,9 @@ async fn narrow_queries_never_parse_unrelated_certificates_or_history() {
         ..IssueQuery::default()
     };
     assert_eq!(
-        f.store.query(scoped.clone()).await.unwrap()[0].operation_id,
+        f.store.query(scoped.clone()).await.unwrap()[0]
+            .record
+            .operation_id,
         current.operation_id
     );
     std::fs::write(
@@ -127,7 +129,7 @@ async fn narrow_queries_never_parse_unrelated_certificates_or_history() {
     )
     .unwrap();
     assert_eq!(
-        f.store.query(scoped).await.unwrap()[0].operation_id,
+        f.store.query(scoped).await.unwrap()[0].record.operation_id,
         current.operation_id
     );
     for view in [IssueView::Managed, IssueView::CurrentOrUnfinished] {
@@ -140,6 +142,7 @@ async fn narrow_queries_never_parse_unrelated_certificates_or_history() {
                 })
                 .await
                 .unwrap()[0]
+                .record
                 .operation_id,
             current.operation_id
         );

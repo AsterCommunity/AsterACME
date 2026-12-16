@@ -391,7 +391,7 @@ async fn inventory_errors_and_old_deployed_states_make_single_and_batch_reports_
         .temp
         .path()
         .join("certs/web")
-        .join(current.generation_name());
+        .join(current.record.generation_name());
     std::fs::remove_file(folder.join("private-key.pk8")).unwrap();
     let bindings = fixture.store.deployments(&fixture.name).await.unwrap();
     let execution = run_target(
@@ -416,7 +416,7 @@ async fn inventory_errors_and_old_deployed_states_make_single_and_batch_reports_
     let (deployments, deployment_events) = after_issuance(
         &fixture.store,
         &fixture.name,
-        &current.generation_name(),
+        &current.record.generation_name(),
         &aster_acme::solver::ExecutionContext {
             cancellation: tokio_util::sync::CancellationToken::new(),
             deadline: std::time::Instant::now() + Duration::from_secs(30),
@@ -427,7 +427,7 @@ async fn inventory_errors_and_old_deployed_states_make_single_and_batch_reports_
     assert_eq!(deployments, []);
     let result = CertificateResult::Issued {
         outcome: IssueOutcome::Completed {
-            record: Box::new(current),
+            record: Box::new(current.record),
             cleanup: Vec::new(),
         },
         deployments,
@@ -720,7 +720,7 @@ async fn deployment_result_events_make_batch_summary_fail_even_when_inventory_is
         .remove(0);
     let result = CertificateResult::Issued {
         outcome: IssueOutcome::Completed {
-            record: Box::new(current),
+            record: Box::new(current.record),
             cleanup: Vec::new(),
         },
         deployments: Vec::new(),

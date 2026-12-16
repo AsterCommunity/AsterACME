@@ -1,5 +1,6 @@
 //! Real CLI solver + file journals + loopback CA, without public DNS/CA side effects.
 
+use crate::commands::cert::test_support::RenewNow as _;
 use crate::commands::cert::validation::tests::flow::*;
 use aster_acme::crypto::{JwsSigner as _, key::SoftwareSigningKey, key_algorithm::KeyAlgorithm};
 
@@ -59,7 +60,7 @@ async fn dns_persist_initial_setup_restart_and_unattended_renewal_keep_exact_txt
     drop(fixture.session.take());
     let session = fixture
         .store
-        .renew(&record.name, &fixture.account)
+        .renew_now(&record.name, &fixture.account)
         .await
         .unwrap();
     let renewal = session.record().await.unwrap();
@@ -259,7 +260,7 @@ async fn dns_persist_changed_prefix_requires_manual_publication_and_account_reta
     assert!(
         fixture
             .store
-            .renew(&record.name, &retargeted)
+            .renew_now(&record.name, &retargeted)
             .await
             .is_err()
     );
@@ -272,7 +273,7 @@ async fn dns_persist_changed_prefix_requires_manual_publication_and_account_reta
     rotate_account_identity(&mut fixture).await;
     let session = fixture
         .store
-        .renew(&record.name, &fixture.account)
+        .renew_now(&record.name, &fixture.account)
         .await
         .unwrap();
     let renewal = session.record().await.unwrap();

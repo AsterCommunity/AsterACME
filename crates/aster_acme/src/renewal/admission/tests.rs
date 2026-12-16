@@ -1,11 +1,13 @@
 //! Shared scheduling, operator override and retained-child evidence boundaries.
+use crate::issuance::{Generation, Selection};
 use crate::issuance::{
     IssueError, IssueRecord, RenewalPredecessor, RenewalRetryState, RequestFailure,
 };
 use crate::renewal::{
     RenewalPlan, RenewalSource,
-    admission::{self, AdmissionError, RenewalAdmission},
+    admission::{self, AdmissionError, AttemptOutcome, RenewalAdmission},
 };
+use aster_acme_core::renewal::RenewalTiming::{self, Now, Scheduled};
 use aster_acme_core::revocation::RevocationState;
 use time::{Duration, OffsetDateTime};
 
@@ -18,7 +20,6 @@ fn record() -> IssueRecord {
         "solver_config":{}, "challenge":"dns-01", "phase":"completed", "new_order_intent_saved":false,
         "authorizations":[], "finalize_submitted":"not_submitted"
     })).unwrap();
-    record.is_in_use = true;
     record.renewal = Some(RenewalPlan {
         certificate_id: None,
         not_before: OffsetDateTime::UNIX_EPOCH,
@@ -34,21 +35,60 @@ fn record() -> IssueRecord {
     record
 }
 
+/// What an admission decided, comparable in assertions.
+#[derive(Debug, PartialEq, Eq)]
+enum Admitted {
+    NotDue,
+    Start,
+    Resume(String),
+}
+
+fn in_use(record: &IssueRecord) -> Generation {
+    Generation {
+        record: record.clone(),
+        selection: Selection::InUse,
+        deployments: 0,
+    }
+}
+
+fn request(
+    current: &IssueRecord,
+    generations: &[IssueRecord],
+    timing: RenewalTiming,
+    key_algorithm: Option<crate::crypto::key_algorithm::KeyAlgorithm>,
+    now: OffsetDateTime,
+) -> Result<Admitted, IssueError> {
+    admission::evaluate(&in_use(current), generations, timing, key_algorithm, now).map(
+        |admission| match admission {
+            RenewalAdmission::NotDue => Admitted::NotDue,
+            RenewalAdmission::Start => Admitted::Start,
+            RenewalAdmission::Resume(child) => Admitted::Resume(child.operation_id.clone()),
+        },
+    )
+}
+
 #[test]
 fn exact_due_time_and_only_local_backoff_are_overridable() {
     let mut current = record();
     let now = current.renewal.as_ref().unwrap().renew_at;
     assert_eq!(
-        admission::request(&current, &[], false, None, now - Duration::nanoseconds(1)).unwrap(),
-        RenewalAdmission::NotDue
+        request(
+            &current,
+            &[],
+            Scheduled,
+            None,
+            now - Duration::nanoseconds(1)
+        )
+        .unwrap(),
+        Admitted::NotDue
     );
     assert_eq!(
-        admission::request(&current, &[], false, None, now).unwrap(),
-        RenewalAdmission::Start
+        request(&current, &[], Scheduled, None, now).unwrap(),
+        Admitted::Start
     );
     assert_eq!(
-        admission::request(&current, &[], true, None, now - Duration::nanoseconds(1)).unwrap(),
-        RenewalAdmission::Start
+        request(&current, &[], Now, None, now - Duration::nanoseconds(1)).unwrap(),
+        Admitted::Start
     );
     current.renewal_retry = Some(RenewalRetryState {
         failures: 1,
@@ -57,31 +97,31 @@ fn exact_due_time_and_only_local_backoff_are_overridable() {
         blocked_reason: None,
     });
     assert_eq!(
-        admission::request(&current, &[], false, None, now).unwrap(),
-        RenewalAdmission::NotDue
+        request(&current, &[], Scheduled, None, now).unwrap(),
+        Admitted::NotDue
     );
-    assert!(admission::preparation_failure(&current, false, now).is_none());
+    assert!(admission::preparation_failure(&current, Scheduled, now).is_none());
     assert_eq!(
-        admission::request(&current, &[], true, None, now).unwrap(),
-        RenewalAdmission::Start
+        request(&current, &[], Now, None, now).unwrap(),
+        Admitted::Start
     );
-    assert!(admission::preparation_failure(&current, true, now).is_some());
+    assert!(admission::preparation_failure(&current, Now, now).is_some());
     current.renewal_retry.as_mut().unwrap().ca_retry_at = Some(now + Duration::nanoseconds(1));
-    for immediate in [false, true] {
+    for timing in [Scheduled, Now] {
         assert!(matches!(
-            admission::request(&current, &[], immediate, None, now),
+            request(&current, &[], timing, None, now),
             Err(IssueError::RenewalAdmission(AdmissionError::CaBackoff))
         ));
-        assert!(admission::preparation_failure(&current, immediate, now).is_none());
+        assert!(admission::preparation_failure(&current, timing, now).is_none());
     }
     current.renewal_retry.as_mut().unwrap().ca_retry_at = Some(now);
-    assert!(admission::request(&current, &[], true, None, now).is_ok());
+    assert!(request(&current, &[], Now, None, now).is_ok());
     current.renewal_retry.as_mut().unwrap().blocked_reason = Some("unknown outcome".into());
     assert!(matches!(
-        admission::request(&current, &[], true, None, now),
+        request(&current, &[], Now, None, now),
         Err(IssueError::RenewalAdmission(AdmissionError::Uncertain(_)))
     ));
-    assert!(admission::preparation_failure(&current, true, now).is_none());
+    assert!(admission::preparation_failure(&current, Now, now).is_none());
 }
 
 #[test]
@@ -90,24 +130,24 @@ fn missing_plans_and_revocation_never_turn_into_storage_failures() {
     let now = OffsetDateTime::UNIX_EPOCH;
     current.revocation = crate::tests::revocation_in(RevocationState::Pending);
     assert!(matches!(
-        admission::request(&current, &[], true, None, now),
+        request(&current, &[], Now, None, now),
         Err(IssueError::RenewalAdmission(
             AdmissionError::RevocationUncertain
         ))
     ));
     current.revocation = crate::tests::revocation_in(RevocationState::Confirmed);
     assert_eq!(
-        admission::request(&current, &[], false, None, now).unwrap(),
-        RenewalAdmission::NotDue
+        request(&current, &[], Scheduled, None, now).unwrap(),
+        Admitted::NotDue
     );
     assert_eq!(
-        admission::request(&current, &[], true, None, now).unwrap(),
-        RenewalAdmission::Start
+        request(&current, &[], Now, None, now).unwrap(),
+        Admitted::Start
     );
-    assert!(admission::preparation_failure(&current, true, now).is_none());
+    assert!(admission::preparation_failure(&current, Now, now).is_none());
     current.renewal = None;
     assert!(matches!(
-        admission::request(&current, &[], true, None, now),
+        request(&current, &[], Now, None, now),
         Err(IssueError::RenewalAdmission(AdmissionError::MissingPlan))
     ));
 }
@@ -125,17 +165,9 @@ fn retained_children_block_replay_before_parent_retry_checkpoint_and_select_exac
     child.phase = aster_acme_core::workflow::IssuancePhase::CreatingOrder;
     child.operation_id = "b".repeat(43);
     child.renewal_of = Some(previous.clone());
-    child.is_in_use = false;
     assert_eq!(
-        admission::request(&current, &[child.clone()], false, None, now).unwrap(),
-        RenewalAdmission::Resume
-    );
-    assert_eq!(
-        admission::existing(&[child.clone()], Some(&previous), None, now)
-            .unwrap()
-            .unwrap()
-            .operation_id,
-        child.operation_id
+        request(&current, &[child.clone()], Scheduled, None, now).unwrap(),
+        Admitted::Resume(child.operation_id.clone())
     );
     for status in [None, Some(408), Some(429), Some(500)] {
         let mut saved = child.clone();
@@ -151,7 +183,7 @@ fn retained_children_block_replay_before_parent_retry_checkpoint_and_select_exac
             assert_eq!(failure.blocked_reason.is_some(), status == 500, "{status}");
         }
         let children = [saved];
-        let error = admission::existing(&children, Some(&previous), None, now).unwrap_err();
+        let error = request(&current, &children, Now, None, now).unwrap_err();
         match status {
             None => assert!(matches!(error, IssueError::CreationUncertain)),
             // 408 and 429 are both deferred: the CA deadline applies, not uncertainty.
@@ -165,19 +197,18 @@ fn retained_children_block_replay_before_parent_retry_checkpoint_and_select_exac
         retry_at: Some(now + Duration::nanoseconds(1)),
     });
     assert!(matches!(
-        admission::existing(&[child.clone()], Some(&previous), None, now),
+        request(&current, &[child.clone()], Now, None, now),
         Err(IssueError::Transport(_))
     ));
     child.finalize_rejection = None;
     assert!(matches!(
-        admission::existing(&[child.clone(), child.clone()], Some(&previous), None, now),
+        request(&current, &[child.clone(), child.clone()], Now, None, now),
         Err(IssueError::RenewalAdmission(AdmissionError::Ambiguous))
     ));
     child.renewal_of.as_mut().unwrap().operation_id = "other".into();
-    assert!(
-        admission::existing(&[child], Some(&previous), None, now)
-            .unwrap()
-            .is_none()
+    assert_eq!(
+        request(&current, &[child], Now, None, now).unwrap(),
+        Admitted::Start
     );
 }
 
@@ -232,17 +263,37 @@ fn explicit_key_algorithm_is_an_early_request_that_never_resumes_other_material(
     let undue = current.renewal.as_ref().unwrap().renew_at - Duration::nanoseconds(1);
     // The current algorithm is not a change; another one starts at once.
     assert_eq!(
-        admission::request(&current, &[], false, Some(KeyAlgorithm::EcdsaP256), undue).unwrap(),
-        RenewalAdmission::NotDue
+        request(
+            &current,
+            &[],
+            Scheduled,
+            Some(KeyAlgorithm::EcdsaP256),
+            undue
+        )
+        .unwrap(),
+        Admitted::NotDue
     );
     assert_eq!(
-        admission::request(&current, &[], false, Some(KeyAlgorithm::EcdsaP384), undue).unwrap(),
-        RenewalAdmission::Start
+        request(
+            &current,
+            &[],
+            Scheduled,
+            Some(KeyAlgorithm::EcdsaP384),
+            undue
+        )
+        .unwrap(),
+        Admitted::Start
     );
     // Like --now, a key change never bypasses an unconfirmed revocation.
     current.revocation = crate::tests::revocation_in(RevocationState::Pending);
     assert!(matches!(
-        admission::request(&current, &[], false, Some(KeyAlgorithm::EcdsaP384), undue),
+        request(
+            &current,
+            &[],
+            Scheduled,
+            Some(KeyAlgorithm::EcdsaP384),
+            undue
+        ),
         Err(IssueError::RenewalAdmission(
             AdmissionError::RevocationUncertain
         ))
@@ -257,20 +308,19 @@ fn explicit_key_algorithm_is_an_early_request_that_never_resumes_other_material(
     child.phase = aster_acme_core::workflow::IssuancePhase::CreatingOrder;
     child.operation_id = "b".repeat(43);
     child.renewal_of = Some(previous.clone());
-    child.is_in_use = false;
     child.key_algorithm = KeyAlgorithm::EcdsaP384;
     let children = [child];
     for requested in [None, Some(KeyAlgorithm::EcdsaP384)] {
-        assert!(
-            admission::existing(&children, Some(&previous), requested, undue)
-                .unwrap()
-                .is_some()
+        assert_eq!(
+            request(&current, &children, Now, requested, undue).unwrap(),
+            Admitted::Resume(children[0].operation_id.clone())
         );
     }
     assert!(matches!(
-        admission::existing(
+        request(
+            &current,
             &children,
-            Some(&previous),
+            Scheduled,
             Some(KeyAlgorithm::EcdsaP521),
             undue
         ),
@@ -281,4 +331,139 @@ fn explicit_key_algorithm_is_an_early_request_that_never_resumes_other_material(
             }
         ))
     ));
+}
+
+#[test]
+fn renewal_due_is_exactly_a_scheduled_start_or_resume() {
+    let base = record();
+    let renew_at = base.renewal.as_ref().unwrap().renew_at;
+    let retry = |at, ca_at, blocked: Option<&str>| RenewalRetryState {
+        failures: 1,
+        retry_at: at,
+        ca_retry_at: ca_at,
+        blocked_reason: blocked.map(str::to_owned),
+    };
+    let mut snapshots = Vec::new();
+    for selection in [Selection::InUse, Selection::Historical] {
+        for phase in [
+            aster_acme_core::workflow::IssuancePhase::Completed,
+            aster_acme_core::workflow::IssuancePhase::Downloading,
+            aster_acme_core::workflow::IssuancePhase::Authorizing,
+        ] {
+            for revocation in [
+                RevocationState::NotRequested,
+                RevocationState::Pending,
+                RevocationState::Confirmed,
+            ] {
+                for backoff in [
+                    None,
+                    Some(retry(Some(renew_at + Duration::hours(1)), None, None)),
+                    Some(retry(None, Some(renew_at + Duration::hours(1)), None)),
+                    Some(retry(None, None, Some("unknown"))),
+                ] {
+                    for plan in [true, false] {
+                        let mut current = base.clone();
+                        current.phase = phase;
+                        current.revocation = crate::tests::revocation_in(revocation);
+                        current.renewal_retry = backoff.clone();
+                        current.selected_chain = (phase
+                            == aster_acme_core::workflow::IssuancePhase::Downloading)
+                            .then(|| crate::issuance::ChainIdentity {
+                                dn: "CN=Committed CA".into(),
+                                common_name: None,
+                                fingerprint_sha256: "ab".repeat(32),
+                            });
+                        if !plan {
+                            current.renewal = None;
+                        }
+                        snapshots.push(Generation {
+                            record: current,
+                            selection,
+                            deployments: 0,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    for snapshot in &snapshots {
+        for now in [
+            renew_at - Duration::nanoseconds(1),
+            renew_at,
+            renew_at + Duration::days(1),
+        ] {
+            let evaluated = matches!(
+                admission::evaluate(snapshot, &[], Scheduled, None, now),
+                Ok(RenewalAdmission::Start | RenewalAdmission::Resume(_))
+            );
+            assert_eq!(
+                crate::renewal::renewal_due(snapshot, now),
+                evaluated,
+                "{:?} {:?} {now}",
+                snapshot.selection,
+                snapshot.record.phase
+            );
+        }
+    }
+    let due = &snapshots[0];
+    assert!(crate::renewal::renewal_due(due, renew_at));
+    let historical = Generation {
+        selection: Selection::Historical,
+        ..due.clone()
+    };
+    assert!(matches!(
+        admission::evaluate(&historical, &[], Now, None, renew_at),
+        Err(IssueError::RenewalAdmission(AdmissionError::NotInUse))
+    ));
+}
+
+#[test]
+fn only_refusals_before_any_material_or_ca_request_are_not_counted() {
+    use crate::crypto::key_algorithm::KeyAlgorithm;
+    use crate::issuance::{LeaseKind, ViolationKind};
+    let not_counted = [
+        IssueError::Cancelled,
+        IssueError::LeaseUnavailable(LeaseKind::Certificate),
+        IssueError::LeaseUnavailable(LeaseKind::ProviderRegistry),
+        IssueError::RenewalAdmission(AdmissionError::KeyAlgorithmConflict {
+            pending: KeyAlgorithm::EcdsaP256,
+            requested: KeyAlgorithm::EcdsaP384,
+        }),
+    ];
+    for error in &not_counted {
+        assert_eq!(
+            error.attempt_outcome(),
+            AttemptOutcome::NotCounted,
+            "{error}"
+        );
+    }
+    let counted = [
+        IssueError::TimedOut,
+        IssueError::Expired,
+        IssueError::CreationUncertain,
+        IssueError::MutationUncertain("unknown"),
+        IssueError::InvalidInput("local"),
+        IssueError::SolverContract("contract"),
+        IssueError::ProtocolViolation(ViolationKind::Order, "bad"),
+        IssueError::PollLimit {
+            completed: 1,
+            limit: 1,
+        },
+        IssueError::InvalidOrder { problem: None },
+        IssueError::DnsRetryAt(OffsetDateTime::UNIX_EPOCH),
+        IssueError::RenewalAdmission(AdmissionError::NotInUse),
+        IssueError::RenewalAdmission(AdmissionError::Uncertain("unknown".into())),
+        IssueError::RenewalAdmission(AdmissionError::CaBackoff),
+        IssueError::RenewalAdmission(AdmissionError::MissingPlan),
+        IssueError::RenewalAdmission(AdmissionError::RevocationUncertain),
+        IssueError::RenewalAdmission(AdmissionError::Ambiguous),
+        IssueError::Store(crate::storage::issuance::CertStoreError::Worker),
+        IssueError::MaintenanceReadback {
+            operation: Box::new(IssueError::TimedOut),
+            readback: Box::new(IssueError::TimedOut),
+        },
+    ];
+    for error in &counted {
+        assert_eq!(error.attempt_outcome(), AttemptOutcome::Counted, "{error}");
+    }
 }

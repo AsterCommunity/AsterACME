@@ -1,10 +1,11 @@
 mod readback;
 use crate::{
     account::AccountRecord,
-    issuance::{CertificateName, IssueError, IssueRecord, IssueRequest},
+    issuance::{CertificateName, Generation, IssueError, IssueRequest},
     maintenance::{AutomaticTasks, Options, Stage, run_cycle},
+    renewal::admission::RenewalRequest,
     storage::{
-        issuance::{IssueSession, IssueStore},
+        issuance::{IssueSession, IssueStore, ObservationSession, RenewalPreparation},
         query::IssueQuery,
     },
     transport::HttpPool,
@@ -28,8 +29,9 @@ impl IssueStore for Store {
     async fn renew(
         &self,
         _: &CertificateName,
+        _: &RenewalRequest,
         _: &AccountRecord,
-    ) -> Result<Box<dyn IssueSession>, IssueError> {
+    ) -> Result<RenewalPreparation, IssueError> {
         Err(IssueError::InvalidInput("unused test operation"))
     }
 
@@ -41,15 +43,15 @@ impl IssueStore for Store {
         Err(IssueError::InvalidInput("unused test operation"))
     }
 
-    async fn open_observation(
+    async fn observe(
         &self,
         _: &CertificateName,
         _: &str,
-    ) -> Result<Box<dyn IssueSession>, IssueError> {
+    ) -> Result<Box<dyn ObservationSession>, IssueError> {
         Err(IssueError::InvalidInput("unused test operation"))
     }
 
-    async fn query(&self, query: IssueQuery) -> Result<Vec<IssueRecord>, IssueError> {
+    async fn query(&self, query: IssueQuery) -> Result<Vec<Generation>, IssueError> {
         let stage = if query.ari_due_at.is_some() {
             "ari-query"
         } else if query.renewal_due_at.is_some() {
@@ -73,14 +75,14 @@ impl AutomaticTasks for Tasks {
     type Renewals = ();
     type Deployments = ();
 
-    async fn renew(&self, _: Vec<IssueRecord>, _: &CancellationToken) {
+    async fn renew(&self, _: Vec<Generation>, _: &CancellationToken) {
         self.events.lock().unwrap().push("renew");
         if self.cancel_after_renewal {
             self.cancellation.cancel();
         }
     }
 
-    async fn deploy(&self, _: Vec<IssueRecord>, _: &CancellationToken) {
+    async fn deploy(&self, _: Vec<Generation>, _: &CancellationToken) {
         self.events.lock().unwrap().push("deploy");
     }
 }

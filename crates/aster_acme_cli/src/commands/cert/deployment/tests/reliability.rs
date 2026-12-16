@@ -25,7 +25,7 @@ async fn wrong_certificate_is_rejected_and_private_pem_is_derived_from_the_verif
         .temp
         .path()
         .join("certs/web")
-        .join(record.generation_name());
+        .join(record.record.generation_name());
     let expected = std::fs::read(source.join("private-key.pem")).unwrap();
     aster_acme_cli_storage::state_file::StateDirectory::open(&source)
         .unwrap()

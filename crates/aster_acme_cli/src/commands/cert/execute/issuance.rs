@@ -230,12 +230,7 @@ pub(super) async fn select_saved_issue(
                 selection::CertificateLabel::Standard,
                 &cli.output,
             )?;
-            Some(selection::choose(
-                records,
-                &name,
-                args.operation.as_deref(),
-                &cli.output,
-            )?)
+            Some(selection::choose(records, &name, args.operation.as_deref(), &cli.output)?.record)
         }
         None => {
             if args.name.is_some() {
@@ -255,6 +250,7 @@ pub(super) async fn select_saved_issue(
                     })
                     .await?
                     .into_iter()
+                    .map(|generation| generation.record)
                     .collect();
                 crate::commands::cert::similar::choose(
                     candidates,

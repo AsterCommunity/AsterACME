@@ -80,8 +80,8 @@ mod tests {
     #[test]
     fn report_layout_keeps_large_owned_snapshots_out_of_every_command_frame() {
         use aster_acme::issuance::{IssueOutcome, IssueRecord};
+        use aster_acme::storage::issuance::RenewalPreparation;
         use aster_acme::transport::TransportError;
-        use aster_acme_cli_storage::issuance::RenewalPreparation;
         use aster_acme_protocol::problem::Problem;
         use std::mem::size_of;
         println!(

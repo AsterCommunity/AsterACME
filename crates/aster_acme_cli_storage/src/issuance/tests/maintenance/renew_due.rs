@@ -30,16 +30,18 @@ async fn cross_process_renewal_child() {
             .unwrap();
         assert_eq!(selected.len(), 1);
         assert_eq!(
-            selected[0].operation_id,
+            selected[0].record.operation_id,
             std::env::var("ASTER_ACME_RENEW_IN_USE").unwrap()
         );
     }
     let prep = store
-        .prepare_renewal(
+        .renew(
             &name,
-            &std::env::var("ASTER_ACME_RENEW_IN_USE").unwrap(),
-            true,
-            None,
+            &renewal(
+                &std::env::var("ASTER_ACME_RENEW_IN_USE").unwrap(),
+                true,
+                None,
+            ),
             &account,
         )
         .await
@@ -110,17 +112,18 @@ async fn daemon_candidate_selection_and_foreground_renew_share_one_cross_process
         .iter()
         .filter(|record| {
             record
+                .record
                 .renewal_of
                 .as_ref()
                 .is_some_and(|previous| previous.operation_id == current.operation_id)
         })
         .collect::<Vec<_>>();
     assert_eq!(renewals.len(), 1);
-    assert_eq!(renewals[0].operation_id, identifiers[0]);
-    assert!(renewals[0].unfinished());
+    assert_eq!(renewals[0].record.operation_id, identifiers[0]);
+    assert!(renewals[0].record.unfinished());
     assert!(
         all.iter()
-            .any(|record| record.is_in_use && record.operation_id == current.operation_id)
+            .any(|record| record.in_use() && record.record.operation_id == current.operation_id)
     );
 }
 
@@ -150,11 +153,11 @@ async fn renewal_due_inventory_query_prunes_history_revocation_and_time_boundari
     assert_eq!(due.len(), 2);
     assert!(
         due.iter()
-            .any(|record| record.operation_id == first.operation_id)
+            .any(|record| record.record.operation_id == first.operation_id)
     );
     assert!(
         due.iter()
-            .any(|record| record.operation_id == eligible.operation_id)
+            .any(|record| record.record.operation_id == eligible.operation_id)
     );
     assert!(
         f.store
@@ -166,16 +169,23 @@ async fn renewal_due_inventory_query_prunes_history_revocation_and_time_boundari
             .unwrap()
             .is_empty()
     );
-    let session = f.store.renew(&first.name, &f.account).await.unwrap();
+    let session = f.store.renew_now(&first.name, &f.account).await.unwrap();
     let mut current = session.record().await.unwrap();
     let generation = f.store.slot(&current.name).join(current.generation_name());
     let chain = leaf_for(&generation, &current.identifiers);
     current.phase = IssuancePhase::Completed;
-    let latest = session.complete(&current, chain.as_bytes()).await.unwrap();
-    assert!(latest.is_in_use);
+    session.complete(&current, chain.as_bytes()).await.unwrap();
+    assert!(session.generation().await.unwrap().in_use());
     drop(session);
-    let historical = read(&f, &first).await;
-    assert!(!historical.is_in_use);
+    let historical = f
+        .store
+        .observe(&first.name, &first.operation_id)
+        .await
+        .unwrap()
+        .generation()
+        .await
+        .unwrap();
+    assert!(!historical.in_use());
     assert!(
         !IssueQuery {
             renewal_due_at: Some(now),
@@ -192,5 +202,5 @@ async fn renewal_due_inventory_query_prunes_history_revocation_and_time_boundari
         .await
         .unwrap();
     assert_eq!(due.len(), 1);
-    assert_eq!(due[0].operation_id, eligible.operation_id);
+    assert_eq!(due[0].record.operation_id, eligible.operation_id);
 }

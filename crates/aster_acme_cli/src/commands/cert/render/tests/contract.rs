@@ -53,12 +53,15 @@ fn certificate_reports_match_pre_split_bytes_and_exit_statuses() {
     revoked.revocation =
         crate::commands::cert::render::tests::revocation_in(RevocationState::Confirmed);
     let mut reports = vec![
-        ("list", CertificateReport::List(vec![record.clone()])),
+        (
+            "list",
+            CertificateReport::List(vec![crate::commands::cert::render::tests::in_use(&record)]),
+        ),
         ("empty-list", CertificateReport::List(vec![])),
         (
             "show",
             CertificateReport::Show {
-                record: Box::new(record.clone()),
+                record: Box::new(crate::commands::cert::render::tests::in_use(&record)),
                 verified: false,
                 view: DetailView::InUse,
             },
@@ -66,7 +69,7 @@ fn certificate_reports_match_pre_split_bytes_and_exit_statuses() {
         (
             "verified-version",
             CertificateReport::Show {
-                record: Box::new(record.clone()),
+                record: Box::new(crate::commands::cert::render::tests::in_use(&record)),
                 verified: true,
                 view: DetailView::Version,
             },

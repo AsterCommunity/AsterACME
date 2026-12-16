@@ -276,29 +276,30 @@ async fn cleanup_profile(
     let mut cleanup = Vec::new();
     let mut interrupted = false;
     let mut incomplete = false;
-    for record in records.into_iter().filter(|record| {
-        aster_acme_cli_storage::issuance::ProviderSolverId::from_saved_id(&record.solver_id)
-            == aster_acme_cli_storage::issuance::ProviderSolverId::Current
-            && record
-                .solver_config
-                .get("provider_instance_id")
-                .and_then(serde_json::Value::as_str)
-                == Some(name)
-            && record
-                .authorizations
-                .iter()
-                .any(|auth| auth.cleanup_pending)
-            && record.publication_cleanup_eligible(time::OffsetDateTime::now_utc())
-    }) {
+    for record in records
+        .into_iter()
+        .map(|generation| generation.record)
+        .filter(|record| {
+            aster_acme_cli_storage::issuance::ProviderSolverId::from_saved_id(&record.solver_id)
+                == aster_acme_cli_storage::issuance::ProviderSolverId::Current
+                && record
+                    .solver_config
+                    .get("provider_instance_id")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(name)
+                && record
+                    .authorizations
+                    .iter()
+                    .any(|auth| auth.cleanup_pending)
+                && record.publication_cleanup_eligible(time::OffsetDateTime::now_utc())
+        })
+    {
         if execution.check().is_err() {
             interrupted = true;
             incomplete = true;
             break;
         }
-        let session = match issues
-            .open_observation(&record.name, &record.operation_id)
-            .await
-        {
+        let session = match issues.observe(&record.name, &record.operation_id).await {
             Ok(session) => session,
             Err(error) => {
                 cleanup.push(CleanupView {

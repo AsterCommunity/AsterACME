@@ -12,10 +12,12 @@ use crate::common::{
     context::CliSettings,
     error::{CliResult, diagnostic},
 };
-use aster_acme::issuance::IssueRecord;
+use aster_acme::issuance::{Generation, IssueError, IssueRecord, Selection};
+use aster_acme::renewal::admission::{AttemptOutcome, RenewalRequest};
 use aster_acme::storage::issuance::IssueStore;
 use aster_acme::storage::query::{IssueQuery, IssueView};
 use aster_acme_cli_storage::issuance::CliIssueStore;
+use aster_acme_core::renewal::RenewalTiming;
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
@@ -40,8 +42,11 @@ pub(super) async fn execute(
                     ..IssueQuery::default()
                 })
                 .await?;
-            let work =
-                RenewalWork::from_records(&records, args.now, time::OffsetDateTime::now_utc());
+            let work = RenewalWork::from_records(
+                &records,
+                timing(args.now),
+                time::OffsetDateTime::now_utc(),
+            );
             if work.scheduled > 0 {
                 cli.output.progress(
                     crate::common::output::MessageKind::Info,
@@ -57,7 +62,7 @@ pub(super) async fn execute(
                 settings: &settings,
                 store: &store,
                 run: &args.run,
-                immediate: args.now,
+                timing: timing(args.now),
                 automatic: false,
                 key_algorithm: None,
                 cancellation: Some(&cancellation),
@@ -89,20 +94,20 @@ pub(super) async fn execute(
                 selection::CertificateLabel::Standard,
                 &cli.output,
             )?;
-            let selected = records.iter().find(|record| record.name == name).ok_or(
+            let selected = records.iter().find(|generation| generation.record.name == name).ok_or(
                 "No in-use certificate is selected. Complete an initial issuance before renewing.",
             )?;
             let executor = Transaction {
                 settings: &settings,
                 store: &store,
                 run: &args.run,
-                immediate: args.now,
+                timing: timing(args.now),
                 automatic: false,
                 key_algorithm: args.key_algorithm,
                 cancellation: None,
                 cli,
             };
-            let result = executor.run(selected).await?;
+            let result = executor.run(&selected.record).await?;
             Ok(crate::commands::cert::report::CertificateReport::Result {
                 result,
                 data_dir: settings.data_dir,
@@ -119,13 +124,13 @@ pub(crate) async fn execute_automatic(
     run: &RunArgs,
     cli: &crate::common::context::CommandContext,
     cancellation: &CancellationToken,
-    candidates: Vec<IssueRecord>,
+    candidates: Vec<Generation>,
 ) -> RenewalBatch {
     let executor = Transaction {
         settings: &settings,
         store,
         run,
-        immediate: false,
+        timing: RenewalTiming::Scheduled,
         automatic: true,
         key_algorithm: None,
         cancellation: Some(cancellation),
@@ -146,7 +151,7 @@ pub(crate) struct Transaction<'a> {
     settings: &'a CliSettings,
     store: &'a CliIssueStore,
     run: &'a RunArgs,
-    immediate: bool,
+    timing: RenewalTiming,
     automatic: bool,
     key_algorithm: Option<aster_acme::crypto::key_algorithm::KeyAlgorithm>,
     cancellation: Option<&'a CancellationToken>,
@@ -172,9 +177,11 @@ impl RenewalExecutor for Transaction<'_> {
             self.store,
             Start::Renew(crate::commands::cert::execute::RenewStart {
                 name: record.name.clone(),
-                expected_in_use: record.operation_id.clone(),
-                now: self.immediate,
-                key_algorithm: self.key_algorithm,
+                request: RenewalRequest {
+                    expected_in_use: record.operation_id.clone(),
+                    timing: self.timing,
+                    key_algorithm: self.key_algorithm,
+                },
             }),
             self.run,
             mode,
@@ -183,25 +190,13 @@ impl RenewalExecutor for Transaction<'_> {
         .await;
         if let Err(error) = &result
             && !cancellation.is_cancelled()
-            && !error.is::<crate::common::terminal::Canceled>()
-            // Neither a busy lease nor a key-type conflict is a failed attempt:
-            // both are refused before any material or CA request, and the caller
-            // corrects them, so they never delay the certificate's renewal.
-            && !matches!(
-                error.downcast_ref::<aster_acme::issuance::IssueError>(),
-                Some(
-                    aster_acme::issuance::IssueError::LeaseUnavailable(..)
-                        | aster_acme::issuance::IssueError::RenewalAdmission(
-                            aster_acme::renewal::admission::AdmissionError::KeyAlgorithmConflict { .. }
-                        )
-                )
-            )
+            && attempt_outcome(error.as_ref()) == AttemptOutcome::Counted
         {
             // The generation path already checkpoints protocol failures while
             // holding its lease. This compare-and-update covers preparation errors
             // and becomes a no-op if another worker has since changed that state.
             match self.store.record_renewal_preparation_failure(
-                record, self.immediate, time::OffsetDateTime::now_utc(),
+                record, self.timing, time::OffsetDateTime::now_utc(),
             ).await {
                 Ok(Some(retry)) => crate::commands::cert::execute::failure::report_renewal_retry(
                     &crate::commands::cert::progress::Progress::new(self.cli.output.clone()), record, &retry,
@@ -230,15 +225,16 @@ impl RenewalExecutor for Transaction<'_> {
 // Input is an inventory snapshot of stable managed identities, not all historical
 // orders. The transaction rechecks in_use under lease before creating any material.
 async fn run_batch(
-    records: Vec<IssueRecord>,
+    generations: Vec<Generation>,
     executor: &dyn RenewalExecutor,
     cancellation: &CancellationToken,
 ) -> RenewalBatch {
-    let mut entries = Vec::with_capacity(records.len());
-    for record in records {
+    let mut entries = Vec::with_capacity(generations.len());
+    for generation in generations {
+        let record = generation.record;
         let result = if cancellation.is_cancelled() {
             RenewalResult::Skipped(SkipReason::BatchCancelled)
-        } else if !record.is_in_use {
+        } else if generation.selection == Selection::Historical {
             RenewalResult::Skipped(SkipReason::NoInUseCertificate)
         } else if let Some(reason) = executor.skip_reason(&record) {
             RenewalResult::Skipped(reason)
@@ -266,6 +262,32 @@ async fn run_batch(
     RenewalBatch {
         entries,
         cancelled: cancellation.is_cancelled(),
+    }
+}
+
+const fn timing(now: bool) -> RenewalTiming {
+    if now {
+        RenewalTiming::Now
+    } else {
+        RenewalTiming::Scheduled
+    }
+}
+
+/// The library decides which failures count toward backoff. The terminal's
+/// own interrupt is a cancellation; any other host failure (missing local
+/// account, unreadable configuration) is a counted local failure.
+fn attempt_outcome(mut error: &(dyn std::error::Error + 'static)) -> AttemptOutcome {
+    loop {
+        if let Some(issue) = error.downcast_ref::<IssueError>() {
+            return issue.attempt_outcome();
+        }
+        if error.is::<crate::common::terminal::Canceled>() {
+            return IssueError::Cancelled.attempt_outcome();
+        }
+        match error.source() {
+            Some(source) => error = source,
+            None => return AttemptOutcome::Counted,
+        }
     }
 }
 

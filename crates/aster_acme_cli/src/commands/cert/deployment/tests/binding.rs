@@ -37,7 +37,7 @@ async fn list_and_remove_bindings_work_after_revocation_or_loss_of_current_versi
         if let Some(state) = state {
             let session = fixture
                 .store
-                .open(&current.name, &current.operation_id)
+                .open(&current.record.name, &current.record.operation_id)
                 .await
                 .unwrap();
             let mut record = session.record().await.unwrap();
@@ -139,7 +139,7 @@ async fn deployment_lease_excludes_removal_and_binding_changes_and_releases_afte
     assert!(
         fixture
             .store
-            .renew(&fixture.name, &fixture.account)
+            .renew_now(&fixture.name, &fixture.account)
             .await
             .is_err()
     );
@@ -197,7 +197,7 @@ async fn storage_rechecks_revocation_before_opening_or_adding_deployment() {
         .remove(0);
     let session = fixture
         .store
-        .open(&current.name, &current.operation_id)
+        .open(&current.record.name, &current.record.operation_id)
         .await
         .unwrap();
     let mut saved = session.record().await.unwrap();
@@ -238,6 +238,7 @@ async fn cli_subcommands_add_run_all_or_one_list_and_remove_without_reissuing() 
     let fixture = Fixture::new().await;
     let command = shlex::try_join(child_command("success").iter().map(String::as_str)).unwrap();
     let original = fixture.store.query(IssueQuery::default()).await.unwrap()[0]
+        .record
         .operation_id
         .clone();
     for id in ["nginx", "service"] {
@@ -316,7 +317,7 @@ async fn cli_subcommands_add_run_all_or_one_list_and_remove_without_reissuing() 
     );
     let records = fixture.store.query(IssueQuery::default()).await.unwrap();
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].operation_id, original);
+    assert_eq!(records[0].record.operation_id, original);
 }
 
 #[tokio::test]
@@ -359,14 +360,10 @@ async fn query_counts_bindings_per_certificate_without_persisting_inventory_snap
                 })
                 .await
                 .unwrap();
-            assert!(
-                records
-                    .iter()
-                    .all(|record| record.deployment_count == Some(count))
-            );
-            for record in records {
+            assert!(records.iter().all(|record| record.deployments == count));
+            for generation in records {
                 assert!(
-                    serde_json::to_value(record)
+                    serde_json::to_value(&generation.record)
                         .unwrap()
                         .get("deployment_count")
                         .is_none()
@@ -399,7 +396,7 @@ async fn query_counts_bindings_per_certificate_without_persisting_inventory_snap
             .await
             .unwrap()
             .iter()
-            .all(|record| record.deployment_count == Some(1))
+            .all(|record| record.deployments == 1)
     );
     fixture
         .store
@@ -411,7 +408,7 @@ async fn query_counts_bindings_per_certificate_without_persisting_inventory_snap
         .open(&fixture.name, &renewed.operation_id)
         .await
         .unwrap();
-    assert_eq!(session.record().await.unwrap().deployment_count, Some(0));
+    assert_eq!(session.generation().await.unwrap().deployments, 0);
     let journal = fixture
         .temp
         .path()
@@ -533,7 +530,7 @@ async fn show_exact_binding_is_offline_reads_config_without_private_keys_and_nev
         .unwrap()
         .remove(0);
     let root = fixture.temp.path().join("certs/web");
-    let generation = root.join(current.generation_name());
+    let generation = root.join(current.record.generation_name());
     std::fs::remove_file(generation.join("private-key.pk8")).unwrap();
     let before = std::fs::read(root.join("cert.toml")).unwrap();
     let journal = std::fs::read(generation.join("operation.toml")).unwrap();
@@ -609,7 +606,7 @@ async fn show_works_for_revocation_pending_revoked_and_missing_current_version()
         if let Some(state) = state {
             let session = fixture
                 .store
-                .open(&current.name, &current.operation_id)
+                .open(&current.record.name, &current.record.operation_id)
                 .await
                 .unwrap();
             let mut record = session.record().await.unwrap();

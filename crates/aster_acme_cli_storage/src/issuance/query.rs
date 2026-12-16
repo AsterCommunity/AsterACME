@@ -1,7 +1,7 @@
 //! Bounded file query planner: narrow names and generation prefixes before journal reads.
 use crate::issuance::{
-    CertificateName, IssueError, IssueRecord, managed_file_present, read_journal, selection,
-    valid_operation_id,
+    CertificateName, Generation, IssueError, generation_of, managed_file_present, read_journal,
+    selection, valid_operation_id,
 };
 use crate::issuance::{corrupt, file_error, io_error};
 use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile, StoreLimit};
@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) fn read(root: &Path, query: &IssueQuery) -> Result<Vec<IssueRecord>, IssueError> {
+pub(super) fn read(root: &Path, query: &IssueQuery) -> Result<Vec<Generation>, IssueError> {
     if query
         .operation_id
         .as_deref()
@@ -39,12 +39,13 @@ pub(super) fn read(root: &Path, query: &IssueQuery) -> Result<Vec<IssueRecord>, 
         records.extend(read_identity(&slot, query, &mut scanned)?);
     }
     records.sort_by(|a, b| {
-        b.created_at
-            .cmp(&a.created_at)
-            .then(a.operation_id.cmp(&b.operation_id))
+        b.record
+            .created_at
+            .cmp(&a.record.created_at)
+            .then(a.record.operation_id.cmp(&b.record.operation_id))
     });
     if query.view == IssueView::Managed {
-        records.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
+        records.sort_by(|a, b| a.record.name.as_str().cmp(b.record.name.as_str()));
     }
     Ok(records)
 }
@@ -53,7 +54,7 @@ fn read_identity(
     slot: &Path,
     query: &IssueQuery,
     scanned: &mut usize,
-) -> Result<Vec<IssueRecord>, IssueError> {
+) -> Result<Vec<Generation>, IssueError> {
     if !managed_file_present(&slot.join("cert.toml"))? {
         return Ok(Vec::new());
     }
@@ -105,7 +106,7 @@ fn read_identity(
         if *scanned > 4096 {
             return Err(IssueError::from(CertStoreError::Limit(StoreLimit::Scan)));
         }
-        let mut record = read_journal(&path.join("operation.toml"))?;
+        let record = read_journal(&path.join("operation.toml"))?;
         if record.name != name
             || path.file_name().and_then(|n| n.to_str()) != Some(record.generation_name().as_str())
         {
@@ -120,15 +121,13 @@ fn read_identity(
                 "two generations share one operation ID",
             ));
         }
-        record.is_in_use = config.cert.in_use.as_deref() == Some(record.operation_id.as_str());
-        record.deployment_count = Some(config.cert.deployments.len());
-        versions.push(record);
+        versions.push(generation_of(record, &config));
     }
     if let Some(selected) = config.cert.in_use.as_ref()
         && (query.in_use == Some(true) || !matches!(query.view, IssueView::All))
         && !versions
             .iter()
-            .any(|record| &record.operation_id == selected)
+            .any(|version| &version.record.operation_id == selected)
     {
         return Err(IssueError::from(CertStoreError::NotFound(
             StoreEntry::InUse,
@@ -138,7 +137,7 @@ fn read_identity(
         .view
         .project(versions)?
         .into_iter()
-        .filter(|record| query.matches(record))
+        .filter(|version| query.matches(version))
         .collect())
 }
 

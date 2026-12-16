@@ -14,10 +14,10 @@ fn maintenance_events_preserve_stage_order_severity_and_saved_deployment_times()
     let record = detailed_record();
     let ari = Report {
         entries: [
-            Outcome::Refreshed,
-            Outcome::RetryScheduled,
-            Outcome::Unavailable,
-            Outcome::Skipped,
+            Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Refreshed),
+            Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::RetryScheduled),
+            Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Unavailable),
+            Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Skipped),
             Outcome::Failed(IssueError::InvalidInput("ARI failed")),
             Outcome::Cancelled,
             Outcome::NotStarted,

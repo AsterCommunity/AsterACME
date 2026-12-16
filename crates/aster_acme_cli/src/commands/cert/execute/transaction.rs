@@ -14,11 +14,12 @@ use crate::{
 };
 use aster_acme::storage::account::{AccountKeyStore, AccountStore};
 use aster_acme::storage::issuance::IssueStore as _;
+use aster_acme::storage::issuance::RenewalPreparation;
 use aster_acme::{
     issuance::{IssueError, IssueIdentity, IssueOutcome, IssueRecord},
     solver::ExecutionContext,
 };
-use aster_acme_cli_storage::issuance::{CliIssueStore, RenewalPreparation};
+use aster_acme_cli_storage::issuance::CliIssueStore;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -75,16 +76,7 @@ pub(in crate::commands::cert) async fn transact(
     let allow_chain_prompt = matches!(start, Start::Issue(_)) && matches!(mode, RunMode::Single(_));
     let mut session = match start {
         Start::Issue(input) => prepare_session(store, input, &account, &progress).await?,
-        Start::Renew(start) => match store
-            .prepare_renewal(
-                &start.name,
-                &start.expected_in_use,
-                start.now,
-                start.key_algorithm,
-                &account,
-            )
-            .await?
-        {
+        Start::Renew(start) => match store.renew(&start.name, &start.request, &account).await? {
             RenewalPreparation::Ready(session) => session,
             RenewalPreparation::NotDue(record) => {
                 return Ok(crate::commands::cert::report::CertificateResult::NotDue(
@@ -190,8 +182,8 @@ async fn predecessor_algorithm(
         .await
         .ok()?
         .into_iter()
-        .find(|saved| saved.operation_id == previous.operation_id)
-        .map(|saved| saved.key_algorithm)
+        .find(|saved| saved.record.operation_id == previous.operation_id)
+        .map(|saved| saved.record.key_algorithm)
 }
 
 pub(super) fn report_material(

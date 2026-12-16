@@ -23,7 +23,7 @@ async fn failed_artifact_checks_never_replace_in_use_certificate() {
         .in_use;
     let second = fixture
         .store
-        .renew(&request().name, &fixture.account)
+        .renew_now(&request().name, &fixture.account)
         .await
         .unwrap();
     let mut new = second.record().await.unwrap();
@@ -188,7 +188,7 @@ async fn reopening_a_catalog_committed_download_finishes_its_journal_without_rep
         .unwrap();
     let recovered = resumed.record().await.unwrap();
     assert!(matches!(recovered.phase, IssuancePhase::Completed));
-    assert!(recovered.is_in_use);
+    assert!(resumed.generation().await.unwrap().in_use());
     assert_eq!(recovered.selected_chain, record.selected_chain);
     assert_eq!(recovered.chain_fallback, record.chain_fallback);
 
@@ -271,15 +271,13 @@ async fn scheduled_renewal_recovers_committed_downloads_before_admission_and_rej
             IssuancePhase::Downloading
         );
         if due {
-            assert_eq!(candidates[0].phase, IssuancePhase::Downloading);
+            assert_eq!(candidates[0].record.phase, IssuancePhase::Downloading);
         }
         let result = fixture
             .store
-            .prepare_renewal(
+            .renew(
                 &record.name,
-                &record.operation_id,
-                false,
-                None,
+                &renewal(&record.operation_id, false, None),
                 &fixture.account,
             )
             .await;
@@ -387,11 +385,9 @@ async fn expired_committed_downloads_recover_for_renewal_but_corrupt_artifacts_f
         drop(session);
         let result = fixture
             .store
-            .prepare_renewal(
+            .renew(
                 &record.name,
-                &record.operation_id,
-                false,
-                None,
+                &renewal(&record.operation_id, false, None),
                 &fixture.account,
             )
             .await;
@@ -441,7 +437,7 @@ async fn leaf_only_exports_empty_ca_and_failed_artifact_write_keeps_previous_in_
     );
     let second = fixture
         .store
-        .renew(&request().name, &fixture.account)
+        .renew_now(&request().name, &fixture.account)
         .await
         .unwrap();
     let mut next = second.record().await.unwrap();

@@ -1,10 +1,11 @@
 //! A broken observation remains one item failure and preserves both causes.
 use crate::{
     account::AccountRecord,
-    issuance::{CertificateName, IssueError, IssueRecord, IssueRequest, RenewalRetryState},
+    issuance::{CertificateName, Generation, IssueError, IssueRecord, IssueRequest, Selection},
     maintenance::{Options, Outcome, run_once},
+    renewal::{admission::RenewalRequest, refresh::RefreshStatus},
     storage::{
-        issuance::{IssueSession, IssueStore},
+        issuance::{IssueSession, IssueStore, ObservationSession, RenewalPreparation},
         query::IssueQuery,
     },
     transport::HttpPool,
@@ -34,9 +35,16 @@ fn record(name: &str) -> IssueRecord {
     });
     record
 }
+fn in_use(record: IssueRecord) -> Generation {
+    Generation {
+        record,
+        selection: Selection::InUse,
+        deployments: 0,
+    }
+}
 #[async_trait]
-impl IssueSession for Session {
-    async fn record(&self) -> Result<IssueRecord, IssueError> {
+impl ObservationSession for Session {
+    async fn generation(&self) -> Result<Generation, IssueError> {
         if self.record.name.as_str() == "a-broken" {
             let read = self.reads.fetch_add(1, Ordering::SeqCst);
             return Err(IssueError::InvalidInput(if read == 0 {
@@ -45,24 +53,9 @@ impl IssueSession for Session {
                 "durable readback failed"
             }));
         }
-        Ok(self.record.clone())
+        Ok(in_use(self.record.clone()))
     }
     async fn save(&self, _: &IssueRecord) -> Result<(), IssueError> {
-        unreachable!()
-    }
-    async fn certificate_key(&self) -> Result<Vec<u8>, IssueError> {
-        unreachable!()
-    }
-    async fn csr(&self) -> Result<Vec<u8>, IssueError> {
-        unreachable!()
-    }
-    async fn complete(&self, _: &IssueRecord, _: &[u8]) -> Result<IssueRecord, IssueError> {
-        unreachable!()
-    }
-    async fn record_renewal_failure(
-        &self,
-        _: crate::renewal::admission::RenewalFailure,
-    ) -> Result<RenewalRetryState, IssueError> {
         unreachable!()
     }
 }
@@ -78,8 +71,9 @@ impl IssueStore for Store {
     async fn renew(
         &self,
         _: &CertificateName,
+        _: &RenewalRequest,
         _: &AccountRecord,
-    ) -> Result<Box<dyn IssueSession>, IssueError> {
+    ) -> Result<RenewalPreparation, IssueError> {
         unreachable!()
     }
     async fn open(
@@ -89,18 +83,21 @@ impl IssueStore for Store {
     ) -> Result<Box<dyn IssueSession>, IssueError> {
         unreachable!()
     }
-    async fn open_observation(
+    async fn observe(
         &self,
         name: &CertificateName,
         _: &str,
-    ) -> Result<Box<dyn IssueSession>, IssueError> {
+    ) -> Result<Box<dyn ObservationSession>, IssueError> {
         Ok(Box::new(Session {
             record: record(name.as_str()),
             reads: AtomicUsize::new(0),
         }))
     }
-    async fn query(&self, _: IssueQuery) -> Result<Vec<IssueRecord>, IssueError> {
-        Ok(vec![record("b-healthy"), record("a-broken")])
+    async fn query(&self, _: IssueQuery) -> Result<Vec<Generation>, IssueError> {
+        Ok(vec![
+            in_use(record("b-healthy")),
+            in_use(record("a-broken")),
+        ])
     }
 }
 #[tokio::test]
@@ -128,5 +125,8 @@ async fn failed_readback_preserves_original_failure_and_later_items_still_run() 
         other => panic!("unexpected outcome: {other:?}"),
     }
     assert!(broken.renew_at.is_none() && broken.next_check_at.is_none());
-    assert!(matches!(report.entries[1].outcome, Outcome::Skipped));
+    assert!(matches!(
+        report.entries[1].outcome,
+        Outcome::Refresh(RefreshStatus::Skipped)
+    ));
 }

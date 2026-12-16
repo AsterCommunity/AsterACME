@@ -1,6 +1,6 @@
 //! One finite maintenance cycle for external schedulers and future daemon loops.
 use crate::{
-    issuance::{CertificateName, IssueError, IssueRecord},
+    issuance::{CertificateName, Generation, IssueError},
     renewal::refresh::{RefreshCycle, RefreshStatus},
     solver::ExecutionContext,
     storage::{
@@ -25,14 +25,14 @@ pub trait AutomaticTasks {
     /// Renew the supplied due snapshot. Per-certificate eligibility may depend on host solvers.
     async fn renew(
         &self,
-        candidates: Vec<IssueRecord>,
+        candidates: Vec<Generation>,
         cancellation: &CancellationToken,
     ) -> Self::Renewals;
 
     /// Retry deployments for certificates with configured deployment bindings.
     async fn deploy(
         &self,
-        candidates: Vec<IssueRecord>,
+        candidates: Vec<Generation>,
         cancellation: &CancellationToken,
     ) -> Self::Deployments;
 }
@@ -85,7 +85,7 @@ pub async fn run_cycle<T: AutomaticTasks>(
             ..IssueQuery::default()
         })
         .await?;
-    renewals.sort_by(|left, right| left.name.as_str().cmp(right.name.as_str()));
+    renewals.sort_by(|left, right| left.record.name.as_str().cmp(right.record.name.as_str()));
     let renewal_results = tasks.renew(renewals, cancellation).await;
     if cancellation.is_cancelled() {
         return Ok(CycleReport {
@@ -102,8 +102,8 @@ pub async fn run_cycle<T: AutomaticTasks>(
             ..IssueQuery::default()
         })
         .await?;
-    deployments.retain(|record| record.deployment_count.is_some_and(|count| count > 0));
-    deployments.sort_by(|left, right| left.name.as_str().cmp(right.name.as_str()));
+    deployments.retain(|generation| generation.deployments > 0);
+    deployments.sort_by(|left, right| left.record.name.as_str().cmp(right.record.name.as_str()));
     let deployment_results = tasks.deploy(deployments, cancellation).await;
     Ok(CycleReport {
         ari,
@@ -132,14 +132,8 @@ impl Default for Options {
 /// Outcome of one due inventory item; negative observations are never hidden as success.
 #[derive(Debug)]
 pub enum Outcome {
-    /// A CA response updated/preserved the chosen plan and normal recheck schedule.
-    Refreshed,
-    /// ARI failure or missing/invalid retry guidance retained a plan and fallback recheck.
-    RetryScheduled,
-    /// Discovered CA does not advertise ARI; the existing fallback is retained.
-    Unavailable,
-    /// Snapshot eligibility changed while waiting for the certificate lease.
-    Skipped,
+    /// The refresh ran under the certificate lease.
+    Refresh(RefreshStatus),
     /// Storage/discovery or per-certificate execution failed; continue other certificates.
     Failed(IssueError),
     /// User cancellation stopped work; any persisted refresh intent is retained.
@@ -180,14 +174,12 @@ pub trait Observer: Send + Sync {
     fn observed(&self, entry: &Entry);
 }
 
-/// Refresh due ARI suggestions once. Safe to invoke from cron or another runtime.
-/// A query snapshot is revalidated under the same lease used by issue/renew/revoke.
-/// Only ARI GETs and directory discovery occur; private account keys are unnecessary.
-/// # Errors
-/// Returns invalid settings or inventory failures. Per-item failures remain in the report.
-/// Each certificate has its own budget; cancellation stops subsequent work while
-/// awaiting started storage IO. This function never starts a resident scheduler or installs signal handlers.
-pub async fn run_once(
+// Refresh due ARI suggestions once. Safe to invoke from cron or another runtime.
+// A query snapshot is revalidated under the same lease used by issue/renew/revoke.
+// Only ARI GETs and directory discovery occur; private account keys are unnecessary.
+// Each certificate has its own budget; cancellation stops subsequent work while
+// awaiting started storage IO.
+async fn run_once(
     store: &dyn IssueStore,
     pool: &HttpPool,
     options: &Options,
@@ -212,10 +204,11 @@ pub async fn run_once(
         })
         .await?;
     records.sort_by(|a, b| {
-        a.name
+        a.record
+            .name
             .as_str()
-            .cmp(b.name.as_str())
-            .then(a.operation_id.cmp(&b.operation_id))
+            .cmp(b.record.name.as_str())
+            .then(a.record.operation_id.cmp(&b.record.operation_id))
     });
     if let Some(observer) = observer
         && !records.is_empty()
@@ -228,7 +221,8 @@ pub async fn run_once(
         ..Report::default()
     };
     let mut refresh = RefreshCycle::new(pool, options.transport.clone());
-    for record in records {
+    for generation in records {
+        let record = &generation.record;
         let mut entry = Entry {
             name: record.name.clone(),
             operation_id: record.operation_id.clone(),
@@ -243,7 +237,7 @@ pub async fn run_once(
                 cancellation: cancellation.clone(),
                 deadline: Instant::now() + options.certificate_timeout,
             };
-            let result = refresh_one(store, &record, &mut refresh, &context).await;
+            let result = refresh_one(store, record, &mut refresh, &context).await;
             match result {
                 Ok((outcome, saved)) => {
                     report.cancelled |= matches!(outcome, Outcome::Cancelled);
@@ -275,32 +269,23 @@ pub async fn run_once(
 
 async fn refresh_one(
     store: &dyn IssueStore,
-    snapshot: &IssueRecord,
+    snapshot: &crate::issuance::IssueRecord,
     refresh: &mut RefreshCycle<'_>,
     execution: &ExecutionContext,
-) -> Result<(Outcome, IssueRecord), IssueError> {
+) -> Result<(Outcome, crate::issuance::IssueRecord), IssueError> {
     // Do not drop a pending storage future at cancellation: it may own blocking
     // IO. Store lock acquisition is independently bounded; recheck immediately after.
-    let mut session = store
-        .open_observation(&snapshot.name, &snapshot.operation_id)
+    let session = store
+        .observe(&snapshot.name, &snapshot.operation_id)
         .await?;
-    let result = refresh.refresh(session.as_mut(), execution).await;
-    let error = match result {
-        Ok(result) => {
-            let outcome = match result.status {
-                RefreshStatus::Refreshed => Outcome::Refreshed,
-                RefreshStatus::RetryScheduled => Outcome::RetryScheduled,
-                RefreshStatus::Unavailable => Outcome::Unavailable,
-                RefreshStatus::Skipped => Outcome::Skipped,
-            };
-            return Ok((outcome, result.record));
-        }
+    let error = match refresh.refresh(session.as_ref(), execution).await {
+        Ok(result) => return Ok((Outcome::Refresh(result.status), result.generation.record)),
         Err(error) => error,
     };
     // The refresh may have saved retry intent before cancellation. Read durable
     // state while still holding the lease, including on a network/deadline error.
-    let saved = match session.record().await {
-        Ok(saved) => saved,
+    let saved = match session.generation().await {
+        Ok(saved) => saved.record,
         Err(readback) => {
             return Err(IssueError::MaintenanceReadback {
                 operation: Box::new(error),

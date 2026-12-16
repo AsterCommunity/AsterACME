@@ -19,7 +19,7 @@ async fn certificate_removal_deletes_all_generations_keeps_lock_and_account_with
     drop(session);
     let other = fixture
         .store
-        .renew(&request().name, &fixture.account)
+        .renew_now(&request().name, &fixture.account)
         .await
         .unwrap();
     let other_record = other.record().await.unwrap();
@@ -340,7 +340,7 @@ async fn single_historical_removal_preserves_in_use_unfinished_requests_and_othe
     let in_use = completed_generation(&fixture).await;
     let pending = fixture
         .store
-        .renew(&request().name, &fixture.account)
+        .renew_now(&request().name, &fixture.account)
         .await
         .unwrap();
     let pending_record = pending.record().await.unwrap();
@@ -373,12 +373,12 @@ async fn single_historical_removal_preserves_in_use_unfinished_requests_and_othe
     assert!(
         remaining
             .iter()
-            .any(|r| r.operation_id == in_use.operation_id && r.is_in_use)
+            .any(|r| r.record.operation_id == in_use.operation_id && r.in_use())
     );
     assert!(
         remaining
             .iter()
-            .any(|r| r.operation_id == pending_record.operation_id && !r.is_in_use)
+            .any(|r| r.record.operation_id == pending_record.operation_id && !r.in_use())
     );
 }
 
@@ -409,7 +409,7 @@ async fn removing_in_use_clears_selection_without_promoting_any_historical_versi
     assert!(!slot.join(in_use.generation_name()).exists());
     let remaining = fixture.store.query(IssueQuery::default()).await.unwrap();
     assert_eq!(remaining.len(), 1);
-    assert!(!remaining[0].is_in_use);
+    assert!(!remaining[0].in_use());
     fixture
         .store
         .prepare_removal(&old.name, RemovalScope::Operation(old.operation_id.clone()))
@@ -439,7 +439,7 @@ async fn history_cleanup_preserves_in_use_pending_and_is_repeatable_without_side
     let in_use = completed_generation(&fixture).await;
     let session = fixture
         .store
-        .renew(&request().name, &fixture.account)
+        .renew_now(&request().name, &fixture.account)
         .await
         .unwrap();
     let pending = session.record().await.unwrap();
@@ -512,7 +512,24 @@ async fn history_without_consistent_in_use_and_unknown_operation_delete_nothing(
             .await
             .is_err()
     );
-    let in_use = completed_generation(&fixture).await;
+    let in_use = complete(
+        &fixture,
+        fixture
+            .store
+            .open(&pending.name, &pending.operation_id)
+            .await
+            .unwrap()
+            .as_ref(),
+    )
+    .await;
+    // An unfinished renewal is pending beside the selected certificate.
+    drop(
+        fixture
+            .store
+            .renew_now(&in_use.name, &fixture.account)
+            .await
+            .unwrap(),
+    );
     let slot = fixture.store.slot(&in_use.name);
     // Unix exposes a link; Windows exposes a complete copied directory.
     // Removing the native view must preserve its backing generation on both.
@@ -628,7 +645,7 @@ async fn revoked_cleanup_preserves_unrevoked_in_use_and_incomplete_requests() {
     let in_use = completed_generation(&fixture).await;
     let session = fixture
         .store
-        .renew(&request().name, &fixture.account)
+        .renew_now(&request().name, &fixture.account)
         .await
         .unwrap();
     let pending = session.record().await.unwrap();

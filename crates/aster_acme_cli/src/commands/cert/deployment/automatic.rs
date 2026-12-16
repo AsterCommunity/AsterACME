@@ -20,12 +20,12 @@ pub(crate) async fn retry_due(
     timeout: Duration,
     cancellation: &tokio_util::sync::CancellationToken,
     cli: &crate::common::context::CommandContext,
-    records: Vec<aster_acme::issuance::IssueRecord>,
+    records: Vec<aster_acme::issuance::Generation>,
 ) -> Vec<DeploymentReport> {
     let now = time::OffsetDateTime::now_utc();
     let progress = Progress::new(cli.output.clone());
     let mut reports = Vec::new();
-    for record in records {
+    for record in records.into_iter().map(|generation| generation.record) {
         if cancellation.is_cancelled() {
             break;
         }

@@ -13,6 +13,7 @@ use crate::{
 };
 use aster_acme::{
     maintenance::{self, Observer, Options, Outcome, Report},
+    renewal::refresh::RefreshStatus,
     transport::TransportOptions,
 };
 use aster_acme_cli_storage::issuance::CliIssueStore;
@@ -196,7 +197,7 @@ impl maintenance::AutomaticTasks for CliAutomaticTasks<'_> {
 
     async fn renew(
         &self,
-        candidates: Vec<aster_acme::issuance::IssueRecord>,
+        candidates: Vec<aster_acme::issuance::Generation>,
         cancellation: &CancellationToken,
     ) -> Self::Renewals {
         crate::commands::cert::renewal::execute_automatic(
@@ -212,7 +213,7 @@ impl maintenance::AutomaticTasks for CliAutomaticTasks<'_> {
 
     async fn deploy(
         &self,
-        candidates: Vec<aster_acme::issuance::IssueRecord>,
+        candidates: Vec<aster_acme::issuance::Generation>,
         cancellation: &CancellationToken,
     ) -> Self::Deployments {
         crate::commands::cert::deployment::automatic::retry_due(
@@ -229,12 +230,12 @@ impl maintenance::AutomaticTasks for CliAutomaticTasks<'_> {
 pub(crate) fn exit_status(report: &DaemonReport) -> ExitStatus {
     if report.ari.cancelled || report.renewals.was_cancelled() || report.deployment_cancelled {
         ExitStatus::Cancelled
-    } else if report
-        .ari
-        .entries
-        .iter()
-        .any(|entry| matches!(entry.outcome, Outcome::Failed(_) | Outcome::RetryScheduled))
-        || report.renewals.has_failures()
+    } else if report.ari.entries.iter().any(|entry| {
+        matches!(
+            entry.outcome,
+            Outcome::Failed(_) | Outcome::Refresh(RefreshStatus::RetryScheduled)
+        )
+    }) || report.renewals.has_failures()
         || report
             .deployment_retries
             .iter()

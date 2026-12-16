@@ -5,6 +5,7 @@ use crate::commands::cert::execute::issuance::allocate_certificate;
 use crate::commands::cert::execute::transaction::{attach_deployment_results, report_material};
 use crate::commands::cert::execute::*;
 use crate::commands::cert::progress::Progress;
+use crate::commands::cert::test_support::RenewNow as _;
 use crate::common::args::{HttpArgs, LocalArgs};
 use crate::{commands::account::args::AccountArgs, common::context::CliSettings};
 use aster_acme::storage::account::{AccountKeyStore, AccountStore};
@@ -53,7 +54,7 @@ async fn external_dns_renewal_uses_the_shared_automatic_deployment_path() {
     let mut predecessor: Option<String> = None;
     for renewal in [false, true] {
         let session = if renewal {
-            store.renew(&request.name, &account).await.unwrap()
+            store.renew_now(&request.name, &account).await.unwrap()
         } else {
             store.create(&request, &account).await.unwrap()
         };
@@ -167,7 +168,7 @@ async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_cou
         let store = CliIssueStore::new(temp.path().into());
         let account = allocation_account();
         let current = renewal_failure_predecessor(&store, temp.path(), &account).await;
-        let mut attempt = store.renew(&current.name, &account).await.unwrap();
+        let mut attempt = store.renew_now(&current.name, &account).await.unwrap();
         let mut record = attempt.record().await.unwrap();
         let observed_at = time::OffsetDateTime::now_utc();
         let deadline = |minutes| observed_at + time::Duration::minutes(minutes);
@@ -213,19 +214,28 @@ async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_cou
         assert!(error.is::<IssueError>());
         drop(attempt);
         let saved = store
-            .open_observation(&current.name, &current.operation_id)
+            .observe(&current.name, &current.operation_id)
             .await
             .unwrap()
-            .record()
+            .generation()
             .await
-            .unwrap();
+            .unwrap()
+            .record;
         assert_eq!(saved.renewal_retry.is_some(), !cancelled);
         if let Some(retry) = saved.renewal_retry {
             assert_eq!(retry.failures, 1);
             assert_eq!(retry.ca_retry_at, expected_minutes.map(deadline));
             if expected_minutes.is_some() {
                 let error = store
-                    .prepare_renewal(&current.name, &current.operation_id, true, None, &account)
+                    .renew(
+                        &current.name,
+                        &crate::commands::cert::test_support::renewal(
+                            &current.operation_id,
+                            true,
+                            None,
+                        ),
+                        &account,
+                    )
                     .await
                     .err()
                     .expect("--now must preserve the CA deadline");
@@ -255,7 +265,7 @@ async fn rejected_csr_guidance_names_cert_renew_only_for_renewals() {
         cancellation: CancellationToken::new(),
         deadline: Instant::now(),
     };
-    let mut renewal = store.renew(&current.name, &account).await.unwrap();
+    let mut renewal = store.renew_now(&current.name, &account).await.unwrap();
     let mut renewal_record = renewal.record().await.unwrap();
     renewal_record.finalize_rejection = Some(rejection.clone());
     renewal.save(&renewal_record).await.unwrap();
@@ -433,7 +443,7 @@ async fn renewal_material_logs_name_before_ca_for_each_batch_item() {
 #[tokio::test]
 async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_changed() {
     use aster_acme::crypto::key_algorithm::KeyAlgorithm;
-    use aster_acme_cli_storage::issuance::RenewalPreparation;
+    use aster_acme::storage::issuance::RenewalPreparation;
     let temp = tempfile::tempdir().unwrap();
     let options = AccountArgs {
         data_dir: Some(temp.path().into()),
@@ -478,7 +488,11 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
     drop(initial);
     // Same algorithm: the label keeps the plain form with no previous suffix.
     let RenewalPreparation::Ready(same) = store
-        .prepare_renewal(&record.name, &record.operation_id, true, None, &account)
+        .renew(
+            &record.name,
+            &crate::commands::cert::test_support::renewal(&record.operation_id, true, None),
+            &account,
+        )
         .await
         .unwrap()
     else {
@@ -518,11 +532,13 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
     assert!(!text.contains("previous"), "{text}");
     // A different algorithm shows both the new and the previous choice.
     let RenewalPreparation::Ready(rekeyed) = store
-        .prepare_renewal(
+        .renew(
             &record.name,
-            &same_record.operation_id,
-            false,
-            Some(KeyAlgorithm::EcdsaP384),
+            &crate::commands::cert::test_support::renewal(
+                &same_record.operation_id,
+                false,
+                Some(KeyAlgorithm::EcdsaP384),
+            ),
             &account,
         )
         .await

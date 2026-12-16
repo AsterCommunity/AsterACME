@@ -8,6 +8,7 @@ use crate::commands::cert::validation::ValidationMethod;
 use aster_acme::issuance::{IssueError, IssueRecord, LeaseKind};
 use aster_acme::storage::issuance::IssueStore as _;
 use aster_acme::storage::query::IssueQuery;
+use aster_acme_core::renewal::RenewalTiming;
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
@@ -33,21 +34,22 @@ async fn hold_registry(data_dir: &Path) -> std::fs::File {
 async fn saved(fixture: &LocalFixture, record: &IssueRecord) -> IssueRecord {
     fixture
         .store
-        .open_observation(&record.name, &record.operation_id)
+        .observe(&record.name, &record.operation_id)
         .await
         .unwrap()
-        .record()
+        .generation()
         .await
         .unwrap()
+        .record
 }
 
 async fn make_due(fixture: &LocalFixture, record: &IssueRecord) {
     let session = fixture
         .store
-        .open_observation(&record.name, &record.operation_id)
+        .observe(&record.name, &record.operation_id)
         .await
         .unwrap();
-    let mut due = session.record().await.unwrap();
+    let mut due = session.generation().await.unwrap().record;
     due.renewal.as_mut().unwrap().renew_at =
         time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
     session.save(&due).await.unwrap();
@@ -65,7 +67,7 @@ async fn manual_renew_waiting_on_provider_registry_keeps_failure_count_and_retry
         settings: &fixture.settings,
         store: &fixture.store,
         run: &fixture.run,
-        immediate: false,
+        timing: RenewalTiming::Scheduled,
         automatic: false,
         key_algorithm: None,
         cancellation: None,
@@ -152,7 +154,7 @@ async fn unsafe_provider_registry_is_a_storage_failure_that_advances_backoff() {
         settings: &fixture.settings,
         store: &fixture.store,
         run: &fixture.run,
-        immediate: true,
+        timing: RenewalTiming::Now,
         automatic: false,
         key_algorithm: None,
         cancellation: None,

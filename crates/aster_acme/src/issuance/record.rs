@@ -16,13 +16,6 @@ pub struct IssueRecord {
     pub challenge: crate::challenge::ChallengeKind,
     /// Non-secret implementation configuration, interpreted only by the caller.
     pub solver_config: serde_json::Value,
-    /// Adapter-provided `in_use` selection snapshot; never persisted in the journal.
-    #[serde(skip)]
-    pub is_in_use: bool,
-    /// Adapter-provided deployment binding count; `None` means unavailable.
-    /// This local inventory snapshot is never persisted in the issuance journal.
-    #[serde(skip)]
-    pub deployment_count: Option<usize>,
     /// Previous `in_use` generation; retained across retries and restart.
     #[serde(default)]
     pub renewal_of: Option<RenewalPredecessor>,
@@ -105,16 +98,6 @@ pub struct IssueRecord {
 }
 
 impl IssueRecord {
-    /// Catalog commitment may precede the final journal phase write. This is
-    /// only a recovery candidate: the execution adapter must validate the saved
-    /// artifacts and finish publication before admitting another renewal.
-    pub(crate) fn publication_recovery_pending(&self) -> bool {
-        self.is_in_use
-            && self.phase == IssuancePhase::Downloading
-            && self.selected_chain.is_some()
-            && self.renewal.is_some()
-    }
-
     /// Long-lived publication carried forward from the confirmed generation.
     /// Current observations replace the same method-owned publication scope;
     /// unrefreshed scopes survive CA authorization reuse without history growth.

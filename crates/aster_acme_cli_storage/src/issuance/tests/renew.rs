@@ -2,7 +2,7 @@ use crate::issuance::tests::*;
 
 #[tokio::test]
 async fn renewal_fallback_and_ari_selection_survive_reopen_without_new_get_or_key_changes() {
-    use aster_acme::renewal::{RenewalService, RenewalSource};
+    use aster_acme::renewal::RenewalSource;
     let fixture = fixture().await;
     let session = fixture
         .store
@@ -50,19 +50,16 @@ async fn renewal_fallback_and_ari_selection_survive_reopen_without_new_get_or_ke
         .expect(1)
         .mount(&fixture.server)
         .await;
-    let client = aster_acme::transport::HttpPool::default()
-        .discover(
-            record.directory.clone(),
-            TransportOptions {
-                allow_loopback_http: true,
-                ..TransportOptions::default()
-            },
-        )
-        .await
-        .unwrap();
-    let service = RenewalService::new(Arc::new(client));
+    let pool = aster_acme::transport::HttpPool::default();
+    let mut service = aster_acme::renewal::refresh::RefreshCycle::new(
+        &pool,
+        TransportOptions {
+            allow_loopback_http: true,
+            ..TransportOptions::default()
+        },
+    );
     drop(session);
-    let mut reopened = fixture
+    let reopened = fixture
         .store
         .open(&record.name, &record.operation_id)
         .await
@@ -72,21 +69,23 @@ async fn renewal_fallback_and_ari_selection_survive_reopen_without_new_get_or_ke
         fallback.renew_at
     );
     let refreshed = service
-        .refresh(reopened.as_mut(), &execution().context)
+        .refresh(reopened.as_ref(), &execution().context)
         .await
         .unwrap();
-    let ari = refreshed.renewal.unwrap();
+    let ari = refreshed.generation.record.renewal.unwrap();
     assert_eq!(ari.source, RenewalSource::Ari);
     drop(reopened);
-    let mut reopened = fixture
+    let reopened = fixture
         .store
         .open(&record.name, &record.operation_id)
         .await
         .unwrap();
     let durable = service
-        .refresh(reopened.as_mut(), &execution().context)
+        .refresh(reopened.as_ref(), &execution().context)
         .await
         .unwrap()
+        .generation
+        .record
         .renewal
         .unwrap();
     assert_eq!(durable.renew_at, ari.renew_at);
@@ -109,7 +108,7 @@ async fn renewed_generation_keeps_the_managed_definition_and_rejects_changed_acc
     let old_key = fs::read(slot.join(initial.generation_name()).join("private-key.pk8")).unwrap();
     let session = fixture
         .store
-        .renew(&initial.name, &fixture.account)
+        .renew_now(&initial.name, &fixture.account)
         .await
         .unwrap();
     let next = session.record().await.unwrap();
@@ -118,7 +117,10 @@ async fn renewed_generation_keeps_the_managed_definition_and_rejects_changed_acc
     assert_eq!(next.account_name, initial.account_name);
     assert_eq!(next.account_id, initial.account_id);
     assert_ne!(next.operation_id, initial.operation_id);
-    assert!(!next.is_in_use);
+    assert_eq!(
+        selection(&slot).unwrap().cert.in_use.as_deref(),
+        Some(initial.operation_id.as_str())
+    );
     assert_eq!(fs::read(slot.join("cert.toml")).unwrap(), definition);
     assert_ne!(
         fs::read(slot.join(next.generation_name()).join("private-key.pk8")).unwrap(),
@@ -131,7 +133,13 @@ async fn renewed_generation_keeps_the_managed_definition_and_rejects_changed_acc
             "account" => other.account_id = "another".into(),
             _ => other.directory_url = AcmeUrl::new("https://other.example/directory").unwrap(),
         }
-        assert!(fixture.store.renew(&initial.name, &other).await.is_err());
+        assert!(
+            fixture
+                .store
+                .renew_now(&initial.name, &other)
+                .await
+                .is_err()
+        );
     }
     assert_eq!(
         fixture
@@ -192,7 +200,7 @@ async fn certificate_algorithm_is_fixed_in_definition_journal_recovery_and_new_r
         // Preparing a renewal uses the existing key choice, with new fixed material.
         let renewed = fixture
             .store
-            .renew(&record.name, &fixture.account)
+            .renew_now(&record.name, &fixture.account)
             .await
             .unwrap();
         let next = renewed.record().await.unwrap();
@@ -333,7 +341,7 @@ async fn scheduled_renewal_keeps_name_definition_and_promotes_new_key_with_and_w
         assert!(matches!(
             fixture
                 .store
-                .prepare_renewal(name, id, false, None, &fixture.account)
+                .renew(name, &renewal(&id, false, None), &fixture.account)
                 .await,
             Ok(RenewalPreparation::NotDue(_))
         ));
@@ -348,7 +356,7 @@ async fn scheduled_renewal_keeps_name_definition_and_promotes_new_key_with_and_w
         );
         let RenewalPreparation::Ready(session) = fixture
             .store
-            .prepare_renewal(name, id, true, None, &fixture.account)
+            .renew(name, &renewal(&id, true, None), &fixture.account)
             .await
             .unwrap()
         else {
@@ -373,7 +381,7 @@ async fn scheduled_renewal_keeps_name_definition_and_promotes_new_key_with_and_w
         // A subsequent command, even without --now, resumes the same durable operation.
         let RenewalPreparation::Ready(mut resumed) = fixture
             .store
-            .prepare_renewal(name, id, false, None, &fixture.account)
+            .renew(name, &renewal(&id, false, None), &fixture.account)
             .await
             .unwrap()
         else {
@@ -433,7 +441,11 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
     assert!(
         fixture
             .store
-            .prepare_renewal(&in_use.name, "stale", true, None, &fixture.account)
+            .renew(
+                &in_use.name,
+                &renewal("stale", true, None),
+                &fixture.account
+            )
             .await
             .is_err()
     );
@@ -449,11 +461,9 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
     assert!(
         fixture
             .store
-            .prepare_renewal(
+            .renew(
                 &in_use.name,
-                &in_use.operation_id,
-                true,
-                None,
+                &renewal(&in_use.operation_id, true, None),
                 &fixture.account
             )
             .await
@@ -472,11 +482,9 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
     drop(session);
     let RenewalPreparation::Ready(renewal) = fixture
         .store
-        .prepare_renewal(
+        .renew(
             &in_use.name,
-            &in_use.operation_id,
-            false,
-            None,
+            &renewal(&in_use.operation_id, false, None),
             &fixture.account,
         )
         .await
@@ -582,11 +590,9 @@ async fn interrupted_manual_renewal_retains_old_in_use_and_resumes_the_same_orde
     let stage = mount_flow(&fixture).await;
     let RenewalPreparation::Ready(mut session) = fixture
         .store
-        .prepare_renewal(
+        .renew(
             &in_use.name,
-            &in_use.operation_id,
-            true,
-            None,
+            &renewal(&in_use.operation_id, true, None),
             &fixture.account,
         )
         .await
@@ -608,11 +614,9 @@ async fn interrupted_manual_renewal_retains_old_in_use_and_resumes_the_same_orde
     drop(session);
     let RenewalPreparation::Ready(mut restored) = fixture
         .store
-        .prepare_renewal(
+        .renew(
             &in_use.name,
-            &in_use.operation_id,
-            false,
-            None,
+            &renewal(&in_use.operation_id, false, None),
             &fixture.account,
         )
         .await
@@ -668,11 +672,9 @@ async fn renewal_rejects_missing_or_changed_replaces_echo_without_redoing_new_or
         let in_use = completed_generation(&fixture).await;
         let RenewalPreparation::Ready(mut session) = fixture
             .store
-            .prepare_renewal(
+            .renew(
                 &in_use.name,
-                &in_use.operation_id,
-                true,
-                None,
+                &renewal(&in_use.operation_id, true, None),
                 &fixture.account,
             )
             .await
@@ -710,11 +712,9 @@ async fn renewal_rejects_missing_or_changed_replaces_echo_without_redoing_new_or
         drop(session);
         let RenewalPreparation::Ready(mut session) = fixture
             .store
-            .prepare_renewal(
+            .renew(
                 &in_use.name,
-                &in_use.operation_id,
-                false,
-                None,
+                &renewal(&in_use.operation_id, false, None),
                 &fixture.account,
             )
             .await
@@ -763,7 +763,7 @@ async fn renewing_an_expired_predecessor_does_not_try_to_reschedule_the_old_cert
     atomic_write(&generation.join("fullchain.pem"), leaf.as_bytes()).unwrap();
     let next = fixture
         .store
-        .renew(&old.name, &fixture.account)
+        .renew_now(&old.name, &fixture.account)
         .await
         .unwrap();
     assert_eq!(
@@ -779,7 +779,7 @@ async fn renewing_an_expired_predecessor_does_not_try_to_reschedule_the_old_cert
     drop(next);
     let reopened = fixture
         .store
-        .renew(&old.name, &fixture.account)
+        .renew_now(&old.name, &fixture.account)
         .await
         .unwrap();
     assert_eq!(

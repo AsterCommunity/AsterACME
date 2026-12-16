@@ -63,9 +63,14 @@ async fn certificate_lock_contention_is_a_lease_wait_and_an_unusable_lock_a_stor
         .create(&request(), &fixture.account)
         .await
         .unwrap();
+    // The certificate lease is taken before the definition is read.
     let error = fixture
         .store
-        .renew(&request().name, &fixture.account)
+        .renew(
+            &request().name,
+            &renewal("unread", true, None),
+            &fixture.account,
+        )
         .await
         .err();
     assert!(

@@ -81,7 +81,7 @@ async fn catalog_ignores_finder_files_at_both_levels_without_hiding_broken_gener
     }
     let records = fixture.store.query(IssueQuery::default()).await.unwrap();
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].operation_id, record.operation_id);
+    assert_eq!(records[0].record.operation_id, record.operation_id);
     let opened = fixture
         .store
         .open(&record.name, &record.operation_id)

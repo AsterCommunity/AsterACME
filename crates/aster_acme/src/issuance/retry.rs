@@ -119,14 +119,14 @@ impl RenewalRetryState {
     pub fn admission(
         &self,
         now: time::OffsetDateTime,
-        immediate: bool,
+        timing: aster_acme_core::renewal::RenewalTiming,
     ) -> aster_acme_core::renewal::RetryAdmission {
         aster_acme_core::renewal::retry_admission(
             self.blocked_reason.is_some(),
             self.retry_at,
             self.ca_retry_at,
             now,
-            immediate,
+            timing,
         )
     }
 

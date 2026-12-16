@@ -142,10 +142,22 @@ fn entry(outcome: Outcome) -> Entry {
 #[test]
 fn reports_preserve_partial_results_machine_times_and_disposition() {
     for (outcome, status) in [
-        (Outcome::Refreshed, ExitStatus::Success),
-        (Outcome::Unavailable, ExitStatus::Success),
-        (Outcome::Skipped, ExitStatus::Success),
-        (Outcome::RetryScheduled, ExitStatus::Failed),
+        (
+            Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Refreshed),
+            ExitStatus::Success,
+        ),
+        (
+            Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Unavailable),
+            ExitStatus::Success,
+        ),
+        (
+            Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Skipped),
+            ExitStatus::Success,
+        ),
+        (
+            Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::RetryScheduled),
+            ExitStatus::Failed,
+        ),
         (
             Outcome::Failed(IssueError::InvalidInput("broken\nmetadata")),
             ExitStatus::Failed,
@@ -168,7 +180,9 @@ fn reports_preserve_partial_results_machine_times_and_disposition() {
     }
     let report = daemon_report(Report {
         entries: vec![
-            entry(Outcome::Refreshed),
+            entry(Outcome::Refresh(
+                aster_acme::renewal::refresh::RefreshStatus::Refreshed,
+            )),
             entry(Outcome::Cancelled),
             entry(Outcome::NotStarted),
         ],
@@ -247,12 +261,12 @@ fn native_daemon_help_paths_include_cron_and_never_require_execution_inputs() {
 fn maintenance_lists_use_shared_header_status_and_diagnostic_styles() {
     for (outcome, status_style, badge) in [
         (
-            Outcome::Refreshed,
+            Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Refreshed),
             crate::common::output::Style::Green,
             "[INFO]",
         ),
         (
-            Outcome::RetryScheduled,
+            Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::RetryScheduled),
             crate::common::output::Style::Yellow,
             "[WARN]",
         ),
@@ -325,10 +339,10 @@ fn streamed_cycle_status_reflects_cancellation_in_any_stage() {
 #[test]
 fn streamed_report_matches_standalone_document_for_every_ari_outcome() {
     for outcome in [
-        Outcome::Refreshed,
-        Outcome::RetryScheduled,
-        Outcome::Unavailable,
-        Outcome::Skipped,
+        Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Refreshed),
+        Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::RetryScheduled),
+        Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Unavailable),
+        Outcome::Refresh(aster_acme::renewal::refresh::RefreshStatus::Skipped),
         Outcome::Cancelled,
         Outcome::NotStarted,
         Outcome::Failed(IssueError::MaintenanceReadback {

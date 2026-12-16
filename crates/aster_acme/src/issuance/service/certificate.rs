@@ -280,9 +280,17 @@ impl IssueService {
         session: &mut dyn IssueSession,
         execution: &crate::solver::ExecutionContext,
     ) -> Result<IssueRecord, IssueError> {
-        crate::renewal::RenewalService::new(self.client.clone())
-            .refresh(session, execution)
-            .await
+        let generation = session.generation().await?;
+        let session: &dyn crate::storage::issuance::ObservationSession = session;
+        Ok(crate::renewal::refresh::refresh_discovered(
+            &self.client,
+            session,
+            generation,
+            execution,
+        )
+        .await?
+        .generation
+        .record)
     }
 
     async fn plan_renewal_after_download(

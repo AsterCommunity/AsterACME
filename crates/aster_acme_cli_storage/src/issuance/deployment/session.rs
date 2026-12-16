@@ -199,5 +199,6 @@ pub(super) fn selected_record(
         },
     )?
     .pop()
+    .map(|generation| generation.record)
     .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::InUse)))
 }

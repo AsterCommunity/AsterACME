@@ -4,16 +4,21 @@ use crate::{
     toml_file::{self, FileLease, LockError, LockMode},
 };
 use aster_acme::issuance::LeaseKind;
+use aster_acme::renewal::admission::RenewalRequest;
 use aster_acme::storage::issuance::{
     CertStoreError, StaleState, StoreEntry, StoreFile, StoreLimit,
 };
-use aster_acme::storage::issuance::{IssueSession, IssueStore};
+use aster_acme::storage::issuance::{
+    IssueSession, IssueStore, ObservationSession, RenewalPreparation,
+};
 use aster_acme::storage::query::IssueQuery;
 use aster_acme::{
     account::AccountRecord,
-    issuance::{CertificateName, IssueError, IssueRecord, IssueRequest, certificate},
+    issuance::{
+        CertificateName, Generation, IssueError, IssueRecord, IssueRequest, Selection, certificate,
+    },
 };
-use aster_acme_core::workflow::{IssuancePhase, SubmissionState};
+use aster_acme_core::workflow::IssuancePhase;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -29,7 +34,6 @@ mod query;
 mod retry;
 pub mod revocation;
 mod session;
-use crate::issuance::generation::Initialization;
 pub use deployment::{
     DeploymentArtifacts, DeploymentBinding, DeploymentDefinition, DeploymentPatch,
     DeploymentPermissions, DeploymentSession, DeploymentTarget,
@@ -205,6 +209,20 @@ impl Session {
             ));
         }
         Ok(())
+    }
+}
+
+/// Join a journal with the definition's view of it, read in the same snapshot.
+fn generation_of(record: IssueRecord, config: &CertificateConfig) -> Generation {
+    let selection = if config.cert.in_use.as_deref() == Some(record.operation_id.as_str()) {
+        Selection::InUse
+    } else {
+        Selection::Historical
+    };
+    Generation {
+        record,
+        selection,
+        deployments: config.cert.deployments.len(),
     }
 }
 
@@ -470,51 +488,6 @@ fn read_generations(slot: &Path, name: &CertificateName) -> Result<Vec<IssueReco
     Ok(records)
 }
 
-/// A renewal check can legitimately finish without a new generation.
-pub enum RenewalPreparation {
-    /// Existing `in_use` is not due; no request/key artifacts were created.
-    NotDue(Box<IssueRecord>),
-    /// New or recovered generation with its exclusive lease.
-    Ready(Box<dyn IssueSession>),
-}
-
-impl CliIssueStore {
-    /// Prepare or resume a renewal under its certificate lease, applying the `in_use`
-    /// version and due-time checks before creating keys or any remote side effects.
-    ///
-    /// `key_algorithm` is an explicit algorithm for the new generation; `None` keeps
-    /// the managed definition's. An algorithm that differs from `in_use` is an early
-    /// request like `immediate`. The definition adopts the new algorithm only when
-    /// that generation is promoted to `in_use`; until then (and if the CA rejects
-    /// it) later renewals keep the definition's algorithm, while an unfinished
-    /// generation always resumes with its own recorded algorithm.
-    ///
-    /// # Errors
-    /// Returns `RenewalPreparation::NotDue` without artifact writes; rejects stale
-    /// `in_use`, the admission barriers (uncertain revocation, CA Retry-After,
-    /// uncertain prior result) and an unfinished renewal generated with another
-    /// algorithm than the one explicitly requested.
-    pub async fn prepare_renewal(
-        &self,
-        name: &CertificateName,
-        expected_in_use: &str,
-        immediate: bool,
-        key_algorithm: Option<aster_acme::crypto::key_algorithm::KeyAlgorithm>,
-        account: &AccountRecord,
-    ) -> Result<RenewalPreparation, IssueError> {
-        self.initialize(
-            Initialization::Scheduled {
-                name: name.clone(),
-                expected_in_use: expected_in_use.into(),
-                immediate,
-                key_algorithm,
-            },
-            account,
-        )
-        .await
-    }
-}
-
 #[async_trait]
 impl IssueStore for CliIssueStore {
     async fn create(
@@ -522,33 +495,16 @@ impl IssueStore for CliIssueStore {
         request: &IssueRequest,
         account: &AccountRecord,
     ) -> Result<Box<dyn IssueSession>, IssueError> {
-        match self
-            .initialize(Initialization::New(request.clone()), account)
-            .await?
-        {
-            RenewalPreparation::Ready(session) => Ok(session),
-            RenewalPreparation::NotDue(_) => Err(corrupt(
-                StoreFile::Journal,
-                "a new request returned renewal timing",
-            )),
-        }
+        Ok(Box::new(self.create_generation(request, account).await?))
     }
 
     async fn renew(
         &self,
         name: &CertificateName,
+        request: &RenewalRequest,
         account: &AccountRecord,
-    ) -> Result<Box<dyn IssueSession>, IssueError> {
-        match self
-            .initialize(Initialization::Renewal(name.clone()), account)
-            .await?
-        {
-            RenewalPreparation::Ready(session) => Ok(session),
-            RenewalPreparation::NotDue(_) => Err(corrupt(
-                StoreFile::Journal,
-                "an unconditional renewal returned renewal timing",
-            )),
-        }
+    ) -> Result<RenewalPreparation, IssueError> {
+        self.renew_generation(name, request, account).await
     }
 
     async fn open(
@@ -562,18 +518,18 @@ impl IssueStore for CliIssueStore {
         ))
     }
 
-    async fn open_observation(
+    async fn observe(
         &self,
         name: &CertificateName,
         operation_id: &str,
-    ) -> Result<Box<dyn IssueSession>, IssueError> {
+    ) -> Result<Box<dyn ObservationSession>, IssueError> {
         Ok(Box::new(
             self.open_session(name, operation_id, OpenMode::Observation)
                 .await?,
         ))
     }
 
-    async fn query(&self, query: IssueQuery) -> Result<Vec<IssueRecord>, IssueError> {
+    async fn query(&self, query: IssueQuery) -> Result<Vec<Generation>, IssueError> {
         let root = self.root.join("certs");
         tokio::task::spawn_blocking(move || query::read(&root, &query))
             .await
@@ -618,7 +574,8 @@ impl CliIssueStore {
             )?
             .into_iter()
             .next()
-            .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::Request)))?;
+            .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::Request)))?
+            .record;
             let generation = slot.join(record.generation_name());
             crate::state_file::ensure_directory(&generation)
                 .map_err(file_error(StoreFile::Generation))?;

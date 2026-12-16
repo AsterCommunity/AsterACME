@@ -1,19 +1,19 @@
 //! Locked generation reads, durable updates and certificate promotion.
 use crate::issuance::{
     IssuancePhase, IssueError, IssueRecord, Session, atomic_write, certificate, check_material,
-    publication, read_generations, read_journal, read_private, selection, write_journal,
-    write_selection,
+    generation_of, publication, read_generations, read_journal, read_private, selection,
+    write_journal, write_selection,
 };
 use crate::issuance::{corrupt, file_error, io_error};
+use aster_acme::issuance::Generation;
 use aster_acme::issuance::RenewalRetryState;
-use aster_acme::storage::issuance::IssueSession;
 use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreEntry, StoreFile};
+use aster_acme::storage::issuance::{IssueSession, ObservationSession};
 use async_trait::async_trait;
 use std::path::Path;
 
-#[async_trait]
-impl IssueSession for Session {
-    async fn record(&self) -> Result<IssueRecord, IssueError> {
+impl Session {
+    async fn read(&self) -> Result<Generation, IssueError> {
         let permit = self.io.clone().lock_owned().await;
         let generation = self.generation.clone();
         let slot = self.slot.clone();
@@ -23,8 +23,6 @@ impl IssueSession for Session {
             let _lease = lease;
             let mut record = read_journal(&generation.join("operation.toml"))?;
             let config = selection(&slot)?;
-            record.is_in_use = config.cert.in_use.as_deref() == Some(record.operation_id.as_str());
-            record.deployment_count = Some(config.cert.deployments.len());
             // A generation's own selection takes precedence. The definition
             // supplies the named policy when the journal has no preference.
             record.chain_selection = record.chain_selection.or_else(|| {
@@ -36,12 +34,19 @@ impl IssueSession for Session {
                     }
                 })
             });
-            Ok::<_, IssueError>(record)
+            Ok::<_, IssueError>(generation_of(record, &config))
         })
         .await
         .map_err(|_| IssueError::from(CertStoreError::Worker))??;
-        self.verify_identity(&record)?;
+        self.verify_identity(&record.record)?;
         Ok(record)
+    }
+}
+
+#[async_trait]
+impl ObservationSession for Session {
+    async fn generation(&self) -> Result<Generation, IssueError> {
+        self.read().await
     }
 
     async fn save(&self, record: &IssueRecord) -> Result<(), IssueError> {
@@ -57,6 +62,13 @@ impl IssueSession for Session {
         })
         .await
         .map_err(|_| IssueError::from(CertStoreError::Worker))?
+    }
+}
+
+#[async_trait]
+impl IssueSession for Session {
+    async fn record(&self) -> Result<IssueRecord, IssueError> {
+        Ok(self.read().await?.record)
     }
 
     async fn record_renewal_failure(
@@ -282,7 +294,6 @@ fn promote_generation(
     }
     publication::NATIVE.recover(slot, Some(&record.generation_name()))?;
     record.phase = IssuancePhase::Completed;
-    record.is_in_use = true;
     write_journal(&generation.join("operation.toml"), record)
 }
 
@@ -345,7 +356,6 @@ pub(super) fn recover_committed_download(
     }
     committed.phase = IssuancePhase::Completed;
     write_journal(&generation.join("operation.toml"), &committed)?;
-    committed.is_in_use = true;
     *record = committed;
     Ok(())
 }

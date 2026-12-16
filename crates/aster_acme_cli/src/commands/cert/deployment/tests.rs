@@ -7,6 +7,7 @@ use crate::commands::cert::deployment::configuration::{
 use crate::commands::cert::deployment::publication::run_one;
 use crate::commands::cert::deployment::*;
 use crate::commands::cert::progress::Progress;
+use crate::commands::cert::test_support::RenewNow as _;
 use crate::common::error::CliResult;
 use aster_acme::storage::issuance::IssueStore as _;
 use aster_acme::storage::query::{IssueQuery, IssueView};
@@ -38,7 +39,7 @@ struct Fixture {
     progress: Progress,
 }
 
-async fn managed_candidates(store: &CliIssueStore) -> Vec<aster_acme::issuance::IssueRecord> {
+async fn managed_candidates(store: &CliIssueStore) -> Vec<aster_acme::issuance::Generation> {
     store
         .query(IssueQuery {
             view: IssueView::Managed,
@@ -60,6 +61,7 @@ impl Fixture {
             .await
             .unwrap()
             .remove(0)
+            .record
             .generation_name()
     }
     async fn new() -> Self {
@@ -100,7 +102,10 @@ impl Fixture {
             issuance::IssueRequest,
         };
         let session = if renewal {
-            self.store.renew(&self.name, &self.account).await.unwrap()
+            self.store
+                .renew_now(&self.name, &self.account)
+                .await
+                .unwrap()
         } else {
             self.store
                 .create(
@@ -201,6 +206,7 @@ impl Fixture {
             .await
             .unwrap()
             .remove(0)
+            .record
             .generation_name();
         after_issuance(
             store,

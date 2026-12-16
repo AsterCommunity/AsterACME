@@ -33,8 +33,8 @@ pub(super) fn recover_selection(slot: &Path) -> Result<(), IssueError> {
             },
         )?
         .into_iter()
-        .find(|record| &record.operation_id == id)
-        .map(|record| record.generation_name())
+        .find(|generation| &generation.record.operation_id == id)
+        .map(|generation| generation.record.generation_name())
         .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::InUse)))
         .map(Some)?,
         None => None,

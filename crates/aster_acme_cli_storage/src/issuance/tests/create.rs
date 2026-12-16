@@ -64,9 +64,16 @@ async fn names_generations_locks_and_material_tampering_have_explicit_boundaries
             .is_err()
     );
     drop(first);
+    let opened = fixture
+        .store
+        .open(&record.name, &record.operation_id)
+        .await
+        .unwrap();
+    complete(&fixture, opened.as_ref()).await;
+    drop(opened);
     let second = fixture
         .store
-        .renew(&request().name, &fixture.account)
+        .renew_now(&request().name, &fixture.account)
         .await
         .unwrap();
     assert_ne!(
@@ -134,8 +141,8 @@ async fn malformed_order_and_wrong_identifier_keep_location_but_never_notify_cha
             .await
             .unwrap()
             .remove(0);
-        assert!(saved.order_url.is_some());
-        assert!(saved.new_order_intent_saved);
+        assert!(saved.record.order_url.is_some());
+        assert!(saved.record.new_order_intent_saved);
         assert!(
             !fixture
                 .server

@@ -1,7 +1,7 @@
 //! Typed storage queries and pure local-record predicates shared by adapters.
 use crate::{
     account::AccountRecord,
-    issuance::{CertificateName, IssueRecord, IssueRequest},
+    issuance::{CertificateName, Generation, IssueRequest},
 };
 
 /// Per-certificate inventory projection.
@@ -62,13 +62,14 @@ impl IssueQuery {
     /// Evaluate state predicates on an identified local snapshot. Names and operation IDs
     /// can be used by adapters to prune paths before reading journals.
     #[must_use]
-    pub fn matches(&self, record: &IssueRecord) -> bool {
+    pub fn matches(&self, generation: &Generation) -> bool {
+        let record = &generation.record;
         self.name.as_ref().is_none_or(|name| record.name == *name)
             && self
                 .operation_id
                 .as_deref()
                 .is_none_or(|id| record.operation_id == id)
-            && self.in_use.is_none_or(|value| record.is_in_use == value)
+            && self.in_use.is_none_or(|value| generation.in_use() == value)
             && self
                 .unfinished
                 .is_none_or(|value| record.unfinished() == value)
@@ -80,10 +81,10 @@ impl IssueQuery {
                 .is_none_or(|value| record.resume_candidate() == value)
             && self
                 .renewal_due_at
-                .is_none_or(|now| crate::renewal::renewal_due(record, now))
+                .is_none_or(|now| crate::renewal::renewal_due(generation, now))
             && self
                 .ari_due_at
-                .is_none_or(|now| crate::renewal::refresh_due(record, now))
+                .is_none_or(|now| crate::renewal::refresh_due(generation, now))
             && self
                 .failed_at
                 .is_none_or(|now| record.failed_unresumable(now))
@@ -134,37 +135,37 @@ impl IssueView {
     /// Rejects inconsistent snapshots with multiple current versions for one name.
     pub fn project(
         self,
-        records: Vec<IssueRecord>,
-    ) -> Result<Vec<IssueRecord>, crate::issuance::IssueError> {
-        let mut grouped = std::collections::BTreeMap::<String, Vec<IssueRecord>>::new();
-        for record in records {
+        generations: Vec<Generation>,
+    ) -> Result<Vec<Generation>, crate::issuance::IssueError> {
+        let mut grouped = std::collections::BTreeMap::<String, Vec<Generation>>::new();
+        for generation in generations {
             grouped
-                .entry(record.name.as_str().to_owned())
+                .entry(generation.record.name.as_str().to_owned())
                 .or_default()
-                .push(record);
+                .push(generation);
         }
         let mut selected = Vec::new();
         for mut versions in grouped.into_values() {
-            if versions.iter().filter(|record| record.is_in_use).count() > 1 {
+            if versions.iter().filter(|version| version.in_use()).count() > 1 {
                 return Err(crate::issuance::IssueError::InvalidInput(
                     "Multiple in_use versions found for one managed certificate.",
                 ));
             }
             versions.sort_by(|a, b| {
-                b.is_in_use
-                    .cmp(&a.is_in_use)
-                    .then_with(|| b.unfinished().cmp(&a.unfinished()))
-                    .then(b.created_at.cmp(&a.created_at))
-                    .then(a.operation_id.cmp(&b.operation_id))
+                b.in_use()
+                    .cmp(&a.in_use())
+                    .then_with(|| b.record.unfinished().cmp(&a.record.unfinished()))
+                    .then(b.record.created_at.cmp(&a.record.created_at))
+                    .then(a.record.operation_id.cmp(&b.record.operation_id))
             });
             match self {
                 Self::All => {}
                 Self::Managed => versions.truncate(1),
                 Self::CurrentOrUnfinished => {
-                    if versions.iter().any(|r| r.is_in_use) {
-                        versions.retain(|r| r.is_in_use);
+                    if versions.iter().any(Generation::in_use) {
+                        versions.retain(Generation::in_use);
                     } else {
-                        versions.retain(IssueRecord::unfinished);
+                        versions.retain(|version| version.record.unfinished());
                     }
                 }
             }

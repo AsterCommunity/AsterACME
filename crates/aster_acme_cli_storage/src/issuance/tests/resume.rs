@@ -203,8 +203,8 @@ async fn manual_dns_yields_then_resumes_to_validated_certificate_without_recreat
     );
     let saved = restarted.query(IssueQuery::default()).await.unwrap();
     assert_eq!(saved.len(), 1);
-    assert!(matches!(saved[0].phase, IssuancePhase::Completed));
-    assert!(saved[0].certificate_not_after().is_some());
+    assert!(matches!(saved[0].record.phase, IssuancePhase::Completed));
+    assert!(saved[0].record.certificate_not_after().is_some());
 }
 
 #[tokio::test]
@@ -530,9 +530,10 @@ async fn expiry_during_manual_publication_is_rechecked_before_ca_notification() 
 async fn recovery_refuses_key_algorithm_mismatch_even_when_material_digest_is_unchanged() {
     use aster_acme::crypto::key_algorithm::KeyAlgorithm;
     let fixture = fixture().await;
+    completed_generation(&fixture).await;
     let session = fixture
         .store
-        .create(&request(), &fixture.account)
+        .renew_now(&request().name, &fixture.account)
         .await
         .unwrap();
     let mut record = session.record().await.unwrap();
@@ -553,16 +554,24 @@ async fn recovery_refuses_key_algorithm_mismatch_even_when_material_digest_is_un
             .await
             .is_err()
     );
-    // A tampered unfinished record is not resumed as renewal material; a new
-    // generation is created using the definition's saved key choice.
-    let renewed = fixture
-        .store
-        .renew(&record.name, &fixture.account)
-        .await
-        .unwrap();
-    let next = renewed.record().await.unwrap();
-    assert_ne!(next.operation_id, record.operation_id);
-    assert_eq!(next.key_algorithm, KeyAlgorithm::EcdsaP256);
+    // Renewal never resumes the tampered generation as renewal material and
+    // never silently starts over beside it.
+    assert!(
+        fixture
+            .store
+            .renew_now(&record.name, &fixture.account)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .query(IssueQuery::default())
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[tokio::test]

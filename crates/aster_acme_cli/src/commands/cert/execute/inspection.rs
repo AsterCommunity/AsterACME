@@ -29,7 +29,7 @@ pub(super) async fn show(
     let options = options(&local, &http, None);
     let settings = CliSettings::load(&options).await?;
     let store = CliIssueStore::new(settings.data_dir.clone());
-    let mut record = selected_record(
+    let mut generation = selected_record(
         &store,
         &target,
         cli,
@@ -46,11 +46,19 @@ pub(super) async fn show(
             .unwrap_or(600);
         let context = settings
             .account(&AccountArgs {
-                name: Some(record.account_name.clone()),
+                name: Some(generation.record.account_name.clone()),
                 ..options
             })
             .await?;
-        record = inspect_remote(context, &http, operation_timeout, &record, &store, cli).await?;
+        generation.record = inspect_remote(
+            context,
+            &http,
+            operation_timeout,
+            &generation.record,
+            &store,
+            cli,
+        )
+        .await?;
     }
     let view = if history || target.operation.is_some() {
         render::inspection::DetailView::Version
@@ -58,7 +66,7 @@ pub(super) async fn show(
         render::inspection::DetailView::InUse
     };
     Ok(crate::commands::cert::report::CertificateReport::Show {
-        record: Box::new(record),
+        record: Box::new(generation),
         verified: verify,
         view,
     })
@@ -69,7 +77,7 @@ pub(in crate::commands::cert) async fn selected_record(
     target: &crate::commands::cert::args::SavedTargetArgs,
     cli: &crate::common::context::CommandContext,
     mode: selection::RequestSelection,
-) -> CliResult<IssueRecord> {
+) -> CliResult<aster_acme::issuance::Generation> {
     let query = IssueQuery {
         name: target
             .identity

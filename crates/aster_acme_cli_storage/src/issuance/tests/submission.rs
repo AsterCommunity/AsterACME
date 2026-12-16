@@ -140,9 +140,9 @@ struct LandsThenFails {
 }
 
 #[async_trait]
-impl aster_acme::storage::issuance::IssueSession for LandsThenFails {
-    async fn record(&self) -> Result<IssueRecord, IssueError> {
-        self.inner.record().await
+impl aster_acme::storage::issuance::ObservationSession for LandsThenFails {
+    async fn generation(&self) -> Result<aster_acme::issuance::Generation, IssueError> {
+        self.inner.generation().await
     }
     async fn save(&self, record: &IssueRecord) -> Result<(), IssueError> {
         self.inner.save(record).await?;
@@ -150,6 +150,13 @@ impl aster_acme::storage::issuance::IssueSession for LandsThenFails {
             return Err(IssueError::InvalidInput("injected sync failure"));
         }
         Ok(())
+    }
+}
+
+#[async_trait]
+impl aster_acme::storage::issuance::IssueSession for LandsThenFails {
+    async fn record(&self) -> Result<IssueRecord, IssueError> {
+        self.inner.record().await
     }
     async fn csr(&self) -> Result<Vec<u8>, IssueError> {
         self.inner.csr().await
@@ -203,7 +210,8 @@ async fn an_intent_write_that_landed_but_failed_is_rolled_back_on_disk() {
             .query(IssueQuery::default())
             .await
             .unwrap()
-            .remove(0);
+            .remove(0)
+            .record;
         assert!(!marker(&durable, step), "{step:?}");
         if matches!(step, Step::NewOrder) {
             // The create mock expects exactly one newOrder; send it now.

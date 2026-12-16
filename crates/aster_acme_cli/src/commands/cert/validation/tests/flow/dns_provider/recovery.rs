@@ -107,9 +107,9 @@ struct FailSave<'a> {
 }
 
 #[async_trait]
-impl aster_acme::storage::issuance::IssueSession for FailSave<'_> {
-    async fn record(&self) -> Result<aster_acme::issuance::IssueRecord, IssueError> {
-        self.inner.record().await
+impl aster_acme::storage::issuance::ObservationSession for FailSave<'_> {
+    async fn generation(&self) -> Result<aster_acme::issuance::Generation, IssueError> {
+        self.inner.generation().await
     }
     async fn save(&self, record: &aster_acme::issuance::IssueRecord) -> Result<(), IssueError> {
         let reached = record.authorizations.iter().any(|auth| {
@@ -125,6 +125,13 @@ impl aster_acme::storage::issuance::IssueSession for FailSave<'_> {
             ));
         }
         self.inner.save(record).await
+    }
+}
+
+#[async_trait]
+impl aster_acme::storage::issuance::IssueSession for FailSave<'_> {
+    async fn record(&self) -> Result<aster_acme::issuance::IssueRecord, IssueError> {
+        self.inner.record().await
     }
     async fn certificate_key(&self) -> Result<Vec<u8>, IssueError> {
         self.inner.certificate_key().await

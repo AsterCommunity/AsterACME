@@ -26,10 +26,11 @@ async fn chain_preferences_persist_into_and_rebuild_from_the_certificate_definit
     );
 
     // Renewals rebuild the request from the definition, not from flags.
+    complete(&fixture, session.as_ref()).await;
     drop(session);
     let renewed = fixture
         .store
-        .renew(&defined.name, &fixture.account)
+        .renew_now(&defined.name, &fixture.account)
         .await
         .unwrap();
     assert_eq!(
@@ -80,7 +81,7 @@ async fn naming_the_current_default_persists_only_a_confirmed_soft_preference() 
         drop(session);
         let renewed = fixture
             .store
-            .renew(&defined.name, &fixture.account)
+            .renew_now(&defined.name, &fixture.account)
             .await
             .unwrap();
         assert_eq!(
@@ -132,7 +133,7 @@ async fn default_chain_promotion_preserves_the_definition_for_future_renewals() 
 
     let renewal = fixture
         .store
-        .renew(&defined.name, &fixture.account)
+        .renew_now(&defined.name, &fixture.account)
         .await
         .unwrap();
     let mut renewed = renewal.record().await.unwrap();

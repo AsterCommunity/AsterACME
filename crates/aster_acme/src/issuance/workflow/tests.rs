@@ -12,7 +12,7 @@ use crate::{
         workflow::{Workflow, WorkflowObserver},
     },
     solver::{ChallengeSolver, ExecutionContext, PublicationReport, ReadyOutcome},
-    storage::issuance::IssueSession,
+    storage::issuance::{IssueSession, ObservationSession},
     transport::{HttpPool, TransportOptions},
 };
 use aster_acme_protocol::directory::Directory;
@@ -37,13 +37,31 @@ struct Session(
     std::sync::atomic::AtomicBool,
 );
 #[async_trait]
-impl IssueSession for Session {
-    async fn record(&self) -> Result<IssueRecord, IssueError> {
-        Ok(self.0.lock().unwrap().clone())
+impl ObservationSession for Session {
+    // The completed generation is the one this fixture selects.
+    async fn generation(&self) -> Result<crate::issuance::Generation, IssueError> {
+        let record = self.0.lock().unwrap().clone();
+        let selection = if record.unfinished() {
+            crate::issuance::Selection::Historical
+        } else {
+            crate::issuance::Selection::InUse
+        };
+        Ok(crate::issuance::Generation {
+            record,
+            selection,
+            deployments: 0,
+        })
     }
     async fn save(&self, record: &IssueRecord) -> Result<(), IssueError> {
         *self.0.lock().unwrap() = record.clone();
         Ok(())
+    }
+}
+
+#[async_trait]
+impl IssueSession for Session {
+    async fn record(&self) -> Result<IssueRecord, IssueError> {
+        Ok(self.0.lock().unwrap().clone())
     }
     async fn csr(&self) -> Result<Vec<u8>, IssueError> {
         Ok(b"fixed-csr".to_vec())
@@ -67,7 +85,6 @@ impl IssueSession for Session {
         }
         let mut completed = record.clone();
         let now = time::OffsetDateTime::now_utc();
-        completed.is_in_use = true;
         if completed.renewal.is_none() {
             completed.renewal = Some(crate::renewal::RenewalPlan {
                 certificate_id: Some("aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE".into()),

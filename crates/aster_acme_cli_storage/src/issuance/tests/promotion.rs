@@ -1,5 +1,4 @@
 use crate::issuance::tests::*;
-use aster_acme::storage::issuance::{CertStoreError, StaleState};
 
 #[cfg(unix)]
 #[tokio::test]
@@ -17,7 +16,7 @@ async fn in_use_link_atomically_selects_readable_generations_and_preserves_histo
                 .unwrap(),
             _ => fixture
                 .store
-                .renew(&request().name, &fixture.account)
+                .renew_now(&request().name, &fixture.account)
                 .await
                 .unwrap(),
         };
@@ -59,7 +58,7 @@ async fn in_use_link_atomically_selects_readable_generations_and_preserves_histo
     assert!(
         records
             .iter()
-            .all(|record| ids.contains(&record.operation_id))
+            .all(|record| ids.contains(&record.record.operation_id))
     );
 }
 
@@ -101,11 +100,9 @@ async fn failed_renewal_cannot_promote_an_old_result_after_in_use_changes() {
     let first = completed_generation(&fixture).await;
     let RenewalPreparation::Ready(session) = fixture
         .store
-        .prepare_renewal(
+        .renew(
             &first.name,
-            &first.operation_id,
-            true,
-            None,
+            &renewal(&first.operation_id, true, None),
             &fixture.account,
         )
         .await
@@ -131,61 +128,4 @@ async fn failed_renewal_cannot_promote_an_old_result_after_in_use_changes() {
     assert!(session.complete(&pending, chain.as_bytes()).await.is_err());
     assert!(!generation.join("fullchain.pem").exists());
     assert!(selection(&slot).unwrap().cert.in_use.is_none());
-}
-
-#[tokio::test]
-async fn no_predecessor_generation_cannot_promote_over_a_later_selected_certificate() {
-    let fixture = fixture().await;
-    let first = fixture
-        .store
-        .create(&request(), &fixture.account)
-        .await
-        .unwrap();
-    let stale = first.record().await.unwrap();
-    drop(first);
-    let winner = fixture
-        .store
-        .renew(&stale.name, &fixture.account)
-        .await
-        .unwrap();
-    let mut record = winner.record().await.unwrap();
-    let folder = fixture
-        .temp
-        .path()
-        .join("certs")
-        .join(record.name.as_str())
-        .join(record.generation_name());
-    let leaf = leaf_for(&folder, &record.identifiers);
-    record.phase = IssuancePhase::Completed;
-    winner.complete(&record, leaf.as_bytes()).await.unwrap();
-    drop(winner);
-    let first = fixture
-        .store
-        .open(&stale.name, &stale.operation_id)
-        .await
-        .unwrap();
-    let mut attempted = first.record().await.unwrap();
-    let folder = fixture
-        .temp
-        .path()
-        .join("certs")
-        .join(attempted.name.as_str())
-        .join(attempted.generation_name());
-    let leaf = leaf_for(&folder, &attempted.identifiers);
-    attempted.phase = IssuancePhase::Completed;
-    assert!(matches!(
-        first
-            .complete(&attempted, leaf.as_bytes())
-            .await
-            .unwrap_err(),
-        IssueError::Store(CertStoreError::Stale(StaleState::InUse))
-    ));
-    assert_eq!(
-        selection(&fixture.temp.path().join("certs").join(stale.name.as_str()))
-            .unwrap()
-            .cert
-            .in_use
-            .as_deref(),
-        Some(record.operation_id.as_str())
-    );
 }

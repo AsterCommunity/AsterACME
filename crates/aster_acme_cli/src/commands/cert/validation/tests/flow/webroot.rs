@@ -1,5 +1,6 @@
 //! Webroot publication, owned-file cleanup and cancellation.
 
+use crate::commands::cert::test_support::RenewNow as _;
 use crate::commands::cert::validation::tests::flow::*;
 
 #[tokio::test]
@@ -28,7 +29,11 @@ async fn webroot_issues_without_prompt_cleans_only_owned_files_and_preserves_def
     let expected = record.solver_config.clone();
     // Release the lease and create a fresh renewal generation from the saved definition.
     drop(fixture.session.take());
-    let session = fixture.store.renew(&name, &fixture.account).await.unwrap();
+    let session = fixture
+        .store
+        .renew_now(&name, &fixture.account)
+        .await
+        .unwrap();
     let renewal = session.record().await.unwrap();
     assert_eq!(renewal.challenge, ChallengeKind::Http01);
     assert_eq!(renewal.solver_id, "webroot");

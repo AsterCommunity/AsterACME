@@ -2,6 +2,7 @@
 
 use crate::commands::cert::render;
 use crate::commands::cert::renewal::*;
+use crate::commands::cert::test_support::RenewNow as _;
 use crate::commands::cert::validation::ValidationMethod;
 use aster_acme::challenge::ChallengeMaterial;
 use aster_acme::issuance::IssueOutcome;
@@ -10,15 +11,18 @@ use aster_acme::storage::query::IssueQuery;
 use std::cell::RefCell;
 use std::time::Duration;
 
-fn record(name: &str) -> IssueRecord {
-    let mut record: IssueRecord = serde_json::from_value(serde_json::json!({
+fn record(name: &str) -> Generation {
+    let record: IssueRecord = serde_json::from_value(serde_json::json!({
         "key_algorithm":"ecdsa-p256","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":name,
         "created_at":"2026-01-01T00:00:00Z","account_name":"default","account_id":"id","account_thumbprint":"key",
         "directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],
         "phase":"completed","new_order_intent_saved":true,"authorizations":[],"finalize_submitted":"submitted"
     })).unwrap();
-    record.is_in_use = true;
-    record
+    Generation {
+        record,
+        selection: Selection::InUse,
+        deployments: 0,
+    }
 }
 
 struct Executor {
@@ -61,7 +65,7 @@ async fn batch_continues_after_failure_and_manual_action_without_treating_either
         calls: RefCell::new(vec![]),
     };
     let mut missing = record("missing");
-    missing.is_in_use = false;
+    missing.selection = Selection::Historical;
     let report = run_batch(
         vec![
             record("failed"),
@@ -293,7 +297,7 @@ async fn real_transactions_keep_not_due_material_unchanged_skip_unissued_and_con
     use aster_acme::storage::account::AccountKeyStore;
     let fixture = LocalFixture::create().await;
     let broken = fixture.seed("a-missing-account", true).await;
-    let good = fixture.seed("b-not-due", true).await;
+    fixture.seed("b-not-due", true).await;
     fixture.seed("c-not-issued", false).await;
     let session = fixture
         .store
@@ -305,17 +309,17 @@ async fn real_transactions_keep_not_due_material_unchanged_skip_unissued_and_con
     let mut records = aster_acme::storage::query::IssueView::Managed
         .project(fixture.store.query(IssueQuery::default()).await.unwrap())
         .unwrap();
-    records[0].account_name = "missing".into();
+    records[0].record.account_name = "missing".into();
     let work = crate::commands::cert::report::RenewalWork::from_records(
         &records,
-        false,
+        RenewalTiming::Scheduled,
         time::OffsetDateTime::now_utc(),
     );
     assert_eq!(work.scheduled, 0);
     assert_eq!(work.not_due, 2);
     let early = crate::commands::cert::report::RenewalWork::from_records(
         &records,
-        true,
+        RenewalTiming::Now,
         time::OffsetDateTime::now_utc(),
     );
     assert_eq!(early.scheduled, 2);
@@ -327,8 +331,8 @@ async fn real_transactions_keep_not_due_material_unchanged_skip_unissued_and_con
                 .settings
                 .data_dir
                 .join("certs")
-                .join(record.name.as_str())
-                .join(record.generation_name());
+                .join(record.record.name.as_str())
+                .join(record.record.generation_name());
             (
                 folder.clone(),
                 std::fs::read(folder.join("operation.toml")).unwrap(),
@@ -341,7 +345,7 @@ async fn real_transactions_keep_not_due_material_unchanged_skip_unissued_and_con
         settings: &fixture.settings,
         store: &fixture.store,
         run: &fixture.run,
-        immediate: false,
+        timing: RenewalTiming::Scheduled,
         automatic: false,
         key_algorithm: None,
         cancellation: Some(&token),
@@ -371,7 +375,6 @@ async fn real_transactions_keep_not_due_material_unchanged_skip_unissued_and_con
             .len(),
         3
     );
-    assert!(good.is_in_use);
     let accounts = aster_acme_cli_storage::account::CliAccountStore::open(
         &fixture.settings.data_dir,
         "default",
@@ -398,7 +401,7 @@ async fn now_failure_is_reported_per_item_and_preserves_the_previous_in_use_cert
         settings: &fixture.settings,
         store: &fixture.store,
         run: &fixture.run,
-        immediate: true,
+        timing: RenewalTiming::Now,
         automatic: false,
         key_algorithm: None,
         cancellation: Some(&token),
@@ -413,15 +416,16 @@ async fn now_failure_is_reported_per_item_and_preserves_the_previous_in_use_cert
     assert_eq!(report.summary().failed, 1);
     let records = fixture.store.query(IssueQuery::default()).await.unwrap();
     assert_eq!(records.len(), 2);
-    assert_eq!(records.iter().filter(|record| record.is_in_use).count(), 1);
+    assert_eq!(records.iter().filter(|record| record.in_use()).count(), 1);
     assert!(
         records
             .iter()
-            .any(|record| record.is_in_use && record.operation_id == old.operation_id)
+            .any(|record| record.in_use() && record.record.operation_id == old.operation_id)
     );
     assert!(records.iter().any(|record| {
-        record.unfinished()
+        record.record.unfinished()
             && record
+                .record
                 .renewal_of
                 .as_ref()
                 .is_some_and(|previous| previous.operation_id == old.operation_id)
@@ -519,7 +523,7 @@ async fn certificate_lock_timeout_is_one_failure_and_does_not_stop_the_next_due_
         settings: &fixture.settings,
         store: &fixture.store,
         run: &fixture.run,
-        immediate: false,
+        timing: RenewalTiming::Scheduled,
         automatic: false,
         key_algorithm: None,
         cancellation: Some(&token),
@@ -565,7 +569,7 @@ async fn missing_account_before_session_creation_gets_one_persisted_backoff() {
         settings: &fixture.settings,
         store: &fixture.store,
         run: &fixture.run,
-        immediate: true,
+        timing: RenewalTiming::Now,
         automatic: false,
         key_algorithm: None,
         cancellation: Some(&token),
@@ -574,12 +578,13 @@ async fn missing_account_before_session_creation_gets_one_persisted_backoff() {
     assert!(executor.run(&current).await.is_err());
     let saved = fixture
         .store
-        .open_observation(&current.name, &current.operation_id)
+        .observe(&current.name, &current.operation_id)
         .await
         .unwrap()
-        .record()
+        .generation()
         .await
-        .unwrap();
+        .unwrap()
+        .record;
     assert_eq!(saved.renewal_retry.as_ref().unwrap().failures, 1);
     assert!(
         saved
@@ -593,12 +598,13 @@ async fn missing_account_before_session_creation_gets_one_persisted_backoff() {
     assert!(executor.run(&current).await.is_err());
     let saved = fixture
         .store
-        .open_observation(&current.name, &current.operation_id)
+        .observe(&current.name, &current.operation_id)
         .await
         .unwrap()
-        .record()
+        .generation()
         .await
-        .unwrap();
+        .unwrap()
+        .record;
     assert_eq!(saved.renewal_retry.as_ref().unwrap().failures, 1);
     assert_eq!(
         fixture
@@ -628,7 +634,7 @@ async fn unreadable_account_key_and_fixed_csr_failures_are_checkpointed_before_s
         } else {
             let attempt = fixture
                 .store
-                .renew(&current.name, &fixture.account)
+                .renew_now(&current.name, &fixture.account)
                 .await
                 .unwrap();
             let pending = attempt.record().await.unwrap();
@@ -649,7 +655,7 @@ async fn unreadable_account_key_and_fixed_csr_failures_are_checkpointed_before_s
             settings: &fixture.settings,
             store: &fixture.store,
             run: &fixture.run,
-            immediate: true,
+            timing: RenewalTiming::Now,
             automatic: false,
             key_algorithm: None,
             cancellation: Some(&token),
@@ -658,14 +664,14 @@ async fn unreadable_account_key_and_fixed_csr_failures_are_checkpointed_before_s
         assert!(executor.run(&current).await.is_err());
         let saved = fixture
             .store
-            .open_observation(&current.name, &current.operation_id)
+            .observe(&current.name, &current.operation_id)
             .await
             .unwrap()
-            .record()
+            .generation()
             .await
             .unwrap();
-        assert_eq!(saved.renewal_retry.as_ref().unwrap().failures, 1);
-        assert!(saved.is_in_use);
+        assert_eq!(saved.record.renewal_retry.as_ref().unwrap().failures, 1);
+        assert!(saved.in_use());
     }
 }
 
@@ -675,7 +681,7 @@ async fn all_not_due_report_has_one_table_and_one_sentence_without_zero_counters
         calls: RefCell::new(vec![]),
     };
     let mut second = record("not-due");
-    second.operation_id = "b".repeat(43);
+    second.record.operation_id = "b".repeat(43);
     let report = run_batch(
         vec![record("not-due"), second],
         &executor,
@@ -722,10 +728,10 @@ async fn daemon_skips_manual_methods_and_only_allowed_methods_enter_existing_tra
         let record = fixture.seed_with_validation("web", true, method).await;
         let session = fixture
             .store
-            .open_observation(&record.name, &record.operation_id)
+            .observe(&record.name, &record.operation_id)
             .await
             .unwrap();
-        let mut due = session.record().await.unwrap();
+        let mut due = session.generation().await.unwrap().record;
         due.renewal.as_mut().unwrap().renew_at =
             time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
         session.save(&due).await.unwrap();
@@ -766,12 +772,12 @@ async fn daemon_skips_manual_methods_and_only_allowed_methods_enter_existing_tra
             }
             let renewal = records
                 .iter()
-                .find(|candidate| candidate.unfinished())
+                .find(|candidate| candidate.record.unfinished())
                 .expect(
                     "eligible method must persist its fixed renewal generation before CA discovery",
                 );
             assert_eq!(
-                renewal.renewal_of.as_ref().unwrap().operation_id,
+                renewal.record.renewal_of.as_ref().unwrap().operation_id,
                 record.operation_id
             );
         } else {
