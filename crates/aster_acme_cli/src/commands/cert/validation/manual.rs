@@ -123,18 +123,18 @@ impl ChallengeSolver for Manual {
                     let answer = confirm(question, &execution, &worker_stop, &progress);
                     let _ = sender.send(answer);
                 })
-                .map_err(|_| IssueError::Publication("cannot start confirmation reader".into()))?;
+                .map_err(|_| confirmation_failure("cannot start the reader".into()))?;
             *self
                 .prompt
                 .lock()
-                .map_err(|_| IssueError::Publication("confirmation state poisoned".into()))? =
+                .map_err(|_| confirmation_failure("reader state poisoned".into()))? =
                 Some(PromptTask {
                     stop,
                     handle: Some(handle),
                 });
             let confirmed = receiver
                 .await
-                .map_err(|_| IssueError::Publication("confirmation reader stopped".into()))??;
+                .map_err(|_| confirmation_failure("reader stopped".into()))??;
             self.shutdown().await;
             if !confirmed {
                 return Ok(ReadyResult::default());
@@ -161,10 +161,20 @@ fn confirm(
     progress: &Progress,
 ) -> Result<bool, IssueError> {
     progress.output.interaction_started();
-    progress.output.check_health().map_err(|error| {
-        IssueError::Publication(format!("confirmation terminal failed: {error}"))
-    })?;
+    progress
+        .output
+        .check_health()
+        .map_err(|error| confirmation_failure(format!("terminal failed: {error}")))?;
     confirmation::confirm(question, execution, stop)
+}
+
+/// A failed confirmation decides nothing: the saved material stays as published,
+/// so the operator can confirm on resume instead.
+fn confirmation_failure(detail: String) -> IssueError {
+    IssueError::Interaction {
+        purpose: aster_acme::issuance::InteractionPurpose::ValidationConfirmation,
+        detail,
+    }
 }
 
 #[cfg(test)]

@@ -38,6 +38,7 @@ fn prompt_chain(
     use crate::common::terminal::bounded::{self, Prompt};
     let decision = select_chain(candidates, |labels| {
         bounded::prompt(
+            aster_acme::issuance::InteractionPurpose::ChainSelection,
             &Prompt::Select {
                 message: "Certificate chain:".into(),
                 choices: labels.to_vec(),
@@ -49,6 +50,7 @@ fn prompt_chain(
     })?;
     confirm_preference(decision, || {
         bounded::prompt(
+            aster_acme::issuance::InteractionPurpose::ChainSelection,
             &Prompt::Confirm {
                 message: "Prefer this chain for future renewals?".into(),
             },

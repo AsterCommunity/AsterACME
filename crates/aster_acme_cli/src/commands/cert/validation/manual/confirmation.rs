@@ -66,7 +66,9 @@ fn check(execution: &ExecutionContext, stop: &CancellationToken) -> Result<(), I
 }
 
 fn terminal_error(error: &io::Error) -> IssueError {
-    IssueError::Publication(format!("confirmation terminal failed: {error}"))
+    crate::commands::cert::validation::manual::confirmation_failure(format!(
+        "terminal failed: {error}"
+    ))
 }
 
 pub(super) fn confirm(

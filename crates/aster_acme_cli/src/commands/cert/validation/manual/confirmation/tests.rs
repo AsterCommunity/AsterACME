@@ -170,7 +170,7 @@ impl Write for FailingOutput {
     }
 }
 #[test]
-fn output_write_and_flush_failures_are_publication_errors() {
+fn output_write_and_flush_failures_are_confirmation_prompt_errors() {
     for flush_only in [false, true] {
         let error = read_answer(
             "test",
@@ -179,6 +179,12 @@ fn output_write_and_flush_failures_are_publication_errors() {
             &mut FailingOutput { flush_only },
         )
         .unwrap_err();
-        assert!(matches!(error, IssueError::Publication(_)));
+        assert!(matches!(
+            error,
+            IssueError::Interaction {
+                purpose: aster_acme::issuance::InteractionPurpose::ValidationConfirmation,
+                ..
+            }
+        ));
     }
 }

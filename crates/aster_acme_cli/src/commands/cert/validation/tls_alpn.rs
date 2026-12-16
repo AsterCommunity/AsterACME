@@ -6,11 +6,12 @@
 //! `acme-tls/1` are both present; IP identifiers are keyed by their
 //! IN-ADDR.ARPA/IP6.ARPA reverse name, the SNI form [RFC 8738 §6](https://datatracker.ietf.org/doc/html/rfc8738#section-6) mandates.
 use crate::commands::cert::validation::{
-    Arc, ChallengeKind, ChallengeSolver, IssueError, Progress, listener::Listener,
+    Arc, ChallengeKind, ChallengeSolver, IssueError, Progress,
+    listener::{self, Listener},
 };
 use crate::common::output::MessageKind;
 use aster_acme::{
-    issuance::ValidationRequirement,
+    issuance::{ListenerFailure, ListenerKind, ValidationRequirement},
     solver::{ChallengePublication, CleanupResult, ExecutionContext, ReadyResult, RestoreResult},
 };
 use async_trait::async_trait;
@@ -50,15 +51,17 @@ impl TlsAlpn {
     ) -> Result<(), IssueError> {
         execution.check().map_err(IssueError::from)?;
         let mut listener = self.listener.lock().await;
-        self.resolver.publish(requirements)?;
+        self.resolver.publish(requirements, self.address)?;
         if let Err(error) = execution.check() {
             self.resolver.clear();
             return Err(error.into());
         }
         if let Some(active) = listener.as_ref() {
             if active.is_finished() {
-                return Err(IssueError::Publication(
-                    "TLS-ALPN listener stopped unexpectedly".into(),
+                return Err(listener::failure(
+                    ListenerKind::TlsAlpn,
+                    self.address,
+                    ListenerFailure::Stopped,
                 ));
             }
             return Ok(());
@@ -71,15 +74,20 @@ impl TlsAlpn {
             .with_cert_resolver(self.resolver.clone());
         config.alpn_protocols = vec![ALPN.to_vec()];
         let acceptor = TlsAcceptor::from(Arc::new(config));
-        let active = Listener::bind(self.address, execution, move |stream| {
-            let acceptor = acceptor.clone();
-            async move {
-                if let Ok(mut tls) = acceptor.accept(stream).await {
-                    // RFC 8737 carries no application data after the handshake.
-                    let _ = tokio::io::AsyncWriteExt::shutdown(&mut tls).await;
+        let active = Listener::bind(
+            ListenerKind::TlsAlpn,
+            self.address,
+            execution,
+            move |stream| {
+                let acceptor = acceptor.clone();
+                async move {
+                    if let Ok(mut tls) = acceptor.accept(stream).await {
+                        // RFC 8737 carries no application data after the handshake.
+                        let _ = tokio::io::AsyncWriteExt::shutdown(&mut tls).await;
+                    }
                 }
-            }
-        })
+            },
+        )
         .await;
         let active = match active {
             Ok(active) => active,
@@ -185,12 +193,19 @@ impl SniResolver {
     /// Validate and construct every new entry before changing the active table.
     /// Repeated publication keeps keys stable; conflicting digests never replace
     /// an active challenge and new SANs become visible to later handshakes.
-    fn publish(&self, requirements: &[ValidationRequirement]) -> Result<(), IssueError> {
+    fn publish(
+        &self,
+        requirements: &[ValidationRequirement],
+        address: SocketAddr,
+    ) -> Result<(), IssueError> {
         let desired = validated_requirements(requirements)?;
-        let mut entries = self
-            .certificates
-            .write()
-            .map_err(|_| IssueError::Publication("TLS challenge table is unavailable".into()))?;
+        let mut entries = self.certificates.write().map_err(|_| {
+            listener::failure(
+                ListenerKind::TlsAlpn,
+                address,
+                ListenerFailure::ChallengeTable,
+            )
+        })?;
         let provider = rustls::crypto::aws_lc_rs::default_provider();
         let mut additions = BTreeMap::new();
         for (sni, (digest, identifier)) in desired {

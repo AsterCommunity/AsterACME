@@ -157,11 +157,9 @@ pub(in crate::commands::cert) async fn provider_adapter(
     let profile = store
         .get(config.provider_instance_id.clone())
         .await
-        .map_err(|error| {
-            IssueError::Publication(format!(
-                "cannot load DNS provider profile '{}': {error}",
-                config.provider_instance_id
-            ))
+        .map_err(|error| aster_acme::issuance::PublicationError::Provider {
+            profile: config.provider_instance_id.clone(),
+            detail: error.to_string(),
         })?;
     profile
         .validate()

@@ -4,6 +4,9 @@ use crate::commands::cert::validation::tests::{execution, progress};
 use crate::commands::cert::validation::tls_alpn::*;
 use std::time::{Duration, Instant};
 
+const ADDRESS: SocketAddr =
+    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 443);
+
 #[tokio::test]
 async fn generates_one_critical_challenge_certificate_per_identifier() {
     let requirements = vec![ValidationRequirement::TlsAlpn01 {
@@ -83,7 +86,9 @@ fn resolver_incrementally_adds_material_and_rejects_digest_replacement() {
         identifier: "two.example".into(),
         digest: [2; 32],
     };
-    resolver.publish(std::slice::from_ref(&first)).unwrap();
+    resolver
+        .publish(std::slice::from_ref(&first), ADDRESS)
+        .unwrap();
     let original = resolver
         .certificates
         .read()
@@ -92,7 +97,7 @@ fn resolver_incrementally_adds_material_and_rejects_digest_replacement() {
         .unwrap()
         .certificate
         .clone();
-    resolver.publish(&[first.clone(), second]).unwrap();
+    resolver.publish(&[first.clone(), second], ADDRESS).unwrap();
     let entries = resolver.certificates.read().unwrap();
     assert_eq!(entries.len(), 2);
     assert!(Arc::ptr_eq(
@@ -104,18 +109,18 @@ fn resolver_incrementally_adds_material_and_rejects_digest_replacement() {
         identifier: "one.example".into(),
         digest: [9; 32],
     };
-    assert!(resolver.publish(&[first, changed]).is_err());
+    assert!(resolver.publish(&[first, changed], ADDRESS).is_err());
     let entries = resolver.certificates.read().unwrap();
     assert_eq!(entries.get("one.example").unwrap().digest, [1; 32]);
     assert_eq!(entries.get("two.example").unwrap().digest, [2; 32]);
-    assert!(resolver.publish(&[]).is_err());
+    assert!(resolver.publish(&[], ADDRESS).is_err());
     let too_many = (0..101)
         .map(|index| ValidationRequirement::TlsAlpn01 {
             identifier: format!("{index}.example"),
             digest: [u8::try_from(index).unwrap(); 32],
         })
         .collect::<Vec<_>>();
-    assert!(resolver.publish(&too_many).is_err());
+    assert!(resolver.publish(&too_many, ADDRESS).is_err());
 }
 
 #[tokio::test]
@@ -134,7 +139,13 @@ async fn occupied_socket_cancelled_or_expired_runs_leave_no_listener_or_challeng
                 &execution()
             )
             .await,
-        Err(IssueError::Publication(_))
+        Err(IssueError::Publication(
+            aster_acme::issuance::PublicationError::Listener {
+                kind: aster_acme::issuance::ListenerKind::TlsAlpn,
+                failure: aster_acme::issuance::ListenerFailure::Bind { .. },
+                ..
+            }
+        ))
     ));
     assert!(solver.listener.lock().await.is_none());
     assert!(solver.resolver.certificates.read().unwrap().is_empty());
@@ -609,4 +620,36 @@ impl rustls::client::danger::ServerCertVerifier for ChallengeVerifier {
             .signature_verification_algorithms
             .supported_schemes()
     }
+}
+
+#[tokio::test]
+async fn listener_stopped_while_challenges_are_outstanding_reports_its_own_failure() {
+    let requirement = |digest| ValidationRequirement::TlsAlpn01 {
+        identifier: "example.com".into(),
+        digest: [digest; 32],
+    };
+    let solver = TlsAlpn::new(([127, 0, 0, 1], 0).into(), progress());
+    let first = execution();
+    solver
+        .ready(&publications(&[requirement(1)]), &first)
+        .await
+        .unwrap();
+    // Ending the first invocation's context stops the listener task it started.
+    first.cancellation.cancel();
+    while !solver.listener.lock().await.as_ref().unwrap().is_finished() {
+        tokio::task::yield_now().await;
+    }
+    let error = solver
+        .ready(&publications(&[requirement(1)]), &execution())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        IssueError::Publication(aster_acme::issuance::PublicationError::Listener {
+            kind: aster_acme::issuance::ListenerKind::TlsAlpn,
+            failure: aster_acme::issuance::ListenerFailure::Stopped,
+            ..
+        })
+    ));
+    solver.shutdown().await;
 }

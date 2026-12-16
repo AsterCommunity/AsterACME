@@ -1,12 +1,13 @@
 //! Minimal HTTP-01 publication: exact Host/path GETs, no filesystem or generic routes.
 //! Hyper owns HTTP parsing; the shared listener owns bounded connection lifetimes.
 use crate::commands::cert::validation::{
-    Arc, ChallengeKind, ChallengeSolver, IssueError, Progress, listener::Listener,
+    Arc, ChallengeKind, ChallengeSolver, IssueError, Progress,
+    listener::{self, Listener},
 };
 use crate::common::output::MessageKind;
 use aster_acme::{
     challenge::ChallengeToken,
-    issuance::ValidationRequirement,
+    issuance::{ListenerFailure, ListenerKind, ValidationRequirement},
     solver::{ChallengePublication, CleanupResult, ExecutionContext, ReadyResult, RestoreResult},
 };
 use async_trait::async_trait;
@@ -59,28 +60,35 @@ impl Standalone {
         drop(table);
         if let Some(active) = listener.as_ref() {
             if active.is_finished() {
-                return Err(IssueError::Publication(
-                    "HTTP challenge listener stopped unexpectedly".into(),
+                return Err(listener::failure(
+                    ListenerKind::Standalone,
+                    self.address,
+                    ListenerFailure::Stopped,
                 ));
             }
             return Ok(());
         }
         let table = self.requirements.clone();
-        let active = Listener::bind(self.address, execution, move |stream| {
-            let table = table.clone();
-            async move {
-                let service =
-                    hyper::service::service_fn(move |request| respond(request, table.clone()));
-                // One request per connection; never buffer a request body. The
-                // supervisor bounds lifetime/concurrency even for slow clients.
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .keep_alive(false)
-                    .max_headers(32)
-                    .max_buf_size(8192)
-                    .serve_connection(TokioIo::new(stream), service)
-                    .await;
-            }
-        })
+        let active = Listener::bind(
+            ListenerKind::Standalone,
+            self.address,
+            execution,
+            move |stream| {
+                let table = table.clone();
+                async move {
+                    let service =
+                        hyper::service::service_fn(move |request| respond(request, table.clone()));
+                    // One request per connection; never buffer a request body. The
+                    // supervisor bounds lifetime/concurrency even for slow clients.
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .keep_alive(false)
+                        .max_headers(32)
+                        .max_buf_size(8192)
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                }
+            },
+        )
         .await?;
         self.progress.output.progress(
             MessageKind::Info,

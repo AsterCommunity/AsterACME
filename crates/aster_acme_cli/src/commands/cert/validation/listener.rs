@@ -1,6 +1,9 @@
 //! Invocation-owned TCP service supervision, shared by HTTP-01 and future TLS-ALPN.
 //! Protocol parsing stays in each handler. No detached connections survive shutdown.
-use aster_acme::{issuance::IssueError, solver::ExecutionContext};
+use aster_acme::{
+    issuance::{IssueError, ListenerFailure, ListenerKind, PublicationError},
+    solver::ExecutionContext,
+};
 use std::{future::Future, net::SocketAddr, time::Duration};
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -21,6 +24,7 @@ impl Listener {
     /// Binding completes before readiness or a CA acknowledgement is reported.
     /// A TLS-ALPN handler can perform its handshake inside the same bounded task.
     pub(super) async fn bind<F, Fut>(
+        kind: ListenerKind,
         address: SocketAddr,
         execution: &ExecutionContext,
         handler: F,
@@ -34,11 +38,17 @@ impl Listener {
             biased;
             () = execution.cancellation.cancelled() => return Err(IssueError::Cancelled),
             result = tokio::time::timeout_at(execution.deadline.into(), TcpListener::bind(address)) => {
-                result.map_err(|_| IssueError::TimedOut)?.map_err(|error| IssueError::Publication(format!("cannot bind {address}: {error}")))?
+                result.map_err(|_| IssueError::TimedOut)?.map_err(|error| failure(kind, address, ListenerFailure::Bind { detail: error.to_string() }))?
             }
         };
         let address = listener.local_addr().map_err(|error| {
-            IssueError::Publication(format!("cannot read listener address: {error}"))
+            failure(
+                kind,
+                address,
+                ListenerFailure::Address {
+                    detail: error.to_string(),
+                },
+            )
         })?;
         let stop = CancellationToken::new();
         let stopped = stop.clone();
@@ -100,6 +110,21 @@ impl Listener {
     }
 }
 
+/// Build the typed listener failure where it happens, so the CLI hint names the
+/// listener's address and port instead of guessing from message text.
+pub(super) fn failure(
+    kind: ListenerKind,
+    address: SocketAddr,
+    failure: ListenerFailure,
+) -> IssueError {
+    PublicationError::Listener {
+        kind,
+        address,
+        failure,
+    }
+    .into()
+}
+
 fn retry_accept(error: &std::io::Error) -> bool {
     matches!(error.kind(), std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset
         | std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock | std::io::ErrorKind::OutOfMemory)
@@ -141,14 +166,19 @@ mod tests {
             deadline: std::time::Instant::now() + Duration::from_secs(10),
             ..execution()
         };
-        let listener = Listener::bind(([127, 0, 0, 1], 0).into(), &controls, move |_stream| {
-            let count = count.clone();
-            async move {
-                count.fetch_add(1, Ordering::SeqCst);
-                let _guard = Active(count);
-                std::future::pending::<()>().await;
-            }
-        })
+        let listener = Listener::bind(
+            ListenerKind::Standalone,
+            ([127, 0, 0, 1], 0).into(),
+            &controls,
+            move |_stream| {
+                let count = count.clone();
+                async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let _guard = Active(count);
+                    std::future::pending::<()>().await;
+                }
+            },
+        )
         .await
         .unwrap();
         let address = listener.address;
@@ -177,14 +207,19 @@ mod tests {
             deadline: std::time::Instant::now() + Duration::from_secs(15),
             ..execution()
         };
-        let listener = Listener::bind(([127, 0, 0, 1], 0).into(), &controls, move |_stream| {
-            let count = count.clone();
-            async move {
-                count.fetch_add(1, Ordering::SeqCst);
-                let _guard = Active(count);
-                std::future::pending::<()>().await;
-            }
-        })
+        let listener = Listener::bind(
+            ListenerKind::Standalone,
+            ([127, 0, 0, 1], 0).into(),
+            &controls,
+            move |_stream| {
+                let count = count.clone();
+                async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let _guard = Active(count);
+                    std::future::pending::<()>().await;
+                }
+            },
+        )
         .await
         .unwrap();
         let _client = TcpStream::connect(listener.address).await.unwrap();
