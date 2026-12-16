@@ -2,7 +2,7 @@
 //! CA-provided names are untrusted terminal text; labels are escaped and the
 //! decision stays index-based so duplicate names cannot collide.
 use crate::common::{context::CommandContext, session::OutputSession};
-use aster_acme::issuance::{ChainCandidate, ChainDecision, ChainSelector};
+use aster_acme::issuance::{ChainDecision, ChainIdentity, ChainSelector};
 use aster_acme::{issuance::IssueError, solver::ExecutionContext};
 
 pub(super) struct InteractiveChainSelector {
@@ -20,7 +20,7 @@ impl InteractiveChainSelector {
 impl ChainSelector for InteractiveChainSelector {
     fn select(
         &self,
-        candidates: &[ChainCandidate],
+        candidates: &[ChainIdentity],
         execution: &ExecutionContext,
     ) -> Result<ChainDecision, IssueError> {
         execution.check()?;
@@ -37,7 +37,7 @@ impl ChainSelector for InteractiveChainSelector {
 
 fn prompt_chain(
     launch: crate::common::terminal::bounded::Launch,
-    candidates: &[ChainCandidate],
+    candidates: &[ChainIdentity],
     output: &OutputSession,
     execution: &ExecutionContext,
 ) -> Result<ChainDecision, IssueError> {
@@ -87,19 +87,19 @@ fn confirm_preference(
 }
 
 fn select_chain(
-    candidates: &[ChainCandidate],
+    candidates: &[ChainIdentity],
     prompt: impl FnOnce(&[String]) -> Result<Option<usize>, IssueError>,
 ) -> Result<ChainDecision, IssueError> {
     // Each row owns its decision: the policy row is not a candidate, and the
     // current default remains selectable by its original candidate index.
     let mut choices = vec![("Follow CA default".to_owned(), ChainDecision::DefaultChain)];
-    choices.extend(candidates.iter().enumerate().map(|(index, candidate)| {
-        let identity = &candidate.identity;
+    choices.extend(candidates.iter().enumerate().map(|(index, identity)| {
         let fingerprint = &identity.fingerprint_sha256;
         let fingerprint = fingerprint.get(..16).unwrap_or(fingerprint);
         let name = crate::common::output::safe(&identity.dn);
         let label = format!("{name} — sha256:{fingerprint}…");
-        let label = if candidate.is_default {
+        // The library always offers the CA default chain first.
+        let label = if index == 0 {
             format!("{label} [current CA default]")
         } else {
             label

@@ -735,9 +735,9 @@ impl IssueObserver for ProgressPrinter {
             IssueEvent::ChainSelectionUnavailable {
                 requested,
                 using,
-                ambiguous,
+                reason,
             } => {
-                if *ambiguous {
+                if *reason == aster_acme::issuance::ChainFallbackReason::Ambiguous {
                     format!("chain {requested} is ambiguous; using CA default {using}")
                 } else {
                     format!("chain {requested} unavailable; using CA default {using}")

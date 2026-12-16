@@ -80,12 +80,12 @@ pub(crate) enum CandidateMatch {
 
 pub(crate) fn resolve_candidate(
     selection: &ChainSelection,
-    candidates: &[ChainCandidate],
+    candidates: &[ChainIdentity],
 ) -> CandidateMatch {
     let ChainSelection::Named {
         chain,
-        remember,
         fingerprint_sha256,
+        ..
     } = selection
     else {
         return CandidateMatch::Missing;
@@ -93,21 +93,17 @@ pub(crate) fn resolve_candidate(
     if let Some(fingerprint) = fingerprint_sha256 {
         if let Some(index) = candidates.iter().position(|candidate| {
             candidate
-                .identity
                 .fingerprint_sha256
                 .eq_ignore_ascii_case(fingerprint)
         }) {
             return CandidateMatch::Matched(index);
-        }
-        if !remember {
-            return CandidateMatch::Missing;
         }
         return CandidateMatch::Missing;
     }
     let dn_matches = candidates
         .iter()
         .enumerate()
-        .filter(|(_, candidate)| candidate.identity.matches_dn(chain))
+        .filter(|(_, candidate)| candidate.matches_dn(chain))
         .map(|(index, _)| index);
     let mut matches = unique_or_ambiguous(dn_matches);
     if matches != CandidateMatch::Missing {
@@ -117,7 +113,7 @@ pub(crate) fn resolve_candidate(
         candidates
             .iter()
             .enumerate()
-            .filter(|(_, candidate)| candidate.identity.matches_common_name(chain))
+            .filter(|(_, candidate)| candidate.matches_common_name(chain))
             .map(|(index, _)| index),
     );
     matches
@@ -281,16 +277,6 @@ fn normalized_dn(value: &str) -> String {
     normalized
 }
 
-/// One validated candidate chain offered to the selector. Index 0 of a
-/// candidate list is always the CA default chain.
-#[derive(Debug, Clone)]
-pub struct ChainCandidate {
-    /// The chain the CA returned in the download response body.
-    pub is_default: bool,
-    /// Derived from the validated chain's top-most certificate.
-    pub identity: ChainIdentity,
-}
-
 /// Product decision after candidate inspection. The issuance checkpoint stays
 /// resumable regardless of the decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -312,14 +298,16 @@ pub enum ChainDecision {
 /// excessive blocking; libraries without one fall back to the CA default chain.
 pub trait ChainSelector: Send + Sync {
     /// Decide among fully validated candidates for an unconstrained operation.
-    /// Explicit one-time selections are resolved before invoking a selector.
+    /// Index 0 is always the CA default chain, the one returned in the
+    /// download response body. Explicit one-time selections are resolved
+    /// before invoking a selector.
     ///
     /// # Errors
     /// Propagate terminal or execution failures without selecting a chain. The
     /// selector must observe the context while waiting for input.
     fn select(
         &self,
-        candidates: &[ChainCandidate],
+        candidates: &[ChainIdentity],
         execution: &crate::solver::ExecutionContext,
     ) -> Result<ChainDecision, IssueError>;
 }

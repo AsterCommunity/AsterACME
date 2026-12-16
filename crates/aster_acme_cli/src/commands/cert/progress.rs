@@ -135,10 +135,10 @@ format!("Authorization {identifier}: {status}"),
             IssueEvent::ChainSelectionUnavailable {
                 requested,
                 using,
-                ambiguous,
+                reason,
             } => (
                 MessageKind::Warning,
-                if *ambiguous {
+                if *reason == aster_acme::issuance::ChainFallbackReason::Ambiguous {
                     format!("Preferred certificate chain is ambiguous: {requested}; using CA default {using}")
                 } else {
                     format!("Preferred certificate chain unavailable: {requested}; using CA default {using}")

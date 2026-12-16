@@ -1,7 +1,7 @@
 //! Alternate chain identity, matching and Link discovery boundaries.
 
 use crate::issuance::chain::{
-    CandidateMatch, ChainCandidate, ChainDecision, ChainIdentity, ChainName, ChainSelection,
+    CandidateMatch, ChainDecision, ChainIdentity, ChainName, ChainSelection,
     ChainSelector, chain_identity, dotted_oid, parse_alternate_links, resolve_candidate, rfc4514,
 };
 use aster_acme_protocol::url::AcmeUrl;
@@ -133,14 +133,11 @@ fn unicode_dn_matches_escaped_utf8_without_collapsing_ascii_separators() {
 
 #[test]
 fn identical_chain_names_are_ambiguous_for_a_saved_preference() {
-    let candidates = ["aa", "bb"].map(|fingerprint| ChainCandidate {
-        is_default: fingerprint == "aa",
-        identity: ChainIdentity {
+    let candidates = ["aa", "bb"].map(|fingerprint| ChainIdentity {
             dn: "CN=Cross Signed Root,O=Example".into(),
             common_name: Some("Cross Signed Root".into()),
             fingerprint_sha256: fingerprint.into(),
-        },
-    });
+        });
     let pinned = ChainSelection::Named {
         chain: ChainName::new("CN=Cross Signed Root,O=Example").unwrap(),
         remember: true,
@@ -160,28 +157,22 @@ fn identical_chain_names_are_ambiguous_for_a_saved_preference() {
         CandidateMatch::Matched(1),
         "an operation journal fingerprint must restore the exact concrete choice"
     );
-    let rotated = [ChainCandidate {
-        is_default: true,
-        identity: ChainIdentity {
+    let rotated = [ChainIdentity {
             dn: "CN=Cross Signed Root,O=Example".into(),
             common_name: Some("Cross Signed Root".into()),
             fingerprint_sha256: "cc".into(),
-        },
-    }];
+        }];
     assert_eq!(
         resolve_candidate(&pinned, &rotated),
         CandidateMatch::Matched(0)
     );
     let ambiguous = [
         rotated[0].clone(),
-        ChainCandidate {
-            is_default: false,
-            identity: ChainIdentity {
+        ChainIdentity {
                 dn: "CN=Cross Signed Root,O=Example".into(),
                 common_name: Some("Cross Signed Root".into()),
                 fingerprint_sha256: "dd".into(),
             },
-        },
     ];
     assert_eq!(
         resolve_candidate(&pinned, &ambiguous),
@@ -487,12 +478,10 @@ fn selector_decisions_and_candidates_stay_plain_data() {
     impl ChainSelector for PickSecond {
         fn select(
             &self,
-            candidates: &[ChainCandidate],
+            candidates: &[ChainIdentity],
             _: &crate::solver::ExecutionContext,
         ) -> Result<ChainDecision, crate::issuance::IssueError> {
             assert_eq!(candidates.len(), 2);
-            assert!(candidates[0].is_default);
-            assert!(!candidates[1].is_default);
             Ok(ChainDecision::Selected {
                 index: 1,
                 remember: true,
@@ -500,22 +489,16 @@ fn selector_decisions_and_candidates_stay_plain_data() {
         }
     }
     let candidates = vec![
-        ChainCandidate {
-            is_default: true,
-            identity: ChainIdentity {
+        ChainIdentity {
                 dn: "CN=R11".into(),
                 common_name: Some("R11".into()),
                 fingerprint_sha256: "11".repeat(32),
             },
-        },
-        ChainCandidate {
-            is_default: false,
-            identity: ChainIdentity {
+        ChainIdentity {
                 dn: "CN=E6".into(),
                 common_name: Some("E6".into()),
                 fingerprint_sha256: "e6".repeat(32),
             },
-        },
     ];
     let selector: Box<dyn ChainSelector> = Box::new(PickSecond);
     assert_eq!(

@@ -7,12 +7,22 @@ fn unavailable_chain_lists_each_candidate_on_its_own_row() {
         context: "Issuance".into(),
         source: Box::new(aster_acme::issuance::IssueError::ChainUnavailable {
             requested: "Missing".into(),
-            available: vec!["CN=Default,O=CA".into(), "CN=Alternate,O=CA\nunsafe".into()],
+            available: ["CN=Default,O=CA", "CN=Alternate,O=CA\nunsafe"]
+                .map(|dn| aster_acme::issuance::ChainIdentity {
+                    dn: dn.into(),
+                    common_name: None,
+                    fingerprint_sha256: "ab".repeat(32),
+                })
+                .into(),
         }),
     };
     let human = render(&error, crate::common::session::Format::plain(false)).unwrap();
+    let fingerprint = "ab".repeat(32);
     assert!(
-        human.contains("\n    - CN=Default,O=CA (CA default)\n    - CN=Alternate,O=CA\\nunsafe\n")
+        human.contains(&format!(
+            "\n    - CN=Default,O=CA — sha256:{fingerprint} (CA default)\n    - CN=Alternate,O=CA\\nunsafe — sha256:{fingerprint}\n"
+        )),
+        "{human}"
     );
     let machine = render(&error, crate::common::session::Format::plain(true)).unwrap();
     let json: serde_json::Value = serde_json::from_str(&machine).unwrap();

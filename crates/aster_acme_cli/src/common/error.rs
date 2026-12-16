@@ -284,6 +284,12 @@ fn transport_diagnostic(error: &TransportError) -> (String, Option<String>) {
     }
 }
 
+/// Operator label for one validated candidate chain: its RFC 4514 name and the
+/// fingerprint that disambiguates chains sharing a name.
+fn chain_label(identity: &aster_acme::issuance::ChainIdentity) -> String {
+    format!("{} — sha256:{}", identity.dn, identity.fingerprint_sha256)
+}
+
 /// One structured failure contract for ordinary errors and panic diagnostics.
 #[derive(serde::Serialize)]
 pub(crate) struct Diagnostic<'a> {
@@ -302,7 +308,9 @@ pub(crate) fn render(
     let (mut message, hint) = diagnostic(error);
     let available = std::iter::successors(Some(error), |error| error.source()).find_map(|source| {
         match source.downcast_ref::<aster_acme::issuance::IssueError>()? {
-            aster_acme::issuance::IssueError::ChainUnavailable { available, .. } => Some(available),
+            aster_acme::issuance::IssueError::ChainUnavailable { available, .. } => {
+                Some(available.iter().map(chain_label).collect::<Vec<_>>())
+            }
             _ => None,
         }
     });

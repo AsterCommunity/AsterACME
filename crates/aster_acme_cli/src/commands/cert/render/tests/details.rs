@@ -174,7 +174,7 @@ fn chain_fallback_is_preserved_in_single_and_batch_json_results() {
             &aster_acme::issuance::progress::IssueEvent::ChainSelectionUnavailable {
                 requested: "CN=Same CA".into(),
                 using: "CN=Same CA".into(),
-                ambiguous: reason == ChainFallbackReason::Ambiguous,
+                reason,
             },
         );
         output

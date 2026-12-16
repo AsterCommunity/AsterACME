@@ -75,9 +75,8 @@ pub enum IssueEvent {
     /// ([RFC 8555 §7.4.2](https://www.rfc-editor.org/rfc/rfc8555.html#section-7.4.2))
     /// are available for selection; the first entry is the CA default.
     ChainCandidatesObserved {
-        /// Display labels: RFC 4514 DN followed by ` — sha256:` and the
-        /// chain-top certificate fingerprint, default first. Not bare selectors.
-        available: Vec<String>,
+        /// Candidate identities, CA default first.
+        available: Vec<crate::issuance::ChainIdentity>,
     },
     /// A saved soft preference was unavailable or ambiguous, so the valid CA default is used.
     ChainSelectionUnavailable {
@@ -85,8 +84,8 @@ pub enum IssueEvent {
         requested: String,
         /// CA default chain-top name used for this issuance.
         using: String,
-        /// Whether multiple candidates matched the saved name.
-        ambiguous: bool,
+        /// Why the preference could not be used.
+        reason: crate::issuance::ChainFallbackReason,
     },
     /// One candidate chain was selected for publication.
     ChainSelected {

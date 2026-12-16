@@ -19,7 +19,7 @@ mod retry;
 mod validation;
 
 pub use chain::{
-    ChainCandidate, ChainDecision, ChainFallback, ChainFallbackReason, ChainIdentity, ChainName,
+    ChainDecision, ChainFallback, ChainFallbackReason, ChainIdentity, ChainName,
     ChainSelection, ChainSelector,
 };
 pub use error::{

@@ -6,7 +6,11 @@ fn progress_displays_only_the_published_chain() {
     let (output, _, stderr) = crate::common::session::tests::session(false);
     let progress = Progress::new(output);
     progress.observe(&IssueEvent::ChainCandidatesObserved {
-        available: vec!["CN=Other".into()],
+        available: vec![aster_acme::issuance::ChainIdentity {
+            dn: "CN=Other".into(),
+            common_name: Some("Other".into()),
+            fingerprint_sha256: "00".repeat(32),
+        }],
     });
     progress.observe(&IssueEvent::ChainSelected {
         chain: "CN=Published".into(),

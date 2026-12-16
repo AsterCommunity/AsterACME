@@ -187,17 +187,16 @@ pub enum IssueError {
     InvalidInput(&'static str),
     /// An explicitly selected certificate chain was not among the validated
     /// [RFC 8555 §7.4.2](https://www.rfc-editor.org/rfc/rfc8555.html#section-7.4.2)
-    /// candidates; the certificate stays issued and resumable, and the detail
-    /// names the request and every available candidate.
+    /// candidates; the certificate stays issued and resumable.
     #[error(
-        "no unique certificate chain matches the requested chain {requested:?}; available: {available:?}"
+        "no unique certificate chain matches the requested chain {requested:?} among {} validated candidates",
+        available.len()
     )]
     ChainUnavailable {
         /// The unmatched operator preference.
         requested: String,
-        /// Display labels: RFC 4514 DN followed by ` — sha256:` and the
-        /// chain-top certificate fingerprint, default first. Not bare selectors.
-        available: Vec<String>,
+        /// Every validated candidate, CA default first.
+        available: Vec<crate::issuance::ChainIdentity>,
     },
     /// The requested CA certificate profile cannot be validated locally.
     #[error(transparent)]

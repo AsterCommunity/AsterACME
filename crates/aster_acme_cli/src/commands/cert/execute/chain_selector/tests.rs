@@ -1,5 +1,5 @@
 use crate::commands::cert::execute::chain_selector::{confirm_preference, select_chain};
-use aster_acme::issuance::{ChainCandidate, ChainDecision, ChainIdentity};
+use aster_acme::issuance::{ChainDecision, ChainIdentity};
 
 #[cfg(unix)]
 #[test]
@@ -10,14 +10,11 @@ fn chain_prompt_child() {
     use aster_acme::{issuance::IssueError, solver::ExecutionContext};
     use std::time::{Duration, Instant};
     let mode = std::env::var("ASTER_ACME_CHAIN_CASE").unwrap_or_default();
-    let candidates = ["Default", "Alternate"].map(|name| ChainCandidate {
-        is_default: name == "Default",
-        identity: ChainIdentity {
+    let candidates = ["Default", "Alternate"].map(|name| ChainIdentity {
             dn: format!("CN={name}"),
             common_name: Some(name.to_owned()),
             fingerprint_sha256: "0123456789abcdef0123456789abcdef".to_owned(),
-        },
-    });
+        });
     let output = OutputSession::new(false);
     let cancellation = tokio_util::sync::CancellationToken::new();
     let timer = (mode == "cancel" || mode == "confirm-cancel").then(|| {
@@ -67,14 +64,11 @@ fn chain_prompt_child() {
 
 #[test]
 fn menu_rows_select_the_candidates_they_display() {
-    let candidates = ["Default", "Yucca", "Bulgur"].map(|name| ChainCandidate {
-        is_default: name == "Default",
-        identity: ChainIdentity {
+    let candidates = ["Default", "Yucca", "Bulgur"].map(|name| ChainIdentity {
             dn: format!("CN={name}"),
             common_name: Some(name.to_owned()),
             fingerprint_sha256: "0123456789abcdef".to_owned(),
-        },
-    });
+        });
     for (input, expected) in [
         (Some(0), ChainDecision::DefaultChain),
         (
@@ -120,14 +114,11 @@ fn menu_rows_select_the_candidates_they_display() {
 
 #[test]
 fn a_single_chain_still_offers_policy_and_concrete_selection() {
-    let candidates = [ChainCandidate {
-        is_default: true,
-        identity: ChainIdentity {
+    let candidates = [ChainIdentity {
             dn: "CN=Only CA".into(),
             common_name: Some("Only CA".into()),
             fingerprint_sha256: "0123456789abcdef".into(),
-        },
-    }];
+        }];
     for (row, expected) in [
         (Some(0), ChainDecision::DefaultChain),
         (
@@ -200,14 +191,11 @@ fn failed_chain_prompt_reports_chain_selection_interaction() {
         issuance::{InteractionPurpose, IssueError},
         solver::ExecutionContext,
     };
-    let candidates = ["Default", "Alternate"].map(|name| ChainCandidate {
-        is_default: name == "Default",
-        identity: ChainIdentity {
+    let candidates = ["Default", "Alternate"].map(|name| ChainIdentity {
             dn: format!("CN={name}"),
             common_name: Some(name.to_owned()),
             fingerprint_sha256: "0123456789abcdef0123456789abcdef".to_owned(),
-        },
-    });
+        });
     let execution = ExecutionContext {
         cancellation: tokio_util::sync::CancellationToken::new(),
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
