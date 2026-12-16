@@ -129,3 +129,35 @@ async fn failed_renewal_cannot_promote_an_old_result_after_in_use_changes() {
     assert!(!generation.join("fullchain.pem").exists());
     assert!(selection(&slot).unwrap().cert.in_use.is_none());
 }
+
+// The API cannot reach this state: a generation without a predecessor is only
+// created when the name has no definition yet, under the certificate lease.
+// A hand-edited or corrupted cert.toml can still name another generation, and
+// promotion must then refuse to overwrite that selection.
+#[tokio::test]
+async fn no_predecessor_generation_cannot_promote_over_a_corrupted_selection() {
+    let fixture = fixture().await;
+    let session = fixture
+        .store
+        .create(&request(), &fixture.account)
+        .await
+        .unwrap();
+    let mut pending = session.record().await.unwrap();
+    assert!(pending.renewal_of.is_none());
+    let slot = fixture.store.slot(&pending.name);
+    let mut config = selection(&slot).unwrap();
+    let other = "o".repeat(43);
+    config.cert.in_use = Some(other.clone());
+    write_selection(&slot, &config).unwrap();
+    let before = fs::read(slot.join("cert.toml")).unwrap();
+    let generation = slot.join(pending.generation_name());
+    let chain = leaf_for(&generation, &pending.identifiers);
+    pending.phase = IssuancePhase::Completed;
+    assert!(matches!(
+        session.complete(&pending, chain.as_bytes()).await,
+        Err(IssueError::Store(CertStoreError::Stale(StaleState::InUse)))
+    ));
+    assert!(!generation.join("fullchain.pem").exists());
+    assert_eq!(fs::read(slot.join("cert.toml")).unwrap(), before);
+    assert_eq!(selection(&slot).unwrap().cert.in_use, Some(other));
+}
