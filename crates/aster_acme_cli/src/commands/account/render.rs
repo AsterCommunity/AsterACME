@@ -46,7 +46,7 @@ pub(crate) fn render(report: &AccountReport, format: Format) -> CliResult<String
                     };
                     let status = match &account.status {
                         aster_acme_core::protocol::AccountStatus::Valid => String::new(),
-                        other => format!(" Status: {}.", safe(&String::from(other.clone()))),
+                        other => format!(" Status: {}.", safe(other.as_str())),
                     };
                     let message = if *auto_accepted_terms {
                         format!(
@@ -116,7 +116,7 @@ pub(crate) fn render(report: &AccountReport, format: Format) -> CliResult<String
 fn contacts_text(name: &str, account: &aster_acme::account::AcmeAccount, color: bool) -> String {
     let status = match &account.status {
         aster_acme_core::protocol::AccountStatus::Valid => String::new(),
-        other => format!(" Status: {}.", safe(&String::from(other.clone()))),
+        other => format!(" Status: {}.", safe(other.as_str())),
     };
     success(
         &format!("Updated contacts for account {}.{status}", safe(name)),
@@ -290,12 +290,12 @@ fn list_text(
         {
             Some(result) => result
                 .status
-                .clone()
-                .map_or_else(|| "verification failed".into(), String::from),
+                .as_ref()
+                .map_or_else(|| "verification failed".into(), ToString::to_string),
             None => account
                 .last_status
-                .clone()
-                .map_or_else(|| "not observed".into(), String::from),
+                .as_ref()
+                .map_or_else(|| "not observed".into(), ToString::to_string),
         };
         rows.push([
             format!(
@@ -500,7 +500,7 @@ fn account_status(status: &aster_acme_core::protocol::AccountStatus, color: bool
             Style::Red
         }
     };
-    styled(&safe(&String::from(status.clone())), style, color)
+    styled(&safe(status.as_str()), style, color)
 }
 
 #[cfg(test)]

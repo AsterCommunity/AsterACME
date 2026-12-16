@@ -32,7 +32,9 @@ async fn embedded_txt_checker_uses_injected_resolver_and_reports_mismatch_withou
                 response.add_answer(Record::from_rdata(
                     query.name().clone(),
                     0,
-                    RData::TXT(TXT::new(vec!["token".into(), ".thumb".into()])),
+                    RData::TXT(
+                        TXT::try_new(["token", ".thumb"].into_iter().map(str::as_bytes)).unwrap(),
+                    ),
                 ));
             }
             socket
@@ -113,9 +115,13 @@ fn txt_chunks_join_within_one_record_and_multiple_values_coexist() {
         Record::from_rdata(
             owner.clone(),
             30,
-            RData::TXT(TXT::new(vec!["first".into(), "-value".into()])),
+            RData::TXT(TXT::try_new(["first", "-value"].into_iter().map(str::as_bytes)).unwrap()),
         ),
-        Record::from_rdata(owner, 30, RData::TXT(TXT::new(vec!["second-value".into()]))),
+        Record::from_rdata(
+            owner,
+            30,
+            RData::TXT(TXT::try_new(["second-value"].into_iter().map(str::as_bytes)).unwrap()),
+        ),
     ];
     assert!(txt_value_present(&records, "first-value"));
     assert!(txt_value_present(&records, "second-value"));

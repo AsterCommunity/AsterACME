@@ -61,8 +61,10 @@ impl PanicState {
 impl DiagnosticSink for PanicState {
     fn emit(&self, diagnostic: &PublicDiagnostic) -> io::Result<()> {
         self.occurred.store(true, Ordering::Release);
-        self.written
-            .store(diagnostic.report_written, Ordering::Release);
+        self.written.store(
+            diagnostic.report == aster_forge_panic::PrivateReport::Written,
+            Ordering::Release,
+        );
         self.report()
     }
 }

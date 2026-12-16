@@ -41,12 +41,17 @@ async fn loopback_dns_preserves_cname_owner_and_joins_txt_chunks_per_rr() {
                     response.add_answer(Record::from_rdata(
                         query.name().clone(),
                         0,
-                        RData::TXT(TXT::new(vec!["expected".into(), "-value".into()])),
+                        RData::TXT(
+                            TXT::try_new(["expected", "-value"].into_iter().map(str::as_bytes))
+                                .unwrap(),
+                        ),
                     ));
                     response.add_answer(Record::from_rdata(
                         query.name().clone(),
                         0,
-                        RData::TXT(TXT::new(vec!["unrelated".into()])),
+                        RData::TXT(
+                            TXT::try_new(["unrelated"].into_iter().map(str::as_bytes)).unwrap(),
+                        ),
                     ));
                 }
                 _ => {
