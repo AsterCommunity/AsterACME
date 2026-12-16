@@ -88,14 +88,14 @@ fn exact_due_time_and_only_local_backoff_are_overridable() {
 fn missing_plans_and_revocation_never_turn_into_storage_failures() {
     let mut current = record();
     let now = OffsetDateTime::UNIX_EPOCH;
-    current.revocation.state = RevocationState::Pending;
+    current.revocation = crate::tests::revocation_in(RevocationState::Pending);
     assert!(matches!(
         admission::request(&current, &[], true, None, now),
         Err(IssueError::RenewalAdmission(
             AdmissionError::RevocationUncertain
         ))
     ));
-    current.revocation.state = RevocationState::Confirmed;
+    current.revocation = crate::tests::revocation_in(RevocationState::Confirmed);
     assert_eq!(
         admission::request(&current, &[], false, None, now).unwrap(),
         RenewalAdmission::NotDue
@@ -145,11 +145,17 @@ fn retained_children_block_replay_before_parent_retry_checkpoint_and_select_exac
             problem: None,
             retry_at: Some(now + Duration::hours(1)),
         });
+        if let Some(status) = status {
+            // The retry checkpoint uses the same table: only an unknown result blocks.
+            let failure = saved.renewal_failure(now).unwrap();
+            assert_eq!(failure.blocked_reason.is_some(), status == 500, "{status}");
+        }
         let children = [saved];
         let error = admission::existing(&children, Some(&previous), None, now).unwrap_err();
         match status {
             None => assert!(matches!(error, IssueError::CreationUncertain)),
-            Some(429) => assert!(matches!(error, IssueError::Transport(_))),
+            // 408 and 429 are both deferred: the CA deadline applies, not uncertainty.
+            Some(408 | 429) => assert!(matches!(error, IssueError::Transport(_))),
             Some(_) => assert!(matches!(error, IssueError::MutationUncertain(_))),
         }
     }
@@ -234,14 +240,14 @@ fn explicit_key_algorithm_is_an_early_request_that_never_resumes_other_material(
         RenewalAdmission::Start
     );
     // Like --now, a key change never bypasses an unconfirmed revocation.
-    current.revocation.state = RevocationState::Pending;
+    current.revocation = crate::tests::revocation_in(RevocationState::Pending);
     assert!(matches!(
         admission::request(&current, &[], false, Some(KeyAlgorithm::EcdsaP384), undue),
         Err(IssueError::RenewalAdmission(
             AdmissionError::RevocationUncertain
         ))
     ));
-    current.revocation.state = RevocationState::NotRequested;
+    current.revocation = crate::tests::revocation_in(RevocationState::NotRequested);
     let previous = RenewalPredecessor {
         operation_id: current.operation_id.clone(),
         certificate_id: None,

@@ -27,7 +27,7 @@ use crate::renewal_calculation::{Bounds, fallback_renew_at, sample_in};
 pub fn renewal_due(record: &IssueRecord, now: OffsetDateTime) -> bool {
     record.is_in_use
         && (!record.unfinished() || record.publication_recovery_pending())
-        && record.revocation.state == aster_acme_core::revocation::RevocationState::NotRequested
+        && record.revocation.state() == aster_acme_core::revocation::RevocationState::NotRequested
         && record.renewal_retry.as_ref().is_none_or(|retry| {
             retry.admission(now, false) == aster_acme_core::renewal::RetryAdmission::Ready
         })
@@ -43,7 +43,7 @@ pub fn renewal_due(record: &IssueRecord, now: OffsetDateTime) -> bool {
 pub fn refresh_due(record: &IssueRecord, now: OffsetDateTime) -> bool {
     record.is_in_use
         && !record.unfinished()
-        && record.revocation.state == aster_acme_core::revocation::RevocationState::NotRequested
+        && record.revocation.state() == aster_acme_core::revocation::RevocationState::NotRequested
         && record.renewal.as_ref().is_some_and(|plan| {
             now < plan.not_after
                 && matches!(

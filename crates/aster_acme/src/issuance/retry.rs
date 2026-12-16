@@ -69,6 +69,11 @@ impl RequestFailure {
         })
     }
 
+    /// Classify the saved response with the same table as a live submission.
+    pub(crate) fn outcome(&self) -> crate::transport::ResponseClass {
+        crate::transport::ResponseClass::of(self.status, self.problem.as_ref())
+    }
+
     /// Recreate the original response diagnostic without inventing an HTTP status.
     #[must_use]
     pub fn error(&self) -> IssueError {

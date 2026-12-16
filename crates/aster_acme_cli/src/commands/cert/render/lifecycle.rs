@@ -106,7 +106,7 @@ pub(in crate::commands::cert) fn revoked(
         status: &'static str,
         operation: &'a IssueRecord,
     }
-    match record.revocation.state {
+    match record.revocation.state() {
         RevocationState::Confirmed => {}
         RevocationState::NotRequested | RevocationState::Pending => {
             return Err(
@@ -127,7 +127,8 @@ pub(in crate::commands::cert) fn revoked(
         crate::common::output::MessageKind::Success.badge(color),
         output::safe(record.name.as_str())
     )];
-    if let Some(signer) = &record.revocation.signer {
+    if let Some(binding) = record.revocation.binding() {
+        let signer = &binding.signer;
         lines.push(field("Sign with:", signer.method().as_str(), color));
     }
     lines.extend(renewal_lines(

@@ -221,6 +221,9 @@ pub enum AccountError {
     /// Account is not in a known active state suitable for deactivation.
     #[error("account is not active or its status is unsupported")]
     AccountNotActive,
+    /// The operation was cancelled before its request was sent; nothing reached the CA.
+    #[error("account operation was interrupted before submission")]
+    Interrupted,
     /// Account key rollover has an uncertain result and requires reconciliation.
     #[error("account key rotation is pending reconciliation")]
     KeyRotationUncertain,

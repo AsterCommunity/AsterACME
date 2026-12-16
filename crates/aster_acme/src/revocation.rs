@@ -1,12 +1,18 @@
 //! [RFC 8555 §7.6](https://datatracker.ietf.org/doc/html/rfc8555#section-7.6) revocation with account or certificate-key authorization.
+//!
+//! [`RevocationService::revoke`] is the executor of the pure
+//! [`aster_acme_core::revocation::next`] state machine.
 use crate::revocation::authority::RevocationAuthority;
 use crate::{
     issuance::IssueError,
     solver::ExecutionContext,
     storage::revocation::RevocationSession,
-    transport::{AcmeClient, AcmeResponse, TransportError},
+    transport::{AcmeClient, NotSent, SubmissionOutcome, TransportError},
 };
-use aster_acme_core::revocation::{RevocationAction, RevocationState, revocation_action};
+use aster_acme_core::revocation::{
+    ReasonMatch, Revocation, RevocationAction, RevocationEffect, RevocationEvent,
+    RevocationMachine, RevocationRefusal, RevocationState, next, revocation_action,
+};
 use aster_acme_protocol::{
     problem::ProblemKind,
     revocation::{RevocationReason, RevocationRequest},
@@ -15,13 +21,53 @@ use aster_acme_protocol::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 use x509_parser::prelude::FromDer as _;
 
 pub mod authority;
+
+/// Revocation failure, built where each case is detected.
+#[derive(Debug, thiserror::Error)]
+pub enum RevocationError {
+    /// The certificate exceeds the 1 MiB input limit.
+    #[error("revocation certificate exceeds size limit")]
+    CertificateTooLarge,
+    /// The certificate is not one structurally valid DER certificate.
+    #[error("invalid revocation certificate DER")]
+    InvalidCertificate,
+    /// Bytes follow the DER certificate.
+    #[error("trailing revocation certificate DER")]
+    TrailingCertificateData,
+    /// The CA directory differs from the one bound to the target.
+    #[error("revocation CA directory changed")]
+    DirectoryChanged,
+    /// The CA directory has no revokeCert endpoint.
+    #[error("CA does not advertise certificate revocation")]
+    EndpointUnavailable,
+    /// The saved request names another certificate or CA directory.
+    #[error("revocation checkpoint does not match the certificate or CA directory")]
+    CheckpointMismatch,
+    /// The issuing account has no account URL to use as kid.
+    #[error("revocation account has no kid")]
+    AccountWithoutUrl,
+    /// The account is inactive or is not the certificate's issuing account.
+    #[error("revocation requires the matching active issuing account")]
+    AccountMismatch,
+    /// The certificate-key signer does not match the certificate's public key.
+    #[error("revocation signing key does not match the certificate")]
+    KeyMismatch,
+    /// The state machine refused the request.
+    #[error(transparent)]
+    Transition(#[from] RevocationRefusal),
+    /// Cancellation or deadline; the saved state tells whether a request may have been sent.
+    #[error(
+        "revocation interrupted; inspect its saved state before explicitly retrying the same certificate and reason"
+    )]
+    Interrupted,
+    /// A request may have taken effect; an explicit retry keeps certificate and reason.
+    #[error("certificate revocation outcome is unconfirmed: {0}")]
+    Uncertain(#[source] TransportError),
+}
 
 aster_forge_macros::str_enum! {
     /// Caller selection; never inferred from missing account files or a rejected request.
@@ -61,16 +107,12 @@ impl RevocationTarget {
     /// Rejects missing, oversized, malformed or trailing certificate bytes.
     pub fn fingerprint(&self) -> Result<String, IssueError> {
         if self.certificate_der.len() > 1024 * 1024 {
-            return Err(IssueError::RevocationInput(
-                "revocation certificate exceeds size limit",
-            ));
+            return Err(RevocationError::CertificateTooLarge.into());
         }
         let (rest, _) = x509_parser::certificate::X509Certificate::from_der(&self.certificate_der)
-            .map_err(|_| IssueError::RevocationInput("invalid revocation certificate DER"))?;
+            .map_err(|_| RevocationError::InvalidCertificate)?;
         if !rest.is_empty() {
-            return Err(IssueError::RevocationInput(
-                "trailing revocation certificate DER",
-            ));
+            return Err(RevocationError::TrailingCertificateData.into());
         }
         Ok(URL_SAFE_NO_PAD.encode(Sha256::digest(&self.certificate_der)))
     }
@@ -107,68 +149,65 @@ impl RevocationSigner {
     }
 }
 
-/// Revocation intent and confirmed observation, independent of issuance/renewal state.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RevocationRecord {
-    /// Pending is an uncertain remote outcome, not successful revocation.
-    pub state: RevocationState,
+/// One submission's binding: the exact target, CA, authority and reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevocationBinding {
     /// Exact optional reason retained across explicit retries.
+    #[serde(default)]
     pub reason: Option<RevocationReason>,
-    /// Exact target retained across uncertain attempts; required after first submission.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub certificate_sha256: Option<String>,
-    /// Exact CA directory pinned to the uncertain request.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub directory: Option<AcmeUrl>,
+    /// Exact target retained across uncertain attempts.
+    pub certificate_sha256: String,
+    /// Exact CA directory pinned to the request.
+    pub directory: AcmeUrl,
     /// Actual authority of the most recent attempt; changing it does not erase prior uncertainty.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer: Option<RevocationSigner>,
-    /// First submission time; confirmation may happen on a later invocation.
-    #[serde(default, with = "time::serde::rfc3339::option")]
-    pub requested_at: Option<time::OffsetDateTime>,
-    /// Local time at which the CA confirmed success or alreadyRevoked.
-    #[serde(default, with = "time::serde::rfc3339::option")]
-    pub confirmed_at: Option<time::OffsetDateTime>,
+    pub signer: RevocationSigner,
 }
 
-impl RevocationRecord {
+/// Revocation intent and confirmed observation, independent of issuance/renewal state.
+/// Pending is an uncertain remote outcome, not successful revocation.
+pub type RevocationRecord = Revocation<RevocationBinding>;
+
+impl RevocationTarget {
     /// Bind a requested operation to its target and preserve an uncertain request's reason.
     /// Confirmed results retain their original reason regardless of a repeated CLI option.
     /// # Errors
-    /// Rejects target drift, incomplete checkpoints and changed pending reasons.
+    /// Rejects target drift and changed pending reasons.
     pub fn check_request(
         &self,
-        target: &RevocationTarget,
+        saved: &RevocationRecord,
         reason: Option<RevocationReason>,
     ) -> Result<(String, Option<RevocationReason>), IssueError> {
-        let fingerprint = self.check_target(target)?;
-        let requested = reason.or(self.reason);
-        match revocation_action(self.state, self.reason == requested) {
-            RevocationAction::ReasonConflict => Err(IssueError::RevocationInput(
-                "an unconfirmed revocation must retain its original reason",
-            )),
-            RevocationAction::AlreadyConfirmed => Ok((fingerprint, self.reason)),
+        let fingerprint = self.check_saved(saved)?;
+        let saved_reason = saved.binding().and_then(|binding| binding.reason);
+        let requested = reason.or(saved_reason);
+        match revocation_action(saved.state(), reason_match(saved, requested)) {
+            RevocationAction::ReasonConflict => {
+                Err(RevocationError::from(RevocationRefusal::ReasonConflict).into())
+            }
+            RevocationAction::AlreadyConfirmed => Ok((fingerprint, saved_reason)),
             RevocationAction::Submit => Ok((fingerprint, requested)),
         }
     }
 
     /// Validate the exact target of a saved request, including confirmed local results.
     /// # Errors
-    /// Rejects target drift and requested checkpoints lacking their submission binding.
-    pub fn check_target(&self, target: &RevocationTarget) -> Result<String, IssueError> {
-        let fingerprint = target.fingerprint()?;
-        if self.state != RevocationState::NotRequested
-            && (self.certificate_sha256.as_ref() != Some(&fingerprint)
-                || self.directory.as_ref() != Some(&target.directory)
-                || self.signer.is_none()
-                || self.requested_at.is_none()
-                || self.state == RevocationState::Confirmed && self.confirmed_at.is_none())
-        {
-            return Err(IssueError::RevocationInput(
-                "revocation checkpoint does not match the certificate or lacks submission identity",
-            ));
+    /// Rejects invalid certificates and a saved request for another certificate or CA.
+    pub fn check_saved(&self, saved: &RevocationRecord) -> Result<String, IssueError> {
+        let fingerprint = self.fingerprint()?;
+        if saved.binding().is_some_and(|binding| {
+            binding.certificate_sha256 != fingerprint || binding.directory != self.directory
+        }) {
+            return Err(RevocationError::CheckpointMismatch.into());
         }
         Ok(fingerprint)
+    }
+}
+
+fn reason_match(saved: &RevocationRecord, requested: Option<RevocationReason>) -> ReasonMatch {
+    if saved.binding().and_then(|binding| binding.reason) == requested {
+        ReasonMatch::Same
+    } else {
+        ReasonMatch::Different
     }
 }
 
@@ -197,126 +236,132 @@ impl RevocationService {
     ) -> Result<RevocationRecord, IssueError> {
         execution
             .check()
-            .map_err(|_| IssueError::RevocationInterrupted)?;
+            .map_err(|_| RevocationError::Interrupted)?;
         let target = session.target().await?;
         if target.directory != *self.client.directory_url() {
-            return Err(IssueError::RevocationInput(
-                "revocation CA directory changed",
-            ));
+            return Err(RevocationError::DirectoryChanged.into());
         }
-        let mut record = session.revocation().await?;
-        let (fingerprint, reason) = record.check_request(&target, reason)?;
-        if record.state == RevocationState::Confirmed {
-            return Ok(record);
+        let saved = session.revocation().await?;
+        let (certificate_sha256, reason) = target.check_request(&saved, reason)?;
+        if saved.state() == RevocationState::Confirmed {
+            // Needs no authority: a confirmed result is final.
+            return Ok(saved);
         }
         let authority = self.authority.authorize(&target)?;
-        let endpoint =
-            self.client
-                .directory()
-                .revoke_cert
-                .as_ref()
-                .ok_or(IssueError::RevocationInput(
-                    "CA does not advertise certificate revocation",
-                ))?;
+        let endpoint = self
+            .client
+            .directory()
+            .revoke_cert
+            .as_ref()
+            .ok_or(RevocationError::EndpointUnavailable)?;
         let payload = serde_json::to_vec(&RevocationRequest {
             certificate: URL_SAFE_NO_PAD.encode(&target.certificate_der),
             reason,
         })
         .map_err(TransportError::Json)?;
-        let previous = record.clone();
-        record.state = RevocationState::Pending;
-        record.reason = reason;
-        record.certificate_sha256 = Some(fingerprint);
-        record.directory = Some(target.directory.clone());
-        record.signer = Some(authority.observation);
-        record
-            .requested_at
-            .get_or_insert_with(time::OffsetDateTime::now_utc);
-        let submitted = AtomicBool::new(false);
-        let intent_attempted = AtomicBool::new(false);
-        let response = bounded(
-            execution,
-            self.client.signed_observed(
+        let event = RevocationEvent::Requested {
+            reason: reason_match(&saved, reason),
+            binding: RevocationBinding {
+                reason,
+                certificate_sha256,
+                directory: target.directory.clone(),
+                signer: authority.observation,
+            },
+            at: time::OffsetDateTime::now_utc(),
+        };
+        let (machine, effect) =
+            next(RevocationMachine::Settled(saved), event).map_err(RevocationError::from)?;
+        if effect != RevocationEffect::Submit {
+            return Err(RevocationError::from(RevocationRefusal::Unexpected).into());
+        }
+        let intent = machine.persisted();
+        let session: &dyn RevocationSession = session;
+        // A cancelled or timed-out submission is dropped mid-flight; its saved
+        // intent, if written, keeps the request pending.
+        let outcome = execution
+            .run(self.client.submit(
                 endpoint,
                 authority.signer,
                 authority.kid,
                 &payload,
-                &submitted,
                 || async {
-                    intent_attempted.store(true, Ordering::SeqCst);
-                    session
-                        .save_revocation(&record)
-                        .await
-                        .map_err(|error| error.to_string())?;
+                    session.save_revocation(&intent).await?;
                     execution
                         .check()
-                        .map_err(|_| "revocation interrupted before submission".to_owned())
+                        .map_err(|_| IssueError::from(RevocationError::Interrupted))
                 },
-            ),
-        )
-        .await;
-        // A failed first attempt known not to have been sent must not create uncertainty.
-        // Existing pending evidence always survives, including after an identity change.
-        if response.is_err() && !submitted.load(Ordering::SeqCst) {
-            if intent_attempted.load(Ordering::SeqCst) {
-                session.save_revocation(&previous).await?;
+            ))
+            .await
+            .map_err(|_| IssueError::from(RevocationError::Interrupted))?;
+        let (event, failure) = classify(outcome);
+        let (machine, effect) = next(machine, event).map_err(RevocationError::from)?;
+        let record = machine.persisted();
+        match effect {
+            RevocationEffect::Persist => session.save_revocation(&record).await?,
+            RevocationEffect::Nothing => {}
+            RevocationEffect::Submit => {
+                return Err(RevocationError::from(RevocationRefusal::Unexpected).into());
             }
-            if execution.check().is_err() {
-                return Err(IssueError::RevocationInterrupted);
-            }
-            return response.map(|_| record);
         }
-        classify(response, &previous, &mut record, session).await?;
-        Ok(record)
+        match failure {
+            None => Ok(record),
+            Some(Failure::Local(_)) if execution.check().is_err() => {
+                Err(RevocationError::Interrupted.into())
+            }
+            Some(Failure::Local(error)) => Err(error),
+            // Only a refusal of the sole request is final; earlier uncertainty survives.
+            Some(Failure::Remote(error)) if record.state() == RevocationState::NotRequested => {
+                Err(error.into())
+            }
+            Some(Failure::Remote(error)) => Err(RevocationError::Uncertain(error).into()),
+        }
     }
 }
 
-async fn classify(
-    response: Result<AcmeResponse, IssueError>,
-    previous: &RevocationRecord,
-    record: &mut RevocationRecord,
-    session: &dyn RevocationSession,
-) -> Result<(), IssueError> {
-    match response {
-        Ok(response) if response.status == reqwest::StatusCode::OK => {}
-        Err(IssueError::Transport(TransportError::Problem {
-            status: 400,
-            ref problem,
-            ..
-        })) if problem.kind == ProblemKind::AlreadyRevoked => {}
-        Err(IssueError::Transport(error)) => {
-            if previous.state == RevocationState::NotRequested && error.is_definitive_rejection() {
-                session
-                    .save_revocation(&RevocationRecord::default())
-                    .await?;
-                return Err(error.into());
-            }
-            return Err(IssueError::RevocationUncertain(error));
-        }
-        Err(error) => return Err(error),
-        Ok(response) => {
-            return Err(IssueError::RevocationUncertain(
-                TransportError::HttpStatus {
-                    status: response.status.as_u16(),
-                    retry_after: crate::transport::retry_after(&response.headers),
-                },
-            ));
-        }
-    }
-    record.state = RevocationState::Confirmed;
-    record.confirmed_at = Some(time::OffsetDateTime::now_utc());
-    session.save_revocation(record).await
+/// Why an attempt did not confirm revocation.
+enum Failure {
+    /// Nothing was sent.
+    Local(IssueError),
+    /// The CA's response or a failure after sending.
+    Remote(TransportError),
 }
 
-async fn bounded(
-    execution: &ExecutionContext,
-    future: impl std::future::Future<Output = Result<AcmeResponse, TransportError>>,
-) -> Result<AcmeResponse, IssueError> {
-    execution
-        .run(future)
-        .await
-        .map_err(|_| IssueError::RevocationInterrupted)?
-        .map_err(IssueError::Transport)
+/// Map one classified submission to the machine's event. Only HTTP 200 or an
+/// alreadyRevoked problem confirms revocation ([RFC 8555 §7.6](https://datatracker.ietf.org/doc/html/rfc8555#section-7.6)).
+fn classify(
+    outcome: SubmissionOutcome<IssueError>,
+) -> (RevocationEvent<RevocationBinding>, Option<Failure>) {
+    let now = time::OffsetDateTime::now_utc;
+    match outcome {
+        SubmissionOutcome::NotSent(NotSent::Preparation(error)) => {
+            (RevocationEvent::Unsent, Some(Failure::Local(error.into())))
+        }
+        SubmissionOutcome::NotSent(NotSent::Intent(error)) => {
+            (RevocationEvent::IntentFailed, Some(Failure::Local(error)))
+        }
+        SubmissionOutcome::Accepted(response) if response.status == reqwest::StatusCode::OK => {
+            (RevocationEvent::Confirmed { at: now() }, None)
+        }
+        SubmissionOutcome::Accepted(response) => (
+            RevocationEvent::Unknown,
+            Some(Failure::Remote(TransportError::HttpStatus {
+                status: response.status.as_u16(),
+                retry_after: crate::transport::retry_after(&response.headers),
+            })),
+        ),
+        SubmissionOutcome::Rejected(error)
+            if matches!(error, TransportError::Problem { status: 400, .. })
+                && error.is_problem(&ProblemKind::AlreadyRevoked) =>
+        {
+            (RevocationEvent::AlreadyRevoked { at: now() }, None)
+        }
+        SubmissionOutcome::Rejected(error) => {
+            (RevocationEvent::Rejected, Some(Failure::Remote(error)))
+        }
+        SubmissionOutcome::Deferred(error) | SubmissionOutcome::Unknown(error) => {
+            (RevocationEvent::Unknown, Some(Failure::Remote(error)))
+        }
+    }
 }
 
 #[cfg(test)]

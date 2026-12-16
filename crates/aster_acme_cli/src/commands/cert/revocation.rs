@@ -15,6 +15,7 @@ use crate::{
 };
 use aster_acme::{
     issuance::{IssueError, IssueRecord},
+    revocation::RevocationError,
     solver::{ExecutionContext, SolverError},
     storage::revocation::RevocationSession,
 };
@@ -34,15 +35,16 @@ pub(super) async fn execute(
     let store = CliIssueStore::new(settings.data_dir.clone(), Duration::from_secs(5));
     let selected = selected_record(&store, &args.target, cli, RequestSelection::Completed).await?;
     // Preserve the existing local-only idempotent path, validating its exact leaf binding.
-    if selected.revocation.state == RevocationState::Confirmed {
+    if selected.revocation.state() == RevocationState::Confirmed {
         let session = store
             .open_revocation(&selected.name, &selected.operation_id)
             .await?;
         let record = session.certificate_record().await?;
-        record
-            .revocation
-            .check_request(&session.target().await?, args.reason)?;
-        if record.revocation.state != RevocationState::Confirmed {
+        session
+            .target()
+            .await?
+            .check_request(&record.revocation, args.reason)?;
+        if record.revocation.state() != RevocationState::Confirmed {
             return Err("Revocation state changed during selection.".into());
         }
         return Ok(CertificateReport::Revoked(Box::new(record)));
@@ -88,7 +90,9 @@ async fn run(
     let client = match discovered {
         Ok(client) => Arc::new(client?),
         Err(SolverError::Cancelled) => return Err(Box::new(terminal::Canceled)),
-        Err(SolverError::DeadlineExceeded) => return Err(IssueError::RevocationInterrupted.into()),
+        Err(SolverError::DeadlineExceeded) => {
+            return Err(IssueError::from(RevocationError::Interrupted).into());
+        }
     };
     Ok(CertificateReport::Revoked(Box::new(
         prepared.submit(client, execution).await?,

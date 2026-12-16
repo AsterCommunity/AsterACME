@@ -117,12 +117,12 @@ impl RevocationSession for ManagedRevocationSession {
             let path = session.generation.join("operation.toml");
             let mut record = read_journal(&path)?;
             let target = target(&session, &record)?;
-            if checkpoint.check_target(&target)? != expected_target {
+            if target.check_saved(&checkpoint)? != expected_target {
                 return Err(failure(
                     "revocation certificate changed after the session was opened",
                 ));
             }
-            if record.revocation.state == RevocationState::Confirmed
+            if record.revocation.state() == RevocationState::Confirmed
                 && record.revocation != checkpoint
             {
                 return Err(failure(
