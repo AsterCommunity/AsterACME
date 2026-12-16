@@ -6,7 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "DNS-01 challenge automation for AsterACME."
+description = "Advisory DNS TXT and CAA prechecks for AsterACME."
 publish.workspace = true
 keywords = ["acme", "dns", "dns-01", "caa", "tls"]
 categories = ["authentication", "network-programming"]
@@ -14,15 +14,13 @@ readme = "README.md"
 
 [features]
 default = []
-dns01 = ["dep:aster_acme", "dep:async-trait", "dep:hickory-resolver", "dep:thiserror", "dep:tokio"]
-precheck-caa = ["dep:aster_acme", "dep:async-trait", "dep:aster_acme_protocol", "dep:hickory-resolver", "dep:aster_acme_core", "dep:thiserror", "dep:tokio", "aster_acme/precheck"]
-precheck-dns = ["dns01", "aster_acme/precheck"]
+precheck-caa = ["dep:aster_acme", "dep:async-trait", "dep:aster_acme_protocol", "dep:hickory-resolver", "dep:aster_acme_core", "dep:thiserror", "aster_acme/precheck"]
+precheck-dns = ["dep:aster_acme", "dep:async-trait", "dep:hickory-resolver", "dep:thiserror", "aster_acme/precheck"]
 
 [dependencies]
 thiserror = { workspace = true, optional = true }
 async-trait = { workspace = true, optional = true }
 hickory-resolver = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true }
 aster_acme = { workspace = true, optional = true }
 aster_acme_core = { workspace = true, optional = true }
 aster_acme_protocol = { workspace = true, optional = true }

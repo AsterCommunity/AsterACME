@@ -12,8 +12,21 @@
 
 - **已保存的 `dns_external` 记录不再按 DNS provider 记录处理（#78）** — `dns_external` solver ID 只由 0.1.0-alpha.1 写出。带此 ID 的记录现在与其他非 provider solver 一样处理：其上待清理的 DNS 发布不再让 `cert remove` 拒绝并提示一条 `provider cleanup` 根本处理不了的命令，也不再算作阻止 `provider remove` 的引用。这类记录发布过的 TXT 值仍留在 DNS 服务商处，需要手动删除。`dns_provider` 记录行为不变。库 API 破坏性变更：删除 `aster_acme_cli_storage::issuance::ProviderSolverId::LegacyExternal`，`ProviderSolverId::from_saved_id("dns_external")` 返回 `Other`。
 
+### 移除
+
+- **删除没有调用方的公开库项（#90）** — 删除没有生产代码使用的公开项。对嵌入者是库 API 破坏性变更：
+  - `aster_acme_dns_builtin::rrset`（`ConditionalRrsetFactory`、`RrsetProtocol`、`RrsetSnapshot`、`ConditionalWrite`）。`aster_acme_dns::backend::MutationModel::ConditionalRrsets` 保留。
+  - `aster_acme_core::workflow::{PreparationState, CleanupState}` 与 `IssuancePhase::PreparingAccount`。已发布版本从未写出 `preparing_account`，已有 journal 不受影响。
+  - `aster_acme::challenge::{ChallengePolicy, ChallengePreferences}` 及 `ChallengeError::{InvalidPreferences, NoCompatibleChallenge}`。
+  - `aster_acme::storage::query::IssueQuery::phase` 与 `AccountQuery::{name, state}`。`AccountQuery::matches` 改为只接收记录，`AccountQuery::matches_fields` 只接收 directory 与可用性。
+  - `aster_acme_validation::dns01`（`DnsVisibility`）与 `dns01` feature。TXT 观察仍由 `precheck-dns` 提供。
+  - `aster_acme_dns::backend::ConfigFieldKind::{Boolean, Integer, Json}`。内置字段全部是 `Text`。
+
+  CLI 行为与落盘格式不变。
+
 ### 修复
 
+- **Provider registry 锁争用不再推进续期退避（#76）** — 另一个进程（例如 `provider add/edit/remove`）在锁超时内一直持有 DNS provider registry 时，`cert renew` 与 daemon 改为报告 `provider registry execution lock is unavailable: lock wait timed out` 并给出锁争用提示，已保存的失败次数和重试时间保持不变，与其他租约争用的既有承诺一致。registry 锁路径不安全时仍是计入退避的存储错误，报告改为 `Could not access certificate storage: <原因>` 加存储提示，不再与超时合并为 `provider registry is busy or unsafe`（或裸露的 `provider registry is busy`）。所有租约的锁等待消息结尾统一为 `: lock wait timed out`，不再附带内部锁错误文本。库 API 变更：`IssueError::LeaseUnavailable(&'static str, String)` 改为 `IssueError::LeaseUnavailable(LeaseKind)`，`LeaseKind { Account, Certificate, Daemon, ProviderRegistry }`；`ProviderProfileStore::lease` 返回 `Result<ProviderLease, IssueError>`。
 - **验证发布错误与修复提示类型化（#75）** — standalone 或 TLS-ALPN 监听器停止、绑定失败或无法读取地址时，报告 `validation publication failed: <HTTP-01 standalone|TLS-ALPN-01> listener on <地址> <原因>`，提示给出该地址、端口和公网 80/443 端口，不再像 `HTTP challenge listener stopped unexpectedly` 那样拿到 webroot 提示。webroot 失败报告 `validation publication failed: webroot challenge file failed: <原因>`，始终给出 webroot 提示，包括此前拿到通用提示的权限错误。DNS provider profile 加载失败的消息不变，提示改为点名该 profile。手动验证确认与证书链选择的终端提示失败不再算作发布失败，分别报告 `validation confirmation prompt failed: <原因>` 与 `certificate chain selection prompt failed: <原因>`，提示用 `--yes` 或 `--chain`/`--default-chain` 恢复。删除通用的 "Check the selected validation implementation…" 提示；CLI 按错误类型而不是消息文本选择提示，JSON `error.hint` 同样变化。库 API 变更：`IssueError::Publication(String)` 改为 `IssueError::Publication(PublicationError)`，`PublicationError { Listener { kind: ListenerKind, address, failure: ListenerFailure }, Webroot { detail }, Provider { profile, detail } }`；新增 `IssueError::Interaction { purpose: InteractionPurpose, detail }`（`ValidationConfirmation`、`ChainSelection`），用于报告 challenge solver 与 chain selector 中的提示失败。
 
 ## [0.1.0-alpha.4] - 2026-11-29

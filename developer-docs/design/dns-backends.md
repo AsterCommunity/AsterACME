@@ -4,7 +4,7 @@
 
 `aster_acme_dns::backend` 定义后端 ID、字段描述符、配置校验/远端 binding/工厂契约及显式不可变 registry。注册项通过 `linkme` 收集，宿主也可调用 `ProviderRegistry::new` 注入实现；重复 ID、坏描述符和未编译的后端失败关闭。CLI 对所有供应商使用同一字段展示和工厂，不维护厂商分支。描述符和运行时构造始终来自同一个 backend 对象。
 
-`aster_acme_dns_builtin` 保存厂商配置、签名、API 解析和状态机，无网络或文件访问。默认 feature 为空；提供 `cloudflare`、`aliyun`、`tencent_cloud`、`huawei_cloud` 厂商 feature。它同时提供 `ConditionalRrsetFactory`，供具备真实条件更新能力的后端复用；这不代表已实现其他厂商。`aster_acme_dns_adpp` 通过同一注册表提供外部后端，保留自己的 wire/process 错误语义。
+`aster_acme_dns_builtin` 保存厂商配置、签名、API 解析和状态机，无网络或文件访问。默认 feature 为空；提供 `cloudflare`、`aliyun`、`tencent_cloud`、`huawei_cloud` 厂商 feature。`aster_acme_dns_adpp` 通过同一注册表提供外部后端，保留自己的 wire/process 错误语义。
 
 供应商 feature 在 Cargo 中自动启用 `_http`、`_signed-api`、`_individual-records` 等内部能力，共享模块只判断能力开关，不枚举所有使用它的厂商。下划线前缀的 feature 是实现细节，宿主只选供应商 feature。`HttpRequest.method` 使用 `aster_acme_dns::operation::HttpMethod`，类型及其完整动词集合不按厂商裁剪；仅签名和 HTTP 传输边界转换为 wire 表示。
 
@@ -41,15 +41,11 @@ DNSPod 与阿里云共用单记录发布生命周期。厂商模块各自解释�
 
 ## RRset 覆盖
 
-`ConditionalRrsetFactory` 的协议 adapter 必须实现完整读取、无损 metadata 保存和真正原子的 revision precondition，revision 不得复用，不存在的 RRset 也要有可靠的条件创建语义。缺条件能力时拒绝写入；本地锁不能补足云 API 的并发契约。
-
-发布读取当前所有值并只加入目标值；清理重新读取当前集合，只减去有持久化所有权证据的目标值，保留后来新增值、TTL 和未知字段，不恢复旧快照。明确条件冲突后重新读取/合并，最多四次。写入结果不确定后，观察到值存在不能证明由本次创建，缺乏厂商幂等/所有权依据时失败保留。该通用构件不提供跨 data-dir 的同值 publication 引用计数；具体后端接入前必须明确同值占用和外部修改的所有权契约。
-
 Cloudflare 使用单记录对象及 publication comment，不使用 RRset 全量覆盖。其他 AsterACME publication 的同值记录拒绝借用，以避免创建者清理时破坏借用者的验证。
 
 ### 华为云：明确不保证原子性的 RRset 后端
 
-`huawei_cloud`（#41）使用独立厂商状态机，描述符为 `best_effort_rrsets`。它不进入 `ConditionalRrsetFactory`，不伪造 revision，也不承诺一定安全。公开 API 未提供可验证的 ETag/If-Match/revision 前置条件，因此读取、合并和 PUT/DELETE 之间，控制台、其他 data-dir 或外部客户端的并发写入可能被覆盖或误删。写前重读、进程锁、description 和写后核对都不能消除这个时间窗。使用者必须自行协调所有写入者；推荐给 ACME 分配专用委派 owner。
+`huawei_cloud`（#41）使用独立厂商状态机，描述符为 `best_effort_rrsets`。它不伪造 revision，也不承诺一定安全。公开 API 未提供可验证的 ETag/If-Match/revision 前置条件，因此读取、合并和 PUT/DELETE 之间，控制台、其他 data-dir 或外部客户端的并发写入可能被覆盖或误删。写前重读、进程锁、description 和写后核对都不能消除这个时间窗。使用者必须自行协调所有写入者；推荐给 ACME 分配专用委派 owner。
 
 - 公网 zone 使用 marker 分页，按最终 TXT owner 的最长标签后缀选取。zone ID/名称随 publication 保存；重启继续使用该 zone。`project_id` 和 region 组成非秘密 binding，凭据可轮换。
 - 默认线路 RRset 的 `records` 按 TXT quoted-string 编码；读取能识别多 chunk 和十进制转义，同逻辑值有多个表示时拒绝歧义。合并保留当前其他 wire 值；PUT 只发送 `records` 和 description，使 TTL 和其他未修改字段留在服务端。
