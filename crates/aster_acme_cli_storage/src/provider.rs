@@ -374,7 +374,10 @@ fn catalog_lock(
 }
 
 fn validate_name(name: &str) -> io::Result<()> {
-    if crate::account::valid_account_name(name) {
+    if name
+        .parse::<aster_acme_core::local_name::ProviderName>()
+        .is_ok()
+    {
         Ok(())
     } else {
         Err(io::Error::new(

@@ -6,7 +6,6 @@ use crate::{
     config::DEFAULT_CA_DIRECTORY,
 };
 use aster_acme::storage::query::AccountQuery;
-use aster_acme_cli_storage::account::valid_account_name;
 use aster_acme_cli_storage::inventory::LocalAccount;
 
 #[derive(Clone, Copy)]
@@ -212,7 +211,10 @@ fn create(
     // Retry validation in place, rather than turning a typo into a failed command.
     loop {
         let name = prompts.text("New account name (letters, digits, - or _):", suggested)?;
-        if !valid_account_name(&name) {
+        if name
+            .parse::<aster_acme_core::local_name::AccountName>()
+            .is_err()
+        {
             prompts.invalid("Use 1–64 letters, digits, hyphens or underscores.");
             continue;
         }

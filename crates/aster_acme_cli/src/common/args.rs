@@ -30,11 +30,12 @@ pub(crate) struct HttpArgs {
 
 /// Account names are local storage identifiers, shared by account targets and cert -a.
 pub(crate) fn parse_account_name(value: &str) -> Result<String, String> {
-    if aster_acme_cli_storage::account::valid_account_name(value) {
-        Ok(value.to_owned())
-    } else {
-        Err("Use 1–64 ASCII letters, digits, hyphens or underscores for the account name.".into())
-    }
+    value
+        .parse::<aster_acme_core::local_name::AccountName>()
+        .map(String::from)
+        .map_err(|_| {
+            "Use 1–64 ASCII letters, digits, hyphens or underscores for the account name.".into()
+        })
 }
 
 pub(crate) fn key_algorithm_parser() -> impl clap::builder::TypedValueParser<Value = KeyAlgorithm> {

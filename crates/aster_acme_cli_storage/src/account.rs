@@ -2,6 +2,7 @@
 use aster_acme::storage::account::{
     AccountKeyStore, AccountLease, AccountStore, AccountStoreError,
 };
+use aster_acme_core::local_name::AccountName;
 use aster_acme_protocol::url::AcmeUrl;
 
 use aster_acme::{
@@ -44,7 +45,7 @@ impl CliAccountStore {
         name: &str,
         lock_timeout: Duration,
     ) -> Result<Self, AccountStoreError> {
-        if !valid_account_name(name) {
+        if name.parse::<AccountName>().is_err() {
             return Err(store_error("invalid account name"));
         }
         if lock_timeout.is_zero() || lock_timeout > Duration::from_secs(300) {
@@ -318,17 +319,6 @@ pub(crate) fn store_error(message: &str) -> AccountStoreError {
         message: message.to_owned(),
         kind: aster_acme::storage::account::AccountStoreErrorKind::Other,
     }
-}
-
-/// Account names are 1–64 ASCII letters, digits, hyphens or underscores.
-/// Shared by the file adapter and CLI prompts so path validation has one owner.
-#[must_use]
-pub fn valid_account_name(name: &str) -> bool {
-    aster_acme_core::local_name::valid_component(name)
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
 #[cfg(test)]
