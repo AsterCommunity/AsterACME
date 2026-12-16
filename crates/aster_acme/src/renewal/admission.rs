@@ -28,11 +28,7 @@ impl IssueRecord {
             && self.creation_failure.is_none()
         {
             Some("newOrder may have been accepted but no Location was saved".into())
-        } else if self
-            .creation_failure
-            .as_ref()
-            .is_some_and(|failure| failure.status == 408 || failure.status >= 500)
-        {
+        } else if self.creation_failure.as_ref().is_some_and(uncertain) {
             Some("newOrder response does not establish whether the CA accepted the order".into())
         } else {
             None
@@ -58,6 +54,16 @@ impl IssueRecord {
             ca_retry_at,
             blocked_reason,
         })
+    }
+}
+
+/// Whether a saved newOrder failure leaves the CA-side result unknown; rejected
+/// and deferred responses only impose their Retry-After deadline.
+fn uncertain(failure: &crate::issuance::RequestFailure) -> bool {
+    use crate::transport::ResponseClass;
+    match failure.outcome() {
+        ResponseClass::Rejected | ResponseClass::Deferred => false,
+        ResponseClass::Accepted | ResponseClass::Unknown => true,
     }
 }
 
@@ -152,7 +158,7 @@ pub fn request(
         .ok_or(AdmissionError::MissingPlan)?;
     let decision = renewal_decision(
         pending,
-        current.revocation.state,
+        current.revocation.state(),
         due.renew_at,
         now,
         immediate,
@@ -219,7 +225,7 @@ pub fn existing<'a>(
             return Err(response.error());
         }
         if let Some(response) = &record.creation_failure {
-            if !(400..500).contains(&response.status) || response.status == 408 {
+            if uncertain(response) {
                 return Err(IssueError::MutationUncertain(
                     "previous newOrder outcome is unconfirmed",
                 ));

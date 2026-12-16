@@ -16,6 +16,7 @@ mod resume;
 mod retry;
 mod revocation;
 mod rfc_errors;
+mod submission;
 mod workflow;
 use crate::issuance::*;
 use aster_acme::crypto::key_algorithm::KeyAlgorithm;
@@ -347,4 +348,32 @@ fn test_chain(generation: &Path, identifiers: &[Identifier], ca_name: &str) -> (
         format!("{}{}", leaf.pem(), ca.pem()),
         ca.pem().replace("\r\n", "\n"),
     )
+}
+
+/// A saved revocation in `state`, bound to a placeholder certificate.
+pub(crate) fn revocation_in(
+    state: aster_acme_core::revocation::RevocationState,
+) -> aster_acme::revocation::RevocationRecord {
+    use aster_acme_core::revocation::{Revocation, RevocationState};
+    let binding = aster_acme::revocation::RevocationBinding {
+        reason: None,
+        certificate_sha256: "placeholder".into(),
+        directory: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/directory").unwrap(),
+        signer: aster_acme::revocation::RevocationSigner::CertificateKey {
+            key_thumbprint: "placeholder".into(),
+        },
+    };
+    let at = time::OffsetDateTime::UNIX_EPOCH;
+    match state {
+        RevocationState::NotRequested => Revocation::NotRequested,
+        RevocationState::Pending => Revocation::Pending {
+            binding,
+            requested_at: at,
+        },
+        RevocationState::Confirmed => Revocation::Confirmed {
+            binding,
+            requested_at: at,
+            confirmed_at: at,
+        },
+    }
 }

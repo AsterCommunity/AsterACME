@@ -12,6 +12,17 @@
 
 - **AsterForge 改为锁定 git revision（#68、#69、#70）** — 全部共享 Forge crate（`aster_forge_http`、`aster_forge_utils`、`aster_forge_panic`、`aster_forge_macros`、`aster_forge_process`）改为来自同一个 AsterForge git revision，不再使用已发布的 alpha 版本；AsterForge 0.1.0-beta.1 发布到 crates.io 后改回精确版本。HTTP 客户端不再在运行时选择 TLS 后端：rustls 与 AWS-LC provider 由 workspace 中 `aster_forge_http` 的 feature 在编译期选定，依赖图中只保留一个 rustls crypto provider。reload 输出流读取失败时报告 I/O 错误类别（例如 `[output read failed: broken pipe]`），不再输出错误全文。代码中不再直接读取 `std::time::SystemTime::now`：CA 轮询调度用同一次墙钟读数计算 `Retry-After` 日期的等待时间，DNS provider 的 `Retry-After` 日期按 `time` 时钟计算。`chrono` 经由 `aster_forge_utils` 重新进入依赖树；AsterACME 自身代码仍只使用 `time`。库 API 破坏性变更：HTTP 客户端配置被拒绝时报 `TransportError::ClientConfiguration`，不再是 `TransportError::Network`；`wire_enum!` 协议枚举（`ProblemKind`、`AccountStatus`、`OrderStatus`、`AuthorizationStatus`、`ChallengeStatus`、`WireChallengeKind`）不再能转换为 `String`，改为提供借用的 `as_str()` 与 `Display`。
 
+- **所有变更类请求统一一种结果分类（#82）** — 换钥、吊销、联系人更新、停用账户、newOrder、挑战确认和 finalize 现在用同一张表判断 CA 的答复：任意 2xx 为接受；带 ACME problem 文档的 4xx(408/429 除外)为明确拒绝；408 和 429 表示"稍后再试";不带 problem 的 4xx、3xx、5xx 以及发送后连接中断为结果未知；什么都没发出去的失败不改变任何状态。行为变化：
+  - 换钥收到 403 或 404 problem 现在是明确拒绝：清除待定的换钥，可以重新执行 `account rotate-key`。此前只有 400 和 409 会清除。
+  - `account remove --deactivate` 在请求没能发出(例如取不到 nonce)时不再留下待定的停用；CA 明确拒绝时账户回到原来的状态，不再作为结果未知被阻塞。
+  - newOrder、挑战确认和 finalize 在发送前一刻才保存"已提交"标记，准备请求时失败不再让证书申请卡在结果未知。
+  - 不带 ACME problem 文档的 4xx 响应(例如来自代理)一律视为结果未知。`cert remove --failed` 不再把这样的 newOrder 响应当作确定失败。
+  - 自动续期对保存下来的 newOrder 408 与 429 同样处理：等待 CA 的 Retry-After,不再作为结果未知而阻塞。
+
+  库 API 变更：删除 `transport::TransportError::SubmissionIntent`;新增 `account::AccountError::Interrupted`(换钥请求发送前被取消)。
+
+- **吊销改为显式状态机（#83）** — 保存的吊销状态是 `aster_acme_core::revocation::Revocation<B>`(`NotRequested`、`Pending`、`Confirmed`);待定或已确认的吊销一定带有目标、CA、签名方、原因和请求时间。所有迁移都在纯函数 `aster_acme_core::revocation::next` 里，`RevocationService::revoke` 只执行它返回的效果。`operation.toml` 的 `revocation` 表形状不变，v0.1.0-alpha.4 写出的 journal 可直接读取(只有 alpha.2/.3 才会写出的形状不再支持)。`cert` 命令 JSON 输出里的 `revocation` 只列出当前 `state` 适用的字段(`not_requested` 不再带值为 `null` 的 `reason`、`requested_at` 和 `confirmed_at`)。库 API 变更:`revocation::RevocationRecord` 改为 `Revocation<RevocationBinding>`,通过 `state()`、`binding()`、`requested_at()`、`confirmed_at()` 读取；`RevocationRecord::check_request`/`check_target` 改为 `RevocationTarget::check_request`/`check_saved`;`revocation_action` 的参数由 `bool` 改为 `ReasonMatch`;`IssueError::{RevocationInput, RevocationInterrupted, RevocationUncertain}` 由 `IssueError::Revocation(RevocationError)` 取代，每种情况一个变体。
+
 - **已保存的 `dns_external` 记录不再按 DNS provider 记录处理（#78）** — `dns_external` solver ID 只由 0.1.0-alpha.1 写出。带此 ID 的记录现在与其他非 provider solver 一样处理：其上待清理的 DNS 发布不再让 `cert remove` 拒绝并提示一条 `provider cleanup` 根本处理不了的命令，也不再算作阻止 `provider remove` 的引用。这类记录发布过的 TXT 值仍留在 DNS 服务商处，需要手动删除。`dns_provider` 记录行为不变。库 API 破坏性变更：删除 `aster_acme_cli_storage::issuance::ProviderSolverId::LegacyExternal`，`ProviderSolverId::from_saved_id("dns_external")` 返回 `Other`。
 
 - **Profile TTL 为 0 现在表示使用 DNS 服务的默认 TTL（#77）** — DNS provider Profile 的 `ttl_seconds = 0` 不指定 TTL：DNS 服务有文档化默认值时 provider 省略该字段；没有时发送该服务所有套餐都接受的文档值。ADPP 请求省略 `ttl_seconds` 字段。此前宿主会发送 0 并在运行 provider 前将其拒绝，每次 present 都失败，订单无法推进。内置 provider 对 0 的处理如下；非 0 值行为不变：

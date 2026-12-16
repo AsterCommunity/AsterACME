@@ -3,7 +3,7 @@ use crate::{
     account::AccountRecord,
     crypto::{JwsSigner, jwk::Jwk},
     issuance::IssueError,
-    revocation::{RevocationSigner, RevocationTarget},
+    revocation::{RevocationError, RevocationSigner, RevocationTarget},
 };
 use aster_acme_protocol::url::AcmeUrl;
 use std::sync::Arc;
@@ -47,7 +47,7 @@ impl RevocationAuthority {
                 let url = account
                     .account_url
                     .as_ref()
-                    .ok_or(IssueError::RevocationInput("revocation account has no kid"))?;
+                    .ok_or(RevocationError::AccountWithoutUrl)?;
                 if !account.is_usable()
                     || account.directory_url != target.directory
                     || account.key_thumbprint != thumbprint
@@ -56,9 +56,7 @@ impl RevocationAuthority {
                         issuer.account_id != account.account_id || issuer.account_url != *url
                     })
                 {
-                    return Err(IssueError::RevocationInput(
-                        "revocation requires the matching active issuing account",
-                    ));
+                    return Err(RevocationError::AccountMismatch.into());
                 }
                 Ok(RevocationAuthorization {
                     signer: signer.as_ref(),
@@ -73,19 +71,13 @@ impl RevocationAuthority {
             Self::CertificateKey { signer } => {
                 let (rest, certificate) =
                     x509_parser::certificate::X509Certificate::from_der(&target.certificate_der)
-                        .map_err(|_| {
-                            IssueError::RevocationInput("invalid revocation certificate DER")
-                        })?;
+                        .map_err(|_| RevocationError::InvalidCertificate)?;
                 if !rest.is_empty() {
-                    return Err(IssueError::RevocationInput(
-                        "trailing revocation certificate DER",
-                    ));
+                    return Err(RevocationError::TrailingCertificateData.into());
                 }
                 let public = Jwk::from_spki(certificate.public_key().raw)?;
                 if signer.jwk()? != public {
-                    return Err(IssueError::RevocationInput(
-                        "revocation signing key does not match the certificate",
-                    ));
+                    return Err(RevocationError::KeyMismatch.into());
                 }
                 Ok(RevocationAuthorization {
                     signer: signer.as_ref(),

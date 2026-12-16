@@ -29,7 +29,7 @@ async fn ari_due_query_has_exact_boundaries_and_excludes_noneligible_states() {
     variants.push(r);
     for state in [RevocationState::Pending, RevocationState::Confirmed] {
         let mut r = base.clone();
-        r.revocation.state = state;
+        r.revocation = crate::issuance::tests::revocation_in(state);
         variants.push(r);
     }
     for r in variants {
@@ -445,7 +445,10 @@ impl IssueStore for ChangedAfterQuery<'_> {
                         updated.renewal.as_mut().unwrap().next_check_at =
                             Some(OffsetDateTime::now_utc() + time::Duration::days(1));
                     }
-                    Change::Revoke => updated.revocation.state = RevocationState::Pending,
+                    Change::Revoke => {
+                        updated.revocation =
+                            crate::issuance::tests::revocation_in(RevocationState::Pending);
+                    }
                     Change::Replace => unreachable!(),
                 }
                 save(self.f, &updated).await;

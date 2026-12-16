@@ -400,6 +400,22 @@ async fn only_definitive_acme_problems_establish_contact_rejection() {
 }
 
 #[tokio::test]
+async fn a_bare_forbidden_contact_update_response_is_unconfirmed() {
+    let (server, service, _store, key) = deactivation::fixture(local_options()).await;
+    Mock::given(method("POST"))
+        .and(path("/account/1"))
+        .respond_with(ResponseTemplate::new(403).set_body_string("forbidden"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let error = service.update_contacts(&key, vec![]).await.unwrap_err();
+    assert!(
+        matches!(error, ContactUpdateError::Unconfirmed(_)),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn uncertain_bad_nonce_response_is_never_replayed() {
     for status in [408, 429, 500, 503] {
         for nonce in [None, Some("retry_nonce")] {

@@ -60,7 +60,7 @@ RFC 8555 §7.3.5 的端点从 directory.keyChange 发现。`KeyChangePayload` �
 
 Core 纯决策返回 SendKeyChange / ReconcileKeyChange / FinalizeKeyChange。服务通过对象安全的 AccountRotationStore / AccountRotation 会话持有完整操作锁；文件适配器负责双钥和日志，不把文件逻辑放进 CLI/core。先持久化 next key，再记录 Pending，才发送双层 JWS。成功后记录 Confirmed，备份 previous key，替换 primary，最后提交新指纹及清除日志。阻塞写任务持有 Arc 租约，调用方取消不会提前放锁。提交后的下一次持锁打开验证主钥/元数据一致后清理旧文件。
 
-恢复是本项目持久化策略，不是额外的 ACME 线上协议：Pending 仅以已存新钥向原账户 URL 做 POST-as-GET，成功证明新钥已被 CA 接受后提交；401/403、超时或非法响应保留待对账，不据此改用旧钥重放。合法 ACME 400/409 problem 明确拒绝当前请求时清除 pending，保留原身份，不采纳冲突 Location 作为本账户 URL。无合法 problem 的错误及 5xx 保守保留 pending；无法证明结果时需联系 CA，不能自动猜测。Confirmed 只完成本地提交，即使当前 directory 不再提供 keyChange 也不再发送轮换。badNonce 只有限重签外层，始终使用相同内层和持久化新钥。
+恢复是本项目持久化策略，不是额外的 ACME 线上协议：Pending 仅以已存新钥向原账户 URL 做 POST-as-GET，成功证明新钥已被 CA 接受后提交；401/403、超时或非法响应保留待对账，不据此改用旧钥重放。任何合法 ACME problem 的 4xx（408/429 除外）明确拒绝当前请求时清除 pending，保留原身份，不采纳冲突 Location 作为本账户 URL。无合法 problem 的错误、408/429 及 5xx 保守保留 pending；无法证明结果时需联系 CA，不能自动猜测。Confirmed 只完成本地提交，即使当前 directory 不再提供 keyChange 也不再发送轮换。badNonce 只有限重签外层，始终使用相同内层和持久化新钥。
 
 账户 User-Agent 是本地 HTTP 偏好，不是 RFC 账户对象字段。只有 register 显式传入的值保存到 account.toml；优先级为本次参数、账户设置、内置默认值。默认值及全局配置不落盘此字段，其他网络命令的显式参数不改账户偏好。Forge HTTP 统一连接池构造和执行，产品保留超时、UA、JWS 及错误策略；reqwest 作为共享响应/错误/header 类型依赖仍需保留。
 
