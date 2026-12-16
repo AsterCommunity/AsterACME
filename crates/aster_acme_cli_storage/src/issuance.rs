@@ -7,9 +7,11 @@ use aster_acme::storage::issuance::{IssueSession, IssueStore};
 use aster_acme::storage::query::IssueQuery;
 use aster_acme::{
     account::AccountRecord,
-    issuance::{CertificateName, IssueError, IssueRecord, IssueRequest, certificate},
+    issuance::{
+        CertificateName, DefinitionIdentity, IssueError, IssueRecord, IssueRequest, certificate,
+    },
 };
-use aster_acme_core::workflow::{IssuancePhase, SubmissionState};
+use aster_acme_core::workflow::IssuancePhase;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -139,21 +141,20 @@ struct CertificateSelection {
 }
 
 impl CertificateSelection {
-    /// Check a generation against the managed definition. `key_algorithm` is
-    /// the default for new generations (the first request's choice, then the
-    /// last promoted generation's), so it is deliberately not part of this
-    /// identity: an unfinished generation from an explicit algorithm change
-    /// keeps its own choice until it is promoted.
-    fn matches_record(&self, record: &IssueRecord) -> bool {
-        self.name == record.name
-            && self.identifiers == record.identifiers
-            && self.profile == record.profile
-            && self.account_name == record.account_name
-            && self.account_id == record.account_id
-            && self.directory == record.directory
-            && self.challenge == record.challenge
-            && self.solver_id == record.solver_id
-            && self.solver_config == record.solver_config
+    /// The managed definition every generation must match. `key_algorithm` is
+    /// the default for new generations, so it is not part of this identity.
+    fn identity(&self) -> DefinitionIdentity<'_> {
+        DefinitionIdentity {
+            name: &self.name,
+            identifiers: &self.identifiers,
+            profile: self.profile.as_deref(),
+            account_name: &self.account_name,
+            account_id: &self.account_id,
+            directory: &self.directory,
+            challenge: self.challenge,
+            solver_id: &self.solver_id,
+            solver_config: &self.solver_config,
+        }
     }
 }
 
@@ -183,22 +184,7 @@ impl Session {
     }
 
     fn verify_identity(&self, record: &IssueRecord) -> Result<(), IssueError> {
-        if record.operation_id != self.initial.operation_id
-            || record.name != self.initial.name
-            || record.account_name != self.initial.account_name
-            || record.account_id != self.initial.account_id
-            || record.created_at != self.initial.created_at
-            || record.directory != self.initial.directory
-            || record.account_url != self.initial.account_url
-            || record.account_thumbprint != self.initial.account_thumbprint
-            || record.challenge != self.initial.challenge
-            || record.solver_config != self.initial.solver_config
-            || record.solver_id != self.initial.solver_id
-            || record.renewal_of != self.initial.renewal_of
-            || record.identifiers != self.initial.identifiers
-            || record.profile != self.initial.profile
-            || record.key_algorithm != self.initial.key_algorithm
-        {
+        if record.generation_identity() != self.initial.generation_identity() {
             return Err(failure("immutable issuance identity changed"));
         }
         Ok(())
@@ -562,7 +548,7 @@ impl CliIssueStore {
             ensure_real_dir(&generation)?;
             if record.name != name
                 || record.operation_id != operation_id
-                || !selection(&slot)?.cert.matches_record(&record)
+                || selection(&slot)?.cert.identity() != record.definition_identity()
             {
                 return Err(failure("issuance path and identity mismatch"));
             }

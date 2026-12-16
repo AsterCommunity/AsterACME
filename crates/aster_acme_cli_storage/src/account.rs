@@ -253,17 +253,7 @@ impl AccountKeyStore for CliAccountStore {
                 Err(StorageError::NotFound) if create && previous.is_none() => {
                     let key = SoftwareSigningKey::generate(requested.unwrap_or_default()).map_err(|_| store_error("cannot generate account key"))?;
                     let thumbprint = key.jwk().and_then(|jwk| jwk.thumbprint()).map_err(|_| store_error("cannot identify account key"))?;
-                    let record = AccountRecord {
-            key_algorithm: key.algorithm(),
-            user_agent: None, times: aster_acme::account::AccountTimes::default(),                        account_id: AccountRecord::stable_id(&directory, &thumbprint), directory_url: directory,
-                        key_thumbprint: thumbprint, account_url: None, contacts: Vec::new(),
-                        server_contacts: None,
-last_status: None,
-deactivation: aster_acme_core::account::DeactivationState::NotRequested, key_rotation: None, accepted_terms_url: None,
-                        preferred_profile: None,
-                        auto_accept_terms_updates: false,
-                        state: aster_acme_core::account::AccountRecordState::RegistrationPending,
-                    };
+                    let record = AccountRecord::pending(directory, key.algorithm(), thumbprint);
                     // The record replaces a separate initialization marker. A crash after
                     // this write leaves a missing-key error, never a silently new identity.
                     write_record(&metadata, &record)?;
