@@ -2,7 +2,7 @@
 //! enum (#97): machine output must stay byte-for-byte the same.
 use crate::commands::provider::{
     render::render,
-    report::{CleanupView, ProfileView, ProviderReport},
+    report::{CleanupStatus, CleanupView, ProfileView, ProviderReport},
 };
 use crate::common::session::Format;
 
@@ -42,85 +42,34 @@ fn json(report: &ProviderReport) -> String {
 }
 
 fn reports() -> Vec<(&'static str, ProviderReport)> {
-    let base = |operation| ProviderReport {
-        backends: Vec::new(),
-        operation,
-        profiles: Vec::new(),
-        removed: None,
-        cleanup: Vec::new(),
-        cancelled: false,
-        incomplete: false,
-    };
+    let cleanup = |entries, status| ProviderReport::Cleanup { entries, status };
     vec![
         (
             "backends",
-            ProviderReport {
-                backends: crate::commands::provider::runtime::registry()
+            ProviderReport::Backends(
+                crate::commands::provider::runtime::registry()
                     .unwrap()
                     .descriptors(),
-                ..base("backends")
-            },
+            ),
         ),
-        (
-            "listed",
-            ProviderReport {
-                profiles: vec![profile(), profile()],
-                ..base("listed")
-            },
-        ),
-        ("listed-empty", base("listed")),
-        (
-            "shown",
-            ProviderReport {
-                profiles: vec![profile()],
-                ..base("shown")
-            },
-        ),
-        (
-            "added",
-            ProviderReport {
-                profiles: vec![profile()],
-                ..base("added")
-            },
-        ),
-        (
-            "updated",
-            ProviderReport {
-                profiles: vec![profile()],
-                ..base("updated")
-            },
-        ),
-        (
-            "removed",
-            ProviderReport {
-                removed: Some("prod".into()),
-                ..base("removed")
-            },
-        ),
-        ("cleanup-none", base("cleanup")),
+        ("listed", ProviderReport::Listed(vec![profile(), profile()])),
+        ("listed-empty", ProviderReport::Listed(Vec::new())),
+        ("shown", ProviderReport::Shown(profile())),
+        ("added", ProviderReport::Added(profile())),
+        ("updated", ProviderReport::Updated(profile())),
+        ("removed", ProviderReport::Removed("prod".into())),
+        ("cleanup-none", cleanup(Vec::new(), CleanupStatus::Complete)),
         (
             "cleanup-complete",
-            ProviderReport {
-                cleanup: vec![entry(true), entry(false)],
-                ..base("cleanup")
-            },
+            cleanup(vec![entry(true), entry(false)], CleanupStatus::Complete),
         ),
         (
             "cleanup-cancelled",
-            ProviderReport {
-                cleanup: vec![entry(true)],
-                cancelled: true,
-                ..base("cleanup")
-            },
+            cleanup(vec![entry(true)], CleanupStatus::Cancelled),
         ),
         (
             "cleanup-incomplete",
-            ProviderReport {
-                cleanup: vec![entry(false)],
-                cancelled: true,
-                incomplete: true,
-                ..base("cleanup")
-            },
+            cleanup(vec![entry(false)], CleanupStatus::Incomplete),
         ),
     ]
 }
