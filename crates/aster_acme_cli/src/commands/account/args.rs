@@ -2,6 +2,7 @@
 //! Shared groups are composed in declaration order, matching the public help sequence.
 
 use crate::common::args::{HttpArgs, LocalArgs, parse_account_name};
+use crate::common::context::AccountSelection;
 use aster_acme::crypto::key_algorithm::KeyAlgorithm;
 use clap::Subcommand;
 use std::path::PathBuf;
@@ -93,11 +94,6 @@ impl UpdateArgs {
     pub(crate) fn contact_set(&self) -> bool {
         !self.contact.is_empty()
     }
-
-    /// Any profile preference intent, including an explicit clear.
-    pub(crate) fn profile_set(&self) -> bool {
-        self.profile.is_some()
-    }
 }
 
 #[derive(Clone, clap::Args, Default)]
@@ -143,8 +139,7 @@ impl From<RemoveArgs> for AccountArgs {
     fn from(args: RemoveArgs) -> Self {
         Self {
             yes: args.yes,
-            user_agent: args.network_only_http.user_agent,
-            request_timeout: args.network_only_http.request_timeout,
+            http: args.network_only_http,
             ..args.target.into()
         }
     }
@@ -153,7 +148,10 @@ impl From<RemoveArgs> for AccountArgs {
 impl From<LocalTargetArgs> for AccountArgs {
     fn from(args: LocalTargetArgs) -> Self {
         Self {
-            name: args.identity.resolve(),
+            selection: AccountSelection {
+                name: args.identity.resolve(),
+                ca_directory: None,
+            },
             ..args.local.into()
         }
     }
@@ -260,47 +258,40 @@ pub(crate) struct RotateKeyArgs {
     pub(crate) yes: bool,
 }
 
-/// Resolved execution input, shared by CLI parsing and interactive completion.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "These booleans are independent command-wide output and confirmation switches"
-)]
+/// Registration-only input; other account commands leave it empty.
 #[derive(Default)]
-pub(crate) struct AccountArgs {
+pub(crate) struct RegisterInput {
     pub(crate) key_algorithm: Option<KeyAlgorithm>,
-    /// Confirm this command's action only; never accept terms or bypass validation.
-    pub(crate) yes: bool,
-    /// Explicit ACME directory URL (default: Let's Encrypt).
-    pub(crate) ca_directory: Option<String>,
-    /// Unified state root (default: the system configuration directory for com.astercosm.acme).
-    pub(crate) data_dir: Option<PathBuf>,
-    /// Use this account for this invocation; does not change the saved default.
-    pub(crate) name: Option<String>,
     /// Account email address, e.g. admin@example.org; repeatable (mailto: also accepted).
     pub(crate) contact: Vec<String>,
-    /// Agree to the current terms published by the selected CA (register only).
+    /// Agree to the current terms published by the selected CA.
     pub(crate) accept_terms: bool,
-    /// Default certificate profile to save on a new account (register only).
+    /// Default certificate profile to save on a new account.
     pub(crate) profile: Option<String>,
-    /// Accept current terms and future terms URL updates (register only).
+    /// Accept current terms and future terms URL updates.
     pub(crate) auto_accept_new_terms: bool,
-    /// EAB key ID; use --eab-key-file for its base64url HMAC key.
+    /// EAB key ID; use `eab_key_file` for its base64url HMAC key.
     pub(crate) eab_kid: Option<String>,
     /// Read the EAB secret from a file; never put the secret itself in CLI arguments.
     pub(crate) eab_key_file: Option<PathBuf>,
-    /// Custom HTTP User-Agent (default: AsterACME/version).
-    pub(crate) user_agent: Option<String>,
-    /// Single HTTP request timeout in seconds (1–300).
-    pub(crate) request_timeout: Option<u64>,
-    /// Plain structured JSON; no terminal styling.
-    pub(crate) json: bool,
+}
+
+/// Resolved input of one `account` command, shared by CLI parsing and
+/// interactive completion. Certificate and daemon commands never build it.
+#[derive(Default)]
+pub(crate) struct AccountArgs {
+    pub(crate) selection: AccountSelection,
+    pub(crate) http: HttpArgs,
+    pub(crate) local: LocalArgs,
+    /// Confirm this command's action only; never accept terms or bypass validation.
+    pub(crate) yes: bool,
+    pub(crate) register: RegisterInput,
 }
 
 impl From<LocalArgs> for AccountArgs {
-    fn from(args: LocalArgs) -> Self {
+    fn from(local: LocalArgs) -> Self {
         Self {
-            data_dir: args.data_dir,
-            json: args.json,
+            local,
             ..Self::default()
         }
     }
@@ -309,14 +300,15 @@ impl From<LocalArgs> for AccountArgs {
 impl From<NetworkArgs> for AccountArgs {
     fn from(args: NetworkArgs) -> Self {
         Self {
-            name: args.identity.resolve(),
-            ca_directory: args
-                .ca
-                .ca
-                .map(|ca| ca.directory().to_owned())
-                .or(args.ca.ca_directory),
-            user_agent: args.http.user_agent,
-            request_timeout: args.http.request_timeout,
+            selection: AccountSelection {
+                name: args.identity.resolve(),
+                ca_directory: args
+                    .ca
+                    .ca
+                    .map(|ca| ca.directory().to_owned())
+                    .or(args.ca.ca_directory),
+            },
+            http: args.http,
             ..args.local.into()
         }
     }
@@ -326,13 +318,15 @@ impl From<RegisterArgs> for AccountArgs {
     fn from(args: RegisterArgs) -> Self {
         Self {
             yes: args.yes,
-            key_algorithm: args.key_algorithm,
-            contact: args.contact,
-            accept_terms: args.accept_terms,
-            profile: args.profile,
-            auto_accept_new_terms: args.auto_accept_new_terms,
-            eab_kid: args.eab_kid,
-            eab_key_file: args.eab_key_file,
+            register: RegisterInput {
+                key_algorithm: args.key_algorithm,
+                contact: args.contact,
+                accept_terms: args.accept_terms,
+                profile: args.profile,
+                auto_accept_new_terms: args.auto_accept_new_terms,
+                eab_kid: args.eab_kid,
+                eab_key_file: args.eab_key_file,
+            },
             ..NetworkArgs {
                 identity: args.identity,
                 ca: args.ca,

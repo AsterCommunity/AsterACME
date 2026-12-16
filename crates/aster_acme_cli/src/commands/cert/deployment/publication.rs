@@ -141,10 +141,6 @@ pub(super) async fn run_one(
     .await
 }
 
-pub(super) fn uncertain(binding: &DeploymentBinding) -> bool {
-    binding.phase.reload_uncertain()
-}
-
 /// Prompt for the PKCS#12 password when an explicit interactive run needs one:
 /// the binding publishes a bundle but stores no password source. Automatic
 /// paths (retry, daemon, JSON) never prompt and defer to the stored source.
@@ -187,13 +183,13 @@ pub(super) async fn prepare_publication(
     // An explicit retry does not itself resolve the previous reload. Keep
     // its durable barrier throughout publication, cancellation and crashes.
     let previous = session.definition().clone();
-    if !uncertain(session.definition()) {
+    if !session.definition().phase.reload_uncertain() {
         session
             .save_state(DeploymentPhase::Publishing, 0, None)
             .await?;
     }
     if execution.is_some_and(|execution| execution.check().is_err()) {
-        if !uncertain(session.definition()) {
+        if !session.definition().phase.reload_uncertain() {
             session.restore_checkpoint(&previous).await?;
         }
         return Err("deployment cancelled before file publication".into());
@@ -214,7 +210,7 @@ pub(super) async fn publish_and_finish(
     ) -> Result<(), aster_acme::issuance::IssueError>,
 ) -> CliResult<DeploymentExecution> {
     if let Err(error) = publish(session).await {
-        if !uncertain(session.definition()) {
+        if !session.definition().phase.reload_uncertain() {
             let retry = session
                 .record_failure(
                     DeploymentPhase::PublishFailed,
@@ -296,7 +292,7 @@ pub(super) async fn finish_publication(
     }
     // Successful publication is known independently of whether reload starts.
     // A prior unknown reload remains a barrier until a new definite result.
-    if !uncertain(session.definition()) {
+    if !session.definition().phase.reload_uncertain() {
         session
             .save_state(DeploymentPhase::PublicationComplete, 0, None)
             .await?;

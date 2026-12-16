@@ -254,17 +254,21 @@ pub(crate) struct RunArgs {
     pub local: LocalArgs,
 }
 
-/// Resolve execution defaults once for all issue/resume/renew paths. Clap keeps
-/// omitted options as None so its defaults never mask explicit configuration.
+/// Clap keeps omitted options as `None`, so its defaults never mask explicit
+/// configuration; `Config::limits` resolves them.
 impl RunArgs {
-    pub(super) fn limits(&self, config: &crate::config::Config) -> (u64, u32, u64) {
-        (
-            self.operation_timeout
-                .or(config.operation_timeout)
-                .unwrap_or(600),
-            self.max_polls.or(config.max_polls).unwrap_or(30),
-            self.poll_interval.or(config.poll_interval).unwrap_or(5),
-        )
+    pub(crate) fn input(&self) -> crate::commands::cert::execute::RunInput {
+        crate::commands::cert::execute::RunInput {
+            http: self.http.clone(),
+            limits: crate::config::LimitOverrides {
+                request_timeout: self.http.request_timeout,
+                operation_timeout: self.operation_timeout,
+                max_polls: self.max_polls,
+                poll_interval: self.poll_interval,
+            },
+            json: self.local.json,
+            yes: self.yes,
+        }
     }
 }
 

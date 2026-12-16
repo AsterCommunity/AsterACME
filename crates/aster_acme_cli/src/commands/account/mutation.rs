@@ -15,12 +15,12 @@ use aster_acme::crypto::JwsSigner;
 use aster_acme::storage::account::{AccountKeyStore, AccountRotationStore, AccountStore};
 use std::sync::Arc;
 
-async fn context(
+pub(super) async fn context(
     options: &mut AccountArgs,
     operation: aster_acme_core::account::AccountOperation,
     cli: &crate::common::context::CommandContext,
 ) -> CliResult<CliContext> {
-    let settings = CliSettings::load(options).await?;
+    let settings = CliSettings::load(options.local.data_dir.as_deref()).await?;
     crate::commands::account::selection::complete(
         options,
         &settings,
@@ -28,98 +28,132 @@ async fn context(
         cli,
     )
     .await?;
-    let context = settings.account(options).await?;
+    let context = settings.account(&options.selection).await?;
     context.require_account().await?;
     Ok(context)
 }
 
-/// Translate the menu outcome into the update intent flags; leaving the menu
-/// without a scope (the Cancel entry or Esc) cancels the whole update.
-fn scope_intent(
-    scope: Option<crate::commands::account::interaction::UpdateScope>,
-) -> CliResult<(bool, bool, bool)> {
-    use crate::commands::account::interaction::UpdateScope;
-    match scope {
-        Some(UpdateScope::Contacts) => Ok((true, false, false)),
-        Some(UpdateScope::Profile) => Ok((false, true, false)),
-        Some(UpdateScope::TermsDelegation) => Ok((false, false, true)),
-        None => Err(crate::common::terminal::Canceled.into()),
+/// What one `account update` changes; `None` leaves that preference alone.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct UpdateScopes {
+    pub(super) contacts: Option<ContactChange>,
+    pub(super) profile: Option<ProfileChange>,
+    pub(super) terms: Option<TermsDelegation>,
+}
+
+/// New contact list source.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ContactChange {
+    /// `--clear-contacts`.
+    Clear,
+    /// `--contact`, normalized when applied.
+    Replace(Vec<String>),
+    /// Chosen in the menu: ask for one address.
+    Prompt,
+}
+
+/// Default certificate profile change.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ProfileChange {
+    /// `--profile`: checked against the CA's advertisement before any change.
+    Set(String),
+    /// `--clear-profile`.
+    Clear,
+    /// Chosen in the menu: pick from the CA's advertisement.
+    Choose,
+}
+
+/// Automatic acceptance of future terms URL updates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TermsDelegation {
+    /// `--auto-accept-new-terms`.
+    Enable,
+    /// `--clear-auto-accept-new-terms`.
+    Disable,
+    /// Chosen in the menu: flip the saved setting after confirmation.
+    Toggle,
+}
+
+impl UpdateScopes {
+    /// Explicit flags may combine scopes; `None` when no flag names one.
+    pub(super) fn from_flags(args: &crate::commands::account::args::UpdateArgs) -> Option<Self> {
+        let scopes = Self {
+            contacts: if args.clear_contacts {
+                Some(ContactChange::Clear)
+            } else if args.contact_set() {
+                Some(ContactChange::Replace(args.contact.clone()))
+            } else {
+                None
+            },
+            profile: if args.clear_profile {
+                Some(ProfileChange::Clear)
+            } else {
+                args.profile.clone().map(ProfileChange::Set)
+            },
+            terms: if args.auto_accept_new_terms {
+                Some(TermsDelegation::Enable)
+            } else if args.clear_auto_accept_new_terms {
+                Some(TermsDelegation::Disable)
+            } else {
+                None
+            },
+        };
+        (scopes.contacts.is_some() || scopes.profile.is_some() || scopes.terms.is_some())
+            .then_some(scopes)
+    }
+
+    /// The interactive menu picks exactly one scope; leaving it (the Cancel
+    /// entry or Esc) cancels the whole update.
+    pub(super) fn from_menu(
+        scope: Option<crate::commands::account::interaction::UpdateScope>,
+    ) -> CliResult<Self> {
+        use crate::commands::account::interaction::UpdateScope;
+        let none = Self {
+            contacts: None,
+            profile: None,
+            terms: None,
+        };
+        match scope {
+            Some(UpdateScope::Contacts) => Ok(Self {
+                contacts: Some(ContactChange::Prompt),
+                ..none
+            }),
+            Some(UpdateScope::Profile) => Ok(Self {
+                profile: Some(ProfileChange::Choose),
+                ..none
+            }),
+            Some(UpdateScope::TermsDelegation) => Ok(Self {
+                terms: Some(TermsDelegation::Toggle),
+                ..none
+            }),
+            None => Err(crate::common::terminal::Canceled.into()),
+        }
     }
 }
 
-pub(super) async fn update(
-    args: crate::commands::account::args::UpdateArgs,
-    cli: &crate::common::context::CommandContext,
-) -> CliResult<AccountReport> {
-    let mut options = AccountArgs::from(args.network.clone());
-    let context = context(
-        &mut options,
-        aster_acme_core::account::AccountOperation::Update,
-        cli,
-    )
-    .await?;
-    let transport = context.transport_options(&options)?;
-    update_with_transport(args, &context, transport, cli).await
-}
-
-/// Command body after account selection; `transport` is injected so the
-/// loopback test harness can exercise the production path unchanged.
-/// Resolve the replacement contact list from flags or the interactive prompt.
-fn replacement_contacts(
-    args: &crate::commands::account::args::UpdateArgs,
-    output: &crate::common::session::OutputSession,
-) -> CliResult<Vec<String>> {
-    crate::commands::account::interaction::replacement_contacts(
-        args.contact.clone(),
-        args.clear_contacts,
-        terminal::interactive(args.network.local.json),
-        &mut crate::commands::account::interaction::TerminalPrompts(output),
-    )
-}
-
+/// Update the selected account; the caller resolves the account and its HTTP policy.
 #[expect(
     clippy::too_many_lines,
     reason = "Update dispatch keeps scope admission, contact persistence and profile selection in one auditable flow"
 )]
-pub(super) async fn update_with_transport(
+pub(super) async fn update(
     args: crate::commands::account::args::UpdateArgs,
     context: &CliContext,
     transport: aster_acme::transport::TransportOptions,
     cli: &crate::common::context::CommandContext,
 ) -> CliResult<AccountReport> {
-    // Explicit flags may combine all scopes; without flags the terminal menu
-    // picks exactly one scope.
-    let terms_flag = if args.auto_accept_new_terms {
-        Some(true)
-    } else if args.clear_auto_accept_new_terms {
-        Some(false)
-    } else {
-        None
-    };
-    let explicit_profile_set = args.profile.is_some();
-    let profile_target = if args.clear_profile {
-        None
-    } else {
-        args.profile.clone()
-    };
     let interactive = terminal::interactive(args.network.local.json);
-    let mut wants_contacts = args.contact_set() || args.clear_contacts;
-    let mut wants_profile = args.profile_set() || args.clear_profile;
-    let mut terms_scope = terms_flag.is_some();
-    let mut profile_target = profile_target;
-    if !wants_contacts && !wants_profile && terms_flag.is_none() {
-        if !interactive {
+    let scopes = match UpdateScopes::from_flags(&args) {
+        Some(scopes) => scopes,
+        None if interactive => UpdateScopes::from_menu(update_scope_choice(
+            &mut crate::commands::account::interaction::TerminalPrompts(&cli.output),
+        )?)?,
+        None => {
             return Err(
                 "Specify contacts with --contact/--clear-contacts, a profile with --profile/--clear-profile, or future terms delegation with --auto-accept-new-terms/--clear-auto-accept-new-terms.".into(),
             );
         }
-        let (scope_contacts, scope_profile, scope_terms) = scope_intent(update_scope_choice(
-            &mut crate::commands::account::interaction::TerminalPrompts(&cli.output),
-        )?)?;
-        wants_contacts = scope_contacts;
-        wants_profile = scope_profile;
-        terms_scope = scope_terms;
-    }
+    };
     let signer = context
         .store
         .signer(
@@ -136,16 +170,26 @@ pub(super) async fn update_with_transport(
     record
         .action(aster_acme_core::account::AccountOperation::Update)
         .map_err(AccountError::from)?;
-    let terms_target = terms_flag.unwrap_or(!record.auto_accept_terms_updates);
+    let terms_target = match scopes.terms {
+        Some(TermsDelegation::Enable) => true,
+        Some(TermsDelegation::Disable) => false,
+        Some(TermsDelegation::Toggle) | None => !record.auto_accept_terms_updates,
+    };
     // Every directory-backed validation happens BEFORE the first side effect
     // (the contact mutation), so an unreachable or disagreeing CA leaves the
     // account untouched instead of half-applying the update.
     let preflight = update_preflight(
         context,
         transport.clone(),
-        wants_profile && !args.clear_profile,
-        terms_scope && terms_target,
-        profile_target.as_deref(),
+        matches!(
+            scopes.profile,
+            Some(ProfileChange::Set(_) | ProfileChange::Choose)
+        ),
+        scopes.terms.is_some() && terms_target,
+        match &scopes.profile {
+            Some(ProfileChange::Set(name)) => Some(name.as_str()),
+            Some(ProfileChange::Clear | ProfileChange::Choose) | None => None,
+        },
         cli,
     )
     .await?;
@@ -155,8 +199,18 @@ pub(super) async fn update_with_transport(
         profile: None,
         terms: None,
     };
-    if wants_contacts {
-        let contacts = replacement_contacts(&args, &cli.output)?;
+    if let Some(change) = scopes.contacts {
+        let contacts = match change {
+            ContactChange::Clear => Vec::new(),
+            ContactChange::Replace(contacts) => {
+                crate::commands::account::contact::normalize(contacts)?
+            }
+            ContactChange::Prompt => crate::commands::account::contact::normalize(vec![
+                crate::commands::account::interaction::RegistrationPrompts::email(
+                    &mut crate::commands::account::interaction::TerminalPrompts(&cli.output),
+                )?,
+            ])?,
+        };
         terminal::confirm_action(
             &format!(
                 "Update account contacts\n  Name: {}\n  CA: {}\n  Contacts: {}",
@@ -175,14 +229,16 @@ pub(super) async fn update_with_transport(
         outcome.contacts =
             Some(submit_contacts(context, signer.clone(), contacts, transport.clone(), cli).await?);
     }
-    if wants_profile {
-        if interactive && profile_target.is_none() && !explicit_profile_set && !args.clear_profile {
-            profile_target = interactive_profile_selection(
+    if let Some(change) = scopes.profile {
+        let profile_target = match change {
+            ProfileChange::Set(name) => Some(name),
+            ProfileChange::Clear => None,
+            ProfileChange::Choose => interactive_profile_selection(
                 record.preferred_profile.as_deref(),
                 preflight.advertised_profiles.as_ref(),
                 cli,
-            )?;
-        }
+            )?,
+        };
         match save_profile_preference(
             context,
             signer.as_ref(),
@@ -203,13 +259,13 @@ pub(super) async fn update_with_transport(
             }
         }
     }
-    if terms_scope {
+    if let Some(terms) = scopes.terms {
         match apply_terms_change(
             context,
             &signer,
             &record,
             terms_target,
-            args.yes && terms_flag.is_some(),
+            args.yes && terms != TermsDelegation::Toggle,
             &preflight,
             cli,
         )
@@ -619,7 +675,7 @@ pub(super) async fn rotate_key(
             record,
         });
     }
-    let transport = context.transport_options(&options)?;
+    let transport = context.transport_options(&options.http)?;
     let client = Arc::new(cli.http.discover(context.directory, transport).await?);
     let record = AccountService::new(client, context.store.clone())
         .rotate_key(context.store.as_ref(), args.key_algorithm, Some(&expected))

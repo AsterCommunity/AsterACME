@@ -340,3 +340,50 @@ fn polling_interval_config_is_optional_bounded_and_generated_as_five_seconds() {
         );
     }
 }
+
+#[test]
+fn limits_take_the_argument_then_the_config_then_the_default() {
+    use std::time::Duration;
+    let none = LimitOverrides::default();
+    let empty = Config::default();
+    assert_eq!(
+        empty.limits(&none),
+        Limits {
+            request_timeout: Duration::from_secs(30),
+            operation_timeout: Duration::from_secs(600),
+            max_polls: 30,
+            poll_interval: Duration::from_secs(5),
+        }
+    );
+    let configured = Config {
+        request_timeout: Some(12),
+        operation_timeout: Some(45),
+        max_polls: Some(7),
+        poll_interval: Some(9),
+        ..Config::default()
+    };
+    assert_eq!(
+        configured.limits(&none),
+        Limits {
+            request_timeout: Duration::from_secs(12),
+            operation_timeout: Duration::from_secs(45),
+            max_polls: 7,
+            poll_interval: Duration::from_secs(9),
+        }
+    );
+    let arguments = LimitOverrides {
+        request_timeout: Some(1),
+        operation_timeout: Some(2),
+        max_polls: Some(3),
+        poll_interval: Some(4),
+    };
+    assert_eq!(
+        configured.limits(&arguments),
+        Limits {
+            request_timeout: Duration::from_secs(1),
+            operation_timeout: Duration::from_secs(2),
+            max_polls: 3,
+            poll_interval: Duration::from_secs(4),
+        }
+    );
+}

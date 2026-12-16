@@ -224,21 +224,35 @@ fn execution_limit_precedence_is_cli_then_config_then_builtin() {
         };
         args.run
     }
+    fn limits(
+        run: &crate::commands::cert::args::RunArgs,
+        config: &crate::config::Config,
+    ) -> (u64, u32, u64) {
+        let limits = config.limits(&run.input().limits);
+        (
+            limits.operation_timeout.as_secs(),
+            limits.max_polls,
+            limits.poll_interval.as_secs(),
+        )
+    }
     let defaults = crate::config::Config::default();
-    assert_eq!(args(&[]).limits(&defaults), (600, 30, 5));
+    assert_eq!(limits(&args(&[]), &defaults), (600, 30, 5));
     let config = crate::config::Config {
         operation_timeout: Some(120),
         max_polls: Some(12),
         ..defaults
     };
-    assert_eq!(args(&[]).limits(&config), (120, 12, 5));
+    assert_eq!(limits(&args(&[]), &config), (120, 12, 5));
     assert_eq!(
-        args(&["--operation-timeout", "90"]).limits(&config),
+        limits(&args(&["--operation-timeout", "90"]), &config),
         (90, 12, 5)
     );
-    assert_eq!(args(&["--max-polls", "10"]).limits(&config), (120, 10, 5));
+    assert_eq!(limits(&args(&["--max-polls", "10"]), &config), (120, 10, 5));
     assert_eq!(
-        args(&["--operation-timeout", "90", "--max-polls", "10"]).limits(&config),
+        limits(
+            &args(&["--operation-timeout", "90", "--max-polls", "10"]),
+            &config
+        ),
         (90, 10, 5)
     );
     for flag in ["--timeout", "--wait-timeout"] {
@@ -270,13 +284,24 @@ fn poll_interval_cli_overrides_config_and_does_not_leak_into_read_only_commands(
         };
         options.run
     }
+    fn limits(
+        run: &crate::commands::cert::args::RunArgs,
+        config: &crate::config::Config,
+    ) -> (u64, u32, u64) {
+        let limits = config.limits(&run.input().limits);
+        (
+            limits.operation_timeout.as_secs(),
+            limits.max_polls,
+            limits.poll_interval.as_secs(),
+        )
+    }
     let config = crate::config::Config {
         poll_interval: Some(8),
         ..crate::config::Config::default()
     };
-    assert_eq!(run(&[]).limits(&crate::config::Config::default()).2, 5);
-    assert_eq!(run(&[]).limits(&config).2, 8);
-    assert_eq!(run(&["--poll-interval", "12"]).limits(&config).2, 12);
+    assert_eq!(limits(&run(&[]), &crate::config::Config::default()).2, 5);
+    assert_eq!(limits(&run(&[]), &config).2, 8);
+    assert_eq!(limits(&run(&["--poll-interval", "12"]), &config).2, 12);
     for value in ["0", "301", "-1", "slow"] {
         assert!(
             crate::app::Args::try_parse_from([

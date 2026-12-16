@@ -1,6 +1,6 @@
 //! Local revocation preparation owns confirmation, credentials and the execution leases.
 use crate::{
-    commands::cert::{args::RevokeArgs, execute::options},
+    commands::cert::args::RevokeArgs,
     common::{
         context::{CliContext, CliSettings, CommandContext, http_options},
         error::CliResult,
@@ -70,7 +70,7 @@ pub(super) async fn prepare(
         .map_err(|_| RevocationError::Interrupted)?;
     // Account -> certificate for account mode. Certificate-key mode never accesses accounts.
     let account = match args.sign_with {
-        RevocationSigningMethod::Account => Some(load_account(settings, selected, args).await?),
+        RevocationSigningMethod::Account => Some(load_account(settings, selected).await?),
         RevocationSigningMethod::CertificateKey => None,
     };
     let session = store
@@ -88,9 +88,7 @@ pub(super) async fn prepare(
                 account: account.record.clone(),
                 signer: account.signer.clone(),
             },
-            account
-                .context
-                .transport_options(&options(&args.local, &args.http, None))?,
+            account.context.transport_options(&args.http)?,
         ),
         None => (
             RevocationAuthority::CertificateKey {
@@ -133,18 +131,13 @@ pub(super) async fn prepare(
     })))
 }
 
-async fn load_account(
-    settings: &CliSettings,
-    selected: &IssueRecord,
-    args: &RevokeArgs,
-) -> CliResult<IssuingAccount> {
+async fn load_account(settings: &CliSettings, selected: &IssueRecord) -> CliResult<IssuingAccount> {
     let context = settings
         .clone()
-        .account(&options(
-            &args.local,
-            &args.http,
-            Some(selected.account_name.clone()),
-        ))
+        .account(&crate::common::context::AccountSelection {
+            name: Some(selected.account_name.clone()),
+            ca_directory: None,
+        })
         .await?;
     context.require_account().await?;
     let signer = context

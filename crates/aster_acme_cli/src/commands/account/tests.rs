@@ -13,8 +13,8 @@ mod targets;
 impl From<crate::commands::account::args::AccountArgs> for LocalArgs {
     fn from(args: crate::commands::account::args::AccountArgs) -> Self {
         Self {
-            data_dir: args.data_dir,
-            json: args.json,
+            data_dir: args.local.data_dir,
+            json: args.local.json,
         }
     }
 }
@@ -25,20 +25,20 @@ impl From<crate::commands::account::args::AccountArgs>
     fn from(args: crate::commands::account::args::AccountArgs) -> Self {
         Self {
             identity: crate::commands::account::args::NameArgs {
-                name: args.name,
+                name: args.selection.name,
                 ..crate::commands::account::args::NameArgs::default()
             },
             ca: crate::commands::account::args::CaArgs {
                 ca: None,
-                ca_directory: args.ca_directory,
+                ca_directory: args.selection.ca_directory,
             },
             http: HttpArgs {
-                user_agent: args.user_agent,
-                request_timeout: args.request_timeout,
+                user_agent: args.http.user_agent,
+                request_timeout: args.http.request_timeout,
             },
             local: LocalArgs {
-                data_dir: args.data_dir,
-                json: args.json,
+                data_dir: args.local.data_dir,
+                json: args.local.json,
             },
         }
     }
@@ -48,12 +48,15 @@ impl From<crate::commands::account::args::AccountArgs>
     for crate::commands::account::args::RegisterArgs
 {
     fn from(mut args: crate::commands::account::args::AccountArgs) -> Self {
-        let key_algorithm = args.key_algorithm;
-        let (yes, accept_terms, auto_accept_new_terms) =
-            (args.yes, args.accept_terms, args.auto_accept_new_terms);
-        let contact = std::mem::take(&mut args.contact);
-        let eab_kid = args.eab_kid.take();
-        let eab_key_file = args.eab_key_file.take();
+        let key_algorithm = args.register.key_algorithm;
+        let (yes, accept_terms, auto_accept_new_terms) = (
+            args.yes,
+            args.register.accept_terms,
+            args.register.auto_accept_new_terms,
+        );
+        let contact = std::mem::take(&mut args.register.contact);
+        let eab_kid = args.register.eab_kid.take();
+        let eab_key_file = args.register.eab_key_file.take();
         let network = crate::commands::account::args::NetworkArgs::from(args);
         Self {
             identity: network.identity,

@@ -3,13 +3,16 @@ use aster_acme_protocol::url::AcmeUrl;
 
 use crate::common::args::HttpArgs;
 use crate::{
-    commands::account::args::AccountArgs,
     common::error::CliResult,
-    config::{self, Config, DEFAULT_CA_DIRECTORY},
+    config::{self, Config, DEFAULT_CA_DIRECTORY, LimitOverrides},
 };
 use aster_acme::transport::TransportOptions;
 use aster_acme_cli_storage::account::CliAccountStore;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 /// Command lifetime dependencies: one output session and one reusable HTTP pool.
 #[derive(Clone)]
@@ -37,6 +40,16 @@ pub(crate) struct CliContext {
     pub(crate) store: Arc<CliAccountStore>,
 }
 
+/// Which local account a command uses; the CA directory is checked against the
+/// account's saved binding.
+#[derive(Clone, Default)]
+pub(crate) struct AccountSelection {
+    /// Explicit account name; otherwise the configured default, then `default`.
+    pub(crate) name: Option<String>,
+    /// Explicit ACME directory URL.
+    pub(crate) ca_directory: Option<String>,
+}
+
 #[derive(Clone)]
 pub(crate) struct CliSettings {
     pub(crate) config: Config,
@@ -45,9 +58,9 @@ pub(crate) struct CliSettings {
 }
 
 impl CliSettings {
-    pub(crate) async fn load(options: &AccountArgs) -> CliResult<Self> {
-        let data_dir = match &options.data_dir {
-            Some(root) => root.clone(),
+    pub(crate) async fn load(data_dir: Option<&Path>) -> CliResult<Self> {
+        let data_dir = match data_dir {
+            Some(root) => root.to_path_buf(),
             None => config::default_data_dir()?,
         };
         let config_path = data_dir.join("config.toml");
@@ -59,13 +72,13 @@ impl CliSettings {
         })
     }
 
-    pub(crate) async fn account(self, options: &AccountArgs) -> CliResult<CliContext> {
+    pub(crate) async fn account(self, selection: &AccountSelection) -> CliResult<CliContext> {
         let Self {
             config,
             config_path,
             data_dir,
         } = self;
-        let name = options
+        let name = selection
             .name
             .clone()
             .or_else(|| config.default_account.clone())
@@ -78,7 +91,7 @@ impl CliSettings {
         let saved = store.metadata().await?;
         let account_user_agent = saved.as_ref().and_then(|record| record.user_agent.clone());
         let bound = saved.map(|record| record.directory_url);
-        let directory = match (options.ca_directory.as_deref(), bound) {
+        let directory = match (selection.ca_directory.as_deref(), bound) {
             (Some(explicit), Some(bound)) if explicit != bound.as_str() => {
                 return Err("Account name is bound to another CA; choose another --name.".into());
             }
@@ -112,15 +125,8 @@ impl CliContext {
     }
 
     /// Network-only settings are validated only when a command actually requests HTTP.
-    pub(crate) fn transport_options(&self, options: &AccountArgs) -> CliResult<TransportOptions> {
-        http_options(
-            &self.config,
-            &HttpArgs {
-                user_agent: options.user_agent.clone(),
-                request_timeout: options.request_timeout,
-            },
-            self.account_user_agent.as_deref(),
-        )
+    pub(crate) fn transport_options(&self, http: &HttpArgs) -> CliResult<TransportOptions> {
+        http_options(&self.config, http, self.account_user_agent.as_deref())
     }
 }
 
@@ -130,15 +136,12 @@ pub(crate) fn http_options(
     http: &HttpArgs,
     account_user_agent: Option<&str>,
 ) -> CliResult<TransportOptions> {
-    let request_timeout = http
-        .request_timeout
-        .or(config.request_timeout)
-        .unwrap_or(30);
-    if !(1..=300).contains(&request_timeout) {
-        return Err("Timeout must be between 1 and 300 seconds.".into());
-    }
+    let limits = config.limits(&LimitOverrides {
+        request_timeout: http.request_timeout,
+        ..LimitOverrides::default()
+    });
     let transport = TransportOptions {
-        request_timeout: Duration::from_secs(request_timeout),
+        request_timeout: limits.request_timeout,
         user_agent: http
             .user_agent
             .clone()

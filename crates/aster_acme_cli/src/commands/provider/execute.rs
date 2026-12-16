@@ -15,7 +15,7 @@ pub(crate) async fn execute(
 ) -> CliResult<ProviderReport> {
     let local = command.local().clone();
     let interactive = terminal::interactive(local.json);
-    let settings = CliSettings::load(&local.into()).await?;
+    let settings = CliSettings::load(local.data_dir.as_deref()).await?;
     let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
         settings.data_dir.clone(),
         Duration::from_secs(5),

@@ -133,19 +133,23 @@ async fn unreachable_directory_blocks_change_without_silent_accept() {
     let record = record(&directory, &thumbprint, Some(account_url));
     store.save(&record).await.unwrap();
     let options = AccountArgs {
-        name: Some("work".into()),
-        ca_directory: Some(directory.as_str().to_owned()),
-        data_dir: Some(temp.path().into()),
-        json: true,
+        selection: crate::common::context::AccountSelection {
+            name: Some("work".into()),
+            ca_directory: Some(directory.as_str().to_owned()),
+        },
+        local: crate::common::args::LocalArgs {
+            data_dir: Some(temp.path().into()),
+            json: true,
+        },
         ..AccountArgs::default()
     };
-    let context = CliSettings::load(&options)
+    let context = CliSettings::load(options.local.data_dir.as_deref())
         .await
         .unwrap()
-        .account(&options)
+        .account(&options.selection)
         .await
         .unwrap();
-    // The hoisted validation in update_with_transport discovers the
+    // The hoisted validation in update discovers the
     // directory before anything else; with no mount the profile change
     // fails before any contact mutation or persistence.
     let args = crate::commands::account::args::UpdateArgs {
@@ -168,7 +172,7 @@ async fn unreachable_directory_blocks_change_without_silent_accept() {
         yes: true,
         ..Default::default()
     };
-    let error = match update_with_transport(
+    let error = match update(
         args,
         &context,
         aster_acme::transport::TransportOptions {

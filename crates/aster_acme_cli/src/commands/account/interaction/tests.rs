@@ -41,49 +41,6 @@ fn prompts(answers: &[bool], email: Option<&str>) -> Prompts {
 }
 
 #[test]
-fn contact_replacement_requires_explicit_clear_and_noninteractive_input() {
-    assert!(replacement_contacts(vec![], false, false, &mut prompts(&[], None)).is_err());
-    assert!(
-        replacement_contacts(
-            vec!["a@example.org".into()],
-            true,
-            false,
-            &mut prompts(&[], None)
-        )
-        .is_err()
-    );
-    assert_eq!(
-        replacement_contacts(vec![], true, false, &mut prompts(&[], None)).unwrap(),
-        [] as [String; 0]
-    );
-    assert_eq!(
-        replacement_contacts(
-            vec!["a@example.org".into()],
-            false,
-            false,
-            &mut prompts(&[], None)
-        )
-        .unwrap(),
-        ["mailto:a@example.org"]
-    );
-    assert_eq!(
-        replacement_contacts(
-            vec![],
-            false,
-            true,
-            &mut prompts(&[], Some("b@example.org"))
-        )
-        .unwrap(),
-        ["mailto:b@example.org"]
-    );
-    assert!(
-        replacement_contacts(vec![], false, true, &mut prompts(&[], None))
-            .unwrap_err()
-            .is::<Canceled>()
-    );
-}
-
-#[test]
 fn optional_contact_skip_accept_validate_and_cancel() {
     let mut options = RegistrationOptions::default();
     let mut no = prompts(&[false], None);

@@ -2,9 +2,7 @@
 
 use crate::{
     commands::cert::{
-        args::RevokeArgs,
-        execute::{inspection::selected_record, options},
-        report::CertificateReport,
+        args::RevokeArgs, execute::inspection::selected_record, report::CertificateReport,
         selection::RequestSelection,
     },
     common::{
@@ -31,7 +29,7 @@ pub(super) async fn execute(
     args: RevokeArgs,
     cli: &CommandContext,
 ) -> CliResult<CertificateReport> {
-    let settings = CliSettings::load(&options(&args.local, &args.http, None)).await?;
+    let settings = CliSettings::load(args.local.data_dir.as_deref()).await?;
     let store = CliIssueStore::new(settings.data_dir.clone(), Duration::from_secs(5));
     let selected = selected_record(&store, &args.target, cli, RequestSelection::Completed).await?;
     // Preserve the existing local-only idempotent path, validating its exact leaf binding.
@@ -54,11 +52,13 @@ pub(super) async fn execute(
     let execution = ExecutionContext {
         cancellation: cancellation.clone(),
         deadline: Instant::now()
-            + Duration::from_secs(
-                args.operation_timeout
-                    .or(settings.config.operation_timeout)
-                    .unwrap_or(600),
-            ),
+            + settings
+                .config
+                .limits(&crate::config::LimitOverrides {
+                    operation_timeout: args.operation_timeout,
+                    ..crate::config::LimitOverrides::default()
+                })
+                .operation_timeout,
     };
     let result = run(&store, &settings, &selected, &args, cli, &execution).await;
     if cancellation.is_cancelled() && result.is_err() {

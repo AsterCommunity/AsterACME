@@ -14,8 +14,10 @@ async fn default_without_a_name_in_automation_fails_without_selecting_the_defaul
                 ..crate::commands::account::args::NameArgs::default()
             },
             local: AccountArgs {
-                data_dir: Some(temp.path().into()),
-                json: true,
+                local: crate::common::args::LocalArgs {
+                    data_dir: Some(temp.path().into()),
+                    json: true,
+                },
                 ..AccountArgs::default()
             }
             .into(),
@@ -55,7 +57,10 @@ async fn switch_edits_config_and_uses_the_named_accounts_ca_offline() {
         .unwrap();
     let before = std::fs::read(&path).unwrap();
     let options = || AccountArgs {
-        data_dir: Some(temp.path().into()),
+        local: crate::common::args::LocalArgs {
+            data_dir: Some(temp.path().into()),
+            ..Default::default()
+        },
         ..AccountArgs::default()
     };
     assert!(
@@ -114,7 +119,7 @@ async fn switch_edits_config_and_uses_the_named_accounts_ca_offline() {
         matches!(result, AccountReport::Local(local) if local.name == "work" && local.directory == ca)
     );
     let mut wrong_ca = options();
-    wrong_ca.ca_directory = Some("https://another.invalid/directory".into());
+    wrong_ca.selection.ca_directory = Some("https://another.invalid/directory".into());
     assert!(
         execute::execute(
             AccountCommand::Show {

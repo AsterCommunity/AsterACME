@@ -33,8 +33,8 @@ fn all_single_account_commands_share_positional_and_named_targets() {
                 AccountCommand::RotateKey(options) => options.network.into(),
                 AccountCommand::List(_) => panic!("list has no target"),
             };
-            assert_eq!(options.name.as_deref(), Some("work"));
-            assert!(options.json);
+            assert_eq!(options.selection.name.as_deref(), Some("work"));
+            assert!(options.local.json);
         }
         let conflict =
             Args::try_parse_from(["aster-acme", "account", command, "work", "--name", "other"]);
