@@ -253,7 +253,13 @@ fn parse_san_address_decodes_ipv4_ipv6_and_rejects_other_lengths() {
     ];
     for bytes in malformed {
         assert!(
-            matches!(parse_san_address(bytes), Err(IssueError::InvalidInput(_))),
+            matches!(
+                parse_san_address(bytes),
+                Err(IssueError::ProtocolViolation {
+                    kind: crate::issuance::ViolationKind::Certificate,
+                    ..
+                })
+            ),
             "accepted {} bytes",
             bytes.len()
         );
