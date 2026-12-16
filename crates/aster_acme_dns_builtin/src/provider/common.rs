@@ -9,5 +9,5 @@ pub(in crate::provider) mod native;
 pub(in crate::provider) mod retry;
 #[cfg(feature = "_signed-api")]
 pub(in crate::provider) mod rpc;
-#[cfg(all(test, feature = "_individual-records"))]
+#[cfg(all(test, feature = "_http"))]
 pub(in crate::provider) mod tests;

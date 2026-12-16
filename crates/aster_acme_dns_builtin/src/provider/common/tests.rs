@@ -118,6 +118,10 @@ pub(in crate::provider) fn fail(result: Result<ProviderEffect, OperationError>) 
 }
 
 /// An invariant break, which the runner reports with the side effect it knows.
+#[cfg_attr(
+    not(feature = "cloudflare"),
+    expect(dead_code, reason = "used by the Cloudflare tests")
+)]
 pub(in crate::provider) fn invariant(result: Result<ProviderEffect, OperationError>) -> &'static str {
     match result {
         Err(OperationError::Invariant(message)) => message,

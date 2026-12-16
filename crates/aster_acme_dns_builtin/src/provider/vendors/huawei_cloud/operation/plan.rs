@@ -172,3 +172,6 @@ pub(super) fn not_owned() -> ProviderError {
         SideEffect::Unknown,
     )
 }
+
+#[cfg(test)]
+mod tests;

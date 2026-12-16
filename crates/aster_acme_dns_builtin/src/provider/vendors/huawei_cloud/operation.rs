@@ -7,7 +7,12 @@ mod discovery;
 mod plan;
 mod write;
 use crate::provider::{
-    common::{native::transport, retry::ReadRetry, rpc::sha256},
+    common::{
+        marker::{ASTERACME, marker},
+        native::transport,
+        retry::ReadRetry,
+        rpc::sha256,
+    },
     vendors::huawei_cloud::{
         Config,
         api::{SignedRequest, hws_date},
@@ -196,8 +201,8 @@ impl Operation {
     /// Value-bound marker: the publication ID and the SHA-256 of the exact value.
     fn marker(&self) -> String {
         format!(
-            "asteracme-{}={}",
-            self.record().publication_id,
+            "{}={}",
+            marker(ASTERACME, &self.record().publication_id),
             sha256(self.record().value.as_bytes())
         )
     }

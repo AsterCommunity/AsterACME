@@ -15,6 +15,7 @@ impl ReadRetry {
     }
 
     /// Whether one more wait is allowed.
+    #[cfg(feature = "_individual-records")]
     pub(in crate::provider) const fn available(&self) -> bool {
         self.remaining > 0
     }

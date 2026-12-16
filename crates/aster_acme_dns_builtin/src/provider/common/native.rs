@@ -130,6 +130,7 @@ pub(in crate::provider) const fn status_code(status: u16) -> ProviderErrorCode {
 /// A vendor error code safe to display: 16..=128 identifier bytes, or one of the vendor's
 /// documented `known_short` codes. Short arbitrary strings are dropped because they could
 /// echo input.
+#[cfg(feature = "_individual-records")]
 pub(in crate::provider) fn safe_provider_code(code: &str, known_short: &[&str]) -> Option<String> {
     (((16..=128).contains(&code.len()) || known_short.contains(&code))
         && code

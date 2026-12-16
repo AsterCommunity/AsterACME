@@ -1,5 +1,5 @@
 use crate::provider::common::native::{
-    ApiErrorDetails, api_error, safe_provider_code, safe_request_id, settings,
+    ApiErrorDetails, api_error, settings,
 };
 use aster_acme_dns::{
     ProviderErrorCode, SideEffect,
@@ -105,8 +105,10 @@ fn diagnostics_are_typed_fields_and_never_echo_the_raw_body() {
     assert!(error.to_string().contains("HTTP 400"));
 }
 
+#[cfg(feature = "_individual-records")]
 #[test]
 fn safe_filters_keep_identifiers_and_drop_free_text() {
+    use crate::provider::common::native::{safe_provider_code, safe_request_id};
     assert_eq!(
         safe_provider_code("Throttling", &["Throttling"]).as_deref(),
         Some("Throttling")
