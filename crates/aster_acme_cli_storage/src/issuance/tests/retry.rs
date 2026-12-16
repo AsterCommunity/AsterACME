@@ -127,7 +127,9 @@ async fn preparation_failure_lock_timeout_leaves_retry_and_private_material_unch
         .unwrap_err();
     assert!(matches!(
         error,
-        aster_acme::issuance::IssueError::LeaseUnavailable("certificate", _)
+        aster_acme::issuance::IssueError::LeaseUnavailable(
+            aster_acme::issuance::LeaseKind::Certificate
+        )
     ));
     let after = session.record().await.unwrap();
     assert_eq!(after.operation_id, before.operation_id);
@@ -281,5 +283,51 @@ async fn finalize_rejection_retry_after_blocks_new_generation_even_with_now() {
             .unwrap()
             .len(),
         2
+    );
+}
+
+#[tokio::test]
+async fn provider_registry_contention_is_a_lease_wait_and_unsafe_registry_a_storage_failure() {
+    use aster_acme::issuance::{IssueError, LeaseKind};
+    let f = fixture().await;
+    let current = completed_generation(&f).await;
+    let path = crate::toml_file::object_lock(
+        f.temp.path(),
+        crate::toml_file::ObjectKind::Provider,
+        ".registry",
+    )
+    .unwrap();
+    let registry = crate::toml_file::open_lock(&path).unwrap();
+    registry.lock().unwrap();
+    let busy = f
+        .store
+        .prepare_renewal(&current.name, &current.operation_id, true, None, &f.account)
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(
+        busy,
+        IssueError::LeaseUnavailable(LeaseKind::ProviderRegistry)
+    ));
+    drop(registry);
+
+    let directory = path.parent().unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+    std::fs::write(directory, b"not a directory").unwrap();
+    let unsafe_registry = f
+        .store
+        .prepare_renewal(&current.name, &current.operation_id, true, None, &f.account)
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(unsafe_registry, IssueError::Store(_)));
+    assert_eq!(
+        f.store
+            .query(aster_acme::storage::query::IssueQuery::default())
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "neither failure may create a renewal generation"
     );
 }
