@@ -122,7 +122,9 @@ pub(in crate::provider) fn fail(result: Result<ProviderEffect, OperationError>) 
     not(feature = "cloudflare"),
     expect(dead_code, reason = "used by the Cloudflare tests")
 )]
-pub(in crate::provider) fn invariant(result: Result<ProviderEffect, OperationError>) -> &'static str {
+pub(in crate::provider) fn invariant(
+    result: Result<ProviderEffect, OperationError>,
+) -> &'static str {
     match result {
         Err(OperationError::Invariant(message)) => message,
         Err(OperationError::Provider(error)) => panic!("unexpected provider error: {error}"),

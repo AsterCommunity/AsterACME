@@ -1,11 +1,11 @@
 //! Operation construction: validate the request, the saved phase and the receipt once.
 use crate::provider::common::{
+    individual::decision::Mark,
     individual::{
         api::{IndividualApi, Zone},
         decision::{MAX_SNAPSHOT, Phase, not_owned},
         lifecycle::{Checkpoint, IndividualFactory, Operation, Scan, Stage, cleanup_backed, mark},
     },
-    individual::decision::Mark,
     marker::marker,
     retry::ReadRetry,
 };
@@ -86,7 +86,9 @@ impl<A: IndividualApi + 'static> IndividualFactory<A> {
                 }
                 let checkpoint: Checkpoint = serde_json::from_value(state.data)
                     .map_err(|_| OperationError::Invariant(INVALID_CHECKPOINT))?;
-                if Zone::new(checkpoint.zone.id.clone(), &checkpoint.zone.name).ok().as_ref()
+                if Zone::new(checkpoint.zone.id.clone(), &checkpoint.zone.name)
+                    .ok()
+                    .as_ref()
                     != Some(&checkpoint.zone)
                     || checkpoint.zone.relative(&owner).is_none()
                 {
@@ -109,7 +111,11 @@ impl<A: IndividualApi + 'static> IndividualFactory<A> {
                 if !A::valid_record_id(&request.receipt.record_id) {
                     return Err(configuration_error("invalid DNS cleanup receipt").into());
                 }
-                if !cleanup_backed(request.receipt.ownership, &phase, &request.receipt.record_id) {
+                if !cleanup_backed(
+                    request.receipt.ownership,
+                    &phase,
+                    &request.receipt.record_id,
+                ) {
                     return Err(not_owned(false).into());
                 }
             }
@@ -134,7 +140,9 @@ impl<A: IndividualApi + 'static> IndividualFactory<A> {
 fn valid_phase<A: IndividualApi>(mark: Mark, phase: &Phase) -> bool {
     match phase {
         Phase::Preexisting { ids } => {
-            !ids.is_empty() && ids.len() <= MAX_SNAPSHOT && ids.iter().all(|id| A::valid_record_id(id))
+            !ids.is_empty()
+                && ids.len() <= MAX_SNAPSHOT
+                && ids.iter().all(|id| A::valid_record_id(id))
         }
         Phase::Created { id } => mark == Mark::Inline && A::valid_record_id(id),
         Phase::RemarkIntent { id } | Phase::Marked { id } => {

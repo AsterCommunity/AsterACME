@@ -49,7 +49,11 @@ fn phases() -> Vec<Phase> {
 }
 
 fn observations() -> Vec<Observation> {
-    let mut all = vec![Observation::Missing, Observation::Pending, Observation::Inactive];
+    let mut all = vec![
+        Observation::Missing,
+        Observation::Pending,
+        Observation::Inactive,
+    ];
     for id in ["rs-1", "rs-2"] {
         for with_target in [false, true] {
             for owned in [false, true] {
@@ -88,14 +92,22 @@ fn every_combination_is_safe() {
                         continue;
                     }
                     Observation::Inactive => {
-                        assert!(rejected(&decision, ProviderErrorCode::RecordConflict), "{label}");
+                        assert!(
+                            rejected(&decision, ProviderErrorCode::RecordConflict),
+                            "{label}"
+                        );
                         continue;
                     }
                     Observation::Missing | Observation::Found(_) => {}
                 }
                 // A saved RRset ID pins the publication to that exact object.
-                if phase.recordset_id().is_some() && found_id.as_deref().is_some_and(|id| id != "rs-1") {
-                    assert!(rejected(&decision, ProviderErrorCode::RecordNotOwned), "{label}");
+                if phase.recordset_id().is_some()
+                    && found_id.as_deref().is_some_and(|id| id != "rs-1")
+                {
+                    assert!(
+                        rejected(&decision, ProviderErrorCode::RecordNotOwned),
+                        "{label}"
+                    );
                     continue;
                 }
                 match (&decision, action) {
@@ -105,7 +117,10 @@ fn every_combination_is_safe() {
                     }
                     (Decision::Write { kind, desired }, Action::Present) => {
                         assert!(!present, "{label}");
-                        assert!(matches!(phase, Phase::Resolved | Phase::Rejected), "{label}");
+                        assert!(
+                            matches!(phase, Phase::Resolved | Phase::Rejected),
+                            "{label}"
+                        );
                         assert!(desired.contains(TARGET), "{label}");
                         assert_eq!(*kind == WriteKind::Create, found_id.is_none(), "{label}");
                     }
@@ -148,7 +163,12 @@ fn key_rows_of_the_table() {
     let resolved = Phase::Resolved;
     // Publish into an existing RRset without dropping its values.
     assert_eq!(
-        decide(Action::Present, set("rs-1", &["\"user\""], false, false, false), &resolved, TARGET),
+        decide(
+            Action::Present,
+            set("rs-1", &["\"user\""], false, false, false),
+            &resolved,
+            TARGET
+        ),
         Decision::Write {
             kind: WriteKind::Update,
             desired: BTreeSet::from(["\"user\"".to_owned(), TARGET.to_owned()]),
@@ -156,27 +176,50 @@ fn key_rows_of_the_table() {
     );
     assert!(matches!(
         decide(Action::Present, Observation::Missing, &resolved, TARGET),
-        Decision::Write { kind: WriteKind::Create, .. }
+        Decision::Write {
+            kind: WriteKind::Create,
+            ..
+        }
     ));
     // An existing, unmarked value is borrowed; our marker before any write is not trusted.
     assert_eq!(
-        decide(Action::Present, set("rs-1", &[], true, false, false), &resolved, TARGET),
+        decide(
+            Action::Present,
+            set("rs-1", &[], true, false, false),
+            &resolved,
+            TARGET
+        ),
         Decision::Present {
             ownership: RecordOwnership::Preexisting
         }
     );
     assert!(rejected(
-        &decide(Action::Present, set("rs-1", &[], true, true, false), &resolved, TARGET),
+        &decide(
+            Action::Present,
+            set("rs-1", &[], true, true, false),
+            &resolved,
+            TARGET
+        ),
         ProviderErrorCode::RecordNotOwned
     ));
     assert!(rejected(
-        &decide(Action::Present, set("rs-1", &[], true, false, true), &resolved, TARGET),
+        &decide(
+            Action::Present,
+            set("rs-1", &[], true, false, true),
+            &resolved,
+            TARGET
+        ),
         ProviderErrorCode::RecordConflict
     ));
     // After our write the value must carry our marker, and must not vanish.
     let intent = Phase::PresentIntent { recordset_id: None };
     assert_eq!(
-        decide(Action::Present, set("rs-1", &[], true, true, false), &intent, TARGET),
+        decide(
+            Action::Present,
+            set("rs-1", &[], true, true, false),
+            &intent,
+            TARGET
+        ),
         Decision::Present {
             ownership: RecordOwnership::Created
         }
@@ -193,15 +236,28 @@ fn key_rows_of_the_table() {
         ownership: RecordOwnership::Created,
     };
     assert_eq!(
-        decide(Action::Cleanup, set("rs-1", &["\"later\""], true, true, false), &presented, TARGET),
+        decide(
+            Action::Cleanup,
+            set("rs-1", &["\"later\""], true, true, false),
+            &presented,
+            TARGET
+        ),
         Decision::Write {
             kind: WriteKind::Update,
             desired: BTreeSet::from(["\"later\"".to_owned()]),
         }
     );
     assert!(matches!(
-        decide(Action::Cleanup, set("rs-1", &[], true, true, false), &presented, TARGET),
-        Decision::Write { kind: WriteKind::Delete, .. }
+        decide(
+            Action::Cleanup,
+            set("rs-1", &[], true, true, false),
+            &presented,
+            TARGET
+        ),
+        Decision::Write {
+            kind: WriteKind::Delete,
+            ..
+        }
     ));
     let written = Phase::CleanupWritten {
         recordset_id: "rs-1".into(),
@@ -216,7 +272,12 @@ fn key_rows_of_the_table() {
     );
     // A value still present after our acknowledged cleanup write was put back by someone.
     assert!(rejected(
-        &decide(Action::Cleanup, set("rs-1", &[], true, true, false), &written, TARGET),
+        &decide(
+            Action::Cleanup,
+            set("rs-1", &[], true, true, false),
+            &written,
+            TARGET
+        ),
         ProviderErrorCode::RecordNotOwned
     ));
 }

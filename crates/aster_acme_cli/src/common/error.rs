@@ -230,9 +230,7 @@ fn issue_diagnostic(issue: &aster_acme::issuance::IssueError) -> (String, Option
     }
 }
 
-fn dns_provider_diagnostic(
-    issue: &aster_acme::issuance::IssueError,
-) -> (String, Option<String>) {
+fn dns_provider_diagnostic(issue: &aster_acme::issuance::IssueError) -> (String, Option<String>) {
     (
         issue.to_string(),
         Some("Inspect provider show <PROFILE> and its private TOML configuration and allowed DNS zones. The error includes the API request, HTTP status and safe provider code when available. Retain the saved request and publication receipts; resume the same request after correcting the cause or waiting for the saved retry time. For a terminal request use provider cleanup <PROFILE>.".into()),

@@ -16,8 +16,8 @@ use crate::provider::{
 use aster_acme_dns::{
     ProviderError,
     backend::{
-        BackendDescriptor, BackendImplementation, BackendRegistration, BackendSettings,
-        Configured, DnsBackend, MutationModel, configuration_error,
+        BackendDescriptor, BackendImplementation, BackendRegistration, BackendSettings, Configured,
+        DnsBackend, MutationModel, configuration_error,
     },
 };
 use serde::Deserialize;

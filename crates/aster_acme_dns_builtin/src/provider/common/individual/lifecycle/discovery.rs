@@ -61,9 +61,14 @@ impl<A: IndividualApi> Operation<A> {
         self.resolved(zone)
     }
 
-    pub(super) fn pinned(&mut self, response: HttpResponse) -> Result<ProviderEffect, OperationError> {
+    pub(super) fn pinned(
+        &mut self,
+        response: HttpResponse,
+    ) -> Result<ProviderEffect, OperationError> {
         let ZoneSource::Pinned(api) = self.api.zone_source() else {
-            return Err(OperationError::Invariant("pinned zone response without a pinned zone"));
+            return Err(OperationError::Invariant(
+                "pinned zone response without a pinned zone",
+            ));
         };
         let zone = api.pinned_zone(response)?;
         if zone.relative(&self.owner).is_none() {

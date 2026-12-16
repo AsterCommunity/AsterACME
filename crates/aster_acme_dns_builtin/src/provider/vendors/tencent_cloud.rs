@@ -9,16 +9,15 @@ use crate::provider::common::{
     },
     marker::ASTERACME,
     native::{
-        ApiErrorDetails, api_error, decode, invalid, safe_provider_code, safe_request_id,
-        settings,
+        ApiErrorDetails, api_error, decode, invalid, safe_provider_code, safe_request_id, settings,
     },
     rpc::{hex, hmac256, key_field, sha256, validate_keys},
 };
 use aster_acme_dns::{
     CleanupStatus, DnsRecord, ProviderError, ProviderErrorCode,
     backend::{
-        BackendDescriptor, BackendImplementation, BackendRegistration, BackendSettings,
-        Configured, DnsBackend, MutationModel, configuration_error,
+        BackendDescriptor, BackendImplementation, BackendRegistration, BackendSettings, Configured,
+        DnsBackend, MutationModel, configuration_error,
     },
     operation::{HttpMethod, HttpRequest, HttpResponse, RequestKind},
 };

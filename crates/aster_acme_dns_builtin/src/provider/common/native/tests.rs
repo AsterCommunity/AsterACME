@@ -1,6 +1,4 @@
-use crate::provider::common::native::{
-    ApiErrorDetails, api_error, settings,
-};
+use crate::provider::common::native::{ApiErrorDetails, api_error, settings};
 use aster_acme_dns::{
     ProviderErrorCode, SideEffect,
     backend::BackendSettings,
@@ -31,26 +29,102 @@ fn details(classified: bool) -> ApiErrorDetails {
 fn status_and_vendor_classification_table_decides_code_and_side_effect() {
     // (status, vendor classified?, expected code, mutation side effect)
     let table = [
-        (200, true, ProviderErrorCode::RecordConflict, SideEffect::None),
-        (200, false, ProviderErrorCode::InternalError, SideEffect::Unknown),
-        (400, true, ProviderErrorCode::RecordConflict, SideEffect::None),
-        (400, false, ProviderErrorCode::InternalError, SideEffect::Unknown),
-        (401, false, ProviderErrorCode::AuthenticationFailed, SideEffect::Unknown),
-        (403, false, ProviderErrorCode::AuthorizationDenied, SideEffect::Unknown),
-        (404, true, ProviderErrorCode::RecordConflict, SideEffect::None),
+        (
+            200,
+            true,
+            ProviderErrorCode::RecordConflict,
+            SideEffect::None,
+        ),
+        (
+            200,
+            false,
+            ProviderErrorCode::InternalError,
+            SideEffect::Unknown,
+        ),
+        (
+            400,
+            true,
+            ProviderErrorCode::RecordConflict,
+            SideEffect::None,
+        ),
+        (
+            400,
+            false,
+            ProviderErrorCode::InternalError,
+            SideEffect::Unknown,
+        ),
+        (
+            401,
+            false,
+            ProviderErrorCode::AuthenticationFailed,
+            SideEffect::Unknown,
+        ),
+        (
+            403,
+            false,
+            ProviderErrorCode::AuthorizationDenied,
+            SideEffect::Unknown,
+        ),
+        (
+            404,
+            true,
+            ProviderErrorCode::RecordConflict,
+            SideEffect::None,
+        ),
         // A timeout or server failure never proves a rejection, even with a vendor code.
-        (408, true, ProviderErrorCode::ProviderTimeout, SideEffect::Unknown),
-        (429, false, ProviderErrorCode::RateLimited, SideEffect::Unknown),
-        (500, true, ProviderErrorCode::ProviderUnavailable, SideEffect::Unknown),
-        (503, false, ProviderErrorCode::ProviderUnavailable, SideEffect::Unknown),
-        (301, false, ProviderErrorCode::InternalError, SideEffect::Unknown),
+        (
+            408,
+            true,
+            ProviderErrorCode::ProviderTimeout,
+            SideEffect::Unknown,
+        ),
+        (
+            429,
+            false,
+            ProviderErrorCode::RateLimited,
+            SideEffect::Unknown,
+        ),
+        (
+            500,
+            true,
+            ProviderErrorCode::ProviderUnavailable,
+            SideEffect::Unknown,
+        ),
+        (
+            503,
+            false,
+            ProviderErrorCode::ProviderUnavailable,
+            SideEffect::Unknown,
+        ),
+        (
+            301,
+            false,
+            ProviderErrorCode::InternalError,
+            SideEffect::Unknown,
+        ),
     ];
     for (status, classified, code, side_effect) in table {
-        let mutation = api_error(&response(status, &[]), RequestKind::Mutation, details(classified));
-        assert_eq!((mutation.code, mutation.side_effect), (code, side_effect), "{status}");
+        let mutation = api_error(
+            &response(status, &[]),
+            RequestKind::Mutation,
+            details(classified),
+        );
+        assert_eq!(
+            (mutation.code, mutation.side_effect),
+            (code, side_effect),
+            "{status}"
+        );
         assert_eq!(mutation.http_status, Some(status));
-        let read = api_error(&response(status, &[]), RequestKind::Read, details(classified));
-        assert_eq!((read.code, read.side_effect), (code, SideEffect::None), "{status}");
+        let read = api_error(
+            &response(status, &[]),
+            RequestKind::Read,
+            details(classified),
+        );
+        assert_eq!(
+            (read.code, read.side_effect),
+            (code, SideEffect::None),
+            "{status}"
+        );
         // The fallback name only stands in for a proven rejection.
         assert_eq!(
             mutation.provider_code.as_deref(),
@@ -72,14 +146,21 @@ fn retry_after_accepts_seconds_and_dates_and_defaults_to_sixty() {
     assert_eq!(retry(&[("Retry-After", "999999")]), 86400);
     assert_eq!(retry(&[]), 60);
     assert_eq!(retry(&[("Retry-After", "not-a-date")]), 60);
-    assert_eq!(retry(&[("Retry-After", "Wed, 21 Oct 2037 07:28:00 GMT")]), 86400);
+    assert_eq!(
+        retry(&[("Retry-After", "Wed, 21 Oct 2037 07:28:00 GMT")]),
+        86400
+    );
     let soon = time::OffsetDateTime::now_utc() + time::Duration::seconds(120);
     let date = httpdate::fmt_http_date(std::time::SystemTime::from(soon));
     assert!((110..=121).contains(&retry(&[("Retry-After", &date)])));
     // Only rate limits carry a retry hint.
     assert_eq!(
-        api_error(&response(403, &[("Retry-After", "5")]), RequestKind::Read, details(false))
-            .retry_after_seconds,
+        api_error(
+            &response(403, &[("Retry-After", "5")]),
+            RequestKind::Read,
+            details(false)
+        )
+        .retry_after_seconds,
         None
     );
 }
@@ -120,7 +201,10 @@ fn safe_filters_keep_identifiers_and_drop_free_text() {
     );
     assert_eq!(safe_provider_code("has space in a long code", &[]), None);
     assert_eq!(safe_provider_code(&"a".repeat(129), &[]), None);
-    assert_eq!(safe_request_id("8f1a2b3c4d5e-SJC", 1).as_deref(), Some("8f1a2b3c4d5e-SJC"));
+    assert_eq!(
+        safe_request_id("8f1a2b3c4d5e-SJC", 1).as_deref(),
+        Some("8f1a2b3c4d5e-SJC")
+    );
     assert_eq!(safe_request_id("short", 16), None);
     assert_eq!(safe_request_id("req id with spaces!!", 1), None);
 }

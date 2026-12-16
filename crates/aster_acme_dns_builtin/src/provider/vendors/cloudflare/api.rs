@@ -88,7 +88,10 @@ impl Cloudflare {
             method,
             url: format!("{API}{path}"),
             headers: vec![
-                ("Authorization".into(), format!("Bearer {}", self.token.as_str())),
+                (
+                    "Authorization".into(),
+                    format!("Bearer {}", self.token.as_str()),
+                ),
                 ("Content-Type".into(), "application/json".into()),
             ],
             body,
@@ -395,8 +398,7 @@ fn payload<T: DeserializeOwned>(
         response,
         kind,
         ApiErrorDetails {
-            classification: rejected
-                .map(|_| (status_code(response.status), "CloudflareRejected")),
+            classification: rejected.map(|_| (status_code(response.status), "CloudflareRejected")),
             provider_code: rejected
                 .and_then(ErrorEnvelope::first_code)
                 .and_then(|code| safe_provider_code(&code, &[]).or_else(|| numeric(&code))),

@@ -1,8 +1,11 @@
 //! HWS request signing, TXT presentation and description markers.
-use crate::provider::vendors::huawei_cloud::tests::{marker};
-use crate::provider::vendors::huawei_cloud::{api::SignedRequest, api::canonical_uri, txt::add_marker, txt::remove_marker, txt::txt_decode, txt::txt_encode};
 use crate::provider::common::rpc::canonical_query;
-use aster_acme_dns::{operation::RequestKind};
+use crate::provider::vendors::huawei_cloud::tests::marker;
+use crate::provider::vendors::huawei_cloud::{
+    api::SignedRequest, api::canonical_uri, txt::add_marker, txt::remove_marker, txt::txt_decode,
+    txt::txt_encode,
+};
+use aster_acme_dns::operation::RequestKind;
 
 #[test]
 fn official_hws_get_and_post_signatures_use_exact_wire_bytes() {

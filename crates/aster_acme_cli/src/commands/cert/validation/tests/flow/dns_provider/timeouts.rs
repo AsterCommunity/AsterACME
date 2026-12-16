@@ -18,8 +18,6 @@ fn timed_publication(id: &str, ownership: RecordOwnership) -> ChallengePublicati
         effective_ttl_seconds: Some(120),
         record_id: format!("record-{id}"),
         ownership,
-        record_name: plan.name.clone(),
-        cname_chain: plan.cname_chain.clone(),
     };
     ChallengePublication {
         identifier: aster_acme::identifier::Identifier::Dns(

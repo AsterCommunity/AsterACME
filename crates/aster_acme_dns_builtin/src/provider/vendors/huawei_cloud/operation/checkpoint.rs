@@ -99,7 +99,10 @@ impl Checkpoint {
         };
         if !valid_project_id(&checkpoint.project_id)
             || !zone_ok
-            || checkpoint.phase.recordset_id().is_some_and(|id| !valid_id(id))
+            || checkpoint
+                .phase
+                .recordset_id()
+                .is_some_and(|id| !valid_id(id))
         {
             return Err(INVALID);
         }
@@ -166,83 +169,92 @@ fn legacy_checkpoint(data: Value) -> Result<Checkpoint, OperationError> {
         }))
     };
     // `original_description` only echoed the RRset's text; the next read sees it again.
-    let (project, zone, phase) = match serde_json::from_value::<Legacy>(data).map_err(|_| INVALID)? {
-        Legacy::ProjectResolved {
-            project_id,
-            resolved_project_id,
-        } => {
-            if resolved_project_id
-                .as_ref()
-                .is_some_and(|resolved| !resolved.eq_ignore_ascii_case(&project_id))
-            {
-                return Err(INVALID);
+    let (project, zone, phase) =
+        match serde_json::from_value::<Legacy>(data).map_err(|_| INVALID)? {
+            Legacy::ProjectResolved {
+                project_id,
+                resolved_project_id,
+            } => {
+                if resolved_project_id
+                    .as_ref()
+                    .is_some_and(|resolved| !resolved.eq_ignore_ascii_case(&project_id))
+                {
+                    return Err(INVALID);
+                }
+                (Some(project_id), None, Phase::Resolved)
             }
-            (Some(project_id), None, Phase::Resolved)
-        }
-        Legacy::ZoneResolved {
-            zone_id,
-            zone_name,
-            resolved_project_id,
-        } => (resolved_project_id, zone(zone_id, zone_name)?, Phase::Resolved),
-        Legacy::PresentIntent {
-            zone_id,
-            zone_name,
-            recordset_id,
-            resolved_project_id,
-            ..
-        } => (
-            resolved_project_id,
-            zone(zone_id, zone_name)?,
-            Phase::PresentIntent { recordset_id },
-        ),
-        Legacy::Presented {
-            zone_id,
-            zone_name,
-            recordset_id,
-            created,
-            resolved_project_id,
-            ..
-        } => (
-            resolved_project_id,
-            zone(zone_id, zone_name)?,
-            Phase::Presented {
+            Legacy::ZoneResolved {
+                zone_id,
+                zone_name,
+                resolved_project_id,
+            } => (
+                resolved_project_id,
+                zone(zone_id, zone_name)?,
+                Phase::Resolved,
+            ),
+            Legacy::PresentIntent {
+                zone_id,
+                zone_name,
                 recordset_id,
-                ownership: if created {
-                    RecordOwnership::Created
-                } else {
-                    RecordOwnership::Preexisting
+                resolved_project_id,
+                ..
+            } => (
+                resolved_project_id,
+                zone(zone_id, zone_name)?,
+                Phase::PresentIntent { recordset_id },
+            ),
+            Legacy::Presented {
+                zone_id,
+                zone_name,
+                recordset_id,
+                created,
+                resolved_project_id,
+                ..
+            } => (
+                resolved_project_id,
+                zone(zone_id, zone_name)?,
+                Phase::Presented {
+                    recordset_id,
+                    ownership: if created {
+                        RecordOwnership::Created
+                    } else {
+                        RecordOwnership::Preexisting
+                    },
                 },
-            },
-        ),
-        Legacy::CleanupIntent {
-            zone_id,
-            zone_name,
-            recordset_id,
-            resolved_project_id,
-            ..
-        } => (
-            resolved_project_id,
-            zone(zone_id, zone_name)?,
-            Phase::CleanupIntent { recordset_id },
-        ),
-        Legacy::Cleaned {
-            recordset_id,
-            status,
-            resolved_project_id,
-        } => (
-            resolved_project_id,
-            None,
-            Phase::Cleaned {
+            ),
+            Legacy::CleanupIntent {
+                zone_id,
+                zone_name,
+                recordset_id,
+                resolved_project_id,
+                ..
+            } => (
+                resolved_project_id,
+                zone(zone_id, zone_name)?,
+                Phase::CleanupIntent { recordset_id },
+            ),
+            Legacy::Cleaned {
                 recordset_id,
                 status,
-            },
-        ),
-        Legacy::Rejected {
-            zone_id,
-            zone_name,
-            resolved_project_id,
-        } => (resolved_project_id, zone(zone_id, zone_name)?, Phase::Rejected),
-    };
+                resolved_project_id,
+            } => (
+                resolved_project_id,
+                None,
+                Phase::Cleaned {
+                    recordset_id,
+                    status,
+                },
+            ),
+            Legacy::Rejected {
+                zone_id,
+                zone_name,
+                resolved_project_id,
+            } => (
+                resolved_project_id,
+                zone(zone_id, zone_name)?,
+                Phase::Rejected,
+            ),
+        };
     Ok(Checkpoint {
         // alpha.4 added the resolved project to every checkpoint it wrote.
         project_id: project.ok_or(INVALID)?,

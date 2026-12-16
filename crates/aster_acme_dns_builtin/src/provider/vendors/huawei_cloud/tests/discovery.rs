@@ -1,7 +1,13 @@
 //! Configuration, IAM project and zone discovery, pagination and saved scopes.
-use crate::provider::vendors::huawei_cloud::tests::{settings, auto_project_factory, checkpoint, config, factory, fail_with, http, initial, listing, PROJECT, record, reply, row, zone};
-use crate::provider::vendors::huawei_cloud::{operation::Factory, BACKEND_ID, HuaweiCloudBackend};
-use aster_acme_dns::{backend::DnsBackend, operation::OperationFactory, operation::RecoveryState, ProviderErrorCode, SideEffect, operation::ProviderAction, operation::ProviderEvent};
+use crate::provider::vendors::huawei_cloud::tests::{
+    PROJECT, auto_project_factory, checkpoint, config, factory, fail_with, http, initial, listing,
+    record, reply, row, settings, zone,
+};
+use crate::provider::vendors::huawei_cloud::{BACKEND_ID, HuaweiCloudBackend, operation::Factory};
+use aster_acme_dns::{
+    ProviderErrorCode, SideEffect, backend::DnsBackend, operation::OperationFactory,
+    operation::ProviderAction, operation::ProviderEvent, operation::RecoveryState,
+};
 use serde_json::{Value, json};
 
 #[test]
@@ -32,8 +38,10 @@ fn descriptor_is_explicitly_best_effort_and_keys_are_sensitive() {
     );
     // Uppercase project IDs have one binding representation.
     assert_eq!(
-        binding(json!({"access_key_id":"AccessKey","access_key_secret":"SecretKey",
-            "project_id":PROJECT.to_ascii_uppercase()}))
+        binding(
+            json!({"access_key_id":"AccessKey","access_key_secret":"SecretKey",
+            "project_id":PROJECT.to_ascii_uppercase()})
+        )
         .unwrap(),
         format!("cn-north-4:{PROJECT}:best-effort")
     );
@@ -133,7 +141,9 @@ fn missing_project_id_rejects_zero_or_ambiguous_iam_matches() {
             .unwrap();
         http(op.advance(ProviderEvent::Start).unwrap(), "GET");
         let error = reply(op.as_mut(), 200, json!({"projects":projects}))
-            .err().map(fail_with).unwrap();
+            .err()
+            .map(fail_with)
+            .unwrap();
         assert_eq!(error.code, ProviderErrorCode::RecordConflict);
         assert_eq!(error.side_effect, SideEffect::None);
     }

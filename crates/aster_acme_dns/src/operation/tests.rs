@@ -87,9 +87,7 @@ impl DnsBackend for SpecialBackend {
     }
     fn configure(&self, _: &BackendSettings) -> Result<Configured, ProviderError> {
         let mode = self.0;
-        let implementation = BackendImplementation::Native(Arc::new(SpecialFactory(
-            mode,
-        )));
+        let implementation = BackendImplementation::Native(Arc::new(SpecialFactory(mode)));
         Ok(Configured {
             binding: "special".into(),
             implementation,
@@ -309,9 +307,7 @@ impl DnsBackend for Backend {
         }
     }
     fn configure(&self, _: &BackendSettings) -> Result<Configured, ProviderError> {
-        let implementation = BackendImplementation::Native(Arc::new(Factory(
-            self.checkpoint,
-        )));
+        let implementation = BackendImplementation::Native(Arc::new(Factory(self.checkpoint)));
         Ok(Configured {
             binding: "zone".into(),
             implementation,
@@ -364,12 +360,12 @@ impl ProviderOperation for Operation {
                     ownership: RecordOwnership::Created,
                 })),
             ),
-            ProviderEvent::Http(Err(failure)) => Err(ProviderError::new(
-                failure.code,
-                "HTTP execution failed",
-                failure.side_effect,
-            )
-            .into()),
+            ProviderEvent::Http(Err(failure)) => {
+                Err(
+                    ProviderError::new(failure.code, "HTTP execution failed", failure.side_effect)
+                        .into(),
+                )
+            }
             ProviderEvent::Http(Ok(_)) => {
                 Err(configuration_error("provider operation failed").into())
             }
@@ -406,19 +402,22 @@ fn provider(host: Arc<Host>, checkpoint: bool) -> Arc<dyn crate::DnsProvider> {
         checkpoint,
     })])
     .unwrap();
-    let binding = registry.bind("com.example.dns.test", &native_config()).unwrap();
-    registry.provider(
-        "com.example.dns.test",
-        &native_config(),
-        &binding,
-        ProviderHost {
-            timeout: Duration::from_secs(1),
-            credentials: None,
-            http: host.clone(),
-            publications: Arc::new(Store(host)),
-        },
-    )
-    .unwrap()
+    let binding = registry
+        .bind("com.example.dns.test", &native_config())
+        .unwrap();
+    registry
+        .provider(
+            "com.example.dns.test",
+            &native_config(),
+            &binding,
+            ProviderHost {
+                timeout: Duration::from_secs(1),
+                credentials: None,
+                http: host.clone(),
+                publications: Arc::new(Store(host)),
+            },
+        )
+        .unwrap()
 }
 #[tokio::test]
 async fn writes_follow_durable_binding_and_checkpoint_and_partial_success_is_preserved() {
@@ -653,7 +652,9 @@ fn registry_binds_once_and_refuses_a_changed_binding_or_settings_kind() {
         checkpoint: true,
     })])
     .unwrap();
-    let binding = registry.bind("com.example.dns.test", &native_config()).unwrap();
+    let binding = registry
+        .bind("com.example.dns.test", &native_config())
+        .unwrap();
     assert_eq!(binding.backend_id, "com.example.dns.test");
     assert_eq!(binding.config_version, 1);
     assert_eq!(binding.binding, "zone");
@@ -670,7 +671,12 @@ fn registry_binds_once_and_refuses_a_changed_binding_or_settings_kind() {
     };
     assert!(
         registry
-            .provider("com.example.dns.test", &native_config(), &changed, host.clone())
+            .provider(
+                "com.example.dns.test",
+                &native_config(),
+                &changed,
+                host.clone()
+            )
             .is_err()
     );
     let external = BackendConfig {

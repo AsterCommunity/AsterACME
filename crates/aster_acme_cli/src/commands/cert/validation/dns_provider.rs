@@ -452,14 +452,7 @@ mod tests {
     }
 
     fn provider_error(code: ProviderErrorCode) -> ProviderFailure {
-        ProviderError {
-            code,
-            message: "injected".into(),
-            side_effect: SideEffect::None,
-            retry_after_seconds: None,
-            provider_code: None,
-        }
-        .into()
+        ProviderError::new(code, "injected", SideEffect::None).into()
     }
 
     #[test]

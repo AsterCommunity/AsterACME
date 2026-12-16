@@ -308,7 +308,11 @@ pub struct ProviderError {
 impl ProviderError {
     /// Failure with no retry hint and no diagnostic context.
     #[must_use]
-    pub fn new(code: ProviderErrorCode, message: impl Into<String>, side_effect: SideEffect) -> Self {
+    pub fn new(
+        code: ProviderErrorCode,
+        message: impl Into<String>,
+        side_effect: SideEffect,
+    ) -> Self {
         Self {
             code,
             message: message.into(),
@@ -330,8 +334,10 @@ impl std::fmt::Display for ProviderError {
         let text = |value: Option<&'a str>| value.filter(|value| safe_context(value));
         let context = [
             text(self.api_operation.as_deref()).map(|value| ("API request ", Context::Text(value))),
-            self.http_status.map(|value| ("HTTP ", Context::Status(value))),
-            text(self.provider_code.as_deref()).map(|value| ("provider code ", Context::Text(value))),
+            self.http_status
+                .map(|value| ("HTTP ", Context::Status(value))),
+            text(self.provider_code.as_deref())
+                .map(|value| ("provider code ", Context::Text(value))),
             text(self.request_id.as_deref()).map(|value| ("request ID ", Context::Text(value))),
         ];
         let mut separator = " (";

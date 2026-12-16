@@ -425,7 +425,11 @@ fn http_200_structured_throttling_is_durable_and_unrecognized_failures_are_uncer
         (200, json!({"Response":{"Error":{"Code":"dummysecret"}}})),
         (404, json!({})),
     ] {
-        let failure = payload(&response(status, &body), aster_acme_dns::operation::RequestKind::Mutation).unwrap_err();
+        let failure = payload(
+            &response(status, &body),
+            aster_acme_dns::operation::RequestKind::Mutation,
+        )
+        .unwrap_err();
         assert_eq!(failure.side_effect, SideEffect::Unknown);
         assert!(!format!("{failure:?}").contains("dummysecret"));
     }
@@ -455,7 +459,11 @@ fn vendor_error_fields_are_parsed_and_redacted_at_the_tencent_boundary() {
             "RequestId":"req-1234567890123456"
         }
     });
-    let failure = payload(&response(200, &body), aster_acme_dns::operation::RequestKind::Mutation).unwrap_err();
+    let failure = payload(
+        &response(200, &body),
+        aster_acme_dns::operation::RequestKind::Mutation,
+    )
+    .unwrap_err();
     assert_eq!(failure.code, ProviderErrorCode::RateLimited);
     assert_eq!(
         failure.provider_code.as_deref(),

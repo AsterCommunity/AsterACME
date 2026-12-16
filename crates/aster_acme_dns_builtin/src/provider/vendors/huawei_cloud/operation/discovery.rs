@@ -158,7 +158,10 @@ impl Operation {
         Ok(true)
     }
 
-    pub(super) fn list_recordsets(&mut self, page: usize) -> Result<ProviderEffect, OperationError> {
+    pub(super) fn list_recordsets(
+        &mut self,
+        page: usize,
+    ) -> Result<ProviderEffect, OperationError> {
         if page == 1 {
             self.recordsets.clear();
             self.next_marker = None;
@@ -261,7 +264,9 @@ impl Operation {
             }
             Decision::Cleaned(status) => {
                 let ProviderAction::Cleanup(request) = &self.action else {
-                    return Err(OperationError::Invariant("cleanup decided for a publication"));
+                    return Err(OperationError::Invariant(
+                        "cleanup decided for a publication",
+                    ));
                 };
                 let recordset_id = request.receipt.record_id.clone();
                 self.save(

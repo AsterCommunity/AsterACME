@@ -601,7 +601,11 @@ fn structured_throttle_saves_rejection_before_retry_and_never_echoes_raw_data() 
         (400, json!({"Code":"dummysecret"})),
         (408, json!({"Code":"Throttling"})),
     ] {
-        let error = payload(&response(status, &body), aster_acme_dns::operation::RequestKind::Mutation).unwrap_err();
+        let error = payload(
+            &response(status, &body),
+            aster_acme_dns::operation::RequestKind::Mutation,
+        )
+        .unwrap_err();
         assert_eq!(error.side_effect, SideEffect::Unknown);
         assert!(!format!("{error:?}").contains("dummysecret"));
     }

@@ -1,8 +1,7 @@
 //! ADPP validation and infrastructure-to-product failure boundaries.
 
 use crate::{
-    MAX_RECORDS, PROTOCOL_ID, PROTOCOL_VERSION, request, sanitize_response, validate_request,
-    validate_response,
+    PROTOCOL_ID, PROTOCOL_VERSION, request, sanitize_response, validate_request, validate_response,
     wire::{Action, RecordResult, Response, WireError},
 };
 use aster_acme_dns::{DnsRecord, ProviderContext, ProviderErrorCode, RecordOwnership, SideEffect};
@@ -143,7 +142,7 @@ fn record() -> DnsRecord {
 fn result() -> RecordResult {
     RecordResult {
         publication_id: "pub-1".into(),
-        status: "present".into(),
+        status: crate::wire::RecordStatus::Present,
         record_id: Some("id-1".into()),
         ownership: Some(RecordOwnership::Created),
         error: None,
@@ -175,7 +174,7 @@ fn error() -> WireError {
 #[test]
 fn requests_reject_duplicates_counts_names_ttl_and_invalid_context() {
     assert!(request(Action::Present, &context(), &[], &[]).is_err());
-    let over = vec![record(); MAX_RECORDS + 1];
+    let over = vec![record(); aster_acme_dns::operation::MAX_PUBLICATIONS + 1];
     assert!(request(Action::Present, &context(), &over, &[]).is_err());
     for mutate in 0..7 {
         let (mut request, _) = response();
@@ -197,7 +196,7 @@ fn requests_reject_duplicates_counts_names_ttl_and_invalid_context() {
 }
 #[test]
 fn maximum_record_batch_and_dns01_value_are_accepted_exactly() {
-    let records = (0..MAX_RECORDS)
+    let records = (0..aster_acme_dns::operation::MAX_PUBLICATIONS)
         .map(|index| {
             let mut record = record();
             record.publication_id = format!("pub-{index}");
@@ -227,7 +226,7 @@ fn response_correlations_and_exact_result_set_are_required() {
             4 => response.results.clear(),
             5 => response.results.push(result()),
             6 => response.results[0].publication_id = "other".into(),
-            _ => response.results[0].status = "unknown".into(),
+            _ => response.results[0].status = crate::wire::RecordStatus::Removed,
         }
         assert!(
             validate_response(&request, &response).is_err(),
@@ -260,7 +259,7 @@ fn partial_results_preserve_error_structure_and_forbid_contradictions() {
     request.records.push(second);
     response.results.push(RecordResult {
         publication_id: "pub-2".into(),
-        status: "error".into(),
+        status: crate::wire::RecordStatus::Error,
         record_id: None,
         ownership: None,
         error: Some(error()),
@@ -400,4 +399,45 @@ fn service_default_ttl_is_omitted_from_the_wire_and_seconds_are_sent_as_is() {
             expected.map(serde_json::Value::from)
         );
     }
+}
+
+#[test]
+fn wire_enums_keep_their_bytes_and_unknown_values_are_data_errors() {
+    use crate::wire::{RecordStatus, RecordType};
+    // Golden values from RFC 0001; the enums must not change a byte.
+    for (status, wire) in [
+        (RecordStatus::Present, "\"present\""),
+        (RecordStatus::Removed, "\"removed\""),
+        (RecordStatus::Retained, "\"retained\""),
+        (RecordStatus::AlreadyAbsent, "\"already_absent\""),
+        (RecordStatus::Error, "\"error\""),
+    ] {
+        assert_eq!(serde_json::to_string(&status).unwrap(), wire);
+        assert_eq!(serde_json::from_str::<RecordStatus>(wire).unwrap(), status);
+    }
+    assert_eq!(serde_json::to_string(&RecordType::Txt).unwrap(), "\"TXT\"");
+    assert_eq!(
+        serde_json::to_string(&Action::Present).unwrap(),
+        "\"present\""
+    );
+    assert_eq!(
+        serde_json::to_string(&Action::Cleanup).unwrap(),
+        "\"cleanup\""
+    );
+    let (_, response) = response();
+    let mut value = serde_json::to_value(&response).unwrap();
+    let bytes = serde_json::to_vec(&value).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&serde_json::from_slice::<Response>(&bytes).unwrap()).unwrap(),
+        bytes
+    );
+    // An unknown status is refused while decoding, which the host maps to
+    // `response_invalid` exactly like a failed validation.
+    value["results"][0]["status"] = serde_json::json!("unknown");
+    let error = serde_json::from_value::<Response>(value).unwrap_err();
+    assert!(error.is_data());
+    assert!(
+        serde_json::from_str::<RecordType>("\"txt\"").is_err(),
+        "record types are case-sensitive"
+    );
 }

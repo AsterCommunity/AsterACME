@@ -4,10 +4,7 @@ use crate::provider::{
     vendors::huawei_cloud::{
         api::payload,
         operation::{
-            After, MAX_WRITES, Operation, Recordset,
-            checkpoint::Phase,
-            plan::WriteKind,
-            valid_id,
+            After, MAX_WRITES, Operation, Recordset, checkpoint::Phase, plan::WriteKind, valid_id,
         },
         txt::{add_marker, remove_marker},
     },
@@ -16,8 +13,8 @@ use aster_acme_dns::{
     ProviderError, ProviderErrorCode, SideEffect,
     backend::configuration_error,
     operation::{
-        HttpFailure, HttpMethod, HttpResponse, OperationError, ProviderAction,
-        ProviderEffect, RequestKind,
+        HttpFailure, HttpMethod, HttpResponse, OperationError, ProviderAction, ProviderEffect,
+        RequestKind,
     },
     routing::absolute_name,
 };
@@ -64,9 +61,9 @@ impl Operation {
         };
         let recordset_id = recordset.map(|recordset| recordset.id);
         let existing = || {
-            recordset_id
-                .as_deref()
-                .ok_or(OperationError::Invariant("Huawei RRset write without an RRset"))
+            recordset_id.as_deref().ok_or(OperationError::Invariant(
+                "Huawei RRset write without an RRset",
+            ))
         };
         let request = match kind {
             WriteKind::Create => {
@@ -175,7 +172,8 @@ impl Operation {
         {
             return Err(failure.into());
         }
-        let after = if failure.code == ProviderErrorCode::RecordConflict && self.writes < MAX_WRITES {
+        let after = if failure.code == ProviderErrorCode::RecordConflict && self.writes < MAX_WRITES
+        {
             After::List
         } else {
             After::Finish(Err(failure))

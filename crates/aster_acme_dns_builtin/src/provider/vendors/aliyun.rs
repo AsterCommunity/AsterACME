@@ -12,16 +12,15 @@ use crate::provider::common::{
         lifecycle::IndividualFactory,
     },
     native::{
-        ApiErrorDetails, api_error, decode, invalid, safe_provider_code, safe_request_id,
-        settings,
+        ApiErrorDetails, api_error, decode, invalid, safe_provider_code, safe_request_id, settings,
     },
     rpc::{canonical_query, hex, hmac256, key_field, sha256, validate_keys},
 };
 use aster_acme_dns::{
     CleanupStatus, DnsRecord, ProviderError, ProviderErrorCode,
     backend::{
-        BackendDescriptor, BackendImplementation, BackendRegistration, BackendSettings,
-        Configured, DnsBackend, MutationModel, configuration_error,
+        BackendDescriptor, BackendImplementation, BackendRegistration, BackendSettings, Configured,
+        DnsBackend, MutationModel, configuration_error,
     },
     operation::{HttpMethod, HttpRequest, HttpResponse, RequestKind},
     routing::absolute_name,
@@ -472,7 +471,10 @@ impl RemarkApi for Keys {
         struct UpdatedRemark {
             request_id: String,
         }
-        let result: UpdatedRemark = decode(payload(&response, RequestKind::Mutation)?, RequestKind::Mutation)?;
+        let result: UpdatedRemark = decode(
+            payload(&response, RequestKind::Mutation)?,
+            RequestKind::Mutation,
+        )?;
         if result.request_id.is_empty() {
             return Err(invalid(RequestKind::Mutation));
         }
@@ -493,7 +495,8 @@ impl ZoneTtlApi for Keys {
     }
 
     fn minimum_ttl(&self, response: HttpResponse, zone: &Zone) -> Result<u32, ProviderError> {
-        let observed: DomainInfo = decode(payload(&response, RequestKind::Read)?, RequestKind::Read)?;
+        let observed: DomainInfo =
+            decode(payload(&response, RequestKind::Read)?, RequestKind::Read)?;
         if observed.zone.zone()? != *zone || !(1..=MAX_TTL).contains(&observed.min_ttl) {
             return Err(invalid(RequestKind::Read));
         }
@@ -543,7 +546,11 @@ fn payload(response: &HttpResponse, kind: RequestKind) -> Result<Value, Provider
             provider_code: code.and_then(|code| {
                 safe_provider_code(
                     code,
-                    &["MissingParameter", "InvalidParameter", "RequestLimitExceeded"],
+                    &[
+                        "MissingParameter",
+                        "InvalidParameter",
+                        "RequestLimitExceeded",
+                    ],
                 )
             }),
             request_id,

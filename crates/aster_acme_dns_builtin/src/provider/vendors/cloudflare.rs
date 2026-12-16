@@ -202,9 +202,9 @@ impl ProviderOperation for TokenFile {
                     .pending
                     .take()
                     .ok_or(OperationError::Invariant("Cloudflare token read twice"))?;
-                let inner = self
-                    .inner
-                    .insert(Factory::open(self.zone.clone(), token, action, resume)?);
+                let inner =
+                    self.inner
+                        .insert(Factory::open(self.zone.clone(), token, action, resume)?);
                 inner.advance(ProviderEvent::Start)
             }
             _ => Err(OperationError::Invariant(

@@ -1,7 +1,14 @@
 //! Publication: merging values, reconciling lost writes and confirming by read-back.
-use crate::provider::vendors::huawei_cloud::tests::{checkpoint, factory, fail_with, http, initial, intent, listing, marker, receipt, record, reply, row};
-use crate::provider::vendors::huawei_cloud::{txt::txt_encode};
-use aster_acme_dns::{operation::OperationFactory, CleanupRequest, ProviderErrorCode, RecordOwnership, SideEffect, operation::HttpFailure, operation::ProviderAction, operation::ProviderEffect, operation::ProviderEvent};
+use crate::provider::vendors::huawei_cloud::tests::{
+    checkpoint, factory, fail_with, http, initial, intent, listing, marker, receipt, record, reply,
+    row,
+};
+use crate::provider::vendors::huawei_cloud::txt::txt_encode;
+use aster_acme_dns::{
+    CleanupRequest, ProviderErrorCode, RecordOwnership, SideEffect, operation::HttpFailure,
+    operation::OperationFactory, operation::ProviderAction, operation::ProviderEffect,
+    operation::ProviderEvent,
+};
 use serde_json::{Value, json};
 
 #[test]
@@ -50,7 +57,7 @@ fn publication_merges_current_values_and_cleanup_preserves_later_values() {
     assert_eq!(receipt.record_id, "recordset-1");
     assert_eq!(receipt.ownership, RecordOwnership::Created);
     let request = CleanupRequest {
-                receipt,
+        receipt,
         record: record(),
     };
     let mut cleanup = factory()
@@ -98,7 +105,9 @@ fn lost_create_reconciles_marker_and_unknown_unmarked_value_never_becomes_owned(
                 code: ProviderErrorCode::ProviderTimeout,
                 side_effect: SideEffect::Unknown,
             })))
-            .err().map(fail_with).unwrap()
+            .err()
+            .map(fail_with)
+            .unwrap()
             .side_effect,
         SideEffect::Unknown
     );
@@ -129,7 +138,9 @@ fn lost_create_reconciles_marker_and_unknown_unmarked_value_never_becomes_owned(
         http(recovered.advance(ProviderEvent::Start).unwrap(), "GET");
         assert_eq!(
             reply(recovered.as_mut(), 200, listing(values))
-                .err().map(fail_with).unwrap()
+                .err()
+                .map(fail_with)
+                .unwrap()
                 .code,
             ProviderErrorCode::RecordNotOwned
         );
@@ -162,7 +173,9 @@ fn preexisting_same_value_is_retained_and_foreign_marker_is_rejected() {
             200,
             listing(vec![row(&["our-value"], &marker("other", "our-value"))])
         )
-        .err().map(fail_with).unwrap()
+        .err()
+        .map(fail_with)
+        .unwrap()
         .code,
         ProviderErrorCode::RecordConflict
     );
@@ -183,8 +196,7 @@ fn oversized_description_fails_before_persisting_a_write_intent() {
         200,
         listing(vec![row(&["user-value"], &"x".repeat(250))]),
     );
-    let failure = result
-        .err().map(fail_with).unwrap();
+    let failure = result.err().map(fail_with).unwrap();
     assert_eq!(failure.side_effect, SideEffect::None);
     assert!(failure.message.contains("255 bytes"));
 }
@@ -207,7 +219,9 @@ fn pending_rrset_is_polled_without_claiming_success_or_sending_writes() {
     }
     assert_eq!(
         reply(op.as_mut(), 200, listing(vec![pending]))
-            .err().map(fail_with).unwrap()
+            .err()
+            .map(fail_with)
+            .unwrap()
             .code,
         ProviderErrorCode::ProviderUnavailable
     );

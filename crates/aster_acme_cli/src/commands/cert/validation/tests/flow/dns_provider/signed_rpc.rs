@@ -71,8 +71,10 @@ impl Vendor {
             }
         };
         BackendConfig {
-            custom: serde_json::from_value(custom).unwrap(),
-            ..BackendConfig::default()
+            version: 1,
+            settings: aster_acme_dns::backend::BackendSettings::Native {
+                custom: serde_json::from_value(custom).unwrap(),
+            },
         }
     }
 }
@@ -161,11 +163,14 @@ impl Cloud {
     }
 
     fn solver(self: &Arc<Self>) -> ProviderDns {
-        let provider = crate::commands::provider::runtime::registry()
-            .unwrap()
+        let registry = crate::commands::provider::runtime::registry().unwrap();
+        let config = self.vendor.config();
+        let binding = registry.bind(self.vendor.id(), &config).unwrap();
+        let provider = registry
             .provider(
                 self.vendor.id(),
-                &self.vendor.config(),
+                &config,
+                &binding,
                 ProviderHost {
                     timeout: Duration::from_secs(5),
                     credentials: None,
@@ -426,7 +431,7 @@ impl HttpExecutor for Cloud {
         let creating = matches!(action, "AddDomainRecord" | "CreateTXTRecord")
             || request.method == aster_acme_dns::operation::HttpMethod::Post && action.is_empty();
         let remarking = action == "UpdateDomainRecordRemark";
-        if request.mutation {
+        if request.kind == aster_acme_dns::operation::RequestKind::Mutation {
             self.assert_write_intent(creating, remarking);
             if self.check_lease.swap(false, Ordering::SeqCst) {
                 let root = self.root.clone();

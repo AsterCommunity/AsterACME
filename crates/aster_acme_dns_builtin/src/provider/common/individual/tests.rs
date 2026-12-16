@@ -490,7 +490,8 @@ fn cleanup_retry_rereads_marker_and_never_deletes_changed_ownership() {
             )
             .unwrap();
         advance_http(operation.as_mut(), ProviderEvent::Start, "inspect", false);
-        let failure = fail(operation.advance(ProviderEvent::Http(Ok(FakeApi::response(&json!({}))))));
+        let failure =
+            fail(operation.advance(ProviderEvent::Http(Ok(FakeApi::response(&json!({}))))));
         assert_eq!(
             failure.code,
             aster_acme_dns::ProviderErrorCode::RecordNotOwned

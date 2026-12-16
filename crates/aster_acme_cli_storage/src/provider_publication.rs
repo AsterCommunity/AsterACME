@@ -105,7 +105,11 @@ impl PublicationStore for ProviderPublicationStore {
                         || journal.binding != binding
                         || journal.record != record
                     {
-                        return Err(ProviderError::new(ProviderErrorCode::RecordConflict, "saved DNS publication backend, remote scope or record changed", SideEffect::Unknown));
+                        return Err(ProviderError::new(
+                            ProviderErrorCode::RecordConflict,
+                            "saved DNS publication backend, remote scope or record changed",
+                            SideEffect::Unknown,
+                        ));
                     }
                     journal
                 }
@@ -197,7 +201,11 @@ fn digest(value: &impl Serialize) -> Result<String, ProviderError> {
 }
 
 fn storage_error() -> ProviderError {
-    ProviderError::new(ProviderErrorCode::InternalError, "DNS publication checkpoint or mutation lease unavailable", SideEffect::Unknown)
+    ProviderError::new(
+        ProviderErrorCode::InternalError,
+        "DNS publication checkpoint or mutation lease unavailable",
+        SideEffect::Unknown,
+    )
 }
 
 #[cfg(test)]

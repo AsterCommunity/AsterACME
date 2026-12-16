@@ -174,7 +174,10 @@ pub(in crate::provider) enum Decision {
     /// Wait for remote reads to converge, then read again.
     Wait,
     /// Persist `phase`, then do `then`.
-    Save { phase: Phase, then: Then },
+    Save {
+        phase: Phase,
+        then: Then,
+    },
     Finish(Result<Outcome, ProviderError>),
     /// The observation cannot happen in this phase.
     Invariant(&'static str),

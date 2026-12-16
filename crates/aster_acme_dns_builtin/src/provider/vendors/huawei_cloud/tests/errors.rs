@@ -1,9 +1,14 @@
 //! Vendor error classification, retries after conflicts and rate limits.
-use crate::provider::vendors::huawei_cloud::tests::{checkpoint, factory, fail_with, http, initial, intent, record, reply};
-use crate::provider::vendors::huawei_cloud::{api::safe_huawei_error_code};
 use crate::provider::common::native::safe_request_id;
-use aster_acme_dns::{operation::OperationFactory, ProviderErrorCode, SideEffect, operation::HttpResponse, operation::ProviderAction, operation::ProviderEvent, operation::RequestKind};
-use serde_json::{json};
+use crate::provider::vendors::huawei_cloud::api::safe_huawei_error_code;
+use crate::provider::vendors::huawei_cloud::tests::{
+    checkpoint, factory, fail_with, http, initial, intent, record, reply,
+};
+use aster_acme_dns::{
+    ProviderErrorCode, SideEffect, operation::HttpResponse, operation::OperationFactory,
+    operation::ProviderAction, operation::ProviderEvent, operation::RequestKind,
+};
+use serde_json::json;
 
 #[test]
 fn hws_pagination_and_payload_errors_fail_closed() {
@@ -42,7 +47,8 @@ fn hws_pagination_and_payload_errors_fail_closed() {
             body: json!({"code":"DNS.Invalid"}).to_string().into_bytes(),
         };
         let error =
-            crate::provider::vendors::huawei_cloud::api::payload(&response, RequestKind::Mutation).unwrap_err();
+            crate::provider::vendors::huawei_cloud::api::payload(&response, RequestKind::Mutation)
+                .unwrap_err();
         assert_eq!(error.code, code);
         assert_eq!(error.side_effect, SideEffect::None);
     }
@@ -63,14 +69,19 @@ fn hws_pagination_and_payload_errors_fail_closed() {
             body: json!({"code":"DNS.Error"}).to_string().into_bytes(),
         },
     ] {
-        assert!(crate::provider::vendors::huawei_cloud::api::payload(&response, RequestKind::Mutation).is_err());
+        assert!(
+            crate::provider::vendors::huawei_cloud::api::payload(&response, RequestKind::Mutation)
+                .is_err()
+        );
     }
     let response = HttpResponse {
         status: 200,
         headers: vec![],
         body: json!({"code":"DNS.Error"}).to_string().into_bytes(),
     };
-    assert!(crate::provider::vendors::huawei_cloud::api::payload(&response, RequestKind::Read).is_err());
+    assert!(
+        crate::provider::vendors::huawei_cloud::api::payload(&response, RequestKind::Read).is_err()
+    );
     let response = HttpResponse {
         status: 500,
         headers: vec![],
@@ -79,7 +90,8 @@ fn hws_pagination_and_payload_errors_fail_closed() {
             .into_bytes(),
     };
     let failure =
-        crate::provider::vendors::huawei_cloud::api::payload(&response, RequestKind::Mutation).unwrap_err();
+        crate::provider::vendors::huawei_cloud::api::payload(&response, RequestKind::Mutation)
+            .unwrap_err();
     assert_eq!(failure.provider_code.as_deref(), Some("DNS.0001"));
     assert!(failure.to_string().contains("DNS.0001"));
     assert!(!failure.to_string().contains("private raw Huawei detail"));
@@ -109,7 +121,10 @@ fn huawei_error_codes_and_request_ids_are_filtered_at_the_vendor_boundary() {
     }
 
     let safe_id = "a".repeat(16);
-    assert_eq!(safe_request_id(&safe_id, 16).as_deref(), Some(safe_id.as_str()));
+    assert_eq!(
+        safe_request_id(&safe_id, 16).as_deref(),
+        Some(safe_id.as_str())
+    );
     for id in ["short", &"a".repeat(129), "request id", "bad/id"] {
         assert!(safe_request_id(id, 16).is_none(), "{id}");
     }
@@ -174,7 +189,11 @@ fn structured_conflicts_are_checkpointed_and_reread_with_a_four_write_limit() {
             "rejected",
         );
         if attempt == 3 {
-            let error = op.advance(ProviderEvent::CheckpointSaved).err().map(fail_with).unwrap();
+            let error = op
+                .advance(ProviderEvent::CheckpointSaved)
+                .err()
+                .map(fail_with)
+                .unwrap();
             assert_eq!(error.code, ProviderErrorCode::RecordConflict);
             assert_eq!(error.side_effect, SideEffect::None);
             assert!(!format!("{error:?}").contains("SecretKey"));
@@ -200,7 +219,11 @@ fn rate_limit_floor_is_retained_and_malformed_write_response_never_fabricates_an
         op.advance(ProviderEvent::Http(Ok(response))).unwrap(),
         "rejected",
     );
-    let error = op.advance(ProviderEvent::CheckpointSaved).err().map(fail_with).unwrap();
+    let error = op
+        .advance(ProviderEvent::CheckpointSaved)
+        .err()
+        .map(fail_with)
+        .unwrap();
     assert_eq!(error.code, ProviderErrorCode::RateLimited);
     assert_eq!(error.retry_after_seconds, Some(83));
     assert!(!format!("{error:?}").contains("SecretKey"));
@@ -210,6 +233,9 @@ fn rate_limit_floor_is_retained_and_malformed_write_response_never_fabricates_an
     initial(op.as_mut());
     intent(op.as_mut(), vec![]);
     http(op.advance(ProviderEvent::CheckpointSaved).unwrap(), "POST");
-    let error = reply(op.as_mut(), 200, json!({})).err().map(fail_with).unwrap();
+    let error = reply(op.as_mut(), 200, json!({}))
+        .err()
+        .map(fail_with)
+        .unwrap();
     assert_eq!(error.side_effect, SideEffect::Unknown);
 }

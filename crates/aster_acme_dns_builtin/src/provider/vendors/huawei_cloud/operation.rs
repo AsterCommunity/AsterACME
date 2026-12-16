@@ -109,10 +109,9 @@ impl OperationFactory for Factory {
             || record.value.is_empty()
             || record.value.len() > 255
         {
-            return Err(configuration_error(
-                "invalid Huawei DNS publication identity or value",
-            )
-            .into());
+            return Err(
+                configuration_error("invalid Huawei DNS publication identity or value").into(),
+            );
         }
         let saved = saved
             .map(|state| Checkpoint::load(state, record))
@@ -212,7 +211,9 @@ impl Operation {
     }
 
     fn phase(&self) -> &Phase {
-        self.saved.as_ref().map_or(&Phase::Resolved, |saved| &saved.phase)
+        self.saved
+            .as_ref()
+            .map_or(&Phase::Resolved, |saved| &saved.phase)
     }
 
     fn zone(&self) -> Result<&checkpoint::Zone, OperationError> {
@@ -337,7 +338,9 @@ impl ProviderOperation for Operation {
                 self.parse_recordsets(&response.map_err(transport)?, page)
             }
             (Stage::Saved(after), ProviderEvent::CheckpointSaved) => self.after(after),
-            (Stage::Write(kind), ProviderEvent::Http(response)) => self.finish_write(kind, response),
+            (Stage::Write(kind), ProviderEvent::Http(response)) => {
+                self.finish_write(kind, response)
+            }
             _ => Err(OperationError::Invariant(
                 "invalid Huawei DNS state machine event",
             )),

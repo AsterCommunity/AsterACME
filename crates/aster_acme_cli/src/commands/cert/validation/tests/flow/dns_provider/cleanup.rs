@@ -88,13 +88,6 @@ async fn cleanup_keeps_processing_later_records_after_invalid_saved_routes() {
             effective_ttl_seconds: None,
             record_id: format!("record-{id}"),
             ownership: RecordOwnership::Created,
-            record_name: plan
-                .as_ref()
-                .map_or_else(|| "target.validation.net.".into(), |p| p.name.clone()),
-            cname_chain: plan.as_ref().map_or_else(
-                || vec!["_acme-challenge.example.com.".into()],
-                |p| p.cname_chain.clone(),
-            ),
         };
         ChallengePublication {
             identifier: aster_acme::identifier::Identifier::Dns(

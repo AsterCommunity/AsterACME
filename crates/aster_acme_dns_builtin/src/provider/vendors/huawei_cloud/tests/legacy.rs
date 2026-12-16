@@ -2,8 +2,8 @@
 //! `operation.rs`, `enum Checkpoint` and `fn checkpoint`): seven `phase`-tagged variants,
 //! with `resolved_project_id` added beside the tag.
 use crate::provider::vendors::huawei_cloud::tests::{
-    PROJECT, auto_project_factory, checkpoint, factory, http, listing, marker, record,
-    reply, row, zone,
+    PROJECT, auto_project_factory, checkpoint, factory, http, listing, marker, record, reply, row,
+    zone,
 };
 use aster_acme_dns::{
     CleanupRequest, CleanupStatus, PublicationReceipt, RecordOwnership,
@@ -49,7 +49,9 @@ fn each_alpha4_variant_resumes_where_it_stopped() {
     let mut op = auto_project_factory()
         .start(
             ProviderAction::Present(record()),
-            Some(alpha4(json!({"phase": "project_resolved", "project_id": PROJECT}))),
+            Some(alpha4(
+                json!({"phase": "project_resolved", "project_id": PROJECT}),
+            )),
         )
         .unwrap();
     let request = http(op.advance(ProviderEvent::Start).unwrap(), "GET");
@@ -60,16 +62,25 @@ fn each_alpha4_variant_resumes_where_it_stopped() {
             .iter()
             .any(|(name, value)| name == "x-project-id" && value == PROJECT)
     );
-    checkpoint(reply(op.as_mut(), 200, json!({"zones": [zone()]})).unwrap(), "resolved");
+    checkpoint(
+        reply(op.as_mut(), 200, json!({"zones": [zone()]})).unwrap(),
+        "resolved",
+    );
 
     // zone_resolved and rejected: read the RRset before any write.
     for phase in ["zone_resolved", "rejected"] {
         let mut op = factory()
-            .start(ProviderAction::Present(record()), Some(alpha4(zone_fields(phase))))
+            .start(
+                ProviderAction::Present(record()),
+                Some(alpha4(zone_fields(phase))),
+            )
             .unwrap();
         let request = http(op.advance(ProviderEvent::Start).unwrap(), "GET");
         assert!(request.url.contains("/v2/zones/zone-child/recordsets?"));
-        checkpoint(reply(op.as_mut(), 200, listing(vec![])).unwrap(), "present_intent");
+        checkpoint(
+            reply(op.as_mut(), 200, listing(vec![])).unwrap(),
+            "present_intent",
+        );
     }
 
     // present_intent: a lost write is reconciled by its marker.
@@ -125,8 +136,10 @@ fn each_alpha4_variant_resumes_where_it_stopped() {
         let mut op = factory()
             .start(
                 cleanup(),
-                Some(alpha4(json!({"phase": "cleaned", "recordset_id": "recordset-1",
-                    "status": status.0}))),
+                Some(alpha4(
+                    json!({"phase": "cleaned", "recordset_id": "recordset-1",
+                    "status": status.0}),
+                )),
             )
             .unwrap();
         assert!(matches!(

@@ -46,7 +46,9 @@ pub(super) enum WriteKind {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Decision {
     /// The value is published under this ownership.
-    Present { ownership: RecordOwnership },
+    Present {
+        ownership: RecordOwnership,
+    },
     /// Write the `RRset` with exactly these wire values.
     Write {
         kind: WriteKind,
@@ -68,7 +70,9 @@ pub(super) fn decide(
 ) -> Decision {
     let observed = match observation {
         Observation::Pending => return Decision::Poll,
-        Observation::Inactive => return Decision::Reject(conflict("Huawei DNS RRset is not active")),
+        Observation::Inactive => {
+            return Decision::Reject(conflict("Huawei DNS RRset is not active"));
+        }
         Observation::Missing => None,
         Observation::Found(observed) => Some(observed),
     };

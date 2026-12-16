@@ -119,7 +119,10 @@ pub(super) fn initial(op: &mut dyn ProviderOperation) -> RecoveryState {
         reply(op, 200, json!({"zones":[zone()]})).unwrap(),
         "resolved",
     );
-    assert_eq!(cp.data["zone"], json!({"id":"zone-child","name":"validation.net."}));
+    assert_eq!(
+        cp.data["zone"],
+        json!({"id":"zone-child","name":"validation.net."})
+    );
     cp
 }
 

@@ -57,10 +57,7 @@ impl SignedRequest<'_> {
             "{}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{content_hash}",
             self.method.as_str()
         );
-        let string_to_sign = format!(
-            "SDK-HMAC-SHA256\n{date}\n{}",
-            sha256(canonical.as_bytes())
-        );
+        let string_to_sign = format!("SDK-HMAC-SHA256\n{date}\n{}", sha256(canonical.as_bytes()));
         let signature = hex(hmac256(secret.as_bytes(), string_to_sign.as_bytes()).as_ref());
         let mut url = format!("{}{}", self.endpoint, self.path);
         if !canonical_query.is_empty() {

@@ -42,7 +42,9 @@ fn resume(
     discovered: bool,
 ) -> (Value, Box<dyn ProviderOperation>) {
     let factory = factory((!discovered).then_some(ZONE));
-    let mut op = factory.start(action, Some(alpha4(phase, discovered))).unwrap();
+    let mut op = factory
+        .start(action, Some(alpha4(phase, discovered)))
+        .unwrap();
     let request = step(op.as_mut(), ProviderEvent::Start);
     let zone = if discovered {
         http(request, "GET", "/zones?status=active");
@@ -54,29 +56,56 @@ fn resume(
     let ProviderEffect::Checkpoint(saved) = step(op.as_mut(), zone) else {
         panic!("the converted phase is saved with the zone")
     };
-    assert_eq!(saved.data["zone"], json!({"id": ZONE, "name": "example.com."}));
+    assert_eq!(
+        saved.data["zone"],
+        json!({"id": ZONE, "name": "example.com."})
+    );
     (saved.data["phase"].clone(), op)
 }
 
 #[test]
 fn every_alpha4_phase_resumes_with_and_without_a_saved_zone() {
     for discovered in [false, true] {
-        let (phase, mut op) = resume(ProviderAction::Present(record()), "zone_resolved", discovered);
+        let (phase, mut op) = resume(
+            ProviderAction::Present(record()),
+            "zone_resolved",
+            discovered,
+        );
         assert_eq!(phase, json!({"state": "resolved"}));
-        http(step(op.as_mut(), ProviderEvent::CheckpointSaved), "GET", "/dns_records?");
+        http(
+            step(op.as_mut(), ProviderEvent::CheckpointSaved),
+            "GET",
+            "/dns_records?",
+        );
 
-        let (phase, mut op) = resume(ProviderAction::Present(record()), "create_rejected", discovered);
+        let (phase, mut op) = resume(
+            ProviderAction::Present(record()),
+            "create_rejected",
+            discovered,
+        );
         assert_eq!(phase, json!({"state": "rejected"}));
-        http(step(op.as_mut(), ProviderEvent::CheckpointSaved), "GET", "/dns_records?");
+        http(
+            step(op.as_mut(), ProviderEvent::CheckpointSaved),
+            "GET",
+            "/dns_records?",
+        );
 
         // A lost create response is reconciled by listing for the marker.
-        let (phase, mut op) = resume(ProviderAction::Present(record()), "create_intent", discovered);
+        let (phase, mut op) = resume(
+            ProviderAction::Present(record()),
+            "create_intent",
+            discovered,
+        );
         assert_eq!(phase, json!({"state": "create_intent"}));
         step(op.as_mut(), ProviderEvent::CheckpointSaved);
         checkpoint(
             step(
                 op.as_mut(),
-                page(json!([remote(Some("asteracme-publication-1"), "txt-value")]), 1, 1),
+                page(
+                    json!([remote(Some("asteracme-publication-1"), "txt-value")]),
+                    1,
+                    1,
+                ),
             ),
             "created",
         );
@@ -90,7 +119,10 @@ fn every_alpha4_phase_resumes_with_and_without_a_saved_zone() {
             &format!("/dns_records/{REC}"),
         );
         checkpoint(
-            step(op.as_mut(), ok(remote(Some("asteracme-publication-1"), "txt-value"))),
+            step(
+                op.as_mut(),
+                ok(remote(Some("asteracme-publication-1"), "txt-value")),
+            ),
             "delete_intent",
         );
 
@@ -116,7 +148,10 @@ fn alpha4_checkpoints_that_cannot_be_trusted_are_refused() {
     // Cleanup has started: presenting again is a host bug.
     let factory_pinned = factory(Some(ZONE));
     assert!(matches!(
-        factory_pinned.start(ProviderAction::Present(record()), Some(alpha4("delete_intent", false))),
+        factory_pinned.start(
+            ProviderAction::Present(record()),
+            Some(alpha4("delete_intent", false))
+        ),
         Err(OperationError::Invariant(_))
     ));
     for data in [

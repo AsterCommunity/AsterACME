@@ -1,7 +1,13 @@
 //! Cleanup: removing only this publication's value and confirming its absence.
-use crate::provider::vendors::huawei_cloud::tests::{checkpoint, factory, http, initial, intent, listing, marker, presented_checkpoint, record, reply, row};
-use crate::provider::vendors::huawei_cloud::{txt::txt_encode};
-use aster_acme_dns::{operation::ProviderOutcome, operation::OperationFactory, CleanupRequest, CleanupStatus, operation::ProviderAction, operation::ProviderEffect, operation::ProviderEvent};
+use crate::provider::vendors::huawei_cloud::tests::{
+    checkpoint, factory, http, initial, intent, listing, marker, presented_checkpoint, record,
+    reply, row,
+};
+use crate::provider::vendors::huawei_cloud::txt::txt_encode;
+use aster_acme_dns::{
+    CleanupRequest, CleanupStatus, operation::OperationFactory, operation::ProviderAction,
+    operation::ProviderEffect, operation::ProviderEvent, operation::ProviderOutcome,
+};
 use serde_json::{Value, json};
 
 #[test]
@@ -11,7 +17,7 @@ fn cleanup_last_value_deletes_only_after_checkpoint_then_confirms_absence_and_is
     let request = CleanupRequest {
         record: record(),
         receipt,
-            };
+    };
     let mut op = factory()
         .start(ProviderAction::Cleanup(request.clone()), Some(state))
         .unwrap();
@@ -38,7 +44,10 @@ fn cleanup_last_value_deletes_only_after_checkpoint_then_confirms_absence_and_is
             .ends_with("/zones/zone-child/recordsets/recordset-1")
     );
     // The acknowledged delete is saved, so a restart reports it as removed.
-    checkpoint(reply(op.as_mut(), 202, json!({})).unwrap(), "cleanup_written");
+    checkpoint(
+        reply(op.as_mut(), 202, json!({})).unwrap(),
+        "cleanup_written",
+    );
     http(op.advance(ProviderEvent::CheckpointSaved).unwrap(), "GET");
     let state = checkpoint(reply(op.as_mut(), 200, listing(vec![])).unwrap(), "cleaned");
     assert!(matches!(
@@ -66,7 +75,7 @@ fn cleanup_rejects_changed_id_tuple_marker_or_receipt_without_a_mutation() {
     let request = CleanupRequest {
         record: record(),
         receipt: receipt.clone(),
-            };
+    };
     for (field, replacement) in [
         ("id", json!("replacement")),
         ("description", json!("user")),
@@ -126,7 +135,7 @@ fn root_and_wildcard_can_share_rrset_with_separate_markers_and_cleanup_preserves
         .start(
             ProviderAction::Cleanup(CleanupRequest {
                 record: record(),
-                                receipt,
+                receipt,
             }),
             Some(state),
         )

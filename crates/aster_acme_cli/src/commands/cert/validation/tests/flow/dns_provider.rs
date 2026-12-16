@@ -94,17 +94,100 @@ impl DnsProvider for Dns {
             }
         }
         if self.rate_limited.load(Ordering::SeqCst) {
-            return Err(ProviderError::new(ProviderErrorCode::RateLimited, "throttled".into(), side_effect: SideEffect::None, retry_after_seconds: Some(60), provider_code: None, } .into()); } let mut remote = self.records.lock().unwrap(); let mut output = Vec::new(); for (index, record) in records.iter().enumerate() { if timed_out && index == records.len() - 1 { output.push(PresentResult { publication_id: record.publication_id.clone(), result: Err(timeout_error()), }); continue; } let (_, receipt) = remote .entry(record.publication_id.clone()) .or_insert_with(|| { self.writes.fetch_add(1, Ordering::SeqCst); ( record.clone(), PublicationReceipt { effective_ttl_seconds: None, record_id: format!("record-{}", record.publication_id), ownership: if self.preexisting.load(Ordering::SeqCst) { RecordOwnership::Preexisting } else { RecordOwnership::Created }, record_name: record.name.clone(), cname_chain: record.cname_chain.clone(), }, ) }); output.push(PresentResult { publication_id: record.publication_id.clone(), result: Ok(receipt.clone()), }); } if self.lose_response.swap(false, Ordering::SeqCst) { return Err(ProviderFailure::Host { code: HostErrorCode::ProcessTimeout, side_effect: SideEffect::Unknown, }); } if self.cancel_after_present.load(Ordering::SeqCst) { execution.cancellation.cancel(); } Ok(output) } async fn cleanup( &self, _: &ProviderContext, records: &[CleanupRequest], execution: &ProviderExecution, ) -> Result<Vec<CleanupResult>, ProviderFailure> { let timed_out = self.timeout_cleanup.swap(false, Ordering::SeqCst); if timed_out { tokio::time::sleep_until(tokio::time::Instant::from_std(execution.deadline)).await; if !self.per_record_timeout.load(Ordering::SeqCst) { return Err(timeout_error().into()); } } self.cleanups.fetch_add(1, Ordering::SeqCst); let mut remote = self.records.lock().unwrap(); Ok(records .iter() .enumerate() .map(|(index, record)| { if timed_out && index == records.len() - 1 { return CleanupResult { publication_id: record.publication_id.clone(), result: Err(timeout_error()), }; } if self.fail_cleanup.load(Ordering::SeqCst) { return CleanupResult { publication_id: record.publication_id.clone(), result: Err(ProviderError { code: ProviderErrorCode::ProviderUnavailable, message: "API unavailable", SideEffect::None)),
+            let mut throttled = ProviderError::new(
+                ProviderErrorCode::RateLimited,
+                "throttled",
+                SideEffect::None,
+            );
+            throttled.retry_after_seconds = Some(60);
+            return Err(throttled.into());
+        }
+        let mut remote = self.records.lock().unwrap();
+        let mut output = Vec::new();
+        for (index, record) in records.iter().enumerate() {
+            if timed_out && index == records.len() - 1 {
+                output.push(PresentResult {
+                    publication_id: record.publication_id.clone(),
+                    result: Err(timeout_error()),
+                });
+                continue;
+            }
+            let (_, receipt) = remote
+                .entry(record.publication_id.clone())
+                .or_insert_with(|| {
+                    self.writes.fetch_add(1, Ordering::SeqCst);
+                    (
+                        record.clone(),
+                        PublicationReceipt {
+                            effective_ttl_seconds: None,
+                            record_id: format!("record-{}", record.publication_id),
+                            ownership: if self.preexisting.load(Ordering::SeqCst) {
+                                RecordOwnership::Preexisting
+                            } else {
+                                RecordOwnership::Created
+                            },
+                        },
+                    )
+                });
+            output.push(PresentResult {
+                publication_id: record.publication_id.clone(),
+                result: Ok(receipt.clone()),
+            });
+        }
+        if self.lose_response.swap(false, Ordering::SeqCst) {
+            return Err(ProviderFailure::Host {
+                code: HostErrorCode::ProcessTimeout,
+                side_effect: SideEffect::Unknown,
+            });
+        }
+        if self.cancel_after_present.load(Ordering::SeqCst) {
+            execution.cancellation.cancel();
+        }
+        Ok(output)
+    }
+    async fn cleanup(
+        &self,
+        _: &ProviderContext,
+        records: &[CleanupRequest],
+        execution: &ProviderExecution,
+    ) -> Result<Vec<CleanupResult>, ProviderFailure> {
+        let timed_out = self.timeout_cleanup.swap(false, Ordering::SeqCst);
+        if timed_out {
+            tokio::time::sleep_until(tokio::time::Instant::from_std(execution.deadline)).await;
+            if !self.per_record_timeout.load(Ordering::SeqCst) {
+                return Err(timeout_error().into());
+            }
+        }
+        self.cleanups.fetch_add(1, Ordering::SeqCst);
+        let mut remote = self.records.lock().unwrap();
+        Ok(records
+            .iter()
+            .enumerate()
+            .map(|(index, record)| {
+                if timed_out && index == records.len() - 1 {
+                    return CleanupResult {
+                        publication_id: record.record.publication_id.clone(),
+                        result: Err(timeout_error()),
                     };
                 }
-                let saved = remote.remove(&record.publication_id);
+                if self.fail_cleanup.load(Ordering::SeqCst) {
+                    return CleanupResult {
+                        publication_id: record.record.publication_id.clone(),
+                        result: Err(ProviderError::new(
+                            ProviderErrorCode::ProviderUnavailable,
+                            "API unavailable",
+                            SideEffect::None,
+                        )),
+                    };
+                }
+                let saved = remote.remove(&record.record.publication_id);
                 assert!(
                     saved
                         .as_ref()
                         .is_none_or(|(_, receipt)| receipt == &record.receipt)
                 );
                 CleanupResult {
-                    publication_id: record.publication_id.clone(),
+                    publication_id: record.record.publication_id.clone(),
                     result: Ok(if saved.is_some() {
                         CleanupStatus::Removed
                     } else {
@@ -117,7 +200,11 @@ impl DnsProvider for Dns {
 }
 
 fn timeout_error() -> ProviderError {
-    ProviderError::new(ProviderErrorCode::ProviderTimeout, "provider operation timed out", SideEffect::Unknown)
+    ProviderError::new(
+        ProviderErrorCode::ProviderTimeout,
+        "provider operation timed out",
+        SideEffect::Unknown,
+    )
 }
 
 fn solver(dns: Arc<Dns>) -> ProviderDns {

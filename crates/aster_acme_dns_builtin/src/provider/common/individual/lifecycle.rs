@@ -93,7 +93,9 @@ impl<A: IndividualApi> Operation<A> {
     fn relative(&self) -> Result<&str, OperationError> {
         self.zone()?
             .relative(&self.owner)
-            .ok_or(OperationError::Invariant("DNS zone does not contain the owner"))
+            .ok_or(OperationError::Invariant(
+                "DNS zone does not contain the owner",
+            ))
     }
 
     fn context(&self) -> Context {
@@ -247,7 +249,11 @@ impl<A: IndividualApi> Operation<A> {
         })
     }
 
-    fn listed(&mut self, response: HttpResponse, page: u32) -> Result<ProviderEffect, OperationError> {
+    fn listed(
+        &mut self,
+        response: HttpResponse,
+        page: u32,
+    ) -> Result<ProviderEffect, OperationError> {
         let page_records = self.api.records(response, self.zone()?, page)?;
         let more = self.has_more(page, page_records.entries.len(), page_records.total)?;
         let mark = mark(&*self.api);
@@ -361,7 +367,9 @@ impl<A: IndividualApi> ProviderOperation for Operation<A> {
                 let status = self.api.deleted(response.map_err(transport)?, id)?;
                 self.decide(Observation::Deleted(status))
             }
-            _ => Err(OperationError::Invariant("invalid DNS record operation event")),
+            _ => Err(OperationError::Invariant(
+                "invalid DNS record operation event",
+            )),
         }
     }
 }

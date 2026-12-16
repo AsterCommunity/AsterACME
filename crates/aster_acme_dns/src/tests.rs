@@ -693,7 +693,10 @@ fn provider_error_renders_its_context_once_in_a_fixed_order() {
 fn zone_matching_respects_labels_and_reports_missing_or_ambiguous_zones() {
     use crate::routing::{ZoneMatch, longest_zone, zone_contains};
     assert!(zone_contains("example.com.", "example.com."));
-    assert!(zone_contains("example.com.", "_acme-challenge.a.example.com."));
+    assert!(zone_contains(
+        "example.com.",
+        "_acme-challenge.a.example.com."
+    ));
     assert!(!zone_contains("example.com.", "badexample.com."));
     let zones = [
         ("1", "com."),
@@ -705,7 +708,9 @@ fn zone_matching_respects_labels_and_reports_missing_or_ambiguous_zones() {
         zone.1
     }
     assert_eq!(
-        longest_zone(&zones, name, "_acme-challenge.a.example.com.").unwrap().0,
+        longest_zone(&zones, name, "_acme-challenge.a.example.com.")
+            .unwrap()
+            .0,
         "3"
     );
     assert_eq!(longest_zone(&zones, name, "x.example.com.").unwrap().0, "2");
@@ -719,8 +724,15 @@ fn zone_matching_respects_labels_and_reports_missing_or_ambiguous_zones() {
         ZoneMatch::Ambiguous
     );
     // A longer unique match resolves an ambiguity among shorter ones.
-    let nested = [("1", "example.com."), ("2", "example.com."), ("3", "x.example.com.")];
-    assert_eq!(longest_zone(&nested, name, "y.x.example.com.").unwrap().0, "3");
+    let nested = [
+        ("1", "example.com."),
+        ("2", "example.com."),
+        ("3", "x.example.com."),
+    ];
+    assert_eq!(
+        longest_zone(&nested, name, "y.x.example.com.").unwrap().0,
+        "3"
+    );
 }
 
 #[tokio::test]
