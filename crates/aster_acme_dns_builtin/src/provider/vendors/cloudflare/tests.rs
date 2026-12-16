@@ -24,7 +24,7 @@ fn record() -> DnsRecord {
         cname_chain: vec!["_acme-challenge.example.com.".into()],
         name: "_acme-challenge.example.com.".into(),
         value: "txt-value".into(),
-        ttl_seconds: Some(120),
+        ttl_seconds: 120.into(),
     }
 }
 fn response(result: Value) -> ProviderEvent {
@@ -643,16 +643,16 @@ fn automatic_zone_discovery_rejects_ambiguous_or_invalid_results() {
 #[test]
 fn requested_ttl_uses_backend_limits_without_changing_the_saved_record() {
     for (requested, effective) in [
-        (None, 120),
-        (Some(0), 60),
-        (Some(59), 60),
-        (Some(60), 60),
-        (Some(300), 300),
-        (Some(86_400), 86_400),
-        (Some(2_147_483_647), 86_400),
+        (0, None),
+        (1, Some(60)),
+        (59, Some(60)),
+        (60, Some(60)),
+        (300, Some(300)),
+        (86_400, Some(86_400)),
+        (2_147_483_647, Some(86_400)),
     ] {
         let mut record = record();
-        record.ttl_seconds = requested;
+        record.ttl_seconds = requested.into();
         let original = record.clone();
         let mut machine = factory()
             .start(ProviderAction::Present(record), None)
@@ -668,7 +668,8 @@ fn requested_ttl_uses_backend_limits_without_changing_the_saved_record() {
             "POST",
         );
         let body: Value = serde_json::from_slice(&request.body).unwrap();
-        assert_eq!(body["ttl"], effective);
+        // The provider default omits `ttl`, so Cloudflare applies its automatic TTL.
+        assert_eq!(body.get("ttl").cloned(), effective.map(Value::from));
         // Recovery is still bound to the exact requested record, not the vendor clamp.
         assert!(
             factory()

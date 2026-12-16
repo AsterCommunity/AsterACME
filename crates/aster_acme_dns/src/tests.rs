@@ -68,7 +68,7 @@ fn record() -> DnsRecord {
         cname_chain: vec!["_acme-challenge.example.com.".into()],
         name: "_acme-challenge.example.com.".into(),
         value: "expected".into(),
-        ttl_seconds: Some(120),
+        ttl_seconds: 120.into(),
     }
 }
 
@@ -580,4 +580,30 @@ async fn default_zone_policy_allows_cross_zone_cname_but_explicit_policy_still_r
         .await,
         Err(RouteError::ZoneNotAllowed)
     ));
+}
+
+#[test]
+fn requested_ttl_reads_zero_as_provider_default_and_keeps_the_integer_shape() {
+    for (seconds, expected) in [
+        (0, crate::RequestedTtl::ProviderDefault),
+        (1, crate::RequestedTtl::Seconds(std::num::NonZeroU32::MIN)),
+        (120, crate::RequestedTtl::from(120)),
+    ] {
+        let decoded: crate::RequestedTtl =
+            serde_json::from_value(serde_json::json!(seconds)).unwrap();
+        assert_eq!(decoded, expected);
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap(),
+            serde_json::json!(seconds)
+        );
+        assert_eq!(
+            decoded.seconds(),
+            std::num::NonZeroU32::new(seconds).map(std::num::NonZeroU32::get)
+        );
+    }
+    assert!(serde_json::from_value::<crate::RequestedTtl>(serde_json::Value::Null).is_err());
+    let mut plan = serde_json::to_value(record()).unwrap();
+    plan["ttl_seconds"] = serde_json::json!(0);
+    let decoded: DnsRecord = serde_json::from_value(plan).unwrap();
+    assert_eq!(decoded.ttl_seconds, crate::RequestedTtl::ProviderDefault);
 }

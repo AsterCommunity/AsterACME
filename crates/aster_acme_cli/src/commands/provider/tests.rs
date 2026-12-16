@@ -135,7 +135,7 @@ async fn interactive_update_commits_once_and_refuses_concurrent_profile_changes(
 
 fn untrusted_profile_view() -> crate::commands::provider::report::ProfileView {
     crate::commands::provider::report::ProfileView {
-        ttl_seconds: 120,
+        ttl_seconds: 120.into(),
         backend_id: aster_acme_dns::backend::ADPP_BACKEND_ID.into(),
         backend_config_version: 1,
         name: "safe-name".into(),

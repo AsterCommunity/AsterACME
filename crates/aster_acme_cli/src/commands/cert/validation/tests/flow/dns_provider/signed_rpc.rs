@@ -175,7 +175,7 @@ impl Cloud {
             )
             .unwrap();
         ProviderDns {
-            ttl_seconds: 120,
+            ttl_seconds: 120.into(),
             context: ProviderContext {
                 provider_instance_id: "native".into(),
                 provider_profile_version: 1,
@@ -532,7 +532,7 @@ async fn cross_process_contender() {
         cname_chain: vec![],
         name: OWNER.into(),
         value: "other-value".into(),
-        ttl_seconds: None,
+        ttl_seconds: aster_acme_dns::RequestedTtl::ProviderDefault,
     };
     let store = ProviderPublicationStore::new(root.into());
     let deadline = Instant::now() + Duration::from_millis(100);

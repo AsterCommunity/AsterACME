@@ -4,6 +4,7 @@ mod failed_removal;
 mod key_algorithm;
 mod maintenance;
 mod query;
+mod requested_ttl;
 mod retry;
 mod revocation;
 mod rfc_errors;

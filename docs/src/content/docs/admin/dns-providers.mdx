@@ -93,7 +93,7 @@ executable = "/absolute/path/my-dns-provider"
 args = []
 allowed_zones = []          # 空 = 不限制
 timeout_seconds = 30        # 每次 provider 调用上限(1–300)
-ttl_seconds = 120           # 请求值;厂商可能有自己的范围
+ttl_seconds = 120           # 请求值;0 = 由厂商使用默认 TTL;厂商可能有自己的范围
 propagation_timeout = 5     # 单次本地检查预算(1–3600)
 propagation_interval = 5    # 检查前等待(1–60)
 ```

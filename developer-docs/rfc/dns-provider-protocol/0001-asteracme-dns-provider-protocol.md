@@ -111,7 +111,8 @@ to 1024 UTF-8 bytes without control characters. A request contains 1–100
 records with distinct, nonempty opaque ASCII publication IDs (at most 128 bytes;
 letters, digits, hyphen and underscore). Request IDs use the same character and
 length limits. TXT values in v1 are nonempty DNS-01 strings of at most 255 UTF-8
-bytes; optional TTL is 1..=2147483647 seconds. The default per-invocation timeout is 30 seconds, with a
+bytes; `ttl_seconds`, when present, is 1..=2147483647 seconds; an absent field
+asks the provider to use its own default TTL, and the host never sends 0. The default per-invocation timeout is 30 seconds, with a
 maximum of 300 seconds and the issuance operation deadline taking precedence.
 CNAME resolution is limited to 8 links.
 
@@ -192,7 +193,8 @@ datetime values are not part of this profile schema. `propagation_timeout` is
 the single advisory DNS probe budget (default 5 seconds; range 1–3600), while
 `propagation_interval` is the delay before that probe (default 5 seconds; range
 1–60). `ttl_seconds` is the requested TTL (default 120, range 0–2147483647 per
-RFC 2181 section 8); backends own vendor limits. It is frozen into each
+RFC 2181 section 8); 0 means the backend uses its provider's default TTL and no
+TTL is requested. Backends own vendor limits. It is frozen into each
 publication plan and never changed by a profile edit during recovery of that
 publication. Existing explicit values are retained without migration. Both remain
 bounded by the operation budget. A saved issuance records the profile ID and schema version;
@@ -247,7 +249,8 @@ is the logical TXT character string without presentation quotes. The provider
 MUST publish it as one TXT RDATA value and MUST NOT split it into separate TXT
 records. `ttl_seconds` is an optional requested value, not a promise that the
 DNS service supports that exact TTL; the provider MAY apply its documented
-minimum or default.
+minimum or maximum. When the field is absent the provider MUST use its
+documented default TTL. The host never sends `ttl_seconds: 0`.
 
 `record.name` is the final publication name selected by the host. The provider
 MUST write at this exact name and MUST NOT independently follow CNAMEs. The host

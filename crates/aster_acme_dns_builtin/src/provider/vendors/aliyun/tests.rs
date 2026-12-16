@@ -159,6 +159,10 @@ fn read_zone(machine: &mut dyn ProviderOperation, event: ProviderEvent, next: &s
 }
 
 fn intent(machine: &mut dyn ProviderOperation) -> RecoveryState {
+    create_intent(machine, "&TTL=300")
+}
+
+fn create_intent(machine: &mut dyn ProviderOperation, ttl_query: &str) -> RecoveryState {
     initial(machine);
     read_zone(
         machine,
@@ -177,7 +181,9 @@ fn intent(machine: &mut dyn ProviderOperation) -> RecoveryState {
     );
     assert_eq!(request.method.as_str(), "GET");
     assert_eq!(request.body, [] as [u8; 0]);
-    assert!(request.url.ends_with("DomainName=child.validation.net&Line=default&RR=target&TTL=300&Type=TXT&Value=challenge-value"));
+    assert!(request.url.ends_with(&format!(
+        "DomainName=child.validation.net&Line=default&RR=target{ttl_query}&Type=TXT&Value=challenge-value"
+    )));
     cp
 }
 
@@ -818,4 +824,21 @@ fn missing_saved_record_exhausts_read_budget_without_creating_again() {
     let error = fail(op.advance(ProviderEvent::Http(Ok(absent))));
     assert_eq!(error.code, ProviderErrorCode::RecordNotOwned);
     assert_eq!(error.side_effect, SideEffect::Unknown);
+}
+
+#[test]
+fn provider_default_ttl_omits_the_parameter_and_requested_seconds_are_clamped() {
+    for (requested, ttl_query) in [
+        (0, ""),
+        (1, "&TTL=300"),
+        (3600, "&TTL=3600"),
+        (90_000, "&TTL=86400"),
+    ] {
+        let mut record = record();
+        record.ttl_seconds = requested.into();
+        let mut present = factory()
+            .start(ProviderAction::Present(record), None)
+            .unwrap();
+        create_intent(present.as_mut(), ttl_query);
+    }
 }
