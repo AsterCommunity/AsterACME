@@ -22,7 +22,7 @@
 - 保存证书定义冻结后端和非秘密 binding，续期沿用；凭据本身不写入定义或发布检查点。
 - 状态机阶段不直接持久化 Rust 枚举内存布局，而是版本化、可校验的领域事实。重启从已保存事实重建，重新读取远端，而非恢复旧的已签名 HTTP 字节。
 
-预发布本地布局直接演进：旧 Profile 缺 `backend_id`/`backend_config_version`、旧 `dns_external` 定义或缺 binding 字段时失败，不提供兼容别名、自动迁移或数据删除。ADPP wire v1 请求只发送最终记录名，CNAME 路由留在宿主；旧 provider 需适配此预发布协议变更。
+预发布本地布局直接演进：旧 Profile 缺 `backend_id`/`backend_config_version` 或缺 binding 字段时失败，非 `dns_provider` 的 solver ID 不按 Provider 处理，不提供兼容别名、自动迁移或数据删除。ADPP wire v1 请求只发送最终记录名，CNAME 路由留在宿主；旧 provider 需适配此预发布协议变更。
 
 ## 实现边界
 

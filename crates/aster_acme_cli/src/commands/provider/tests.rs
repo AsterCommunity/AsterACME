@@ -429,7 +429,7 @@ async fn cleanup_command_is_offline_and_reports_all_terminal_results() {
 }
 
 #[tokio::test]
-async fn cleanup_filters_legacy_foreign_idle_and_nonterminal_requests() {
+async fn cleanup_filters_other_solver_foreign_idle_and_nonterminal_requests() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().to_str().unwrap();
     let executable = std::env::current_exe().unwrap();
@@ -468,7 +468,7 @@ async fn cleanup_filters_legacy_foreign_idle_and_nonterminal_requests() {
     .await
     .unwrap();
     for (name, solver, provider, cleanup_pending) in [
-        ("legacy", "dns_external", "prod", true),
+        ("other-solver", "retired_solver", "prod", true),
         ("foreign", "dns_provider", "other", true),
         ("idle", "dns_provider", "prod", false),
         ("nonterminal", "dns_provider", "prod", true),

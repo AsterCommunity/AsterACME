@@ -175,7 +175,7 @@ aster-acme provider list
 aster-acme provider show dns-prod
 aster-acme provider update dns-prod --exec /absolute/path/dns-provider-v2
 aster-acme provider remove dns-prod
-aster-acme cert issue -d example.net -c dns_external --provider dns-prod
+aster-acme cert issue -d example.net -c dns_provider --provider dns-prod
 ```
 
 `provider_custom` values are edited through the profile TOML entry or a

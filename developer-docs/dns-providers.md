@@ -173,7 +173,7 @@ aster-acme provider remove dns-prod --yes
 
 Profile ID/schema、后端 ID、后端配置版本和非秘密远端 binding 保存在证书定义中，恢复/renew/daemon 复核当前配置。Cloudflare binding 是显式 zone ID 或自动发现模式。阿里云与 DNSPod 使用各自公网 API 的自动发现模式，实际 zone 身份按 publication 保存；ADPP binding 是 executable 路径与 argv，外部 executable 仍负责其 opaque custom 配置的账号/租户身份和旧回执的安全解释。后端或 binding 改变会拒绝恢复/续期/清理；保持身份的凭据轮换允许。更换目标应创建新 Profile 和新托管证书定义。
 
-本次预发布布局要求 Profile 的 `backend_id` 和 `backend_config_version`，solver ID 为 `dns_provider`，保存定义还要求后端 binding 字段。旧布局和 `dns_external` 不自动读取、转换或删除。ADPP 的 `protocol = "com.astercosm.acme.adpp"` 与 version 1 现在只传最终记录名，不再传 challenge 名称及 CNAME 链；旧 provider 应适配此预发布协议变更。
+本次预发布布局要求 Profile 的 `backend_id` 和 `backend_config_version`，solver ID 为 `dns_provider`，保存定义还要求后端 binding 字段。旧布局不自动读取、转换或删除；其他 solver ID 的记录不是 Provider 引用，不由 `provider cleanup` 处理，也不阻止 `cert remove` 或删除 Profile。ADPP 的 `protocol = "com.astercosm.acme.adpp"` 与 version 1 现在只传最终记录名，不再传 challenge 名称及 CNAME 链；旧 provider 应适配此预发布协议变更。
 
 Profile registry 使用跨进程共享/排他租约：签发持共享租约，更新和移除持排他租约；删除在事务中复核证书引用。已启动的后台存储任务会持锁到本地定义写完。daemon 将 `dns_provider` 视为非交互验证方式，续期仍沿用保存定义与现有证书租约；同名 TXT 多值并存和云 API 层的并发协调由 provider 实现。
 
