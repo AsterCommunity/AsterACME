@@ -1,192 +1,11 @@
-//! Batch outcomes and cancellation are independent of transport timing and terminal state.
+//! Batch policy and renewal accounting driven through real transactions over a
+//! real data directory.
 
-use crate::commands::cert::render;
 use crate::commands::cert::renewal::*;
 use crate::commands::cert::test_support::RenewNow as _;
 use crate::commands::cert::validation::ValidationMethod;
-use aster_acme::challenge::ChallengeMaterial;
-use aster_acme::issuance::IssueOutcome;
 use aster_acme::storage::account::KeyAccess;
 use aster_acme::storage::query::IssueQuery;
-use std::cell::RefCell;
-use std::time::Duration;
-
-fn record(name: &str) -> Generation {
-    let record: IssueRecord = serde_json::from_value(serde_json::json!({
-        "key_algorithm":"ecdsa-p256","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":name,
-        "created_at":"2026-01-01T00:00:00Z","account_name":"default","account_id":"id","account_thumbprint":"key",
-        "directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],
-        "phase":"completed","new_order_intent_saved":true,"authorizations":[],"finalize_submitted":"submitted"
-    })).unwrap();
-    Generation {
-        record,
-        selection: Selection::InUse,
-        deployments: 0,
-    }
-}
-
-struct Executor {
-    calls: RefCell<Vec<String>>,
-}
-#[async_trait(?Send)]
-impl RenewalExecutor for Executor {
-    async fn run(&self, record: &IssueRecord) -> CliResult<CertificateResult> {
-        self.calls.borrow_mut().push(record.name.as_str().into());
-        match record.name.as_str() {
-            "failed" => Err("injected failure".into()),
-            "not-due" => Ok(CertificateResult::NotDue(Box::new(record.clone()))),
-            "manual" => Ok(CertificateResult::Issuance(IssueOutcome::ActionRequired {
-                record: Box::new(record.clone()),
-                records: vec![ChallengeMaterial::Dns01(
-                    aster_acme::challenge::dns01::Dns01Record {
-                        record_name: aster_acme::identifier::DnsName::new(
-                            "_acme-challenge.example.com",
-                        )
-                        .unwrap(),
-                        txt_value: "value".into(),
-                    },
-                )],
-            })),
-            "blocked" => {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                Err(Box::new(crate::common::terminal::Canceled))
-            }
-            _ => Ok(CertificateResult::Issuance(IssueOutcome::Completed {
-                record: Box::new(record.clone()),
-                cleanup: vec![],
-            })),
-        }
-    }
-}
-
-#[tokio::test]
-async fn batch_continues_after_failure_and_manual_action_without_treating_either_as_success() {
-    let executor = Executor {
-        calls: RefCell::new(vec![]),
-    };
-    let mut missing = record("missing");
-    missing.selection = Selection::Historical;
-    let report = run_batch(
-        vec![
-            record("failed"),
-            record("manual"),
-            record("not-due"),
-            missing,
-            record("completed"),
-        ],
-        &executor,
-        &CancellationToken::new(),
-    )
-    .await;
-    assert_eq!(
-        *executor.calls.borrow(),
-        ["failed", "manual", "not-due", "completed"]
-    );
-    assert_eq!(
-        report.summary(),
-        crate::commands::cert::report::RenewalSummary {
-            completed: 1,
-            action_required: 1,
-            not_due: 1,
-            skipped: 1,
-            failed: 1,
-            cancelled: 0
-        }
-    );
-    let json: serde_json::Value = serde_json::from_str(
-        &render::batch::batch(
-            &report,
-            crate::common::session::Format::plain(true),
-            std::path::Path::new("/data"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(json["status"], "partial_failure");
-    assert_eq!(json["results"][0]["result"]["status"], "failed");
-    assert_eq!(json["results"][1]["result"]["status"], "action_required");
-    assert_eq!(json["results"][2]["result"]["status"], "not_due");
-    assert_eq!(
-        json["results"][3]["result"]["reason"],
-        "no_in_use_certificate"
-    );
-    assert_eq!(json["results"][4]["result"]["status"], "completed");
-    assert!(json["results"][1]["result"].get("artifacts").is_none());
-    assert!(json["results"][4]["result"].get("resume").is_none());
-    let text = render::batch::batch(
-        &report,
-        crate::common::session::Format::plain(false),
-        std::path::Path::new("/data"),
-    )
-    .unwrap();
-    assert!(text.contains("action required"));
-    assert!(text.starts_with("[ERROR] Batch renewal results:"));
-    assert!(text.contains("\n\n[ERROR] Completed:"));
-    assert!(text.contains("injected failure"));
-    assert!(!text.contains("cancelled: 0"));
-}
-
-#[tokio::test]
-async fn cancellation_stops_in_flight_work_and_marks_remaining_items_unattempted() {
-    let executor = Executor {
-        calls: RefCell::new(vec![]),
-    };
-    let token = CancellationToken::new();
-    let cancel = token.clone();
-    let report = tokio::join!(
-        run_batch(
-            vec![record("completed"), record("blocked"), record("later")],
-            &executor,
-            &token
-        ),
-        async move {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            cancel.cancel();
-        }
-    )
-    .0;
-    assert_eq!(*executor.calls.borrow(), ["completed", "blocked"]);
-    assert_eq!(report.summary().cancelled, 1);
-    assert!(matches!(
-        report.entries[2].result,
-        RenewalResult::Skipped(SkipReason::BatchCancelled)
-    ));
-    let json: serde_json::Value = serde_json::from_str(
-        &render::batch::batch(
-            &report,
-            crate::common::session::Format::plain(true),
-            std::path::Path::new("/data"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(json["status"], "cancelled");
-}
-
-#[tokio::test]
-async fn empty_inventory_and_pre_cancelled_batches_do_not_execute() {
-    let executor = Executor {
-        calls: RefCell::new(vec![]),
-    };
-    let token = CancellationToken::new();
-    let empty = run_batch(vec![], &executor, &token).await;
-    assert_eq!(
-        empty.summary(),
-        crate::commands::cert::report::RenewalSummary::default()
-    );
-    let human = render::batch::batch(
-        &empty,
-        crate::common::session::Format::plain(false),
-        std::path::Path::new("/data"),
-    )
-    .unwrap();
-    assert_eq!(human, "[INFO] No managed certificates to check.");
-    assert!(!human.contains("NAME"));
-    token.cancel();
-    let report = run_batch(vec![record("later")], &executor, &token).await;
-    assert!(executor.calls.borrow().is_empty());
-    assert_eq!(report.summary().skipped, 1);
-}
 
 struct LocalFixture {
     _temp: tempfile::TempDir,
@@ -198,12 +17,18 @@ struct LocalFixture {
 }
 
 impl LocalFixture {
+    /// A registered account at an unreachable CA: any transaction that needs
+    /// the network fails at discovery.
     async fn create() -> Self {
+        Self::with_ca("https://127.0.0.1:1").await
+    }
+
+    async fn with_ca(base: &str) -> Self {
         use aster_acme::storage::account::{AccountKeyStore, AccountStore};
 
         let temp = tempfile::tempdir().unwrap();
         let directory =
-            aster_acme_protocol::url::AcmeUrl::new("https://127.0.0.1:1/directory").unwrap();
+            aster_acme_protocol::url::AcmeUrl::new(&format!("{base}/directory")).unwrap();
         let accounts =
             aster_acme_cli_storage::account::CliAccountStore::open(temp.path(), "default").unwrap();
         let signer = accounts
@@ -215,7 +40,7 @@ impl LocalFixture {
         account.state = aster_acme_core::account::AccountRecordState::Registered;
         account.last_status = Some(aster_acme_core::protocol::AccountStatus::Valid);
         account.account_url =
-            Some(aster_acme_protocol::url::AcmeUrl::new("https://127.0.0.1:1/account").unwrap());
+            Some(aster_acme_protocol::url::AcmeUrl::new(&format!("{base}/account")).unwrap());
         accounts.save(&account).await.unwrap();
         let run = crate::commands::cert::args::RunArgs {
             max_polls: Some(30),
@@ -305,7 +130,7 @@ async fn real_transactions_keep_not_due_material_unchanged_skip_unissued_and_con
         .open(&broken.name, &broken.operation_id)
         .await
         .unwrap();
-    // Change only the snapshot passed to the executor: failure must not mutate any generation.
+    // Change only the snapshot passed to the transaction: failure must not mutate any generation.
     drop(session);
     let mut records = aster_acme::storage::query::IssueView::Managed
         .project(fixture.store.query(IssueQuery::default()).await.unwrap())
@@ -342,7 +167,7 @@ async fn real_transactions_keep_not_due_material_unchanged_skip_unissued_and_con
         })
         .collect::<Vec<_>>();
     let token = CancellationToken::new();
-    let executor = Transaction {
+    let transaction = Transaction {
         settings: &fixture.settings,
         store: &fixture.store,
         run: &fixture.run,
@@ -352,7 +177,7 @@ async fn real_transactions_keep_not_due_material_unchanged_skip_unissued_and_con
         },
         cli: &fixture.cli,
     };
-    let report = run_batch(records, &executor, &token).await;
+    let report = run_batch(records, &transaction, &token).await;
     assert_eq!(report.summary().failed, 1);
     assert_eq!(report.summary().not_due, 1);
     assert_eq!(report.summary().skipped, 1);
@@ -398,7 +223,7 @@ async fn now_failure_is_reported_per_item_and_preserves_the_previous_in_use_cert
     let fixture = LocalFixture::create().await;
     let old = fixture.seed("web", true).await;
     let token = CancellationToken::new();
-    let executor = Transaction {
+    let transaction = Transaction {
         settings: &fixture.settings,
         store: &fixture.store,
         run: &fixture.run,
@@ -410,7 +235,7 @@ async fn now_failure_is_reported_per_item_and_preserves_the_previous_in_use_cert
     };
     let report = run_batch(
         fixture.store.query(IssueQuery::default()).await.unwrap(),
-        &executor,
+        &transaction,
         &token,
     )
     .await;
@@ -434,79 +259,6 @@ async fn now_failure_is_reported_per_item_and_preserves_the_previous_in_use_cert
 }
 
 #[tokio::test]
-async fn manual_only_batch_reports_action_required_and_pre_cancelled_batch_reports_cancelled() {
-    let executor = Executor {
-        calls: RefCell::new(vec![]),
-    };
-    let token = CancellationToken::new();
-    let report = run_batch(vec![record("manual")], &executor, &token).await;
-    let json: serde_json::Value = serde_json::from_str(
-        &render::batch::batch(
-            &report,
-            crate::common::session::Format::plain(true),
-            std::path::Path::new("/data"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(json["status"], "action_required");
-    assert_eq!(json["summary"]["completed"], 0);
-    token.cancel();
-    let report = run_batch(vec![record("later")], &executor, &token).await;
-    let json: serde_json::Value = serde_json::from_str(
-        &render::batch::batch(
-            &report,
-            crate::common::session::Format::plain(true),
-            std::path::Path::new("/data"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(json["status"], "cancelled");
-    assert_eq!(json["results"][0]["result"]["reason"], "batch_cancelled");
-}
-
-struct CommitThenCancel(CancellationToken);
-#[async_trait(?Send)]
-impl RenewalExecutor for CommitThenCancel {
-    async fn run(&self, record: &IssueRecord) -> CliResult<CertificateResult> {
-        self.0.cancel();
-        // Simulate an asynchronous deployment inventory/save after certificate commit.
-        tokio::time::sleep(Duration::from_millis(25)).await;
-        Ok(CertificateResult::Issuance(IssueOutcome::Completed {
-            record: Box::new(record.clone()),
-            cleanup: vec![],
-        }))
-    }
-}
-
-#[tokio::test]
-async fn completed_result_is_not_discarded_when_cancellation_arrives_after_commit() {
-    let token = CancellationToken::new();
-    let report = run_batch(
-        vec![record("committed"), record("later")],
-        &CommitThenCancel(token.clone()),
-        &token,
-    )
-    .await;
-    assert_eq!(report.summary().completed, 1);
-    assert_eq!(report.summary().cancelled, 0);
-    assert_eq!(report.summary().skipped, 1);
-    assert!(report.was_cancelled());
-    let json: serde_json::Value = serde_json::from_str(
-        &render::batch::batch(
-            &report,
-            crate::common::session::Format::plain(true),
-            std::path::Path::new("/data"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(json["status"], "cancelled");
-    assert_eq!(json["results"][0]["result"]["status"], "completed");
-}
-
-#[tokio::test]
 async fn certificate_lock_timeout_is_one_failure_and_does_not_stop_the_next_due_check() {
     let fixture = LocalFixture::create().await;
     let locked = fixture.seed("a-locked", true).await;
@@ -520,7 +272,7 @@ async fn certificate_lock_timeout_is_one_failure_and_does_not_stop_the_next_due_
         .project(fixture.store.query(IssueQuery::default()).await.unwrap())
         .unwrap();
     let token = CancellationToken::new();
-    let executor = Transaction {
+    let transaction = Transaction {
         settings: &fixture.settings,
         store: &fixture.store,
         run: &fixture.run,
@@ -530,7 +282,7 @@ async fn certificate_lock_timeout_is_one_failure_and_does_not_stop_the_next_due_
         },
         cli: &fixture.cli,
     };
-    let report = run_batch(records, &executor, &token).await;
+    let report = run_batch(records, &transaction, &token).await;
     assert_eq!(report.summary().failed, 1);
     assert_eq!(report.summary().not_due, 1);
     assert_eq!(
@@ -566,7 +318,7 @@ async fn missing_account_before_session_creation_gets_one_persisted_backoff() {
     )
     .unwrap();
     let token = CancellationToken::new();
-    let executor = Transaction {
+    let transaction = Transaction {
         settings: &fixture.settings,
         store: &fixture.store,
         run: &fixture.run,
@@ -576,7 +328,7 @@ async fn missing_account_before_session_creation_gets_one_persisted_backoff() {
         },
         cli: &fixture.cli,
     };
-    assert!(executor.run(&current).await.is_err());
+    assert!(transaction.run(&current).await.is_err());
     let saved = fixture
         .store
         .observe(&current.name, &current.operation_id)
@@ -596,7 +348,7 @@ async fn missing_account_before_session_creation_gets_one_persisted_backoff() {
             .is_some_and(|at| at > time::OffsetDateTime::now_utc())
     );
     // A second worker that already selected the old snapshot cannot increment again.
-    assert!(executor.run(&current).await.is_err());
+    assert!(transaction.run(&current).await.is_err());
     let saved = fixture
         .store
         .observe(&current.name, &current.operation_id)
@@ -652,7 +404,7 @@ async fn unreadable_account_key_and_fixed_csr_failures_are_checkpointed_before_s
             .unwrap();
         }
         let token = CancellationToken::new();
-        let executor = Transaction {
+        let transaction = Transaction {
             settings: &fixture.settings,
             store: &fixture.store,
             run: &fixture.run,
@@ -662,7 +414,7 @@ async fn unreadable_account_key_and_fixed_csr_failures_are_checkpointed_before_s
             },
             cli: &fixture.cli,
         };
-        assert!(executor.run(&current).await.is_err());
+        assert!(transaction.run(&current).await.is_err());
         let saved = fixture
             .store
             .observe(&current.name, &current.operation_id)
@@ -677,45 +429,7 @@ async fn unreadable_account_key_and_fixed_csr_failures_are_checkpointed_before_s
 }
 
 #[tokio::test]
-async fn all_not_due_report_has_one_table_and_one_sentence_without_zero_counters() {
-    let executor = Executor {
-        calls: RefCell::new(vec![]),
-    };
-    let mut second = record("not-due");
-    second.record.operation_id = "b".repeat(43);
-    let report = run_batch(
-        vec![record("not-due"), second],
-        &executor,
-        &CancellationToken::new(),
-    )
-    .await;
-    let human = render::batch::batch(
-        &report,
-        crate::common::session::Format::plain(false),
-        std::path::Path::new("/data"),
-    )
-    .unwrap();
-    assert!(human.contains("2 certificates checked; none due for renewal."));
-    assert_eq!(human.matches("Batch renewal results:").count(), 1);
-    assert!(!human.contains("Completed: 0"));
-    assert!(!human.contains("failed: 0"));
-    let machine: serde_json::Value = serde_json::from_str(
-        &render::batch::batch(
-            &report,
-            crate::common::session::Format::plain(true),
-            std::path::Path::new("/data"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(machine["summary"]["not_due"], 2);
-    assert_eq!(machine["summary"]["failed"], 0);
-    assert_eq!(machine["results"].as_array().unwrap().len(), 2);
-}
-
-#[tokio::test]
 async fn daemon_skips_manual_methods_and_only_allowed_methods_enter_existing_transaction() {
-    use crate::commands::cert::validation::ValidationMethod;
     for method in [
         ValidationMethod::ManualDns,
         ValidationMethod::DnsPersist,
@@ -727,34 +441,8 @@ async fn daemon_skips_manual_methods_and_only_allowed_methods_enter_existing_tra
     ] {
         let fixture = LocalFixture::create().await;
         let record = fixture.seed_with_validation("web", true, method).await;
-        let session = fixture
-            .store
-            .observe(&record.name, &record.operation_id)
-            .await
-            .unwrap();
-        let mut due = session.generation().await.unwrap().record;
-        due.renewal.as_mut().unwrap().renew_at =
-            time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
-        session.save(&due).await.unwrap();
-        drop(session);
-        let cancellation = CancellationToken::new();
-        let report = execute_automatic(
-            fixture.settings.clone(),
-            &fixture.store,
-            &fixture.run,
-            &fixture.cli,
-            &cancellation,
-            fixture
-                .store
-                .query(IssueQuery {
-                    in_use: Some(true),
-                    renewal_due_at: Some(time::OffsetDateTime::now_utc()),
-                    ..IssueQuery::default()
-                })
-                .await
-                .unwrap(),
-        )
-        .await;
+        fixture.make_due(&record).await;
+        let report = fixture.daemon_run_once().await;
         let records = fixture.store.query(IssueQuery::default()).await.unwrap();
         if method.automatic() {
             assert_eq!(
@@ -896,4 +584,72 @@ impl LocalFixture {
     }
 }
 
+impl LocalFixture {
+    /// Move the renewal time into the past, as time passing would.
+    async fn make_due(&self, record: &IssueRecord) {
+        let session = self
+            .store
+            .observe(&record.name, &record.operation_id)
+            .await
+            .unwrap();
+        let mut due = session.generation().await.unwrap().record;
+        due.renewal.as_mut().unwrap().renew_at =
+            time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
+        session.save(&due).await.unwrap();
+    }
+
+    /// `daemon run-once` over this data directory; returns its renewal stage.
+    async fn daemon_run_once(&self) -> RenewalBatch {
+        let args = crate::commands::daemon::RunOnceArgs {
+            local: crate::common::args::LocalArgs {
+                data_dir: Some(self.settings.data_dir.clone()),
+                json: true,
+            },
+            http: crate::common::args::HttpArgs {
+                request_timeout: Some(1),
+                ..crate::common::args::HttpArgs::default()
+            },
+            operation_timeout: Some(1),
+            poll_interval: None,
+            max_polls: Some(30),
+        };
+        let crate::commands::daemon::DaemonExecution::Cycle(report) =
+            crate::commands::daemon::execute(
+                crate::commands::daemon::DaemonCommand::RunOnce(args),
+                &self.cli,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("run-once must return a completed cycle");
+        };
+        report.renewals
+    }
+
+    /// `cert renew ARGS` through the parsed command entry.
+    async fn renew_command(
+        &self,
+        args: &[&str],
+    ) -> CliResult<crate::commands::cert::report::CertificateReport> {
+        let mut words = vec!["aster-acme".to_owned(), "cert".into(), "renew".into()];
+        words.extend(args.iter().map(|arg| (*arg).to_owned()));
+        words.extend([
+            "--data-dir".into(),
+            self.settings.data_dir.display().to_string(),
+            "--json".into(),
+            "--request-timeout".into(),
+            "1".into(),
+            "--operation-timeout".into(),
+            "1".into(),
+        ]);
+        let crate::app::Command::Cert { command } =
+            <crate::app::Args as clap::Parser>::parse_from(words).command
+        else {
+            panic!("expected certificate command");
+        };
+        crate::commands::cert::execute::execute(command, &self.cli).await
+    }
+}
+
+mod batch;
 mod provider_registry;

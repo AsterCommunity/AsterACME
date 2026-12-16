@@ -1,6 +1,6 @@
 //! Foreground, serial maintenance loop. No scheduler state is duplicated in memory.
 use crate::{
-    commands::daemon::{DaemonReport, DaemonStopped, RunOnceArgs, execute_cycle, render},
+    commands::daemon::{DaemonStopped, RunOnceArgs, execute_cycle, render},
     common::{
         context::{CliSettings, CommandContext},
         error::CliResult,
@@ -38,13 +38,7 @@ pub(super) async fn run(
     if !cancellation.is_cancelled() {
         render::started(&cli.output, interval, &settings.data_dir)?;
     }
-    let task = MaintenanceCycle {
-        args: &args,
-        settings: &settings,
-        store: &store,
-        cli,
-    };
-    let statistics = run_loop(&task, interval, cli, &cancellation).await?;
+    let statistics = run_loop(&args, &settings, &store, interval, cli, &cancellation).await?;
     let stopped = DaemonStopped {
         cycles: statistics.cycles,
         failed_cycles: statistics.failed_cycles,
@@ -54,25 +48,6 @@ pub(super) async fn run(
     Ok(stopped)
 }
 
-#[async_trait::async_trait(?Send)]
-trait Cycle {
-    async fn execute(&self, cancellation: &CancellationToken) -> CliResult<DaemonReport>;
-}
-
-struct MaintenanceCycle<'a> {
-    args: &'a RunOnceArgs,
-    settings: &'a CliSettings,
-    store: &'a CliIssueStore,
-    cli: &'a CommandContext,
-}
-
-#[async_trait::async_trait(?Send)]
-impl Cycle for MaintenanceCycle<'_> {
-    async fn execute(&self, cancellation: &CancellationToken) -> CliResult<DaemonReport> {
-        execute_cycle(self.args, self.settings, self.store, self.cli, cancellation).await
-    }
-}
-
 #[derive(Default)]
 struct Statistics {
     cycles: u64,
@@ -80,7 +55,9 @@ struct Statistics {
 }
 
 async fn run_loop(
-    task: &dyn Cycle,
+    args: &RunOnceArgs,
+    settings: &CliSettings,
+    store: &CliIssueStore,
     interval: Duration,
     cli: &CommandContext,
     cancellation: &CancellationToken,
@@ -91,7 +68,7 @@ async fn run_loop(
         statistics.cycles = statistics.cycles.saturating_add(1);
         // Await the whole transaction. Selecting cancellation around this future
         // would drop started issuance/publication and lose committed reports.
-        let result = task.execute(cancellation).await;
+        let result = execute_cycle(args, settings, store, cli, cancellation).await;
         let failed = render::cycle(&cli.output, statistics.cycles, &result)?;
         if failed {
             statistics.failed_cycles = statistics.failed_cycles.saturating_add(1);

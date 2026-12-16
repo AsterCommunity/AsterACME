@@ -18,7 +18,6 @@ use aster_acme::storage::issuance::IssueStore;
 use aster_acme::storage::query::{IssueQuery, IssueView};
 use aster_acme_cli_storage::issuance::CliIssueStore;
 use aster_acme_core::renewal::RenewalTiming;
-use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
 pub(super) async fn execute(
@@ -58,7 +57,7 @@ pub(super) async fn execute(
             }
             let cancellation = CancellationToken::new();
             let _signal = crate::common::signal::InterruptGuard::new(cancellation.clone());
-            let executor = Transaction {
+            let transaction = Transaction {
                 settings: &settings,
                 store: &store,
                 run: &run,
@@ -68,7 +67,7 @@ pub(super) async fn execute(
                 },
                 cli,
             };
-            let report = run_batch(records, &executor, &cancellation).await;
+            let report = run_batch(records, &transaction, &cancellation).await;
             Ok(crate::commands::cert::report::CertificateReport::Batch {
                 report,
                 data_dir: settings.data_dir,
@@ -97,7 +96,7 @@ pub(super) async fn execute(
             let selected = records.iter().find(|generation| generation.record.name == name).ok_or(
                 "No in-use certificate is selected. Complete an initial issuance before renewing.",
             )?;
-            let executor = Transaction {
+            let transaction = Transaction {
                 settings: &settings,
                 store: &store,
                 run: &run,
@@ -107,40 +106,12 @@ pub(super) async fn execute(
                 },
                 cli,
             };
-            let result = executor.run(&selected.record).await?;
+            let result = transaction.run(&selected.record).await?;
             Ok(crate::commands::cert::report::CertificateReport::Result {
                 result,
                 data_dir: settings.data_dir,
             })
         }
-    }
-}
-
-/// Run unattended renewals for daemon-owned candidates. Method eligibility is
-/// checked before the existing transaction, which still revalidates under lease.
-pub(crate) async fn execute_automatic(
-    settings: CliSettings,
-    store: &CliIssueStore,
-    run: &RunInput,
-    cli: &crate::common::context::CommandContext,
-    cancellation: &CancellationToken,
-    candidates: Vec<Generation>,
-) -> RenewalBatch {
-    let executor = Transaction {
-        settings: &settings,
-        store,
-        run,
-        renewal: RenewalRun::Automatic { cancellation },
-        cli,
-    };
-    run_batch(candidates, &executor, cancellation).await
-}
-
-#[async_trait(?Send)]
-trait RenewalExecutor {
-    async fn run(&self, record: &IssueRecord) -> CliResult<CertificateResult>;
-    fn skip_reason(&self, _record: &IssueRecord) -> Option<SkipReason> {
-        None
     }
 }
 
@@ -170,16 +141,16 @@ impl RenewalRun<'_> {
     }
 }
 
+/// One renewal transaction per certificate, sharing the command's settings.
 pub(crate) struct Transaction<'a> {
-    settings: &'a CliSettings,
-    store: &'a CliIssueStore,
-    run: &'a RunInput,
-    renewal: RenewalRun<'a>,
-    cli: &'a crate::common::context::CommandContext,
+    pub(crate) settings: &'a CliSettings,
+    pub(crate) store: &'a CliIssueStore,
+    pub(crate) run: &'a RunInput,
+    pub(crate) renewal: RenewalRun<'a>,
+    pub(crate) cli: &'a crate::common::context::CommandContext,
 }
 
-#[async_trait(?Send)]
-impl RenewalExecutor for Transaction<'_> {
+impl Transaction<'_> {
     async fn run(&self, record: &IssueRecord) -> CliResult<CertificateResult> {
         let (mode, key_algorithm) = match &self.renewal {
             RenewalRun::Single { key_algorithm, .. } => {
@@ -248,9 +219,9 @@ impl RenewalExecutor for Transaction<'_> {
 
 // Input is an inventory snapshot of stable managed identities, not all historical
 // orders. The transaction rechecks in_use under lease before creating any material.
-async fn run_batch(
+pub(crate) async fn run_batch(
     generations: Vec<Generation>,
-    executor: &dyn RenewalExecutor,
+    transaction: &Transaction<'_>,
     cancellation: &CancellationToken,
 ) -> RenewalBatch {
     let mut entries = Vec::with_capacity(generations.len());
@@ -260,23 +231,12 @@ async fn run_batch(
             RenewalResult::Skipped(SkipReason::BatchCancelled)
         } else if generation.selection == Selection::Historical {
             RenewalResult::Skipped(SkipReason::NoInUseCertificate)
-        } else if let Some(reason) = executor.skip_reason(&record) {
+        } else if let Some(reason) = transaction.skip_reason(&record) {
             RenewalResult::Skipped(reason)
         } else {
-            // Executor owns cancellation through durable issuance completion and
-            // deployment reporting. Do not drop committed work at this outer boundary.
-            match executor.run(&record).await {
-                Ok(outcome) => RenewalResult::Outcome(outcome),
-                Err(_) if cancellation.is_cancelled() => RenewalResult::Cancelled,
-                Err(error) if error.is::<crate::common::terminal::Canceled>() => {
-                    cancellation.cancel();
-                    RenewalResult::Cancelled
-                }
-                Err(error) => {
-                    let (message, hint) = diagnostic(error.as_ref());
-                    RenewalResult::Failed { message, hint }
-                }
-            }
+            // The transaction owns cancellation through durable issuance completion
+            // and deployment reporting. Do not drop committed work at this boundary.
+            classify(transaction.run(&record).await, cancellation)
         };
         entries.push(RenewalEntry {
             name: record.name.as_str().into(),
@@ -286,6 +246,27 @@ async fn run_batch(
     RenewalBatch {
         entries,
         cancelled: cancellation.is_cancelled(),
+    }
+}
+
+/// A committed result stays a result even when cancellation arrived after it;
+/// only a failed transaction becomes `Cancelled`. A terminal interrupt inside
+/// one transaction stops the rest of the batch.
+fn classify(
+    result: CliResult<CertificateResult>,
+    cancellation: &CancellationToken,
+) -> RenewalResult {
+    match result {
+        Ok(outcome) => RenewalResult::Outcome(outcome),
+        Err(_) if cancellation.is_cancelled() => RenewalResult::Cancelled,
+        Err(error) if error.is::<crate::common::terminal::Canceled>() => {
+            cancellation.cancel();
+            RenewalResult::Cancelled
+        }
+        Err(error) => {
+            let (message, hint) = diagnostic(error.as_ref());
+            RenewalResult::Failed { message, hint }
+        }
     }
 }
 
