@@ -23,27 +23,15 @@ use x509_parser::prelude::FromDer as _;
 
 pub mod authority;
 
-/// Caller selection; never inferred from missing account files or a rejected request.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RevocationSigningMethod {
-    /// Authorize with an account kid.
-    #[default]
-    Account,
-    /// Authorize with the certificate public JWK.
-    CertificateKey,
-}
-
-impl RevocationSigningMethod {
-    /// Explicit choices shared by embedders and CLI parsers.
-    pub const ALL: [Self; 2] = [Self::Account, Self::CertificateKey];
-    /// Stable selection and diagnostic name.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Account => "account",
-            Self::CertificateKey => "certificate-key",
-        }
+aster_forge_macros::str_enum! {
+    /// Caller selection; never inferred from missing account files or a rejected request.
+    #[derive(Default)]
+    pub enum RevocationSigningMethod {
+        /// Authorize with an account kid.
+        #[default]
+        Account => "account",
+        /// Authorize with the certificate public JWK.
+        CertificateKey => "certificate-key",
     }
 }
 

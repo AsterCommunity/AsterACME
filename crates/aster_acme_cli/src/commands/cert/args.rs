@@ -97,15 +97,10 @@ pub(crate) struct RevokeArgs {
 fn revocation_signing_parser()
 -> impl clap::builder::TypedValueParser<Value = aster_acme::revocation::RevocationSigningMethod> {
     use aster_acme::revocation::RevocationSigningMethod;
-    clap::builder::PossibleValuesParser::new(
-        RevocationSigningMethod::ALL.map(RevocationSigningMethod::name),
+    crate::common::args::closed_value_parser(
+        RevocationSigningMethod::ALL,
+        RevocationSigningMethod::as_str,
     )
-    .try_map(|value: String| {
-        RevocationSigningMethod::ALL
-            .into_iter()
-            .find(|method| method.name() == value)
-            .ok_or_else(|| "unknown revocation signing method".to_owned())
-    })
 }
 
 /// One saved generation, shared by read-only inspection and revocation.

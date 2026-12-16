@@ -84,7 +84,7 @@ pub(in crate::commands::cert) fn list(
         rows.push([
             output::safe(record.name.as_str()),
             domain_summary(record),
-            record.key_algorithm.name().into(),
+            record.key_algorithm.as_str().into(),
             timestamp(Some(record.created_at)),
             request_status(record, now).into(),
             record

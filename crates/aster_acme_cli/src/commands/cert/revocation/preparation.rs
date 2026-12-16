@@ -113,7 +113,7 @@ pub(super) async fn prepare(
                 .join(", "),
             target.directory.as_str(),
             reason.map_or_else(|| "not specified".into(), |reason| reason.to_string()),
-            signing_method.name(),
+            signing_method.as_str(),
             fingerprint
         ),
         "Revoke this certificate?",

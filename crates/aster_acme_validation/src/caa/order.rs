@@ -64,13 +64,12 @@ impl BeforeOrder for OrderCaa<'_> {
             };
             &system
         };
-        let method = record.challenge.name().to_ascii_lowercase();
         let checker = Caa::new(
             lookup,
             Request {
                 issuers: &directory.meta.caa_identities,
                 account_uri: Some(record.account_url.as_str()),
-                method: &method,
+                method: record.challenge.as_str(),
                 wildcard: false,
             },
         );

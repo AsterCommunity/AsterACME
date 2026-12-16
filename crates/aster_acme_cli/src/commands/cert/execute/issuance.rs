@@ -345,7 +345,7 @@ pub(super) async fn prepare_session(
                 MessageKind::Info,
                 &format!(
                     "Certificate key type: {} (saved)",
-                    record.key_algorithm.name()
+                    record.key_algorithm.as_str()
                 ),
             );
             let session = store.open(&record.name, &record.operation_id).await?;
@@ -376,7 +376,7 @@ pub(super) async fn prepare_session(
             );
             progress.output.progress(
                 MessageKind::Info,
-                &format!("Certificate key type: {}", request.key_algorithm.name()),
+                &format!("Certificate key type: {}", request.key_algorithm.as_str()),
             );
             progress.output.progress(
                 MessageKind::Info,

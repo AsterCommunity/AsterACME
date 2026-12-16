@@ -218,7 +218,7 @@ fn verify(key: &SoftwareSigningKey, jws: &FlattenedJws) {
 
 #[tokio::test]
 async fn both_authorities_sign_exact_der_reason_nonce_and_exclusive_identity() {
-    for mode in RevocationSigningMethod::ALL {
+    for mode in RevocationSigningMethod::ALL.iter().copied() {
         let mut f = Fixture::new().await;
         f.reply(ResponseTemplate::new(200)).await;
         let service = f.service(mode);

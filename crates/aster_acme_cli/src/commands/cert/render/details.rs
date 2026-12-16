@@ -18,7 +18,7 @@ pub(in crate::commands::cert::render) fn request_lines(
     let mut lines = vec![
         output::styled(&output::safe(record.name.as_str()), Style::BoldCyan, color),
         field("Request:", &record.operation_id, color),
-        field("Key type:", record.key_algorithm.name(), color),
+        field("Key type:", record.key_algorithm.as_str(), color),
         field(
             "Validation:",
             &output::safe(&format!(
@@ -138,7 +138,7 @@ pub(in crate::commands::cert::render) fn revocation_lines(
         color,
     ));
     if let Some(signer) = &record.revocation.signer {
-        lines.push(field("Revocation signer:", signer.method().name(), color));
+        lines.push(field("Revocation signer:", signer.method().as_str(), color));
     }
     if let Some(at) = record.revocation.confirmed_at {
         lines.push(field("Revoked at:", &timestamp(Some(at)), color));

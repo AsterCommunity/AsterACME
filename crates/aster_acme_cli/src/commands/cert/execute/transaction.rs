@@ -216,7 +216,7 @@ pub(super) fn report_material(
     if record.renewal_of.is_some() {
         let change = match previous_algorithm {
             Some(previous) if previous != record.key_algorithm => {
-                format!(" (previous: {})", previous.name())
+                format!(" (previous: {})", previous.as_str())
             }
             _ => String::new(),
         };
@@ -225,7 +225,7 @@ pub(super) fn report_material(
             &format!(
                 "Renewing {} with {}{}",
                 record.name.as_str(),
-                record.key_algorithm.name(),
+                record.key_algorithm.as_str(),
                 change
             ),
         );

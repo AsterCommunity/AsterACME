@@ -38,13 +38,24 @@ pub(crate) fn parse_account_name(value: &str) -> Result<String, String> {
         })
 }
 
-pub(crate) fn key_algorithm_parser() -> impl clap::builder::TypedValueParser<Value = KeyAlgorithm> {
+/// The one parser for a closed `str_enum!` value: clap lists the values and
+/// the type's own `FromStr` builds it, so there is no second spelling table.
+pub(crate) fn closed_value_parser<T>(
+    values: &'static [T],
+    name: fn(T) -> &'static str,
+) -> impl clap::builder::TypedValueParser<Value = T>
+where
+    T: std::str::FromStr + Copy + Clone + Send + Sync + 'static,
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
     clap::builder::TypedValueParser::try_map(
-        clap::builder::PossibleValuesParser::new(KeyAlgorithm::ALL.map(KeyAlgorithm::name)),
-        |value: String| {
-            KeyAlgorithm::from_name(&value).ok_or_else(|| "unknown key algorithm".to_owned())
-        },
+        clap::builder::PossibleValuesParser::new(values.iter().map(|value| name(*value))),
+        |value: String| value.parse::<T>(),
     )
+}
+
+pub(crate) fn key_algorithm_parser() -> impl clap::builder::TypedValueParser<Value = KeyAlgorithm> {
+    closed_value_parser(KeyAlgorithm::ALL, KeyAlgorithm::as_str)
 }
 
 #[cfg(test)]

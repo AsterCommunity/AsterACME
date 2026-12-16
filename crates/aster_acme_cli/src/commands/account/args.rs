@@ -162,7 +162,7 @@ impl From<LocalTargetArgs> for AccountArgs {
 #[derive(Clone, clap::Args, Default)]
 pub(crate) struct CaArgs {
     /// Public CA preset; letsencrypt, zerossl or google.
-    #[arg(long, value_parser = crate::ca::ProviderParser, conflicts_with = "ca_directory")]
+    #[arg(long, value_parser = crate::ca::provider_parser(), conflicts_with = "ca_directory")]
     pub(crate) ca: Option<aster_acme_protocol::directory::Provider>,
     /// Full ACME directory URL; must match an existing account's bound CA.
     #[arg(long, value_name = "URL", conflicts_with = "ca")]

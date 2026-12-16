@@ -587,9 +587,9 @@ pub(super) async fn rotate_key(
     let expected = checked.record();
     let old_algorithm = checked.old_signer().algorithm();
     let new_label = match args.key_algorithm {
-        Some(algorithm) => algorithm.name(),
+        Some(algorithm) => algorithm.as_str(),
         None if checked.record().key_rotation.is_some() => "saved staged key",
-        None => old_algorithm.name(),
+        None => old_algorithm.as_str(),
     };
     drop(checked);
     terminal::confirm_action(
@@ -597,7 +597,7 @@ pub(super) async fn rotate_key(
             "Rotate account signing key\n  Name: {}\n  CA: {}\n  Key type: {} → {}\n\nThe new key will replace this account's signing key.\nAn unfinished rotation will be reconciled using its saved new key.",
             output::safe(&context.name),
             output::safe(context.directory.as_str()),
-            old_algorithm.name(),
+            old_algorithm.as_str(),
             new_label
         ),
         "Rotate or reconcile this key?",

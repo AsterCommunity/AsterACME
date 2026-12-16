@@ -17,16 +17,19 @@ fn every_supported_algorithm_generates_valid_csr_and_matching_certificate_artifa
         CertificateParams::new(Vec::<String>::new()).unwrap(),
         KeyPair::generate().unwrap(),
     );
-    for algorithm in KeyAlgorithm::ALL {
+    for algorithm in KeyAlgorithm::ALL.iter().copied() {
         let material = certificate::generate(&identifiers, algorithm).unwrap();
         algorithm.validate_key(&material.key).unwrap();
-        assert_eq!(serde_json::to_value(algorithm).unwrap(), algorithm.name());
+        assert_eq!(serde_json::to_value(algorithm).unwrap(), algorithm.as_str());
         assert_eq!(
             serde_json::from_str::<KeyAlgorithm>(&serde_json::to_string(&algorithm).unwrap())
                 .unwrap(),
             algorithm
         );
-        assert_eq!(KeyAlgorithm::from_name(algorithm.name()), Some(algorithm));
+        assert_eq!(
+            algorithm.as_str().parse::<KeyAlgorithm>().ok(),
+            Some(algorithm)
+        );
         let (rest, csr) =
             x509_parser::certification_request::X509CertificationRequest::from_der(&material.csr)
                 .unwrap();
@@ -88,10 +91,10 @@ fn every_supported_algorithm_generates_valid_csr_and_matching_certificate_artifa
 fn invalid_choice_and_key_data_fail_without_fallback() {
     assert_eq!(KeyAlgorithm::default(), KeyAlgorithm::EcdsaP256);
     for value in ["rsa-1024", "rsa-16384", "ec-257", "", "ECDSA-P256"] {
-        assert!(KeyAlgorithm::from_name(value).is_none());
+        assert!(value.parse::<KeyAlgorithm>().is_err());
         assert!(serde_json::from_str::<KeyAlgorithm>(&format!("\"{value}\"")).is_err());
     }
-    for algorithm in KeyAlgorithm::ALL {
+    for algorithm in KeyAlgorithm::ALL.iter().copied() {
         assert!(algorithm.validate_key(b"invalid pkcs8").is_err());
     }
 }

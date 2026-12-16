@@ -102,3 +102,59 @@ fn resolver_initialization_cause_survives_every_unavailable_report_entry() {
     }
     assert_eq!(unavailable(0, &error.to_string()).observations.len(), 0);
 }
+
+struct Methods(&'static str);
+#[async_trait]
+impl Lookup for Methods {
+    async fn lookup(&self, _: &str) -> Result<Vec<Property>, LookupError> {
+        Ok(vec![Property {
+            critical: false,
+            tag: "issue".into(),
+            value: format!("ca.example; validationmethods={}", self.0).into_bytes(),
+        }])
+    }
+}
+
+#[tokio::test]
+async fn each_challenge_type_matches_its_rfc_8657_method_label() {
+    use aster_acme::challenge::ChallengeKind;
+    let mut directory = Directory {
+        new_nonce: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/nonce").unwrap(),
+        new_account: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/account").unwrap(),
+        new_order: None,
+        key_change: None,
+        revoke_cert: None,
+        renewal_info: None,
+        meta: aster_acme_protocol::directory::DirectoryMeta::default(),
+        extensions: std::collections::BTreeMap::new(),
+    };
+    directory.meta.caa_identities = vec!["ca.example".into()];
+    let execution = ExecutionContext {
+        cancellation: tokio_util::sync::CancellationToken::new(),
+        deadline: Instant::now() + Duration::from_secs(5),
+    };
+    for (challenge, label) in [
+        (ChallengeKind::Http01, "http-01"),
+        (ChallengeKind::Dns01, "dns-01"),
+        (ChallengeKind::DnsPersist01, "dns-persist-01"),
+        (ChallengeKind::TlsAlpn01, "tls-alpn-01"),
+    ] {
+        let mut saved = record();
+        saved.challenge = challenge;
+        for (other, expected) in [
+            (label, CaaObservation::Matches),
+            ("other-01", CaaObservation::NoMatch),
+        ] {
+            let lookup = Methods(other);
+            let report = OrderCaa::new(&lookup, Runner::default())
+                .check(&directory, &saved, &execution)
+                .await
+                .unwrap();
+            assert_eq!(
+                report.observations[0].result.as_ref().unwrap().observation,
+                expected,
+                "{label} against {other}"
+            );
+        }
+    }
+}

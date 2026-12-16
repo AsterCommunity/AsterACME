@@ -61,14 +61,14 @@ pub fn refresh_due(record: &IssueRecord, now: OffsetDateTime) -> bool {
         })
 }
 
-/// Provenance of a saved renewal time, independent of last-query success.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RenewalSource {
-    /// Uniformly sampled inside the CA's suggested window.
-    Ari,
-    /// Local randomized fallback derived from the certificate's validity interval.
-    Fallback,
+aster_forge_macros::str_enum! {
+    /// Provenance of a saved renewal time, independent of last-query success.
+    pub enum RenewalSource {
+        /// Uniformly sampled inside the CA's suggested window.
+        Ari => "ari",
+        /// Local randomized fallback derived from the certificate's validity interval.
+        Fallback => "fallback",
+    }
 }
 
 /// Durable per-certificate schedule; timestamps preserve [RFC 3339](https://datatracker.ietf.org/doc/html/rfc3339) precision on disk.

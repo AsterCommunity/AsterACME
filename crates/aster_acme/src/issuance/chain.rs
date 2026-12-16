@@ -187,14 +187,14 @@ pub struct ChainIdentity {
     pub fingerprint_sha256: String,
 }
 
-/// Why an operation used the CA default instead of its saved soft preference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChainFallbackReason {
-    /// No validated candidate matched the preference.
-    Unavailable,
-    /// Multiple distinct chain identities matched the preference.
-    Ambiguous,
+aster_forge_macros::str_enum! {
+    /// Why an operation used the CA default instead of its saved soft preference.
+    pub enum ChainFallbackReason {
+        /// No validated candidate matched the preference.
+        Unavailable => "unavailable",
+        /// Multiple distinct chain identities matched the preference.
+        Ambiguous => "ambiguous",
+    }
 }
 
 /// Durable fallback evidence, carried in the final operation result as well as

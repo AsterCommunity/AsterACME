@@ -1,12 +1,7 @@
 //! Wire and storage spellings of the closed string enums, recorded before
 //! `str_enum!` replaced their hand-written tables (#108): every value must
 //! stay byte-for-byte the same.
-#![expect(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions"
-)]
+#![expect(clippy::unwrap_used, clippy::panic, reason = "test assertions")]
 
 use aster_acme::{
     challenge::ChallengeKind, crypto::key_algorithm::KeyAlgorithm,
@@ -61,9 +56,9 @@ fn actual() -> Value {
     ];
     let sources = [RenewalSource::Ari, RenewalSource::Fallback];
     json!({
-        "KeyAlgorithm": entries(&KeyAlgorithm::ALL, |value| Some(value.name())),
-        "RevocationSigningMethod": entries(&RevocationSigningMethod::ALL, |value| Some(value.name())),
-        "Provider": entries(&Provider::ALL, |value| Some(value.name())),
+        "KeyAlgorithm": entries(KeyAlgorithm::ALL, |value| Some(value.as_str())),
+        "RevocationSigningMethod": entries(RevocationSigningMethod::ALL, |value| Some(value.as_str())),
+        "Provider": entries(Provider::ALL, |value| Some(value.as_str())),
         "ChallengeKind": entries(&challenges, |value| Some(value.name())),
         "SignatureAlgorithm": entries(&signatures, |_| None),
         "ChainFallbackReason": entries(&fallbacks, |_| None),

@@ -83,8 +83,8 @@ pub enum AdmissionError {
     /// the caller resumes the unfinished renewal with its own algorithm or removes it.
     #[error(
         "an unfinished renewal uses {}; resume it with that key type or remove it before requesting {}",
-        pending.name(),
-        requested.name()
+        pending.as_str(),
+        requested.as_str()
     )]
     KeyAlgorithmConflict {
         /// Algorithm of the unfinished renewal's fixed key and CSR.
