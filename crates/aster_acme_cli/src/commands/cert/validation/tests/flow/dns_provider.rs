@@ -9,8 +9,8 @@ use aster_acme::{
     challenge::ChallengeMaterial,
     issuance::{IssueError, IssueExecution, IssueOutcome},
     solver::{
-        ChallengePublication, ChallengeSolver, CleanupResult as SolverCleanupResult,
-        ExecutionContext, PublicationReceiptUpdate, ReadyResult,
+        ChallengePublication, ChallengeSolver, CleanupOutcome, DnsPublication, ExecutionContext,
+        PublicationReceiptUpdate, PublicationReport, ReadyOutcome,
     },
 };
 use aster_acme_dns::{

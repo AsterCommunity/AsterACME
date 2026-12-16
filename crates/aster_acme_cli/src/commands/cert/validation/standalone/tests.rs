@@ -1,5 +1,6 @@
 //! Real loopback sockets exercise parsing, publication, bounds and release semantics.
 use crate::commands::cert::validation::standalone::*;
+use crate::commands::cert::validation::tests::ReadyOutcomeExt as _;
 use crate::commands::cert::validation::tests::publications;
 use crate::commands::cert::validation::tests::{THUMBPRINT, execution, http01, progress};
 use std::time::{Duration, Instant};
@@ -188,6 +189,7 @@ async fn idempotent_publication_can_add_material_but_never_replace_it() {
             .cleanup(&publications(&[]), &execution())
             .await
             .unwrap()
+            .outcome
             .failure
             .is_none()
     );
@@ -321,7 +323,8 @@ async fn oversized_headers_are_rejected_without_stopping_listener() {
             )
             .await
             .unwrap()
-            .ready
+            .outcome
+            .is_ready()
     );
     solver.shutdown().await;
 }

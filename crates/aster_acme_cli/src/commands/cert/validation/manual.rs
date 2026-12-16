@@ -7,7 +7,7 @@ use crate::common::output::MessageKind;
 use aster_acme::issuance::PublicationError;
 use aster_acme::{
     challenge::ChallengeMaterial,
-    solver::{ChallengePublication, ExecutionContext, ReadyResult},
+    solver::{ChallengePublication, ExecutionContext, PublicationReport, ReadyOutcome},
 };
 use async_trait::async_trait;
 
@@ -52,7 +52,7 @@ impl ChallengeSolver for Manual {
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<ReadyResult, IssueError> {
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
         execution.check().map_err(IssueError::from)?;
         let requirements = publications
             .iter()
@@ -76,7 +76,7 @@ impl ChallengeSolver for Manual {
             });
         match (reused, self.saved, self.interactive, self.yes) {
             (false, false, _, true) | (false, _, false, false) => {
-                return Ok(ReadyResult::default());
+                return Ok(PublicationReport::new(ReadyOutcome::ActionRequired));
             }
             _ => {}
         }
@@ -137,15 +137,12 @@ impl ChallengeSolver for Manual {
                 .map_err(|_| confirmation_failure("reader stopped"))??;
             self.shutdown().await;
             if !confirmed {
-                return Ok(ReadyResult::default());
+                return Ok(PublicationReport::new(ReadyOutcome::ActionRequired));
             }
         }
         match self.method {
             ChallengeKind::Dns01 | ChallengeKind::DnsPersist01 | ChallengeKind::Http01 => {
-                Ok(ReadyResult {
-                    ready: true,
-                    ..ReadyResult::default()
-                })
+                Ok(PublicationReport::new(ReadyOutcome::Ready))
             }
             ChallengeKind::TlsAlpn01 => Err(IssueError::from(PublicationError::Material {
                 detail: "manual TLS-ALPN is not implemented",
@@ -180,6 +177,7 @@ fn confirmation_failure(cause: impl std::fmt::Display) -> IssueError {
 #[cfg(test)]
 mod tests {
     use crate::commands::cert::validation::manual::*;
+    use crate::commands::cert::validation::tests::ReadyOutcomeExt as _;
     use crate::commands::cert::validation::tests::publications;
 
     #[tokio::test]
@@ -228,10 +226,10 @@ mod tests {
         match mode.as_str() {
             "yes" | "yes-word" | "replace" | "uppercase" | "insert" | "invalid" | "limit"
             | "paste" => {
-                assert!(result.unwrap().unwrap().ready);
+                assert!(result.unwrap().unwrap().outcome.is_ready());
             }
             "no" | "no-word" | "default" | "erase" | "delete" => {
-                assert!(!result.unwrap().unwrap().ready);
+                assert!(!result.unwrap().unwrap().outcome.is_ready());
             }
             "shutdown" => assert!(result.is_err()),
             "timeout" => assert!(matches!(result.unwrap(), Err(IssueError::TimedOut))),

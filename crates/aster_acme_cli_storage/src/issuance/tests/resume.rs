@@ -453,7 +453,8 @@ impl ChallengeSolver for PublicationOutlivesOrder {
         &self,
         _records: &[aster_acme::solver::ChallengePublication],
         _execution: &ExecutionContext,
-    ) -> Result<aster_acme::solver::ReadyResult, IssueError> {
+    ) -> Result<aster_acme::solver::PublicationReport<aster_acme::solver::ReadyOutcome>, IssueError>
+    {
         self.started.store(true, Ordering::SeqCst);
         let expires = self
             .order_expires
@@ -463,10 +464,9 @@ impl ChallengeSolver for PublicationOutlivesOrder {
         while time::OffsetDateTime::now_utc() <= expires {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        Ok(aster_acme::solver::ReadyResult {
-            ready: true,
-            ..Default::default()
-        })
+        Ok(aster_acme::solver::PublicationReport::new(
+            aster_acme::solver::ReadyOutcome::Ready,
+        ))
     }
 }
 

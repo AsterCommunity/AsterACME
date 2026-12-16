@@ -2,7 +2,7 @@
 use crate::{
     challenge::{ChallengeMaterial, PublicationLifetime},
     issuance::{AuthorizationRecord, IssueError, IssueRecord},
-    solver::{ChallengePublication, ChallengeSolver},
+    solver::{ChallengePublication, ChallengeSolver, ReadyOutcome},
     storage::issuance::IssueSession,
 };
 use aster_acme_core::workflow::SubmissionState;
@@ -13,6 +13,9 @@ pub(super) async fn prepare(
     solver: &dyn ChallengeSolver,
     execution: &crate::solver::ExecutionContext,
 ) -> Result<(), IssueError> {
+    let Some(dns) = solver.dns_publication() else {
+        return Ok(());
+    };
     check_retry(record)?;
     execution.check().map_err(IssueError::from)?;
     let publications = record
@@ -21,7 +24,7 @@ pub(super) async fn prepare(
         .filter(|auth| auth.validation_requirement.is_some())
         .map(publication)
         .collect::<Result<Vec<_>, _>>()?;
-    let plans = solver.prepare(&publications, execution).await?;
+    let plans = dns.prepare(&publications, execution).await?;
     if plans.is_empty() {
         return Ok(());
     }
@@ -201,18 +204,18 @@ pub(super) async fn cleanup_saved(
     if pending.is_empty() {
         return Ok(());
     }
-    if solver.requires_receipt() {
+    if solver.dns_publication().is_some() {
         let recover = pending
             .iter()
             .filter(|publication| publication.receipt.is_none() && publication.plan.is_some())
             .cloned()
             .collect::<Vec<_>>();
         if !recover.is_empty() {
-            let result = solver.ready(&recover, execution).await?;
-            if checkpoint(record, &result.receipts, result.retry_at)? {
+            let report = solver.ready(&recover, execution).await?;
+            if checkpoint(record, &report.receipts, report.retry_at)? {
                 session.save(record).await?;
             }
-            if let Some(error) = result.failure {
+            if let ReadyOutcome::Failed(error) = report.outcome {
                 return Err(error);
             }
             check_retry(record)?;
@@ -231,10 +234,11 @@ pub(super) async fn cleanup_saved(
         })
         .map(publication)
         .collect::<Result<Vec<_>, _>>()?;
-    let result = solver.cleanup(&pending, execution).await?;
-    if checkpoint(record, &[], result.retry_at)? {
+    let report = solver.cleanup(&pending, execution).await?;
+    if checkpoint(record, &report.receipts, report.retry_at)? {
         session.save(record).await?;
     }
+    let result = report.outcome;
     let expected = pending
         .iter()
         .map(|publication| publication.publication_id.as_str())

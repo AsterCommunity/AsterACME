@@ -7,7 +7,9 @@ use crate::common::output::MessageKind;
 use aster_acme::{
     challenge::ChallengeMaterial,
     issuance::{ListenerFailure, ListenerKind, PublicationError},
-    solver::{ChallengePublication, CleanupResult, ExecutionContext, ReadyResult, RestoreResult},
+    solver::{
+        ChallengePublication, CleanupOutcome, ExecutionContext, PublicationReport, ReadyOutcome,
+    },
 };
 use async_trait::async_trait;
 use http_body_util::Full;
@@ -113,45 +115,41 @@ impl ChallengeSolver for Standalone {
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<ReadyResult, IssueError> {
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
         let requirements = publications
             .iter()
             .map(|publication| publication.requirement.clone())
             .collect::<Vec<_>>();
         self.publish(&requirements, execution).await?;
-        Ok(ReadyResult {
-            ready: true,
-            ..ReadyResult::default()
-        })
+        Ok(PublicationReport::new(ReadyOutcome::Ready))
     }
 
     async fn restore(
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<RestoreResult, IssueError> {
+    ) -> Result<PublicationReport<Result<(), IssueError>>, IssueError> {
         let requirements = publications
             .iter()
             .map(|publication| publication.requirement.clone())
             .collect::<Vec<_>>();
         self.publish(&requirements, execution).await?;
-        Ok(RestoreResult::default())
+        Ok(PublicationReport::new(Ok(())))
     }
 
     async fn cleanup(
         &self,
         publications: &[ChallengePublication],
         _: &ExecutionContext,
-    ) -> Result<CleanupResult, IssueError> {
+    ) -> Result<PublicationReport<CleanupOutcome>, IssueError> {
         self.shutdown().await;
-        Ok(CleanupResult {
+        Ok(PublicationReport::new(CleanupOutcome {
             completed: publications
                 .iter()
                 .map(|publication| publication.publication_id.clone())
                 .collect(),
             failure: None,
-            retry_at: None,
-        })
+        }))
     }
 
     async fn shutdown(&self) {

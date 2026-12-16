@@ -11,14 +11,14 @@ impl ChallengeSolver for ReceiptRecovery {
     fn kind(&self) -> aster_acme::challenge::ChallengeKind {
         aster_acme::challenge::ChallengeKind::Dns01
     }
-    fn requires_receipt(&self) -> bool {
-        true
+    fn dns_publication(&self) -> Option<&dyn DnsPublication> {
+        Some(self)
     }
     async fn ready(
         &self,
         publications: &[ChallengePublication],
         _: &ExecutionContext,
-    ) -> Result<ReadyResult, IssueError> {
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
         let receipts = publications
             .iter()
             .map(|publication| {
@@ -35,26 +35,37 @@ impl ChallengeSolver for ReceiptRecovery {
                 }
             })
             .collect();
-        Ok(ReadyResult {
-            ready: true,
+        Ok(PublicationReport {
+            outcome: ReadyOutcome::Ready,
             receipts,
             retry_at: Some(time::OffsetDateTime::now_utc() + time::Duration::minutes(1)),
-            ..ReadyResult::default()
         })
     }
     async fn cleanup(
         &self,
         publications: &[ChallengePublication],
         _: &ExecutionContext,
-    ) -> Result<SolverCleanupResult, IssueError> {
+    ) -> Result<PublicationReport<CleanupOutcome>, IssueError> {
         self.cleanup_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(SolverCleanupResult {
+        Ok(PublicationReport::new(CleanupOutcome {
             completed: publications
                 .iter()
                 .map(|publication| publication.publication_id.clone())
                 .collect(),
-            ..SolverCleanupResult::default()
-        })
+            failure: None,
+        }))
+    }
+}
+
+// Routes are already saved by the fixture; only the receipt policy matters here.
+#[async_trait]
+impl DnsPublication for ReceiptRecovery {
+    async fn prepare(
+        &self,
+        _: &[ChallengePublication],
+        _: &ExecutionContext,
+    ) -> Result<Vec<aster_acme::solver::PublicationPlanUpdate>, IssueError> {
+        Ok(Vec::new())
     }
 }
 

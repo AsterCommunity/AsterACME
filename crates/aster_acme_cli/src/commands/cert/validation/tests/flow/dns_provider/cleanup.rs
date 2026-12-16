@@ -139,8 +139,8 @@ async fn cleanup_keeps_processing_later_records_after_invalid_saved_routes() {
         )
         .await
         .unwrap();
-    assert!(outcome.failure.is_some());
-    assert_eq!(outcome.completed, ["valid"]);
+    assert!(outcome.outcome.failure.is_some());
+    assert_eq!(outcome.outcome.completed, ["valid"]);
     assert_eq!(dns.cleanups.load(Ordering::SeqCst), 1);
 }
 

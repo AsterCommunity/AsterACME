@@ -11,7 +11,9 @@ use crate::common::output::MessageKind;
 use aster_acme::{
     challenge::ChallengeMaterial,
     issuance::PublicationError,
-    solver::{ChallengePublication, CleanupResult, ExecutionContext, ReadyResult},
+    solver::{
+        ChallengePublication, CleanupOutcome, ExecutionContext, PublicationReport, ReadyOutcome,
+    },
 };
 use aster_acme_cli_storage::state_file;
 use async_trait::async_trait;
@@ -84,7 +86,7 @@ impl ChallengeSolver for Webroot {
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<ReadyResult, IssueError> {
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
         let root = self.root.clone();
         let operation = self.operation.clone();
         let requirements = publications
@@ -108,16 +110,13 @@ impl ChallengeSolver for Webroot {
             Ok::<_, IssueError>(())
         })
         .await?;
-        Ok(ReadyResult {
-            ready: true,
-            ..ReadyResult::default()
-        })
+        Ok(PublicationReport::new(ReadyOutcome::Ready))
     }
     async fn cleanup(
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<CleanupResult, IssueError> {
+    ) -> Result<PublicationReport<CleanupOutcome>, IssueError> {
         let root = self.root.clone();
         let operation = self.operation.clone();
         let requirements = publications
@@ -147,11 +146,10 @@ impl ChallengeSolver for Webroot {
             MessageKind::Info,
             "HTTP challenge cleanup finished; preexisting or replaced user files were retained",
         );
-        Ok(CleanupResult {
+        Ok(PublicationReport::new(CleanupOutcome {
             completed,
             failure: None,
-            retry_at: None,
-        })
+        }))
     }
 }
 

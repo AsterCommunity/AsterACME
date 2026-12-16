@@ -50,7 +50,10 @@ use aster_acme::{
         workflow::{Workflow, WorkflowObserver},
     },
     renewal::RenewalPlan,
-    solver::{ChallengePublication, ChallengeSolver, CleanupResult, ExecutionContext, ReadyResult},
+    solver::{
+        ChallengePublication, ChallengeSolver, CleanupOutcome, ExecutionContext, PublicationReport,
+        ReadyOutcome,
+    },
     storage::{
         account::{AccountKeyStore, AccountLease, AccountStore, AccountStoreError, KeyAccess},
         issuance::{IssueSession, IssueStore},
@@ -617,7 +620,7 @@ impl ChallengeSolver for EmbeddedWebroot {
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<ReadyResult, IssueError> {
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
         // Track only files this solver wrote so cleanup never claims unrelated paths.
         let mut newly = Vec::new();
         for publication in publications {
@@ -647,17 +650,14 @@ impl ChallengeSolver for EmbeddedWebroot {
             .lock()
             .map(|mut published| published.extend(newly))
             .map_err(|_| IssueError::Cancelled)?;
-        Ok(ReadyResult {
-            ready: true,
-            ..ReadyResult::default()
-        })
+        Ok(PublicationReport::new(ReadyOutcome::Ready))
     }
 
     async fn cleanup(
         &self,
         publications: &[ChallengePublication],
         _execution: &ExecutionContext,
-    ) -> Result<CleanupResult, IssueError> {
+    ) -> Result<PublicationReport<CleanupOutcome>, IssueError> {
         let mut completed = Vec::new();
         for publication in publications {
             let Some((target, content)) = self.target(&publication.requirement) else {
@@ -689,11 +689,10 @@ impl ChallengeSolver for EmbeddedWebroot {
             }
             completed.push(publication.publication_id.clone());
         }
-        Ok(CleanupResult {
+        Ok(PublicationReport::new(CleanupOutcome {
             completed,
             failure: None,
-            retry_at: None,
-        })
+        }))
     }
 }
 

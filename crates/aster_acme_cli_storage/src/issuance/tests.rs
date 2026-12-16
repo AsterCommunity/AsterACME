@@ -150,7 +150,8 @@ impl ChallengeSolver for Dns {
         &self,
         records: &[aster_acme::solver::ChallengePublication],
         _execution: &ExecutionContext,
-    ) -> Result<aster_acme::solver::ReadyResult, IssueError> {
+    ) -> Result<aster_acme::solver::PublicationReport<aster_acme::solver::ReadyOutcome>, IssueError>
+    {
         assert_eq!(records.len(), 2);
         let ChallengeMaterial::Dns01(first) = &records[0].requirement else {
             panic!("expected DNS");
@@ -160,10 +161,11 @@ impl ChallengeSolver for Dns {
         };
         assert_eq!(first.record_name, second.record_name);
         assert_ne!(first.txt_value, second.txt_value);
-        Ok(aster_acme::solver::ReadyResult {
-            ready: self.0,
-            ..Default::default()
-        })
+        Ok(aster_acme::solver::PublicationReport::new(if self.0 {
+            aster_acme::solver::ReadyOutcome::Ready
+        } else {
+            aster_acme::solver::ReadyOutcome::ActionRequired
+        }))
     }
 }
 

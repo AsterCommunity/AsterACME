@@ -58,9 +58,9 @@ async fn provider_timeouts_respect_the_execution_deadline_and_cancellation() {
         .await
         .unwrap();
     assert!(
-        matches!(present.failure, Some(IssueError::TimedOut)),
+        matches!(present.outcome, ReadyOutcome::Failed(IssueError::TimedOut)),
         "{:?}",
-        present.failure
+        present.outcome
     );
     assert_eq!(
         present.receipts,
@@ -75,7 +75,10 @@ async fn provider_timeouts_respect_the_execution_deadline_and_cancellation() {
         .ready(&[unpublished], &short_execution(Duration::from_millis(100)))
         .await
         .unwrap();
-    assert!(matches!(present.failure, Some(IssueError::Cancelled)));
+    assert!(matches!(
+        present.outcome,
+        ReadyOutcome::Failed(IssueError::Cancelled)
+    ));
 
     dns.timeout_cleanup.store(true, Ordering::SeqCst);
     let cleanup = provider
@@ -88,8 +91,11 @@ async fn provider_timeouts_respect_the_execution_deadline_and_cancellation() {
         )
         .await
         .unwrap();
-    assert!(matches!(cleanup.failure, Some(IssueError::TimedOut)));
-    assert_eq!(cleanup.completed, ["preexisting"]);
+    assert!(matches!(
+        cleanup.outcome.failure,
+        Some(IssueError::TimedOut)
+    ));
+    assert_eq!(cleanup.outcome.completed, ["preexisting"]);
     assert_eq!(dns.cleanups.load(Ordering::SeqCst), 0);
 }
 
@@ -110,8 +116,10 @@ async fn per_record_timeouts_preserve_successful_receipts_and_cleanup_results() 
         .ready(&publications, &short_execution(Duration::from_millis(100)))
         .await
         .unwrap();
-    assert!(matches!(present.failure, Some(IssueError::TimedOut)));
-    assert!(!present.ready);
+    assert!(matches!(
+        present.outcome,
+        ReadyOutcome::Failed(IssueError::TimedOut)
+    ));
     assert_eq!(present.receipts.len(), 1);
     assert_eq!(present.receipts[0].publication_id, "success");
     assert_eq!(dns.writes.load(Ordering::SeqCst), 1);
@@ -129,7 +137,10 @@ async fn per_record_timeouts_preserve_successful_receipts_and_cleanup_results() 
         )
         .await
         .unwrap();
-    assert!(matches!(cleanup.failure, Some(IssueError::TimedOut)));
-    assert_eq!(cleanup.completed, ["success"]);
+    assert!(matches!(
+        cleanup.outcome.failure,
+        Some(IssueError::TimedOut)
+    ));
+    assert_eq!(cleanup.outcome.completed, ["success"]);
     assert!(dns.records.lock().unwrap().is_empty());
 }

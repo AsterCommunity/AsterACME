@@ -10,8 +10,8 @@ use aster_acme::{
     challenge::ChallengeMaterial,
     issuance::IssueError,
     solver::{
-        ChallengePublication, ChallengeSolver, CleanupResult, ExecutionContext,
-        PublicationPlanUpdate, PublicationReceiptUpdate, ReadyResult, RestoreResult,
+        ChallengePublication, ChallengeSolver, CleanupOutcome, DnsPublication, ExecutionContext,
+        PublicationPlanUpdate, PublicationReceiptUpdate, PublicationReport, ReadyOutcome,
     },
 };
 use aster_acme_dns::{
@@ -110,7 +110,7 @@ impl ProviderDns {
         }
         Ok(())
     }
-    fn report_cleanup(&self, count: usize, outcome: &CleanupResult) {
+    fn report_cleanup(&self, count: usize, outcome: &CleanupOutcome) {
         self.progress.output.details(
             if outcome.failure.is_some() {
                 MessageKind::Warning
@@ -140,7 +140,7 @@ impl ProviderDns {
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<ReadyResult, IssueError> {
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
         execution.check().map_err(IssueError::from)?;
         let mut records = Vec::new();
         for publication in publications {
@@ -154,12 +154,9 @@ impl ProviderDns {
                 records.push(plan.clone());
             }
         }
-        let mut outcome = ReadyResult {
-            ready: true,
-            ..ReadyResult::default()
-        };
+        let mut report = PublicationReport::new(ReadyOutcome::Ready);
         if records.is_empty() {
-            return Ok(outcome);
+            return Ok(report);
         }
         self.progress.output.progress(
             MessageKind::Info,
@@ -172,30 +169,30 @@ impl ProviderDns {
         {
             Ok(results) => results,
             Err(error) => {
-                outcome.ready = false;
                 if let aster_acme_dns::ProviderFailure::Provider(provider) = &error {
-                    outcome.retry_at = retry_at(provider);
+                    report.retry_at = retry_at(provider);
                 }
-                outcome.failure = Some(provider_failure(execution, error));
-                return Ok(outcome);
+                report.outcome = ReadyOutcome::Failed(provider_failure(execution, error));
+                return Ok(report);
             }
         };
         for item in results {
             match item.result {
-                Ok(receipt) => outcome.receipts.push(PublicationReceiptUpdate {
+                Ok(receipt) => report.receipts.push(PublicationReceiptUpdate {
                     publication_id: item.publication_id,
                     receipt,
                 }),
                 Err(error) => {
-                    outcome.retry_at = outcome.retry_at.max(retry_at(&error));
-                    outcome.ready = false;
-                    if outcome.failure.is_none() {
-                        outcome.failure = Some(provider_failure(execution, error.into()));
+                    report.retry_at = report.retry_at.max(retry_at(&error));
+                    // Report the first failure; later ones share its retry deadline.
+                    if !matches!(report.outcome, ReadyOutcome::Failed(_)) {
+                        report.outcome =
+                            ReadyOutcome::Failed(provider_failure(execution, error.into()));
                     }
                 }
             }
         }
-        Ok(outcome)
+        Ok(report)
     }
 }
 #[async_trait]
@@ -203,9 +200,178 @@ impl ChallengeSolver for ProviderDns {
     fn kind(&self) -> ChallengeKind {
         ChallengeKind::Dns01
     }
-    fn requires_receipt(&self) -> bool {
-        true
+    fn dns_publication(&self) -> Option<&dyn DnsPublication> {
+        Some(self)
     }
+    async fn ready(
+        &self,
+        publications: &[ChallengePublication],
+        execution: &ExecutionContext,
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
+        self.present(publications, execution).await
+    }
+    async fn wait_ready(
+        &self,
+        publications: &[ChallengePublication],
+        execution: &ExecutionContext,
+    ) -> Result<(), IssueError> {
+        let records = publications
+            .iter()
+            .map(|publication| {
+                publication
+                    .plan
+                    .clone()
+                    .ok_or(IssueError::from(PublicationError::Configuration {
+                        detail: "missing propagation route",
+                    }))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let visible = self.propagation
+            .wait(self.lookup.as_ref(), &records, &scope(execution), |event| {
+                let (kind, message) = match event {
+                    PropagationEvent::WaitingToCheck(delay) => (MessageKind::Wait,
+                        format!("DNS provider records published; waiting {:.1}s before the advisory TXT check", delay.as_secs_f64())),
+                    PropagationEvent::WaitingForCa(delay) => (MessageKind::Warning,
+                        format!("Local DNS could not confirm all TXT values; waiting {:.1}s before requesting CA validation", delay.as_secs_f64())),
+                };
+                self.progress.output.progress(kind, &message);
+            })
+            .await
+            .map_err(|error| match error {
+                aster_acme_dns::propagation::PropagationError::Interrupted => interrupted(execution),
+                error @ PropagationError::InvalidPolicy => IssueError::DnsPropagation(error),
+            })?;
+        self.progress.output.progress(
+            if visible { MessageKind::Success } else { MessageKind::Info },
+            if visible {
+                "Expected DNS TXT values are visible locally; continuing to CA validation"
+            } else {
+                "DNS propagation grace period finished; continuing to CA validation with local visibility unconfirmed"
+            },
+        );
+        Ok(())
+    }
+    async fn restore(
+        &self,
+        publications: &[ChallengePublication],
+        execution: &ExecutionContext,
+    ) -> Result<PublicationReport<Result<(), IssueError>>, IssueError> {
+        let report = self.present(publications, execution).await?;
+        Ok(PublicationReport {
+            outcome: match report.outcome {
+                ReadyOutcome::Failed(error) => Err(error),
+                ReadyOutcome::Ready | ReadyOutcome::ActionRequired => Ok(()),
+            },
+            receipts: report.receipts,
+            retry_at: report.retry_at,
+        })
+    }
+    async fn cleanup(
+        &self,
+        publications: &[ChallengePublication],
+        execution: &ExecutionContext,
+    ) -> Result<PublicationReport<CleanupOutcome>, IssueError> {
+        self.progress.output.progress(
+            MessageKind::Info,
+            &format!("Cleaning up {} DNS TXT publication(s)", publications.len()),
+        );
+        execution.check().map_err(IssueError::from)?;
+        let mut report = PublicationReport::new(CleanupOutcome::default());
+        let mut records = Vec::new();
+        for publication in publications {
+            let Some(receipt) = &publication.receipt else {
+                if publication.plan.is_none() {
+                    report
+                        .outcome
+                        .completed
+                        .push(publication.publication_id.clone());
+                    continue;
+                }
+                report.outcome.failure = Some(IssueError::from(PublicationError::Configuration {
+                    detail: "DNS publication has no recovered cleanup receipt",
+                }));
+                continue;
+            };
+            if receipt.ownership == RecordOwnership::Preexisting {
+                self.progress.output.progress(
+                    MessageKind::Info,
+                    &format!(
+                        "Preserving pre-existing DNS TXT record at {}",
+                        receipt.record_name
+                    ),
+                );
+                report
+                    .outcome
+                    .completed
+                    .push(publication.publication_id.clone());
+                continue;
+            }
+            let Some(plan) = publication.plan.clone() else {
+                if report.outcome.failure.is_none() {
+                    report.outcome.failure =
+                        Some(IssueError::from(PublicationError::Configuration {
+                            detail: "missing saved cleanup route",
+                        }));
+                }
+                continue;
+            };
+            if let Err(error) = self.validate_plan(publication, &plan) {
+                if report.outcome.failure.is_none() {
+                    report.outcome.failure = Some(error);
+                }
+                continue;
+            }
+            records.push(CleanupRequest {
+                publication_id: publication.publication_id.clone(),
+                receipt: receipt.clone(),
+                record: plan,
+            });
+        }
+        if !records.is_empty() {
+            match self
+                .provider
+                .cleanup(&self.context, &records, &scope(execution))
+                .await
+            {
+                Err(error) => {
+                    if let aster_acme_dns::ProviderFailure::Provider(provider) = &error {
+                        report.retry_at = retry_at(provider);
+                    }
+                    report.outcome.failure = Some(provider_failure(execution, error));
+                }
+                Ok(results) => {
+                    for item in results {
+                        match item.result {
+                            Ok(
+                                aster_acme_dns::CleanupStatus::Removed
+                                | aster_acme_dns::CleanupStatus::AlreadyAbsent,
+                            ) => report.outcome.completed.push(item.publication_id),
+                            Ok(aster_acme_dns::CleanupStatus::Retained) => {
+                                report.outcome.failure = Some(IssueError::DnsProvider(aster_acme_dns::ProviderError {
+                                    code: aster_acme_dns::ProviderErrorCode::RecordNotOwned,
+                                    message: "provider retained an owned record; cleanup remains pending".into(),
+                                    side_effect: aster_acme_dns::SideEffect::None, retry_after_seconds:None, provider_code:None,
+                                }.into()));
+                            }
+                            Err(error) => {
+                                report.retry_at = report.retry_at.max(retry_at(&error));
+                                if report.outcome.failure.is_none() {
+                                    report.outcome.failure =
+                                        Some(provider_failure(execution, error.into()));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.report_cleanup(publications.len(), &report.outcome);
+        Ok(report)
+    }
+}
+
+#[async_trait]
+impl DnsPublication for ProviderDns {
     async fn prepare(
         &self,
         publications: &[ChallengePublication],
@@ -277,161 +443,6 @@ impl ChallengeSolver for ProviderDns {
             });
         }
         Ok(updates)
-    }
-    async fn ready(
-        &self,
-        publications: &[ChallengePublication],
-        execution: &ExecutionContext,
-    ) -> Result<ReadyResult, IssueError> {
-        self.present(publications, execution).await
-    }
-    async fn wait_ready(
-        &self,
-        publications: &[ChallengePublication],
-        execution: &ExecutionContext,
-    ) -> Result<(), IssueError> {
-        let records = publications
-            .iter()
-            .map(|publication| {
-                publication
-                    .plan
-                    .clone()
-                    .ok_or(IssueError::from(PublicationError::Configuration {
-                        detail: "missing propagation route",
-                    }))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let visible = self.propagation
-            .wait(self.lookup.as_ref(), &records, &scope(execution), |event| {
-                let (kind, message) = match event {
-                    PropagationEvent::WaitingToCheck(delay) => (MessageKind::Wait,
-                        format!("DNS provider records published; waiting {:.1}s before the advisory TXT check", delay.as_secs_f64())),
-                    PropagationEvent::WaitingForCa(delay) => (MessageKind::Warning,
-                        format!("Local DNS could not confirm all TXT values; waiting {:.1}s before requesting CA validation", delay.as_secs_f64())),
-                };
-                self.progress.output.progress(kind, &message);
-            })
-            .await
-            .map_err(|error| match error {
-                aster_acme_dns::propagation::PropagationError::Interrupted => interrupted(execution),
-                error @ PropagationError::InvalidPolicy => IssueError::DnsPropagation(error),
-            })?;
-        self.progress.output.progress(
-            if visible { MessageKind::Success } else { MessageKind::Info },
-            if visible {
-                "Expected DNS TXT values are visible locally; continuing to CA validation"
-            } else {
-                "DNS propagation grace period finished; continuing to CA validation with local visibility unconfirmed"
-            },
-        );
-        Ok(())
-    }
-    async fn restore(
-        &self,
-        publications: &[ChallengePublication],
-        execution: &ExecutionContext,
-    ) -> Result<RestoreResult, IssueError> {
-        let result = self.present(publications, execution).await?;
-        Ok(RestoreResult {
-            receipts: result.receipts,
-            failure: result.failure,
-            retry_at: result.retry_at,
-        })
-    }
-    async fn cleanup(
-        &self,
-        publications: &[ChallengePublication],
-        execution: &ExecutionContext,
-    ) -> Result<CleanupResult, IssueError> {
-        self.progress.output.progress(
-            MessageKind::Info,
-            &format!("Cleaning up {} DNS TXT publication(s)", publications.len()),
-        );
-        execution.check().map_err(IssueError::from)?;
-        let mut outcome = CleanupResult::default();
-        let mut records = Vec::new();
-        for publication in publications {
-            let Some(receipt) = &publication.receipt else {
-                if publication.plan.is_none() {
-                    outcome.completed.push(publication.publication_id.clone());
-                    continue;
-                }
-                outcome.failure = Some(IssueError::from(PublicationError::Configuration {
-                    detail: "DNS publication has no recovered cleanup receipt",
-                }));
-                continue;
-            };
-            if receipt.ownership == RecordOwnership::Preexisting {
-                self.progress.output.progress(
-                    MessageKind::Info,
-                    &format!(
-                        "Preserving pre-existing DNS TXT record at {}",
-                        receipt.record_name
-                    ),
-                );
-                outcome.completed.push(publication.publication_id.clone());
-                continue;
-            }
-            let Some(plan) = publication.plan.clone() else {
-                if outcome.failure.is_none() {
-                    outcome.failure = Some(IssueError::from(PublicationError::Configuration {
-                        detail: "missing saved cleanup route",
-                    }));
-                }
-                continue;
-            };
-            if let Err(error) = self.validate_plan(publication, &plan) {
-                if outcome.failure.is_none() {
-                    outcome.failure = Some(error);
-                }
-                continue;
-            }
-            records.push(CleanupRequest {
-                publication_id: publication.publication_id.clone(),
-                receipt: receipt.clone(),
-                record: plan,
-            });
-        }
-        if !records.is_empty() {
-            match self
-                .provider
-                .cleanup(&self.context, &records, &scope(execution))
-                .await
-            {
-                Err(error) => {
-                    if let aster_acme_dns::ProviderFailure::Provider(provider) = &error {
-                        outcome.retry_at = retry_at(provider);
-                    }
-                    outcome.failure = Some(provider_failure(execution, error));
-                }
-                Ok(results) => {
-                    for item in results {
-                        match item.result {
-                            Ok(
-                                aster_acme_dns::CleanupStatus::Removed
-                                | aster_acme_dns::CleanupStatus::AlreadyAbsent,
-                            ) => outcome.completed.push(item.publication_id),
-                            Ok(aster_acme_dns::CleanupStatus::Retained) => {
-                                outcome.failure = Some(IssueError::DnsProvider(aster_acme_dns::ProviderError {
-                                    code: aster_acme_dns::ProviderErrorCode::RecordNotOwned,
-                                    message: "provider retained an owned record; cleanup remains pending".into(),
-                                    side_effect: aster_acme_dns::SideEffect::None, retry_after_seconds:None, provider_code:None,
-                                }.into()));
-                            }
-                            Err(error) => {
-                                outcome.retry_at = outcome.retry_at.max(retry_at(&error));
-                                if outcome.failure.is_none() {
-                                    outcome.failure =
-                                        Some(provider_failure(execution, error.into()));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        self.report_cleanup(publications.len(), &outcome);
-        Ok(outcome)
     }
 }
 

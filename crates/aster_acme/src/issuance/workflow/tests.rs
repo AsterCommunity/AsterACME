@@ -11,7 +11,7 @@ use crate::{
         IssueError, IssueExecution, IssueIdentity, IssueOutcome, IssueRecord,
         workflow::{Workflow, WorkflowObserver},
     },
-    solver::{ChallengeSolver, ExecutionContext, ReadyResult},
+    solver::{ChallengeSolver, ExecutionContext, PublicationReport, ReadyOutcome},
     storage::issuance::IssueSession,
     transport::{HttpPool, TransportOptions},
 };
@@ -110,11 +110,12 @@ impl ChallengeSolver for Solver {
         &self,
         _: &[crate::solver::ChallengePublication],
         _: &ExecutionContext,
-    ) -> Result<ReadyResult, IssueError> {
-        Ok(ReadyResult {
-            ready: self.1,
-            ..ReadyResult::default()
-        })
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
+        Ok(PublicationReport::new(if self.1 {
+            ReadyOutcome::Ready
+        } else {
+            ReadyOutcome::ActionRequired
+        }))
     }
     async fn shutdown(&self) {
         self.0.fetch_add(1, Ordering::SeqCst);

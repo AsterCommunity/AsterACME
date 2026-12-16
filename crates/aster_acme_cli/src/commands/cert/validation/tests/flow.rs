@@ -1,6 +1,7 @@
 //! Loopback CA drives the same ACME service with real manual/webroot CLI adapters.
 //! Finalization signs the persisted key; assertions verify no repeated newOrder on resume.
 use crate::commands::cert::validation::tests::*;
+use aster_acme::solver::{CleanupOutcome, PublicationReport, ReadyOutcome};
 use aster_acme::storage::account::{AccountKeyStore, AccountStore, KeyAccess};
 use aster_acme::storage::issuance::{IssueSession, IssueStore};
 use aster_acme::storage::query::IssueQuery;
@@ -476,7 +477,7 @@ impl ChallengeSolver for CancelAfterPublication {
         &self,
         requirements: &[aster_acme::solver::ChallengePublication],
         context: &ExecutionContext,
-    ) -> Result<aster_acme::solver::ReadyResult, IssueError> {
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
         let ready = self.0.ready(requirements, context).await?;
         context.cancellation.cancel();
         Ok(ready)

@@ -41,39 +41,51 @@ pub struct PublicationReceiptUpdate {
     pub receipt: aster_acme_dns::PublicationReceipt,
 }
 
-/// Restore may reconcile durable publication and return newly observed receipts.
-#[derive(Debug, Default)]
-pub struct RestoreResult {
+/// What one solver call did, with the receipts and provider deadline it observed.
+/// Receipts and `retry_at` are saved before the caller looks at `outcome`, so
+/// successful records survive a failure elsewhere in the same call.
+#[derive(Debug)]
+pub struct PublicationReport<T> {
+    /// Call-specific result.
+    pub outcome: T,
     /// Receipts that must be saved before the caller continues.
     pub receipts: Vec<PublicationReceiptUpdate>,
-    /// Sanitized failure after any successful receipts have been reported.
-    pub failure: Option<crate::issuance::IssueError>,
     /// Earliest permitted retry after a provider rate limit.
     pub retry_at: Option<time::OffsetDateTime>,
 }
 
-/// Publication outcome separates readiness from partial receipt checkpointing.
-#[derive(Debug, Default)]
-pub struct ReadyResult {
-    /// False means the caller must retain action-required state and not acknowledge.
-    pub ready: bool,
-    /// Successful receipts that must be saved before the caller continues.
-    pub receipts: Vec<PublicationReceiptUpdate>,
-    /// Sanitized per-record/provider failure, if any.
-    pub failure: Option<crate::issuance::IssueError>,
-    /// Earliest permitted retry after a provider rate limit.
-    pub retry_at: Option<time::OffsetDateTime>,
+impl<T> PublicationReport<T> {
+    /// A report with no receipts and no provider deadline.
+    #[must_use]
+    pub const fn new(outcome: T) -> Self {
+        Self {
+            outcome,
+            receipts: Vec::new(),
+            retry_at: None,
+        }
+    }
 }
 
-/// Cleanup outcome reports exact records safe to clear from the journal.
+/// Whether published material may be acknowledged to the CA.
+#[derive(Debug)]
+pub enum ReadyOutcome {
+    /// Every record is in place.
+    Ready,
+    /// The operator must act first; the caller keeps action-required state and
+    /// does not acknowledge.
+    ActionRequired,
+    /// Publication failed after any successful receipts were reported.
+    Failed(crate::issuance::IssueError),
+}
+
+/// Cleanup progress: identities safe to clear from the journal, even when
+/// another record failed.
 #[derive(Debug, Default)]
-pub struct CleanupResult {
+pub struct CleanupOutcome {
     /// Publication IDs whose cleanup is complete, including preexisting values retained.
     pub completed: Vec<String>,
     /// Sanitized failure while other cleanup work may have completed.
     pub failure: Option<crate::issuance::IssueError>,
-    /// Earliest permitted retry after a provider rate limit.
-    pub retry_at: Option<time::OffsetDateTime>,
 }
 
 /// Bounded execution scope, provided separately for preparation, readiness, and cleanup.
@@ -120,27 +132,22 @@ pub trait ChallengeSolver: Send + Sync {
     /// Protocol method implemented by this adapter; checked before network mutations.
     fn kind(&self) -> ChallengeKind;
 
-    /// Require a durable DNS receipt before CA acknowledgement.
-    fn requires_receipt(&self) -> bool {
-        false
-    }
-
-    /// Plan publication without mutating DNS. Returned routes are persisted before ready.
-    async fn prepare(
-        &self,
-        _publications: &[ChallengePublication],
-        _execution: &ExecutionContext,
-    ) -> Result<Vec<PublicationPlanUpdate>, crate::issuance::IssueError> {
-        Ok(Vec::new())
+    /// The DNS provider side of this solver, when it publishes through one.
+    fn dns_publication(&self) -> Option<&dyn DnsPublication> {
+        None
     }
 
     /// Restore invocation-local services without re-acknowledging the CA.
+    /// `outcome` carries a failure that happened after receipts were observed.
     async fn restore(
         &self,
         _publications: &[ChallengePublication],
         _execution: &ExecutionContext,
-    ) -> Result<RestoreResult, crate::issuance::IssueError> {
-        Ok(RestoreResult::default())
+    ) -> Result<
+        PublicationReport<Result<(), crate::issuance::IssueError>>,
+        crate::issuance::IssueError,
+    > {
+        Ok(PublicationReport::new(Ok(())))
     }
 
     /// Stop invocation-local services and finish owned child-process shutdown.
@@ -151,7 +158,7 @@ pub trait ChallengeSolver: Send + Sync {
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<ReadyResult, crate::issuance::IssueError>;
+    ) -> Result<PublicationReport<ReadyOutcome>, crate::issuance::IssueError>;
 
     /// Read-only readiness policy, run after successful receipts are persisted.
     async fn wait_ready(
@@ -167,7 +174,20 @@ pub trait ChallengeSolver: Send + Sync {
         &self,
         _publications: &[ChallengePublication],
         _execution: &ExecutionContext,
-    ) -> Result<CleanupResult, crate::issuance::IssueError> {
-        Ok(CleanupResult::default())
+    ) -> Result<PublicationReport<CleanupOutcome>, crate::issuance::IssueError> {
+        Ok(PublicationReport::new(CleanupOutcome::default()))
     }
+}
+
+/// Publication through a DNS provider: the exact route is planned and saved
+/// before any provider mutation, and every record needs a durable provider
+/// receipt before the CA is acknowledged.
+#[async_trait]
+pub trait DnsPublication: Send + Sync {
+    /// Plan publication without mutating DNS. Returned routes are persisted before ready.
+    async fn prepare(
+        &self,
+        publications: &[ChallengePublication],
+        execution: &ExecutionContext,
+    ) -> Result<Vec<PublicationPlanUpdate>, crate::issuance::IssueError>;
 }

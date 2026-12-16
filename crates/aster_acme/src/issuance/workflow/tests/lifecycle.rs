@@ -383,3 +383,61 @@ async fn cancellation_during_discovery_stops_without_submitting_order_and_releas
     assert_eq!(solver.0.load(Ordering::SeqCst), 1);
     assert_eq!(f.count("/create").await, 0);
 }
+
+/// A DNS publication solver that reports readiness without provider receipts.
+struct ReceiptlessDns;
+
+#[async_trait]
+impl ChallengeSolver for ReceiptlessDns {
+    fn kind(&self) -> ChallengeKind {
+        ChallengeKind::Dns01
+    }
+    fn dns_publication(&self) -> Option<&dyn crate::solver::DnsPublication> {
+        Some(self)
+    }
+    async fn ready(
+        &self,
+        _: &[crate::solver::ChallengePublication],
+        _: &ExecutionContext,
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
+        Ok(PublicationReport::new(ReadyOutcome::Ready))
+    }
+}
+
+#[async_trait]
+impl crate::solver::DnsPublication for ReceiptlessDns {
+    async fn prepare(
+        &self,
+        _: &[crate::solver::ChallengePublication],
+        _: &ExecutionContext,
+    ) -> Result<Vec<crate::solver::PublicationPlanUpdate>, IssueError> {
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test]
+async fn dns_publication_without_receipts_is_never_acknowledged() {
+    let mut f = Fixture::new().await;
+    let result = f
+        .workflow()
+        .run(f.identity(), &mut f.session, &ReceiptlessDns, &execution())
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(IssueError::SolverContract(
+                "publication did not return all required receipts"
+            ))
+        ),
+        "{:?}",
+        result.err()
+    );
+    assert!(
+        f.server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| !request.url.path().contains("challenge"))
+    );
+}

@@ -12,11 +12,8 @@ impl ChallengeSolver for Ready {
         &self,
         _: &[aster_acme::solver::ChallengePublication],
         _: &ExecutionContext,
-    ) -> Result<aster_acme::solver::ReadyResult, IssueError> {
-        Ok(aster_acme::solver::ReadyResult {
-            ready: true,
-            ..Default::default()
-        })
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
+        Ok(PublicationReport::new(ReadyOutcome::Ready))
     }
 }
 

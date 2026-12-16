@@ -382,7 +382,7 @@ impl ChallengeSolver for PublicationLifecycle {
         &self,
         requirements: &[aster_acme::solver::ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<aster_acme::solver::RestoreResult, IssueError> {
+    ) -> Result<PublicationReport<Result<(), IssueError>>, IssueError> {
         self.restored.fetch_add(1, Ordering::SeqCst);
         self.inner.restore(requirements, execution).await
     }
@@ -390,14 +390,14 @@ impl ChallengeSolver for PublicationLifecycle {
         &self,
         requirements: &[aster_acme::solver::ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<aster_acme::solver::ReadyResult, IssueError> {
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
         self.inner.ready(requirements, execution).await
     }
     async fn cleanup(
         &self,
         requirements: &[aster_acme::solver::ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<aster_acme::solver::CleanupResult, IssueError> {
+    ) -> Result<PublicationReport<CleanupOutcome>, IssueError> {
         self.cleaned.fetch_add(1, Ordering::SeqCst);
         self.inner.cleanup(requirements, execution).await
     }

@@ -28,6 +28,17 @@ pub(in crate::commands::cert) fn http01(host: &str, token: &str) -> ChallengeMat
     )
 }
 
+/// Test-only reading of a solver's ready outcome.
+pub(in crate::commands::cert) trait ReadyOutcomeExt {
+    fn is_ready(&self) -> bool;
+}
+
+impl ReadyOutcomeExt for aster_acme::solver::ReadyOutcome {
+    fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready)
+    }
+}
+
 pub(super) fn progress() -> Arc<Progress> {
     Arc::new(Progress::new(crate::common::session::OutputSession::new(
         true,
@@ -52,7 +63,8 @@ async fn manual_http_scripts_first_expose_material_then_confirm_without_dns_bypa
                 .ready(&publications(&requirements), &execution())
                 .await
                 .unwrap()
-                .ready
+                .outcome
+                .is_ready()
         );
     }
     let manual = manual::Manual {
@@ -69,7 +81,8 @@ async fn manual_http_scripts_first_expose_material_then_confirm_without_dns_bypa
             .ready(&publications(&requirements), &execution())
             .await
             .unwrap()
-            .ready
+            .outcome
+            .is_ready()
     );
     let cancelled = execution();
     cancelled.cancellation.cancel();
@@ -188,7 +201,8 @@ async fn webroot_honors_cancellation_and_keeps_material_when_cleanup_cannot_fini
             .ready(&publications(&requirements), &execution())
             .await
             .unwrap()
-            .ready
+            .outcome
+            .is_ready()
     );
     let cancelled = execution();
     cancelled.cancellation.cancel();
@@ -208,6 +222,7 @@ async fn webroot_honors_cancellation_and_keeps_material_when_cleanup_cannot_fini
             .cleanup(&publications(&requirements), &execution())
             .await
             .unwrap()
+            .outcome
             .failure
             .is_none()
     );
@@ -633,7 +648,8 @@ async fn retained_material_can_only_skip_confirmation_for_unchanged_persistent_p
                 )
                 .await
                 .unwrap()
-                .ready,
+                .outcome
+                .is_ready(),
             expected
         );
         let cancelled = execution();
@@ -649,7 +665,8 @@ async fn retained_material_can_only_skip_confirmation_for_unchanged_persistent_p
                 .ready(&publications(&[]), &execution())
                 .await
                 .unwrap()
-                .ready
+                .outcome
+                .is_ready()
         );
     }
     let mut changed = persistent.clone();
@@ -670,7 +687,8 @@ async fn retained_material_can_only_skip_confirmation_for_unchanged_persistent_p
             .ready(&publications(&[changed]), &execution())
             .await
             .unwrap()
-            .ready
+            .outcome
+            .is_ready()
     );
 }
 
