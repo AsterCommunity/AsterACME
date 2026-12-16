@@ -12,7 +12,7 @@ use aster_acme_protocol::{directory::Provider, jws::SignatureAlgorithm};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-#[derive(Serialize)]
+#[derive(Serialize, serde::Deserialize)]
 struct Field<T> {
     value: T,
 }
@@ -96,4 +96,33 @@ fn revocation_signer_tags_use_the_signing_method_values() {
             signer.method().as_str()
         );
     }
+}
+
+fn reads_back<T: serde::de::DeserializeOwned + Serialize>(fixture: &Value, name: &str) {
+    for entry in fixture[name].as_array().unwrap() {
+        let saved = entry["json"].as_str().unwrap();
+        let value: T = serde_json::from_str(saved).unwrap();
+        assert_eq!(serde_json::to_string(&value).unwrap(), saved, "{name}");
+        let toml_saved = entry["toml"].as_str().unwrap();
+        let field: Field<T> = toml::from_str(toml_saved).unwrap();
+        assert_eq!(toml::to_string(&field).unwrap(), toml_saved, "{name}");
+    }
+    // Spellings are exact: another case is a different, refused value.
+    let first = fixture[name][0]["json"].as_str().unwrap();
+    let shouted = first.to_ascii_uppercase();
+    if shouted != first {
+        assert!(serde_json::from_str::<T>(&shouted).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn recorded_spellings_read_back_unchanged() {
+    let fixture: Value = serde_json::from_str(include_str!("fixtures/str_enums.json")).unwrap();
+    reads_back::<KeyAlgorithm>(&fixture, "KeyAlgorithm");
+    reads_back::<RevocationSigningMethod>(&fixture, "RevocationSigningMethod");
+    reads_back::<Provider>(&fixture, "Provider");
+    reads_back::<ChallengeKind>(&fixture, "ChallengeKind");
+    reads_back::<SignatureAlgorithm>(&fixture, "SignatureAlgorithm");
+    reads_back::<ChainFallbackReason>(&fixture, "ChainFallbackReason");
+    reads_back::<RenewalSource>(&fixture, "RenewalSource");
 }

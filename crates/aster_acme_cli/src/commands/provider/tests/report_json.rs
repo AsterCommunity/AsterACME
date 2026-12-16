@@ -46,10 +46,14 @@ fn reports() -> Vec<(&'static str, ProviderReport)> {
     vec![
         (
             "backends",
+            // Built-in backends depend on cargo features; ADPP is always compiled.
             ProviderReport::Backends(
                 crate::commands::provider::runtime::registry()
                     .unwrap()
-                    .descriptors(),
+                    .descriptors()
+                    .into_iter()
+                    .filter(|backend| backend.id == aster_acme_dns::backend::ADPP_BACKEND_ID)
+                    .collect(),
             ),
         ),
         ("listed", ProviderReport::Listed(vec![profile(), profile()])),
