@@ -12,6 +12,18 @@
 
 - **Saved `dns_external` records are no longer DNS provider records (#78)** — The `dns_external` solver ID was written only by 0.1.0-alpha.1. Records that carry it are now treated like any other non-provider solver: a pending DNS cleanup on them no longer makes `cert remove` refuse with a `provider cleanup` hint that command could never act on, and they no longer count as references that block `provider remove`. A TXT value such a record published stays at the DNS provider and has to be removed there by hand. `dns_provider` records behave as before. Library break: `aster_acme_cli_storage::issuance::ProviderSolverId::LegacyExternal` is removed, and `ProviderSolverId::from_saved_id("dns_external")` returns `Other`.
 
+### Removed
+
+- **Public library items without callers (#90)** — Removed items that no production code used. Library break for embedders:
+  - `aster_acme_dns_builtin::rrset` (`ConditionalRrsetFactory`, `RrsetProtocol`, `RrsetSnapshot`, `ConditionalWrite`). `aster_acme_dns::backend::MutationModel::ConditionalRrsets` stays.
+  - `aster_acme_core::workflow::{PreparationState, CleanupState}` and `IssuancePhase::PreparingAccount`. No release wrote `preparing_account`, so saved journals are unaffected.
+  - `aster_acme::challenge::{ChallengePolicy, ChallengePreferences}` with `ChallengeError::{InvalidPreferences, NoCompatibleChallenge}`.
+  - `aster_acme::storage::query::IssueQuery::phase` and `AccountQuery::{name, state}`. `AccountQuery::matches` now takes only the record, and `AccountQuery::matches_fields` only the directory and usability.
+  - `aster_acme_validation::dns01` (`DnsVisibility`) and the `dns01` feature. `precheck-dns` still provides TXT observations.
+  - `aster_acme_dns::backend::ConfigFieldKind::{Boolean, Integer, Json}`. Every built-in field is `Text`.
+
+  CLI behaviour and on-disk formats do not change.
+
 ## [0.1.0-alpha.4] - 2026-11-29
 
 ### Added

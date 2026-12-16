@@ -12,6 +12,18 @@
 
 - **已保存的 `dns_external` 记录不再按 DNS provider 记录处理（#78）** — `dns_external` solver ID 只由 0.1.0-alpha.1 写出。带此 ID 的记录现在与其他非 provider solver 一样处理：其上待清理的 DNS 发布不再让 `cert remove` 拒绝并提示一条 `provider cleanup` 根本处理不了的命令，也不再算作阻止 `provider remove` 的引用。这类记录发布过的 TXT 值仍留在 DNS 服务商处，需要手动删除。`dns_provider` 记录行为不变。库 API 破坏性变更：删除 `aster_acme_cli_storage::issuance::ProviderSolverId::LegacyExternal`，`ProviderSolverId::from_saved_id("dns_external")` 返回 `Other`。
 
+### 移除
+
+- **删除没有调用方的公开库项（#90）** — 删除没有生产代码使用的公开项。对嵌入者是库 API 破坏性变更：
+  - `aster_acme_dns_builtin::rrset`（`ConditionalRrsetFactory`、`RrsetProtocol`、`RrsetSnapshot`、`ConditionalWrite`）。`aster_acme_dns::backend::MutationModel::ConditionalRrsets` 保留。
+  - `aster_acme_core::workflow::{PreparationState, CleanupState}` 与 `IssuancePhase::PreparingAccount`。已发布版本从未写出 `preparing_account`，已有 journal 不受影响。
+  - `aster_acme::challenge::{ChallengePolicy, ChallengePreferences}` 及 `ChallengeError::{InvalidPreferences, NoCompatibleChallenge}`。
+  - `aster_acme::storage::query::IssueQuery::phase` 与 `AccountQuery::{name, state}`。`AccountQuery::matches` 改为只接收记录，`AccountQuery::matches_fields` 只接收 directory 与可用性。
+  - `aster_acme_validation::dns01`（`DnsVisibility`）与 `dns01` feature。TXT 观察仍由 `precheck-dns` 提供。
+  - `aster_acme_dns::backend::ConfigFieldKind::{Boolean, Integer, Json}`。内置字段全部是 `Text`。
+
+  CLI 行为与落盘格式不变。
+
 ## [0.1.0-alpha.4] - 2026-11-29
 
 ### 新增

@@ -42,14 +42,36 @@ impl Check for Txt {
                 return Err(Failure::UnsupportedInput);
             }
         };
-        crate::dns01::visibility::observe_lookup(
-            self.resolver.txt_lookup(format!("{name}.")).await,
-            value,
-        )
-        .map_err(|error| Failure::LookupFailed {
-            reason: error.to_string(),
+        observe_lookup(self.resolver.txt_lookup(format!("{name}.")).await, value).map_err(|error| {
+            Failure::LookupFailed {
+                reason: error.to_string(),
+            }
         })
     }
+}
+
+fn observe_lookup(
+    lookup: Result<hickory_resolver::lookup::Lookup, hickory_resolver::net::NetError>,
+    expected: &str,
+) -> Result<bool, hickory_resolver::net::NetError> {
+    match lookup {
+        Ok(lookup) => Ok(txt_value_present(lookup.answers(), expected)),
+        Err(error) if crate::dns::empty_answer(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+// A TXT RR can contain several character strings; concatenate within that RR only.
+// Distinct RRs at one owner must not be concatenated or treated as replacements.
+fn txt_value_present(records: &[hickory_resolver::proto::rr::Record], expected: &str) -> bool {
+    records.iter().any(|record| match &record.data {
+        hickory_resolver::proto::rr::RData::TXT(txt) => txt
+            .txt_data
+            .iter()
+            .flat_map(|part| part.iter().copied())
+            .eq(expected.bytes()),
+        _ => false,
+    })
 }
 
 #[cfg(test)]
@@ -59,10 +81,10 @@ mod tests {
     use hickory_resolver::{
         Resolver,
         config::{NameServerConfig, ResolverConfig},
-        net::runtime::TokioRuntimeProvider,
+        net::{NetError, NoRecords, runtime::TokioRuntimeProvider},
         proto::{
-            op::{Message, MessageType, OpCode},
-            rr::{RData, Record, rdata::TXT},
+            op::{Message, MessageType, OpCode, Query, ResponseCode},
+            rr::{Name, RData, Record, RecordType, rdata::TXT},
         },
     };
     #[tokio::test]
@@ -159,5 +181,50 @@ mod tests {
         );
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
+    }
+
+    #[test]
+    fn txt_chunks_join_within_one_record_and_multiple_values_coexist() {
+        let owner = Name::from_ascii("_acme-challenge.example.com.").unwrap();
+        let records = [
+            Record::from_rdata(
+                owner.clone(),
+                30,
+                RData::TXT(TXT::new(vec!["first".into(), "-value".into()])),
+            ),
+            Record::from_rdata(owner, 30, RData::TXT(TXT::new(vec!["second-value".into()]))),
+        ];
+        assert!(txt_value_present(&records, "first-value"));
+        assert!(txt_value_present(&records, "second-value"));
+        assert!(!txt_value_present(&records, "first-valuesecond-value"));
+        assert!(!txt_value_present(&records, "missing"));
+        assert!(!txt_value_present(&[], "missing"));
+    }
+
+    #[test]
+    fn negative_answers_are_absent_but_server_failures_keep_the_resolver_cause() {
+        let query = || {
+            Query::query(
+                Name::from_ascii("_acme-challenge.example.com.").unwrap(),
+                RecordType::TXT,
+            )
+        };
+        let nodata = NetError::from(NoRecords::new(query(), ResponseCode::NoError));
+        let nxdomain = NetError::from(NoRecords::new(query(), ResponseCode::NXDomain));
+        assert!(!observe_lookup(Err(nodata), "expected").unwrap());
+        assert!(!observe_lookup(Err(nxdomain), "expected").unwrap());
+
+        let servfail = NetError::from(NoRecords::new(query(), ResponseCode::ServFail));
+        let expected_reason = servfail.to_string();
+        assert_eq!(
+            observe_lookup(Err(servfail), "expected")
+                .unwrap_err()
+                .to_string(),
+            expected_reason
+        );
+        assert!(matches!(
+            observe_lookup(Err(NetError::Timeout), "expected"),
+            Err(NetError::Timeout)
+        ));
     }
 }

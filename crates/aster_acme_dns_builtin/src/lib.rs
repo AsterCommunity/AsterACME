@@ -11,7 +11,6 @@
     )
 )]
 pub mod provider;
-pub mod rrset;
 
 #[cfg(test)]
 mod tests {

@@ -4,7 +4,6 @@ Optional DNS observations and advisory precheck adapters for AsterACME. This cra
 
 Features are intentionally explicit:
 
-- `dns01` provides injectable TXT visibility for DNS-01 solver integrations.
 - `precheck-caa` provides CAA policy observations and system-resolver diagnostics.
 - `precheck-dns` provides TXT observations through the shared precheck runner.
 

@@ -45,7 +45,6 @@ pub(super) async fn complete(
                     } else {
                         None
                     },
-                    ..AccountQuery::default()
                 },
             },
         )
@@ -128,18 +127,10 @@ pub(super) fn resolve(
         } else {
             None
         },
-        ..AccountQuery::default()
     };
     let candidates: Vec<_> = accounts
         .iter()
-        .filter(|account| {
-            query.matches_fields(
-                &account.name,
-                &account.directory,
-                account.state,
-                account.usable,
-            )
-        })
+        .filter(|account| query.matches_fields(&account.directory, account.usable))
         .collect();
     if matches!(mode, Mode::Register) {
         let new_account = if candidates.is_empty() {

@@ -187,19 +187,6 @@ pub(in crate::commands::provider) fn parse_field(
     }
     let value = match field.kind {
         ConfigFieldKind::Text => serde_json::Value::String(value.into()),
-        ConfigFieldKind::Boolean => {
-            serde_json::Value::Bool(value.parse().map_err(|_| "Enter true or false.")?)
-        }
-        ConfigFieldKind::Integer => {
-            let number: serde_json::Number = value.parse().map_err(|_| "Enter an integer.")?;
-            if !number.is_i64() && !number.is_u64() {
-                return Err("Enter an integer.");
-            }
-            serde_json::Value::Number(number)
-        }
-        ConfigFieldKind::Json => {
-            serde_json::from_str(value).map_err(|_| "Enter a valid JSON value.")?
-        }
     };
     Ok(Some(value))
 }
@@ -333,79 +320,31 @@ mod tests {
         }
     }
     #[test]
-    fn generic_fields_parse_types_required_values_and_integer_boundaries_without_echoing_input() {
+    fn generic_text_fields_keep_raw_values_and_enforce_required_values() {
         use crate::commands::provider::interaction::parse_field;
         use aster_acme_dns::backend::{ConfigField, ConfigFieldKind};
-        for (kind, input, expected) in [
-            (
-                ConfigFieldKind::Text,
-                "raw text",
-                serde_json::json!("raw text"),
-            ),
-            (ConfigFieldKind::Boolean, "true", serde_json::json!(true)),
-            (
-                ConfigFieldKind::Integer,
-                "18446744073709551615",
-                serde_json::json!(u64::MAX),
-            ),
-            (
-                ConfigFieldKind::Integer,
-                "-9223372036854775808",
-                serde_json::json!(i64::MIN),
-            ),
-            (
-                ConfigFieldKind::Json,
-                "[true, 42]",
-                serde_json::json!([true, 42]),
-            ),
-        ] {
-            let field = ConfigField {
-                name: "field",
-                label: "Field",
-                required: true,
-                sensitive: false,
-                kind,
-            };
-            assert_eq!(parse_field(&field, input).unwrap(), Some(expected));
-            assert!(parse_field(&field, "").is_err());
-            assert!(
-                parse_field(
-                    &ConfigField {
-                        required: false,
-                        ..field
-                    },
-                    ""
-                )
-                .unwrap()
-                .is_none()
-            );
-        }
-        for kind in [
-            ConfigFieldKind::Boolean,
-            ConfigFieldKind::Integer,
-            ConfigFieldKind::Json,
-        ] {
-            let field = ConfigField {
-                name: "field",
-                label: "Field",
-                required: true,
-                sensitive: true,
-                kind,
-            };
-            assert!(
-                !parse_field(&field, "credential-sentinel")
-                    .unwrap_err()
-                    .contains("credential-sentinel")
-            );
-        }
         let field = ConfigField {
             name: "field",
             label: "Field",
             required: true,
             sensitive: false,
-            kind: ConfigFieldKind::Integer,
+            kind: ConfigFieldKind::Text,
         };
-        assert!(parse_field(&field, "1.5").is_err());
-        assert!(parse_field(&field, "18446744073709551616").is_err());
+        assert_eq!(
+            parse_field(&field, "raw text").unwrap(),
+            Some(serde_json::json!("raw text"))
+        );
+        assert!(parse_field(&field, "").is_err());
+        assert!(
+            parse_field(
+                &ConfigField {
+                    required: false,
+                    ..field
+                },
+                ""
+            )
+            .unwrap()
+            .is_none()
+        );
     }
 }

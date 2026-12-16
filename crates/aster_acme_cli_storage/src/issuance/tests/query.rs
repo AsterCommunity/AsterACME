@@ -4,7 +4,7 @@ use aster_acme::storage::{
     issuance::IssueStore,
     query::{IssueQuery, IssueView},
 };
-use aster_acme_core::{revocation::RevocationState, workflow::IssuancePhase};
+use aster_acme_core::revocation::RevocationState;
 
 #[tokio::test]
 async fn query_predicates_are_conjunctive_and_projection_preserves_current_selection() {
@@ -48,7 +48,7 @@ async fn query_predicates_are_conjunctive_and_projection_preserves_current_selec
         (
             IssueQuery {
                 in_use: Some(false),
-                phase: Some(IssuancePhase::Completed),
+                unfinished: Some(false),
                 ..IssueQuery::default()
             },
             vec![old.operation_id.clone()],

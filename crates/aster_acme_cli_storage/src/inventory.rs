@@ -33,18 +33,11 @@ pub struct LocalAccount {
 /// Query bounded local metadata without loading keys or contacting a CA.
 ///
 /// # Errors
-/// Rejects invalid filters, unsafe matching paths, corrupt records and oversized catalogs.
+/// Rejects unsafe account paths, corrupt records and oversized catalogs.
 pub async fn query_accounts(
     root: PathBuf,
     query: AccountQuery,
 ) -> Result<Vec<LocalAccount>, AccountStoreError> {
-    if query
-        .name
-        .as_deref()
-        .is_some_and(|name| !valid_account_name(name))
-    {
-        return Err(store_error("invalid account name filter"));
-    }
     tokio::task::spawn_blocking(move || {
         let path = root.join("accounts");
         if !path
@@ -54,28 +47,23 @@ pub async fn query_accounts(
             return Ok(Vec::new());
         }
         ensure_real_dir(&path)?;
-        let paths = if let Some(name) = &query.name {
-            vec![path.join(name)]
-        } else {
-            let mut paths = Vec::new();
-            for (index, entry) in fs::read_dir(path)
-                .map_err(|_| store_error("cannot list accounts"))?
-                .enumerate()
-            {
-                if index >= 1024 {
-                    return Err(store_error("account listing exceeds 1024 entries"));
-                }
-                let entry = entry.map_err(|_| store_error("cannot read account entry"))?;
-                if entry
-                    .file_type()
-                    .map_err(|_| store_error("cannot inspect account entry"))?
-                    .is_dir()
-                {
-                    paths.push(entry.path());
-                }
+        let mut paths = Vec::new();
+        for (index, entry) in fs::read_dir(path)
+            .map_err(|_| store_error("cannot list accounts"))?
+            .enumerate()
+        {
+            if index >= 1024 {
+                return Err(store_error("account listing exceeds 1024 entries"));
             }
-            paths
-        };
+            let entry = entry.map_err(|_| store_error("cannot read account entry"))?;
+            if entry
+                .file_type()
+                .map_err(|_| store_error("cannot inspect account entry"))?
+                .is_dir()
+            {
+                paths.push(entry.path());
+            }
+        }
         let mut accounts = Vec::new();
         for path in paths {
             let name = path
@@ -93,7 +81,7 @@ pub async fn query_accounts(
             }
             ensure_real_dir(&path)?;
             if let Some(record) = read_record(&path.join("account.toml"))? {
-                if !query.matches(name, &record) {
+                if !query.matches(&record) {
                     continue;
                 }
                 accounts.push(LocalAccount::from_record(name.to_owned(), record));
