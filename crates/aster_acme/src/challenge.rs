@@ -149,28 +149,9 @@ impl ChallengeKind {
     }
 }
 
-/// Explicit method selection, not a retry or fallback-after-failure policy.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChallengePolicy {
-    /// Only this method may be used.
-    Require(ChallengeKind),
-    /// Select the first compatible method from a nonempty ordered preference list.
-    Prefer(ChallengePreferences),
-}
-
-/// Nonempty, duplicate-free preference list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChallengePreferences(Vec<ChallengeKind>);
-
-/// Invalid policy, challenge input, or lack of a compatible solver.
+/// Invalid challenge input or derived challenge material.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ChallengeError {
-    /// Preferences must contain at least one method and no duplicates.
-    #[error("challenge preferences must be nonempty and contain no duplicates")]
-    InvalidPreferences,
-    /// No offered method satisfies the caller policy and local capabilities.
-    #[error("no compatible challenge offered by the CA and supported by a local solver")]
-    NoCompatibleChallenge,
     /// Token must use the base64url alphabet and be long enough for 128 bits.
     #[error("invalid challenge token")]
     InvalidToken,
@@ -186,58 +167,6 @@ pub enum ChallengeError {
     /// Derived DNS record name is invalid.
     #[error(transparent)]
     Identifier(#[from] IdentifierError),
-}
-
-impl ChallengePreferences {
-    /// Construct ordered preferences.
-    ///
-    /// # Errors
-    /// Rejects empty lists and duplicate methods.
-    pub fn new(methods: Vec<ChallengeKind>) -> Result<Self, ChallengeError> {
-        if methods.is_empty()
-            || methods
-                .iter()
-                .enumerate()
-                .any(|(i, m)| methods[..i].contains(m))
-        {
-            return Err(ChallengeError::InvalidPreferences);
-        }
-        Ok(Self(methods))
-    }
-
-    /// Methods in priority order.
-    #[must_use]
-    pub fn methods(&self) -> &[ChallengeKind] {
-        &self.0
-    }
-}
-
-impl ChallengePolicy {
-    /// Select a method from the intersection of CA offers and local solver capabilities.
-    ///
-    /// # Errors
-    /// Returns an error when no candidate meets the policy and identifier constraints.
-    pub fn select(
-        &self,
-        identifier: &crate::identifier::Identifier,
-        offered: &[WireChallengeKind],
-        supported: &[ChallengeKind],
-    ) -> Result<ChallengeKind, ChallengeError> {
-        let candidates = match self {
-            Self::Require(kind) => std::slice::from_ref(kind),
-            Self::Prefer(preferences) => preferences.methods(),
-        };
-        candidates
-            .iter()
-            .copied()
-            .find(|kind| {
-                kind.validates_identifier(identifier)
-                    && (!identifier.is_wildcard() || kind.supports_wildcards())
-                    && supported.contains(kind)
-                    && offered.iter().any(|wire| known_method(wire) == Some(*kind))
-            })
-            .ok_or(ChallengeError::NoCompatibleChallenge)
-    }
 }
 
 /// URL-safe challenge token, validated before using it as an HTTP path segment.

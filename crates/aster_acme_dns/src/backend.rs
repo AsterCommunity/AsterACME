@@ -19,12 +19,6 @@ pub const ADPP_BACKEND_ID: &str = "com.astercosm.acme.adpp";
 pub enum ConfigFieldKind {
     /// Free-form text value.
     Text,
-    /// `true`/`false` value.
-    Boolean,
-    /// Integral numeric value.
-    Integer,
-    /// Embedded JSON document value.
-    Json,
 }
 
 /// One provider-owned configuration field used by generic hosts.

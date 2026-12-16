@@ -16,16 +16,16 @@ Key modules:
 
 DNS provider records use the protocol-neutral contracts in `aster_acme_dns`. The CLI supplies the ADPP executable adapter; embedded applications can provide another solver.
 
-```rust
-use aster_acme::{challenge::{ChallengeKind, ChallengePolicy}, identifier::DnsIdentifier};
+`issuance::workflow::Workflow` is the composed issuance entry point: it discovers the directory, then drives a saved issuance to completion or to the next manual step. The host supplies the account identity, a storage session and a solver; [`examples/embedded_issuance.rs`](examples/embedded_issuance.rs) wires all of them end to end.
 
-let method = ChallengePolicy::Require(ChallengeKind::Dns01).select(
-    &DnsIdentifier::new("example.com")?,
-    &[],
-    &[ChallengeKind::Dns01],
-)?;
-assert_eq!(method, ChallengeKind::Dns01);
-# Ok::<(), Box<dyn std::error::Error>>(())
+```rust,ignore
+use aster_acme::issuance::{IssueOutcome, workflow::Workflow};
+
+let workflow = Workflow::new(pool, directory, transport)?;
+match workflow.run(identity, session.as_mut(), &solver, &execution).await? {
+    IssueOutcome::Completed { record, cleanup } => { /* read the promoted artifacts */ }
+    IssueOutcome::ActionRequired { record, records } => { /* publish the listed material, then run again */ }
+}
 ```
 
 ```sh
