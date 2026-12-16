@@ -39,9 +39,9 @@ impl Rotation {
 
 fn load_key(path: &Path) -> Result<Arc<dyn JwsSigner>, AccountStoreError> {
     let bytes =
-        zeroize::Zeroizing::new(crate::state_file::read_private(path, MAX_KEY_FILE).map_err(|_| {
-            store_error("rotation key is missing or unsafe; retain all account files")
-        })?);
+        zeroize::Zeroizing::new(crate::state_file::read_private(path, MAX_KEY_FILE).map_err(
+            |_| store_error("rotation key is missing or unsafe; retain all account files"),
+        )?);
     Ok(Arc::new(
         SoftwareSigningKey::from_pkcs8(&bytes)
             .map_err(|_| store_error("rotation key is corrupt"))?,

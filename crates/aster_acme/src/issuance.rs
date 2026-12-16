@@ -19,8 +19,8 @@ mod retry;
 mod validation;
 
 pub use chain::{
-    ChainDecision, ChainFallback, ChainFallbackReason, ChainIdentity, ChainName,
-    ChainSelection, ChainSelector,
+    ChainDecision, ChainFallback, ChainFallbackReason, ChainIdentity, ChainName, ChainSelection,
+    ChainSelector,
 };
 pub use error::{
     InteractionPurpose, IssueError, LeaseKind, ListenerFailure, ListenerKind, ProfileError,

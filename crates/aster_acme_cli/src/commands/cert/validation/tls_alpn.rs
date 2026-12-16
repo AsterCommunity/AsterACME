@@ -74,7 +74,11 @@ impl TlsAlpn {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut config = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
-            .map_err(|_| IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "cannot configure TLS protocol versions" }))?
+            .map_err(|_| {
+                IssueError::from(PublicationError::Material {
+                    detail: "cannot configure TLS protocol versions",
+                })
+            })?
             .with_no_client_auth()
             .with_cert_resolver(self.resolver.clone());
         config.alpn_protocols = vec![ALPN.to_vec()];
@@ -213,7 +217,9 @@ impl SniResolver {
         for (sni, (digest, identifier)) in desired {
             if let Some(entry) = entries.get(&sni) {
                 if entry.digest != digest {
-                    return Err(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "TLS-ALPN challenge digest changed" }));
+                    return Err(IssueError::from(PublicationError::Material {
+                        detail: "TLS-ALPN challenge digest changed",
+                    }));
                 }
             } else {
                 additions.insert(
@@ -226,7 +232,9 @@ impl SniResolver {
             }
         }
         if entries.len() + additions.len() > 100 {
-            return Err(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "too many TLS-ALPN identifiers" }));
+            return Err(IssueError::from(PublicationError::Material {
+                detail: "too many TLS-ALPN identifiers",
+            }));
         }
         entries.extend(additions);
         Ok(())
@@ -264,7 +272,9 @@ fn validated_requirements(
     requirements: &[ValidationRequirement],
 ) -> Result<BTreeMap<String, ([u8; 32], aster_acme::identifier::Identifier)>, IssueError> {
     if requirements.is_empty() || requirements.len() > 100 {
-        return Err(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "TLS-ALPN requires 1 to 100 challenge requirements" }));
+        return Err(IssueError::from(PublicationError::Material {
+            detail: "TLS-ALPN requires 1 to 100 challenge requirements",
+        }));
     }
     let mut result = BTreeMap::new();
     for requirement in requirements {
@@ -273,11 +283,15 @@ fn validated_requirements(
             digest,
         } = requirement
         else {
-            return Err(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "TLS-ALPN received another validation method" }));
+            return Err(IssueError::from(PublicationError::Material {
+                detail: "TLS-ALPN received another validation method",
+            }));
         };
         let identifier = aster_acme::identifier::Identifier::new(value)?;
         if identifier.is_wildcard() {
-            return Err(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "TLS-ALPN does not support wildcard identifiers" }));
+            return Err(IssueError::from(PublicationError::Material {
+                detail: "TLS-ALPN does not support wildcard identifiers",
+            }));
         }
         // RFC 8738 section 6: IP identifiers are keyed by their reverse name,
         // the only SNI form RFC 6066 allows a CA to send for an address.
@@ -286,7 +300,9 @@ fn validated_requirements(
             aster_acme::identifier::Identifier::Ip(ip) => ip.reverse_name(),
         };
         if result.insert(sni, (*digest, identifier)).is_some() {
-            return Err(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "duplicate TLS-ALPN identifier" }));
+            return Err(IssueError::from(PublicationError::Material {
+                detail: "duplicate TLS-ALPN identifier",
+            }));
         }
     }
     Ok(result)
@@ -297,12 +313,17 @@ fn certificate(
     digest: &[u8; 32],
     provider: &CryptoProvider,
 ) -> Result<Arc<CertifiedKey>, IssueError> {
-    let mut params = CertificateParams::new(Vec::new())
-        .map_err(|_| IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "invalid TLS-ALPN identifier" }))?;
+    let mut params = CertificateParams::new(Vec::new()).map_err(|_| {
+        IssueError::from(PublicationError::Material {
+            detail: "invalid TLS-ALPN identifier",
+        })
+    })?;
     params.subject_alt_names = vec![match identifier {
         aster_acme::identifier::Identifier::Dns(dns) => {
             let name = dns.value().as_str().try_into().map_err(|_: rcgen::Error| {
-                IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "invalid TLS-ALPN DNS identifier" })
+                IssueError::from(PublicationError::Material {
+                    detail: "invalid TLS-ALPN DNS identifier",
+                })
             })?;
             SanType::DnsName(name)
         }
@@ -317,17 +338,26 @@ fn certificate(
     params
         .custom_extensions
         .push(CustomExtension::new_acme_identifier(digest));
-    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
-        .map_err(|_| IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "TLS-ALPN key generation failed" }))?;
-    let certificate = params
-        .self_signed(&key)
-        .map_err(|_| IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "TLS-ALPN certificate generation failed" }))?;
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|_| {
+        IssueError::from(PublicationError::Material {
+            detail: "TLS-ALPN key generation failed",
+        })
+    })?;
+    let certificate = params.self_signed(&key).map_err(|_| {
+        IssueError::from(PublicationError::Material {
+            detail: "TLS-ALPN certificate generation failed",
+        })
+    })?;
     let private_key = provider
         .key_provider
         .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
             key.serialize_der(),
         )))
-        .map_err(|_| IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "TLS-ALPN private key generation failed" }))?;
+        .map_err(|_| {
+            IssueError::from(PublicationError::Material {
+                detail: "TLS-ALPN private key generation failed",
+            })
+        })?;
     // CertifiedKey::from_der uses generic PKIX parsing, which rejects the
     // required critical ACME extension. The cert was self-signed by this exact
     // generated key, so package its public DER and signer directly.

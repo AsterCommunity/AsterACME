@@ -58,8 +58,7 @@ impl Fixture {
         let temp = tempfile::tempdir().unwrap();
         let server = MockServer::start().await;
         let directory = AcmeUrl::new(&format!("{}/directory", server.uri())).unwrap();
-        let accounts =
-            CliAccountStore::open(temp.path(), "issuer").unwrap();
+        let accounts = CliAccountStore::open(temp.path(), "issuer").unwrap();
         let signer = accounts
             .signer(&directory, "issuer", KeyAccess::Create(None))
             .await

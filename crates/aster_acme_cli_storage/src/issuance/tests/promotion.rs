@@ -1,5 +1,5 @@
-use aster_acme::storage::issuance::{CertStoreError, StaleState};
 use crate::issuance::tests::*;
+use aster_acme::storage::issuance::{CertStoreError, StaleState};
 
 #[cfg(unix)]
 #[tokio::test]

@@ -90,9 +90,7 @@ async fn show_requires_explicit_targets_in_automation_and_empty_selection_is_act
 #[tokio::test]
 async fn interactive_update_commits_once_and_refuses_concurrent_profile_changes() {
     let temp = tempfile::tempdir().unwrap();
-    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        temp.path().into(),
-    );
+    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(temp.path().into());
     let original = aster_acme_cli_storage::provider::ProviderProfile::new(
         std::env::current_exe().unwrap(),
         vec!["old".into()],
@@ -275,9 +273,7 @@ fn backend_and_unrecognized_operation_reports_keep_their_rendering_boundaries() 
 #[tokio::test]
 async fn list_is_a_sorted_table_and_show_exposes_the_profile_file_with_shared_styles() {
     let temp = tempfile::tempdir().unwrap();
-    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        temp.path().into(),
-    );
+    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(temp.path().into());
     for name in ["long-profile", "a"] {
         let mut profile = aster_acme_cli_storage::provider::ProviderProfile::new(
             std::env::current_exe().unwrap(),
@@ -455,9 +451,7 @@ async fn cleanup_filters_other_solver_foreign_idle_and_nonterminal_requests() {
         "state":"registered"
     }))
     .unwrap();
-    let issues = aster_acme_cli_storage::issuance::CliIssueStore::new(
-        temp.path().into(),
-    );
+    let issues = aster_acme_cli_storage::issuance::CliIssueStore::new(temp.path().into());
     let config = crate::commands::cert::validation::provider::bound_provider_configuration(
         Some("prod"),
         temp.path(),
@@ -542,9 +536,7 @@ async fn cleanup_records_open_failures_and_continues_to_later_matching_certifica
         "state":"registered"
     }))
     .unwrap();
-    let issues = aster_acme_cli_storage::issuance::CliIssueStore::new(
-        temp.path().into(),
-    );
+    let issues = aster_acme_cli_storage::issuance::CliIssueStore::new(temp.path().into());
     let config = crate::commands::cert::validation::provider::bound_provider_configuration(
         Some("prod"),
         temp.path(),
@@ -838,9 +830,7 @@ async fn zone_restriction_is_optional_and_can_be_added_or_cleared() {
         cleared.profiles[0].allowed_zones,
         [] as [std::string::String; 0]
     );
-    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        temp.path().into(),
-    );
+    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(temp.path().into());
     assert_eq!(
         store.get("prod".into()).await.unwrap().allowed_zones,
         [] as [std::string::String; 0]

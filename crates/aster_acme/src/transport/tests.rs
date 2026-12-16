@@ -268,7 +268,9 @@ async fn timeout_does_not_retry_mutations() {
             b"{}",
         )
         .await;
-    assert!(matches!(result,Err(TransportError::Network(failure)) if failure.kind == crate::transport::NetworkFailureKind::Timeout));
+    assert!(
+        matches!(result,Err(TransportError::Network(failure)) if failure.kind == crate::transport::NetworkFailureKind::Timeout)
+    );
     assert_eq!(
         server
             .received_requests()
@@ -673,7 +675,9 @@ async fn shared_pool_keeps_request_deadlines_independent_and_initializes_lazily(
         .await;
     let url = AcmeUrl::new(&format!("{}/slow", server.uri())).unwrap();
     let (short, long) = tokio::join!(first.get(&url), second.get(&url));
-    assert!(matches!(short, Err(TransportError::Network(failure)) if failure.kind == crate::transport::NetworkFailureKind::Timeout));
+    assert!(
+        matches!(short, Err(TransportError::Network(failure)) if failure.kind == crate::transport::NetworkFailureKind::Timeout)
+    );
     assert_eq!(long.unwrap().status, StatusCode::OK);
     assert!(pool.0.get().is_some());
 }

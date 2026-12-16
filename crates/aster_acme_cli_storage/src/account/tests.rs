@@ -328,8 +328,7 @@ async fn named_account_is_one_directory_and_missing_identity_or_key_is_an_error(
 async fn key_is_durable_and_ca_and_name_scoped_and_recover_never_creates() {
     let temp = tempfile::tempdir().unwrap();
     let directory = AcmeUrl::new("https://staging.example/directory").unwrap();
-    let store = CliAccountStore::open(temp.path().join("state"), "default")
-        .unwrap();
+    let store = CliAccountStore::open(temp.path().join("state"), "default").unwrap();
     assert!(
         store
             .signer(&directory, "default", KeyAccess::Existing)
@@ -341,9 +340,7 @@ async fn key_is_durable_and_ca_and_name_scoped_and_recover_never_creates() {
         .await
         .unwrap();
     let jwk = key.jwk().unwrap();
-    let reopened =
-        CliAccountStore::open(temp.path().join("state"), "default")
-            .unwrap();
+    let reopened = CliAccountStore::open(temp.path().join("state"), "default").unwrap();
     assert_eq!(
         reopened
             .signer(&directory, "default", KeyAccess::Existing)
@@ -360,8 +357,7 @@ async fn key_is_durable_and_ca_and_name_scoped_and_recover_never_creates() {
             .await
             .is_err()
     );
-    let other =
-        CliAccountStore::open(temp.path().join("state"), "other").unwrap();
+    let other = CliAccountStore::open(temp.path().join("state"), "other").unwrap();
     assert_ne!(
         other
             .signer(&other_ca, "other", KeyAccess::Create(None))
@@ -372,22 +368,10 @@ async fn key_is_durable_and_ca_and_name_scoped_and_recover_never_creates() {
         jwk
     );
     for name in ["", "../escape", "a/b", "space name", "名字"] {
-        assert!(
-            CliAccountStore::open(temp.path().join("state"), name).is_err()
-        );
+        assert!(CliAccountStore::open(temp.path().join("state"), name).is_err());
     }
-    assert!(
-        CliAccountStore::open(
-            temp.path().join("state"),
-            &"x".repeat(65))
-        .is_err()
-    );
-    assert!(
-        CliAccountStore::open(
-            temp.path().join("state"),
-            &"x".repeat(64))
-        .is_ok()
-    );
+    assert!(CliAccountStore::open(temp.path().join("state"), &"x".repeat(65)).is_err());
+    assert!(CliAccountStore::open(temp.path().join("state"), &"x".repeat(64)).is_ok());
 }
 
 #[tokio::test]
@@ -460,11 +444,7 @@ async fn metadata_roundtrips_atomically_and_rejects_corrupt_unknown_and_oversize
         })
         .unwrap()
         .into_bytes(),
-        vec![
-            0;
-            MAX_ACCOUNT_FILE
-                + 1
-        ],
+        vec![0; MAX_ACCOUNT_FILE + 1],
     ] {
         atomic_write(&path, &bytes).unwrap();
         assert!(store.load(&directory, &thumb).await.is_err());
@@ -535,11 +515,7 @@ async fn malformed_or_lost_private_keys_are_not_silently_replaced() {
             .await
             .is_err()
     );
-    atomic_write(
-        &path,
-        &vec![0; MAX_KEY_FILE + 1],
-    )
-    .unwrap();
+    atomic_write(&path, &vec![0; MAX_KEY_FILE + 1]).unwrap();
     assert!(
         store
             .signer(&directory, "default", KeyAccess::Existing)

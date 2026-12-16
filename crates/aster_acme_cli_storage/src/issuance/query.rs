@@ -1,10 +1,10 @@
 //! Bounded file query planner: narrow names and generation prefixes before journal reads.
+use crate::issuance::{
+    CertificateName, IssueError, IssueRecord, managed_file_present, read_journal, selection,
+    valid_operation_id,
+};
 use crate::issuance::{corrupt, file_error, io_error};
 use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile, StoreLimit};
-use crate::issuance::{
-    CertificateName, IssueError, IssueRecord, managed_file_present,
-    read_journal, selection, valid_operation_id,
-};
 use aster_acme::storage::query::{IssueQuery, IssueView};
 use std::{
     collections::HashSet,
@@ -18,7 +18,9 @@ pub(super) fn read(root: &Path, query: &IssueQuery) -> Result<Vec<IssueRecord>, 
         .as_deref()
         .is_some_and(|id| !valid_operation_id(id))
     {
-        return Err(IssueError::from(CertStoreError::NotFound(StoreEntry::Request)));
+        return Err(IssueError::from(CertStoreError::NotFound(
+            StoreEntry::Request,
+        )));
     }
     if !root
         .try_exists()
@@ -57,13 +59,18 @@ fn read_identity(
     }
     crate::state_file::ensure_directory(slot).map_err(file_error(StoreFile::Catalog))?;
     let config = selection(slot)?;
-    let name = CertificateName::new(
-        slot.file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| corrupt(StoreFile::Catalog, "a certificate directory name is invalid"))?,
-    )?;
+    let name =
+        CertificateName::new(slot.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
+            corrupt(
+                StoreFile::Catalog,
+                "a certificate directory name is invalid",
+            )
+        })?)?;
     if config.cert.name != name {
-        return Err(corrupt(StoreFile::Configuration, "the saved name does not match its directory"));
+        return Err(corrupt(
+            StoreFile::Configuration,
+            "the saved name does not match its directory",
+        ));
     }
     if query.in_use == Some(true) && config.cert.in_use.is_none() {
         return Ok(Vec::new());
@@ -102,10 +109,16 @@ fn read_identity(
         if record.name != name
             || path.file_name().and_then(|n| n.to_str()) != Some(record.generation_name().as_str())
         {
-            return Err(corrupt(StoreFile::Journal, "the generation does not match the certificate definition"));
+            return Err(corrupt(
+                StoreFile::Journal,
+                "the generation does not match the certificate definition",
+            ));
         }
         if !seen.insert(record.operation_id.clone()) {
-            return Err(corrupt(StoreFile::Generation, "two generations share one operation ID"));
+            return Err(corrupt(
+                StoreFile::Generation,
+                "two generations share one operation ID",
+            ));
         }
         record.is_in_use = config.cert.in_use.as_deref() == Some(record.operation_id.as_str());
         record.deployment_count = Some(config.cert.deployments.len());
@@ -117,7 +130,9 @@ fn read_identity(
             .iter()
             .any(|record| &record.operation_id == selected)
     {
-        return Err(IssueError::from(CertStoreError::NotFound(StoreEntry::InUse)));
+        return Err(IssueError::from(CertStoreError::NotFound(
+            StoreEntry::InUse,
+        )));
     }
     Ok(query
         .view

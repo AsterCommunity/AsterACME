@@ -68,11 +68,8 @@ impl Fixture {
         let temp = tempfile::tempdir().unwrap();
         let directory =
             aster_acme_protocol::url::AcmeUrl::new("https://ca.example/directory").unwrap();
-        let accounts = aster_acme_cli_storage::account::CliAccountStore::open(
-            temp.path(),
-            "default",
-        )
-        .unwrap();
+        let accounts =
+            aster_acme_cli_storage::account::CliAccountStore::open(temp.path(), "default").unwrap();
         let signer = accounts
             .signer(&directory, "default", KeyAccess::Create(None))
             .await

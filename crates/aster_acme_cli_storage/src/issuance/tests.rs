@@ -19,7 +19,6 @@ mod rfc_errors;
 mod store_errors;
 mod workflow;
 use crate::issuance::*;
-use std::time::Duration;
 use aster_acme::crypto::key_algorithm::KeyAlgorithm;
 use aster_acme::identifier::{DnsIdentifier, Identifier};
 use aster_acme::issuance::service::IssueService;
@@ -35,6 +34,7 @@ use aster_acme::{
 };
 use aster_acme_core::{account::AccountRecordState, protocol::AccountStatus};
 use aster_acme_protocol::{jws::FlattenedJws, url::AcmeUrl};
+use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rcgen::PublicKeyData as _;
@@ -66,9 +66,7 @@ async fn fixture() -> Fixture {
         .mount(&server)
         .await;
     let temp = tempfile::tempdir().unwrap();
-    let accounts =
-        crate::account::CliAccountStore::open(temp.path(), "default")
-            .unwrap();
+    let accounts = crate::account::CliAccountStore::open(temp.path(), "default").unwrap();
     let directory = AcmeUrl::new(&format!("{}/directory", server.uri())).unwrap();
     let signer = accounts
         .signer(&directory, "default", KeyAccess::Create(None))

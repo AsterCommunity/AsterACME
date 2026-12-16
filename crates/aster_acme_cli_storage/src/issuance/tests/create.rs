@@ -389,9 +389,7 @@ async fn new_managed_name_is_exclusive_and_duplicate_new_issue_preserves_definit
 #[tokio::test]
 async fn concurrent_new_issue_claims_exactly_one_managed_name_under_the_certificate_lock() {
     let fixture = fixture().await;
-    let store = Arc::new(CliIssueStore::new(
-        fixture.temp.path().into(),
-    ));
+    let store = Arc::new(CliIssueStore::new(fixture.temp.path().into()));
     let mut handles = Vec::new();
     for _ in 0..2 {
         let store = store.clone();

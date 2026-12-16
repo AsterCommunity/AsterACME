@@ -614,11 +614,8 @@ async fn renew_not_due_uses_saved_definition_and_never_contacts_ca_or_creates_a_
     use rcgen::{CertificateParams, Issuer, KeyPair};
     let temp = tempfile::tempdir().unwrap();
     let ca = aster_acme_protocol::url::AcmeUrl::new("https://127.0.0.1:1/directory").unwrap();
-    let accounts = aster_acme_cli_storage::account::CliAccountStore::open(
-        temp.path(),
-        "default",
-    )
-    .unwrap();
+    let accounts =
+        aster_acme_cli_storage::account::CliAccountStore::open(temp.path(), "default").unwrap();
     let signer = accounts
         .signer(
             &ca,

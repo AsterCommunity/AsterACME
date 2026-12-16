@@ -159,12 +159,10 @@ async fn dns_provider_issue_resolves_profile_and_targets_before_transport_failur
     .unwrap();
     profile.backend_id = backend.descriptor().id.into();
     profile.backend_config_version = backend.descriptor().config_version;
-    aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        temp.path().into(),
-    )
-    .add("prod".into(), profile)
-    .await
-    .unwrap();
+    aster_acme_cli_storage::provider::ProviderProfileStore::new(temp.path().into())
+        .add("prod".into(), profile)
+        .await
+        .unwrap();
     let cli = CommandContext::new(true);
     let result = execute::execute(
         command(
@@ -277,8 +275,7 @@ async fn renew_with_a_different_key_type_issues_immediately_and_keeps_its_own_ke
     let store = CliIssueStore::new(temp.path().into());
     let account = {
         let ca = aster_acme_protocol::url::AcmeUrl::new("http://127.0.0.1:1/directory").unwrap();
-        let accounts =
-            CliAccountStore::open(temp.path(), "default").unwrap();
+        let accounts = CliAccountStore::open(temp.path(), "default").unwrap();
         let signer = accounts
             .signer(&ca, "default", KeyAccess::Existing)
             .await

@@ -15,7 +15,11 @@ fn request() -> Request<'static> {
     }
 }
 fn name(wildcard: bool) -> &'static str {
-    if wildcard { "*.example.com" } else { "example.com" }
+    if wildcard {
+        "*.example.com"
+    } else {
+        "example.com"
+    }
 }
 #[test]
 fn issuer_alternatives_additive_authorizations_and_empty_values() {
@@ -44,7 +48,11 @@ fn issuer_alternatives_additive_authorizations_and_empty_values() {
         (vec![p("issue", "other.example")], Observation::NoMatch),
         (vec![p("ISSUE", " \tca.example\t ")], Observation::Matches),
     ] {
-        assert_eq!(evaluate(&properties, &r, "example.com"), expected, "{properties:?}");
+        assert_eq!(
+            evaluate(&properties, &r, "example.com"),
+            expected,
+            "{properties:?}"
+        );
     }
     assert_eq!(
         evaluate(&[p("issue", "ca.example")], &request(), "example.com"),
@@ -74,7 +82,9 @@ fn wildcard_precedence_stops_at_the_effective_rrset() {
         assert_eq!(
             evaluate(
                 &[p("issue", "ca.example"), p("issuewild", "other.example")],
-                &r, name(wildcard)),
+                &r,
+                name(wildcard)
+            ),
             if wildcard {
                 Observation::NoMatch
             } else {
@@ -82,7 +92,11 @@ fn wildcard_precedence_stops_at_the_effective_rrset() {
             }
         );
         assert_eq!(
-            evaluate(&[p("issue", ";"), p("issuewild", "ca.example")], &r, name(wildcard)),
+            evaluate(
+                &[p("issue", ";"), p("issuewild", "ca.example")],
+                &r,
+                name(wildcard)
+            ),
             if wildcard {
                 Observation::Matches
             } else {
@@ -112,7 +126,9 @@ fn critical_properties_are_unknown_without_claiming_ca_capability() {
                 critical: true,
                 ..p("issue", "ca.example")
             }],
-            &r, "example.com"),
+            &r,
+            "example.com"
+        ),
         Observation::Matches
     );
     assert_eq!(
@@ -121,7 +137,9 @@ fn critical_properties_are_unknown_without_claiming_ca_capability() {
                 value: vec![255],
                 ..p("issue", "")
             }],
-            &r, "example.com"),
+            &r,
+            "example.com"
+        ),
         Observation::NoMatch
     );
 }
@@ -161,7 +179,11 @@ fn rfc8657_parameters_apply_per_record_and_do_not_become_global_restrictions() {
             Observation::NoMatch,
         ),
     ] {
-        assert_eq!(evaluate(&[p("issue", value)], &r, "example.com"), expected, "{value}");
+        assert_eq!(
+            evaluate(&[p("issue", value)], &r, "example.com"),
+            expected,
+            "{value}"
+        );
     }
     assert_eq!(
         evaluate(
@@ -172,7 +194,9 @@ fn rfc8657_parameters_apply_per_record_and_do_not_become_global_restrictions() {
                 ),
                 p("issue", "ca.example")
             ],
-            &r, "example.com"),
+            &r,
+            "example.com"
+        ),
         Observation::Matches
     );
     assert_eq!(
@@ -184,7 +208,9 @@ fn rfc8657_parameters_apply_per_record_and_do_not_become_global_restrictions() {
             &Request {
                 account_uri: None,
                 ..r
-            }, "example.com"),
+            },
+            "example.com"
+        ),
         Observation::Unknown
     );
 }

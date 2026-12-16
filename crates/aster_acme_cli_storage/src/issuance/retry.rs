@@ -1,7 +1,7 @@
 //! Compare-and-update renewal failure checkpoints for errors before a generation opens.
-use aster_acme::storage::issuance::CertStoreError;
 use crate::issuance::{CliIssueStore, IssueError, IssueRecord, query, write_journal};
 use aster_acme::issuance::RenewalRetryState;
+use aster_acme::storage::issuance::CertStoreError;
 use aster_acme::storage::query::IssueQuery;
 
 impl CliIssueStore {

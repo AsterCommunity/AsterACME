@@ -227,11 +227,7 @@ async fn renewal_client(fixture: &Fixture, ari: bool) -> Arc<IssueService> {
         )
         .await
         .unwrap();
-    let accounts = crate::account::CliAccountStore::open(
-        fixture.temp.path(),
-        "default",
-    )
-    .unwrap();
+    let accounts = crate::account::CliAccountStore::open(fixture.temp.path(), "default").unwrap();
     let signer = accounts
         .signer(
             &fixture.account.directory_url,

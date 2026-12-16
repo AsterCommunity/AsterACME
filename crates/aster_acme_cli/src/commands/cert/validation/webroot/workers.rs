@@ -1,5 +1,6 @@
 //! Blocking file work stays owned until solver shutdown, even if ready is dropped.
 use aster_acme::issuance::IssueError;
+use aster_acme::issuance::PublicationError;
 use std::sync::Mutex;
 use tokio::task::JoinHandle;
 
@@ -12,18 +13,21 @@ impl Workers {
     ) -> Result<(), IssueError> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         {
-            let mut workers = self
-                .0
-                .lock()
-                .map_err(|_| IssueError::from(aster_acme::issuance::PublicationError::Webroot { detail: "webroot worker state poisoned".into() }))?;
+            let mut workers = self.0.lock().map_err(|_| {
+                IssueError::from(PublicationError::Webroot {
+                    detail: "webroot worker state poisoned".into(),
+                })
+            })?;
             workers.retain(|worker| !worker.is_finished());
             workers.push(tokio::task::spawn_blocking(move || {
                 let _ = sender.send(work());
             }));
         }
-        receiver
-            .await
-            .map_err(|_| IssueError::from(aster_acme::issuance::PublicationError::Webroot { detail: "webroot worker failed".into() }))?
+        receiver.await.map_err(|_| {
+            IssueError::from(PublicationError::Webroot {
+                detail: "webroot worker failed".into(),
+            })
+        })?
     }
     pub(super) async fn shutdown(&self) {
         let workers = self

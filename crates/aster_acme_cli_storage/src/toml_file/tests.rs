@@ -14,9 +14,11 @@ async fn updates_fail_atomically_and_share_the_initialization_lock() {
         .unwrap();
     let before = fs::read(&path).unwrap();
     assert!(
-        update(path.clone(), |_| Err(io::Error::other("injected edit failure")))
-            .await
-            .is_err()
+        update(path.clone(), |_| Err(io::Error::other(
+            "injected edit failure"
+        )))
+        .await
+        .is_err()
     );
     assert!(
         update(path.clone(), |_| Ok("x".repeat(65537)))
@@ -24,7 +26,11 @@ async fn updates_fail_atomically_and_share_the_initialization_lock() {
             .is_err()
     );
     assert_eq!(fs::read(&path).unwrap(), before);
-    let held = lock(&path.with_file_name("config.toml.lock"), LockMode::Exclusive).unwrap();
+    let held = lock(
+        &path.with_file_name("config.toml.lock"),
+        LockMode::Exclusive,
+    )
+    .unwrap();
     let error = update(path.clone(), |text| Ok(text.into()))
         .await
         .unwrap_err();
@@ -65,9 +71,7 @@ async fn initialization_is_private_concurrent_and_preserves_existing_bytes() {
     fs::write(&path, "# intentional\ninvalid = [").unwrap();
     let before = fs::read(&path).unwrap();
     assert_eq!(
-        load_or_create(path.clone(), second.into())
-            .await
-            .unwrap(),
+        load_or_create(path.clone(), second.into()).await.unwrap(),
         before
     );
     assert_eq!(fs::read(&path).unwrap(), before);
@@ -87,11 +91,7 @@ async fn lock_timeout_is_bounded_and_released_for_the_next_initializer() {
     assert!(start.elapsed() >= LOCK_TIMEOUT);
     assert!(!path.exists());
     drop(file);
-    assert!(
-        load_or_create(path, "timeout=30".into())
-            .await
-            .is_ok()
-    );
+    assert!(load_or_create(path, "timeout=30".into()).await.is_ok());
 }
 
 #[tokio::test]
@@ -112,28 +112,16 @@ async fn size_limits_and_unsafe_files_fail_without_replacement() {
         65536
     );
     fs::write(&path, "x".repeat(65537)).unwrap();
-    assert!(
-        load_or_create(path.clone(), String::new())
-            .await
-            .is_err()
-    );
+    assert!(load_or_create(path.clone(), String::new()).await.is_err());
     assert_eq!(fs::metadata(&path).unwrap().len(), 65537);
     fs::remove_file(&path).unwrap();
     let target = temp.path().join("target");
     fs::write(&target, "unchanged").unwrap();
     symlink(&target, &path).unwrap();
-    assert!(
-        load_or_create(path.clone(), "new".into())
-            .await
-            .is_err()
-    );
+    assert!(load_or_create(path.clone(), "new".into()).await.is_err());
     fs::remove_file(&path).unwrap();
     fs::hard_link(&target, &path).unwrap();
-    assert!(
-        load_or_create(path, "new".into())
-            .await
-            .is_err()
-    );
+    assert!(load_or_create(path, "new".into()).await.is_err());
     assert_eq!(fs::read_to_string(target).unwrap(), "unchanged");
 }
 
@@ -156,7 +144,11 @@ fn contend(path: &Path, held: LockMode, wanted: LockMode) -> Result<(), LockErro
 fn exclusive_and_shared_leases_contend_as_busy_and_readers_share() {
     let temp = tempfile::tempdir().unwrap();
     let cases = [
-        (LockMode::Exclusive, LockMode::Exclusive, Err(LockError::Busy)),
+        (
+            LockMode::Exclusive,
+            LockMode::Exclusive,
+            Err(LockError::Busy),
+        ),
         (LockMode::Exclusive, LockMode::Shared, Err(LockError::Busy)),
         (LockMode::Shared, LockMode::Exclusive, Err(LockError::Busy)),
         (LockMode::Shared, LockMode::Shared, Ok(())),
@@ -165,7 +157,11 @@ fn exclusive_and_shared_leases_contend_as_busy_and_readers_share() {
     let handles = cases.map(|(held, wanted, expected)| {
         let path = temp.path().join(format!("{held:?}-{wanted:?}.lock"));
         std::thread::spawn(move || {
-            assert_eq!(contend(&path, held, wanted), expected, "{held:?} then {wanted:?}");
+            assert_eq!(
+                contend(&path, held, wanted),
+                expected,
+                "{held:?} then {wanted:?}"
+            );
         })
     });
     for handle in handles {

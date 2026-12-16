@@ -76,17 +76,15 @@ fn template() -> DocumentMut {
 /// Create the data directory's configuration atomically and parse its bounded bytes.
 pub(crate) async fn load(root: &std::path::Path) -> CliResult<Config> {
     let path = root.join("config.toml");
-    let bytes = aster_acme_cli_storage::toml_file::load_or_create(
-        path.clone(),
-        template().to_string(),
-    )
-    .await
-    .map_err(|error| {
-        format!(
-            "Could not load or initialize configuration {}: {error}",
-            path.display()
-        )
-    })?;
+    let bytes =
+        aster_acme_cli_storage::toml_file::load_or_create(path.clone(), template().to_string())
+            .await
+            .map_err(|error| {
+                format!(
+                    "Could not load or initialize configuration {}: {error}",
+                    path.display()
+                )
+            })?;
     let text = std::str::from_utf8(&bytes)?;
     // Keep an editable document so parsing and any future targeted edits preserve TOML trivia.
     let document: DocumentMut = text.parse()?;

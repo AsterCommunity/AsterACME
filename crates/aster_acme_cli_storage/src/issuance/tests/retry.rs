@@ -68,9 +68,7 @@ async fn preparation_failure_is_compare_and_update_and_never_loads_private_mater
     // Both contenders must acquire the lease to test compare-and-update.
     // Durable I/O and worker scheduling on Windows can exceed the shared
     // fixture's 100 ms contention budget; timeout behavior is tested separately.
-    f.store = crate::issuance::CliIssueStore::new(
-        f.temp.path().into(),
-    );
+    f.store = crate::issuance::CliIssueStore::new(f.temp.path().into());
     let current = completed_generation(&f).await;
     let key = f
         .store

@@ -1,13 +1,13 @@
 //! Locked generation reads, durable updates and certificate promotion.
-use crate::issuance::{corrupt, file_error, io_error};
-use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreEntry, StoreFile};
 use crate::issuance::{
     IssuancePhase, IssueError, IssueRecord, Session, atomic_write, certificate, check_material,
     publication, read_generations, read_journal, read_private, selection, write_journal,
     write_selection,
 };
+use crate::issuance::{corrupt, file_error, io_error};
 use aster_acme::issuance::RenewalRetryState;
 use aster_acme::storage::issuance::IssueSession;
+use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreEntry, StoreFile};
 use async_trait::async_trait;
 use std::path::Path;
 
@@ -78,16 +78,22 @@ impl IssueSession for Session {
             let _lease = lease;
             let config = selection(&slot)?;
             if config.cert.in_use.as_deref() != Some(expected_in_use.as_str()) {
-                return Err(IssueError::from(CertStoreError::Stale(StaleState::RenewalPredecessor)));
+                return Err(IssueError::from(CertStoreError::Stale(
+                    StaleState::RenewalPredecessor,
+                )));
             }
             let predecessor = read_generations(&slot, &name)?
                 .into_iter()
                 .find(|record| record.operation_id == expected_in_use)
-                .ok_or_else(|| IssueError::from(CertStoreError::Stale(StaleState::RenewalPredecessor)))?;
+                .ok_or_else(|| {
+                    IssueError::from(CertStoreError::Stale(StaleState::RenewalPredecessor))
+                })?;
             let generation = slot.join(predecessor.generation_name());
             let mut previous = read_journal(&generation.join("operation.toml"))?;
             if previous.operation_id != expected_in_use || previous.name != name {
-                return Err(IssueError::from(CertStoreError::Stale(StaleState::RenewalPredecessor)));
+                return Err(IssueError::from(CertStoreError::Stale(
+                    StaleState::RenewalPredecessor,
+                )));
             }
             let state = RenewalRetryState::after_failure(
                 previous.renewal_retry.as_ref(),
@@ -172,8 +178,11 @@ fn complete_generation(
         return Ok(committed);
     }
     let key = zeroize::Zeroizing::new(
-        read_private(&generation.join("private-key.pk8"), 64 * 1024)
-            .map_err(|_| IssueError::from(CertStoreError::Missing { file: StoreFile::CertificateKey }))?,
+        read_private(&generation.join("private-key.pk8"), 64 * 1024).map_err(|_| {
+            IssueError::from(CertStoreError::Missing {
+                file: StoreFile::CertificateKey,
+            })
+        })?,
     );
     let leaf_not_after = certificate::validate(chain, &key, &record.identifiers)?;
     let identity = aster_acme::issuance::chain::chain_identity(chain)?;
@@ -182,7 +191,10 @@ fn complete_generation(
         .as_ref()
         .is_some_and(|saved| saved != &identity)
     {
-        return Err(corrupt(StoreFile::Artifacts, "the selected chain does not match the certificate"));
+        return Err(corrupt(
+            StoreFile::Artifacts,
+            "the selected chain does not match the certificate",
+        ));
     }
     record.selected_chain = Some(identity);
     // Establish a durable fallback before promotion; ARI network failures cannot
@@ -195,10 +207,16 @@ fn complete_generation(
         .as_ref()
         .is_none_or(|plan| plan.not_after != leaf_not_after)
     {
-        return Err(corrupt(StoreFile::Journal, "the renewal plan expiry does not match the certificate"));
+        return Err(corrupt(
+            StoreFile::Journal,
+            "the renewal plan expiry does not match the certificate",
+        ));
     }
     if !matches!(record.phase, IssuancePhase::Completed) {
-        return Err(corrupt(StoreFile::Journal, "an incomplete generation cannot be promoted"));
+        return Err(corrupt(
+            StoreFile::Journal,
+            "an incomplete generation cannot be promoted",
+        ));
     }
     let config = selection(slot)?;
     if config.cert.in_use.as_deref()
@@ -303,18 +321,27 @@ pub(super) fn recover_committed_download(
         || committed.name != record.name
         || !config.cert.matches_record(&committed)
     {
-        return Err(corrupt(StoreFile::Journal, "the committed generation does not match its journal"));
+        return Err(corrupt(
+            StoreFile::Journal,
+            "the committed generation does not match its journal",
+        ));
     }
     validate_generation_artifacts(generation, &committed)?;
     publication::recover_selection(slot)?;
     if !publication::NATIVE.matches(slot, &committed)? {
-        return Err(corrupt(StoreFile::View, "the in_use view does not match its generation"));
+        return Err(corrupt(
+            StoreFile::View,
+            "the in_use view does not match its generation",
+        ));
     }
     if !matches!(
         committed.phase,
         IssuancePhase::Downloading | IssuancePhase::Completed
     ) {
-        return Err(corrupt(StoreFile::Configuration, "in_use names an incomplete generation"));
+        return Err(corrupt(
+            StoreFile::Configuration,
+            "in_use names an incomplete generation",
+        ));
     }
     committed.phase = IssuancePhase::Completed;
     write_journal(&generation.join("operation.toml"), &committed)?;
@@ -331,7 +358,10 @@ pub(super) fn validate_generation_artifacts(
         record.phase,
         IssuancePhase::Downloading | IssuancePhase::Completed
     ) {
-        return Err(corrupt(StoreFile::Configuration, "in_use names a generation outside publication"));
+        return Err(corrupt(
+            StoreFile::Configuration,
+            "in_use names a generation outside publication",
+        ));
     }
     check_material(generation, record)?;
     let key = zeroize::Zeroizing::new(
@@ -348,14 +378,20 @@ pub(super) fn validate_generation_artifacts(
         .is_some_and(|selected| selected != &identity)
         || (record.selected_chain.is_none() && matches!(record.phase, IssuancePhase::Downloading))
     {
-        return Err(corrupt(StoreFile::Artifacts, "the chain does not match the journal"));
+        return Err(corrupt(
+            StoreFile::Artifacts,
+            "the chain does not match the journal",
+        ));
     }
     if record
         .renewal
         .as_ref()
         .is_none_or(|plan| plan.not_after != not_after)
     {
-        return Err(corrupt(StoreFile::Journal, "the renewal plan is inconsistent"));
+        return Err(corrupt(
+            StoreFile::Journal,
+            "the renewal plan is inconsistent",
+        ));
     }
     let artifacts = certificate::artifacts(&chain, &key)?;
     for (name, expected) in [
@@ -368,7 +404,10 @@ pub(super) fn validate_generation_artifacts(
                 .map_err(file_error(StoreFile::Artifacts))?,
         );
         if actual.as_slice() != expected {
-            return Err(corrupt(StoreFile::Artifacts, "the artifacts do not match the chain"));
+            return Err(corrupt(
+                StoreFile::Artifacts,
+                "the artifacts do not match the chain",
+            ));
         }
     }
     Ok(())

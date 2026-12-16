@@ -107,9 +107,7 @@ impl Fixture {
             .mount(&server)
             .await;
         let temp = tempfile::tempdir().unwrap();
-        let accounts = Arc::new(
-            CliAccountStore::open(temp.path(), "default").unwrap(),
-        );
+        let accounts = Arc::new(CliAccountStore::open(temp.path(), "default").unwrap());
         let directory = AcmeUrl::new(&format!("{}/arbitrary-directory", server.uri())).unwrap();
         let signer = accounts
             .signer(&directory, "default", KeyAccess::Create(None))

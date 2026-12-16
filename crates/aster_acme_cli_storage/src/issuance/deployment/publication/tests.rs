@@ -148,12 +148,19 @@ fn late_preparation_errors_preserve_live_files_and_clean_all_prepared_files() {
             let error = result.err().unwrap();
             assert_eq!(calls, 4);
             let aster_acme::issuance::IssueError::Store(
-                aster_acme::storage::issuance::CertStoreError::Destination { path, stage: failed, .. },
+                aster_acme::storage::issuance::CertStoreError::Destination {
+                    path,
+                    stage: failed,
+                    ..
+                },
             ) = error
             else {
                 panic!("expected a destination failure, got {error:?}");
             };
-            assert_eq!(failed, aster_acme::storage::issuance::DeploymentStage::Prepare);
+            assert_eq!(
+                failed,
+                aster_acme::storage::issuance::DeploymentStage::Prepare
+            );
             assert_eq!(path, root.path().join("private-key.pem"), "{stage}");
             if existing {
                 assert_old(root.path());
@@ -291,7 +298,13 @@ fn post_commit_verification_rejects_changed_missing_and_replaced_files() {
             .unwrap_err();
         let (_, cause) = partial(error);
         assert!(
-            matches!(cause, CertStoreError::Destination { stage: DeploymentStage::Verify, .. }),
+            matches!(
+                cause,
+                CertStoreError::Destination {
+                    stage: DeploymentStage::Verify,
+                    ..
+                }
+            ),
             "{cause:?}"
         );
         assert_no_temporaries(root.path());
@@ -569,7 +582,10 @@ fn post_commit_verification_detects_parent_renames_without_touching_replacement_
         .unwrap_err();
     let (_, cause) = partial(error);
     assert!(
-        matches!(cause, CertStoreError::Stale(StaleState::DeploymentDestination)),
+        matches!(
+            cause,
+            CertStoreError::Stale(StaleState::DeploymentDestination)
+        ),
         "{cause:?}"
     );
     assert!(fs::read_dir(&target).unwrap().next().is_none());

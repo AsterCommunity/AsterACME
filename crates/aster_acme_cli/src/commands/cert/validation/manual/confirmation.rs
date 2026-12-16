@@ -100,8 +100,12 @@ fn read_answer(
         crossterm::queue!(output, MoveToColumn(0), Clear(ClearType::UntilNewLine))
             .map_err(confirmation_failure)?;
         write!(output, "> {question} (y/N) {}", input.text).map_err(confirmation_failure)?;
-        let trailing = u16::try_from(input.text.len() - input.cursor)
-            .map_err(|_| IssueError::Interaction { purpose: aster_acme::issuance::InteractionPurpose::ValidationConfirmation, detail: "confirmation input is too long".into() })?;
+        let trailing = u16::try_from(input.text.len() - input.cursor).map_err(|_| {
+            IssueError::Interaction {
+                purpose: aster_acme::issuance::InteractionPurpose::ValidationConfirmation,
+                detail: "confirmation input is too long".into(),
+            }
+        })?;
         if trailing > 0 {
             crossterm::queue!(output, MoveLeft(trailing)).map_err(confirmation_failure)?;
         }

@@ -9,8 +9,7 @@ async fn cross_process_renewal_child() {
     let root = std::path::PathBuf::from(root);
     let account: aster_acme::account::AccountRecord =
         serde_json::from_slice(&fs::read(root.join("account.json")).unwrap()).unwrap();
-    let accounts =
-        crate::account::CliAccountStore::open(&root, "default").unwrap();
+    let accounts = crate::account::CliAccountStore::open(&root, "default").unwrap();
     while !root.join("start-renewal").exists() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }

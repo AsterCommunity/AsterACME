@@ -24,7 +24,10 @@ async fn a_missing_account_key_from_the_file_store_gets_the_register_hint() {
         .err()
         .unwrap();
     let (message, hint) = diagnostic(&IssueError::from(error));
-    assert_eq!(message, "No local key exists for the selected account and CA.");
+    assert_eq!(
+        message,
+        "No local key exists for the selected account and CA."
+    );
     assert!(hint.unwrap().contains("account register --accept-terms"));
 }
 
@@ -35,13 +38,25 @@ fn semantic_store_failures_never_send_the_operator_to_the_data_directory() {
         (CertStoreError::InactiveAccount, "account show --verify"),
         (CertStoreError::CleanupPending, "provider cleanup <PROFILE>"),
         (CertStoreError::Limit(StoreLimit::Generations), "--history"),
-        (CertStoreError::Limit(StoreLimit::Deployments), "cert deploy remove"),
-        (CertStoreError::NotFound(StoreEntry::Request), "--operation <ID>"),
-        (CertStoreError::NotFound(StoreEntry::Deployment), "cert deploy list"),
+        (
+            CertStoreError::Limit(StoreLimit::Deployments),
+            "cert deploy remove",
+        ),
+        (
+            CertStoreError::NotFound(StoreEntry::Request),
+            "--operation <ID>",
+        ),
+        (
+            CertStoreError::NotFound(StoreEntry::Deployment),
+            "cert deploy list",
+        ),
         (CertStoreError::NotFound(StoreEntry::InUse), "--all"),
         (CertStoreError::NullPublicationTtl, "ttl_seconds"),
         (CertStoreError::RemovalIncomplete, ".removing marker"),
-        (CertStoreError::InvalidDeployment("x".into()), "cert deploy update"),
+        (
+            CertStoreError::InvalidDeployment("x".into()),
+            "cert deploy update",
+        ),
         (
             CertStoreError::Pkcs12Password { detail: "x".into() },
             "--p12-password-env",

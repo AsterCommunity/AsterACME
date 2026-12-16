@@ -253,9 +253,8 @@ async fn native_provider_survives_lost_response_and_restart_then_validates_and_c
 #[tokio::test]
 async fn saved_definition_allows_token_rotation_but_rejects_backend_or_zone_changes() {
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
-    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        fixture.temp.path().into(),
-    );
+    let store =
+        aster_acme_cli_storage::provider::ProviderProfileStore::new(fixture.temp.path().into());
     let profile = aster_acme_cli_storage::provider::ProviderProfile::builtin(
         BACKEND_ID.into(),
         config().custom,
@@ -356,9 +355,8 @@ async fn saved_definition_allows_token_rotation_but_rejects_backend_or_zone_chan
 #[tokio::test]
 async fn provider_binding_validation_preserves_domain_targets_and_rejects_identity_drift() {
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
-    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        fixture.temp.path().into(),
-    );
+    let store =
+        aster_acme_cli_storage::provider::ProviderProfileStore::new(fixture.temp.path().into());
     store
         .add(
             "native".into(),
@@ -428,9 +426,8 @@ async fn provider_binding_validation_preserves_domain_targets_and_rejects_identi
 #[tokio::test]
 async fn provider_binding_validation_rejects_malformed_and_missing_profiles() {
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
-    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        fixture.temp.path().into(),
-    );
+    let store =
+        aster_acme_cli_storage::provider::ProviderProfileStore::new(fixture.temp.path().into());
     store
         .add(
             "native".into(),
@@ -487,9 +484,8 @@ async fn provider_binding_validation_rejects_malformed_and_missing_profiles() {
 #[tokio::test]
 async fn provider_adapter_rejects_mapping_profile_and_saved_backend_boundaries() {
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
-    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        fixture.temp.path().into(),
-    );
+    let store =
+        aster_acme_cli_storage::provider::ProviderProfileStore::new(fixture.temp.path().into());
     store
         .add(
             "native".into(),
@@ -618,9 +614,8 @@ async fn provider_cleanup_rejects_records_saved_for_a_different_solver() {
 #[tokio::test]
 async fn provider_adapter_rejects_unknown_profiles_and_invalid_saved_profile_limits() {
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
-    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        fixture.temp.path().into(),
-    );
+    let store =
+        aster_acme_cli_storage::provider::ProviderProfileStore::new(fixture.temp.path().into());
     let profile = aster_acme_cli_storage::provider::ProviderProfile::builtin(
         BACKEND_ID.into(),
         config().custom,
@@ -667,9 +662,8 @@ async fn provider_adapter_rejects_unknown_profiles_and_invalid_saved_profile_lim
 #[tokio::test]
 async fn new_request_provider_binding_rejects_profile_drift_and_accepts_pinned_targets() {
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
-    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        fixture.temp.path().into(),
-    );
+    let store =
+        aster_acme_cli_storage::provider::ProviderProfileStore::new(fixture.temp.path().into());
     store
         .add(
             "native".into(),

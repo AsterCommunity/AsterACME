@@ -237,13 +237,10 @@ pub enum IssueError {
     InvalidInput(&'static str),
     /// A CA response did not follow [RFC 8555](https://www.rfc-editor.org/rfc/rfc8555.html);
     /// nothing was decided from it and the saved request is unchanged.
-    #[error("CA {kind} response is not RFC 8555 conformant: {detail}")]
-    ProtocolViolation {
-        /// Which CA resource response was rejected.
-        kind: ViolationKind,
-        /// Sanitized description of the failed check.
-        detail: &'static str,
-    },
+    /// The first field names the rejected resource response, the second is a
+    /// sanitized description of the failed check.
+    #[error("CA {0} response is not RFC 8555 conformant: {1}")]
+    ProtocolViolation(ViolationKind, &'static str),
     /// The validation method cannot validate an identifier of this kind:
     /// [RFC 8738 §7](https://www.rfc-editor.org/rfc/rfc8738.html#section-7)
     /// allows only HTTP-01 and TLS-ALPN-01 for IP identifiers.

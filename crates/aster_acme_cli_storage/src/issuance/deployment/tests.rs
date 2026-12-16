@@ -82,7 +82,7 @@ fn pending_generation_is_retryable_without_claiming_the_previous_generation_was_
 }
 
 /// Definition checks reject before any write, typed as an invalid deployment.
-fn rejected(result: Result<(), IssueError>) -> bool {
+fn rejected(result: &Result<(), IssueError>) -> bool {
     matches!(
         result,
         Err(IssueError::Store(
@@ -101,7 +101,7 @@ fn binding_validation_rejects_invalid_ids_paths_commands_and_limits() {
             path: temp.path().to_path_buf(),
         });
         value.id = id.into();
-        assert!(rejected(validate_binding(&value)), "accepted ID {id:?}");
+        assert!(rejected(&validate_binding(&value)), "accepted ID {id:?}");
     }
 
     for (timeout, retries, command) in [
@@ -116,17 +116,16 @@ fn binding_validation_rejects_invalid_ids_paths_commands_and_limits() {
         value.timeout_seconds = timeout;
         value.max_retries = retries;
         value.reload_command = command;
-        assert!(rejected(validate_binding(&value)));
+        assert!(rejected(&validate_binding(&value)));
     }
 
-    assert!(rejected(
-        validate_binding(&binding(DeploymentTarget::Directory {
+    assert!(rejected(&validate_binding(&binding(
+        DeploymentTarget::Directory {
             path: PathBuf::from("relative"),
-        }))
-        )
-    );
-    assert!(rejected(
-        validate_binding(&binding(DeploymentTarget::Files {
+        }
+    ))));
+    assert!(rejected(&validate_binding(&binding(
+        DeploymentTarget::Files {
             pkcs12: None,
             pkcs12_password_env: None,
             pkcs12_password_file: None,
@@ -135,9 +134,8 @@ fn binding_validation_rejects_invalid_ids_paths_commands_and_limits() {
             ca_chain: None,
             certificate: Some(absolute.clone()),
             private_key: Some(absolute),
-        }))
-        )
-    );
+        }
+    ))));
 }
 
 #[test]
@@ -329,7 +327,14 @@ fn automatic_names_retry_collisions_with_a_bound_and_explicit_names_never_change
         ))
         .is_err()
     );
-    assert!(allocate_name(None, &existing, || Err(aster_acme::issuance::IssueError::from(aster_acme::storage::issuance::CertStoreError::Worker))).is_err());
+    assert!(
+        allocate_name(None, &existing, || Err(
+            aster_acme::issuance::IssueError::from(
+                aster_acme::storage::issuance::CertStoreError::Worker
+            )
+        ))
+        .is_err()
+    );
 }
 
 #[test]

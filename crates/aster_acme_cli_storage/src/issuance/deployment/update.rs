@@ -1,9 +1,7 @@
 //! Atomic patch of binding configuration; updates never publish files or execute reload.
-use aster_acme::storage::issuance::{CertStoreError, StoreEntry};
 use crate::issuance::deployment::{DeploymentBinding, DeploymentPatch, targets, validate_id};
-use crate::issuance::{
-    CertificateName, CliIssueStore, IssueError, selection, write_selection,
-};
+use crate::issuance::{CertificateName, CliIssueStore, IssueError, selection, write_selection};
+use aster_acme::storage::issuance::{CertStoreError, StoreEntry};
 
 impl CliIssueStore {
     /// Update selected configuration fields under certificate and destination ownership leases.
@@ -32,7 +30,9 @@ impl CliIssueStore {
                 .deployments
                 .iter_mut()
                 .find(|item| item.id == id)
-                .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::Deployment)))?;
+                .ok_or_else(|| {
+                    IssueError::from(CertStoreError::NotFound(StoreEntry::Deployment))
+                })?;
             let old = binding.clone();
             if let Some(target) = patch.target {
                 binding.target = target;

@@ -120,8 +120,7 @@ async fn unreachable_directory_blocks_change_without_silent_accept() {
     // A fresh server with zero mounts: discovery fails, nothing changes.
     let server = MockServer::start().await;
     let temp = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(CliAccountStore::open(temp.path(), "work").unwrap());
+    let store = Arc::new(CliAccountStore::open(temp.path(), "work").unwrap());
     let directory = AcmeUrl::new(&format!("{}/directory", server.uri())).unwrap();
     let signer = store
         .signer(&directory, "work", KeyAccess::Create(None))

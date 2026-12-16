@@ -18,22 +18,22 @@ impl DaemonLease {
     /// Reports contention separately from unsafe paths and I/O errors.
     pub async fn acquire(root: PathBuf) -> Result<Self, IssueError> {
         tokio::task::spawn_blocking(move || {
-            let path = toml_file::object_lock(&root, ObjectKind::Daemon, "instance").map_err(
-                |_| CertStoreError::Io {
-                    file: StoreFile::Lock,
-                    detail: "cannot prepare the daemon lock",
-                },
-            )?;
-            let lease = toml_file::lock(&path, LockMode::Exclusive).map_err(
-                |error| match error {
+            let path =
+                toml_file::object_lock(&root, ObjectKind::Daemon, "instance").map_err(|_| {
+                    CertStoreError::Io {
+                        file: StoreFile::Lock,
+                        detail: "cannot prepare the daemon lock",
+                    }
+                })?;
+            let lease =
+                toml_file::lock(&path, LockMode::Exclusive).map_err(|error| match error {
                     LockError::Busy => IssueError::LeaseUnavailable(LeaseKind::Daemon),
                     LockError::Io => CertStoreError::Io {
                         file: StoreFile::Lock,
                         detail: "cannot lock the daemon instance",
                     }
                     .into(),
-                },
-            )?;
+                })?;
             Ok(Self { _lease: lease })
         })
         .await

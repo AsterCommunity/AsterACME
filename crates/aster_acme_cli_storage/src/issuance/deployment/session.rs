@@ -1,13 +1,11 @@
 //! Deployment session: leased file operations, not business policy.
-use crate::issuance::{file_error, io_error, read_private};
-use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile};
 use crate::issuance::deployment::configuration::validate_binding;
 use crate::issuance::deployment::{
     DeploymentArtifacts, DeploymentBinding, DeploymentSession, publication, targets, validate_id,
 };
-use crate::issuance::{
-    CertificateName, CliIssueStore, IssueError, IssueRecord, selection,
-};
+use crate::issuance::{CertificateName, CliIssueStore, IssueError, IssueRecord, selection};
+use crate::issuance::{file_error, io_error, read_private};
+use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile};
 
 use aster_acme::{deployment::DeploymentIntent, issuance::certificate, storage::query::IssueQuery};
 use std::{path::Path, sync::Arc};
@@ -45,12 +43,16 @@ impl CliIssueStore {
                 .iter()
                 .find(|item| item.id == id)
                 .cloned()
-                .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::Deployment)))?;
+                .ok_or_else(|| {
+                    IssueError::from(CertStoreError::NotFound(StoreEntry::Deployment))
+                })?;
             validate_binding(&definition)?;
             targets::check_conflicts(&root, &name, &definition)?;
             let record = selected_record(&slot, &name)?;
             if !record.deployment_eligible() {
-                return Err(IssueError::from(CertStoreError::InvalidDeployment("cannot deploy an unfinished or revoked certificate".into())));
+                return Err(IssueError::from(CertStoreError::InvalidDeployment(
+                    "cannot deploy an unfinished or revoked certificate".into(),
+                )));
             }
             let generation = record.generation_name();
             let path = slot.join(&generation);
@@ -182,9 +184,12 @@ pub(super) fn selected_record(
     slot: &Path,
     name: &CertificateName,
 ) -> Result<IssueRecord, IssueError> {
-    let root = slot
-        .parent()
-        .ok_or_else(|| io_error(StoreFile::Catalog, "the certificate directory has no parent"))?;
+    let root = slot.parent().ok_or_else(|| {
+        io_error(
+            StoreFile::Catalog,
+            "the certificate directory has no parent",
+        )
+    })?;
     crate::issuance::query::read(
         root,
         &IssueQuery {

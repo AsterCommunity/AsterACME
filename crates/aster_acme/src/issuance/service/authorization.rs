@@ -1,7 +1,9 @@
 //! Issuance authorization stage.
 
+use crate::issuance::ViolationKind;
 use crate::issuance::progress::IssueEvent;
 use crate::issuance::publication::{checkpoint, outstanding_publications};
+use crate::issuance::service::response::require_status;
 use crate::issuance::service::{
     IssueService,
     execution::{bounded, check},
@@ -35,11 +37,18 @@ impl IssueService {
         url: &AcmeUrl,
     ) -> Result<(), IssueError> {
         let response = self.post(url, b"").await?;
-        if response.status != reqwest::StatusCode::OK {
-            return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Authorization, detail: "authorization query must return 200" });
-        }
-        let resource: AuthorizationObject = serde_json::from_slice(&response.body)
-            .map_err(|_| IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Authorization, detail: "malformed authorization" })?;
+        require_status(
+            &response,
+            reqwest::StatusCode::OK,
+            ViolationKind::Authorization,
+        )?;
+        let resource: AuthorizationObject =
+            serde_json::from_slice(&response.body).map_err(|_| {
+                IssueError::ProtocolViolation(
+                    ViolationKind::Authorization,
+                    "malformed authorization",
+                )
+            })?;
         if crate::transport::retry_after(&response.headers).is_some() {
             schedule(record, &response, Duration::ZERO);
         }
@@ -48,7 +57,10 @@ impl IssueService {
             || resource.challenges.len() > 32
             || matches!(resource.status, AuthorizationStatus::Valid) && resource.expires.is_none()
         {
-            return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Authorization, detail: "authorization does not match the order or omitted expiry" });
+            return Err(IssueError::ProtocolViolation(
+                ViolationKind::Authorization,
+                "authorization does not match the order or omitted expiry",
+            ));
         }
         self.observe(&IssueEvent::AuthorizationObserved {
             identifier: identifier.value(),
@@ -65,7 +77,10 @@ impl IssueService {
                     saved.resource.wildcard,
                 )?;
                 if previous != identifier {
-                    return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Authorization, detail: "authorization identifier changed" });
+                    return Err(IssueError::ProtocolViolation(
+                        ViolationKind::Authorization,
+                        "authorization identifier changed",
+                    ));
                 }
                 saved.resource = resource;
             }
@@ -100,7 +115,10 @@ impl IssueService {
             .authorizations
             .clone();
         if urls.is_empty() {
-            return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Order, detail: "pending order omitted authorizations" });
+            return Err(IssueError::ProtocolViolation(
+                ViolationKind::Order,
+                "pending order omitted authorizations",
+            ));
         }
         for url in urls {
             if record.authorizations.iter().any(|auth| {
@@ -158,7 +176,9 @@ impl IssueService {
                     .iter()
                     .any(|publication| publication.receipt.is_none())
             {
-                return Err(IssueError::SolverContract("publication did not return all required receipts"));
+                return Err(IssueError::SolverContract(
+                    "publication did not return all required receipts",
+                ));
             }
             solver.wait_ready(&publications, &execution.context).await?;
             self.observe(&IssueEvent::PublicationReady {
@@ -182,11 +202,17 @@ impl IssueService {
         record: &IssueRecord,
     ) -> Result<(), IssueError> {
         let response = self.post(&record.account_url, b"").await?;
-        if response.status != reqwest::StatusCode::OK {
-            return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::AccountControlProof, detail: "publication account control proof must return 200" });
-        }
-        let account: AccountObject = serde_json::from_slice(&response.body)
-            .map_err(|_| IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::AccountControlProof, detail: "malformed publication account control proof" })?;
+        require_status(
+            &response,
+            reqwest::StatusCode::OK,
+            ViolationKind::AccountControlProof,
+        )?;
+        let account: AccountObject = serde_json::from_slice(&response.body).map_err(|_| {
+            IssueError::ProtocolViolation(
+                ViolationKind::AccountControlProof,
+                "malformed publication account control proof",
+            )
+        })?;
         if !matches!(
             account.status,
             aster_acme_core::protocol::AccountStatus::Valid
@@ -273,15 +299,19 @@ impl IssueService {
                         }
                         Err(error) => return Err(error),
                     };
-                    if response.status != reqwest::StatusCode::OK {
-                        return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Challenge, detail: "challenge acknowledgement must return 200" });
-                    }
+                    require_status(&response, reqwest::StatusCode::OK, ViolationKind::Challenge)?;
                     let observed: ChallengeObject = serde_json::from_slice(&response.body)
                         .map_err(|_| {
-                            IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Challenge, detail: "malformed challenge acknowledgement response" }
+                            IssueError::ProtocolViolation(
+                                ViolationKind::Challenge,
+                                "malformed challenge acknowledgement response",
+                            )
                         })?;
                     if !record.challenge.matches_response(&expected, &observed) {
-                        return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Challenge, detail: "challenge acknowledgement identity changed" });
+                        return Err(IssueError::ProtocolViolation(
+                            ViolationKind::Challenge,
+                            "challenge acknowledgement identity changed",
+                        ));
                     }
                     let selected = record.authorizations[index]
                         .resource

@@ -6,6 +6,7 @@
 //! (`Link; rel="alternate"`); the ACME directory metadata never advertises them.
 
 use crate::issuance::IssueError;
+use crate::issuance::ViolationKind;
 use aster_acme_protocol::url::AcmeUrl;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -417,7 +418,10 @@ pub fn parse_alternate_links(
             }
             urls.push(parsed);
             if urls.len() > MAX_ALTERNATE_CHAINS {
-                return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Certificate, detail: "CA advertised an implausible number of alternate certificate chains" });
+                return Err(IssueError::ProtocolViolation(
+                    ViolationKind::Certificate,
+                    "CA advertised an implausible number of alternate certificate chains",
+                ));
             }
         }
     }

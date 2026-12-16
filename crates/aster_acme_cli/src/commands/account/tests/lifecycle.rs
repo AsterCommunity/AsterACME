@@ -164,10 +164,11 @@ async fn deactivate_requires_confirmation_and_retains_identity_on_discovery_fail
             .is_err()
     );
     let peer = tokio::spawn(async move {
-        let (stream, _) = tokio::time::timeout(std::time::Duration::from_secs(2), listener.accept())
-            .await
-            .unwrap()
-            .unwrap();
+        let (stream, _) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
         drop(stream);
     });
     assert!(
@@ -266,8 +267,7 @@ async fn confirmed_rotation_is_committed_locally_even_when_directory_is_unreacha
     use aster_acme_cli_storage::account::CliAccountStore;
     let temp = tempfile::tempdir().unwrap();
     let directory = AcmeUrl::new("https://127.0.0.1:1/directory").unwrap();
-    let store =
-        CliAccountStore::open(temp.path(), "work").unwrap();
+    let store = CliAccountStore::open(temp.path(), "work").unwrap();
     let key = store
         .signer(&directory, "work", KeyAccess::Create(None))
         .await

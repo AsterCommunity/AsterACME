@@ -4,11 +4,11 @@
 //! so a commit failure can leave a partial set; callers must not reload on failure.
 //! No links or directory swaps are used. Dropping a prepared set removes its temporary
 //! files on ordinary failure/cancellation; process crashes can leave temporary files.
-use aster_acme::storage::issuance::CertStoreError;
+use crate::issuance::IssueError;
 use crate::issuance::deployment::{
     DeploymentArtifacts, DeploymentPermissions, DeploymentTarget, permissions,
 };
-use crate::issuance::IssueError;
+use aster_acme::storage::issuance::CertStoreError;
 use aster_acme::storage::issuance::DeploymentStage;
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -64,8 +64,13 @@ impl PreparedPublication {
         permissions::validate(permissions)?;
         let files = match target {
             DeploymentTarget::Directory { path } => {
-                crate::state_file::ensure_directory(path)
-                    .map_err(|error| path_error(DeploymentStage::Prepare, path, &format_args!("inspect target directory: {}", error)))?;
+                crate::state_file::ensure_directory(path).map_err(|error| {
+                    path_error(
+                        DeploymentStage::Prepare,
+                        path,
+                        &format_args!("inspect target directory: {error}"),
+                    )
+                })?;
                 [
                     (
                         "fullchain.pem",
@@ -191,24 +196,39 @@ impl PreparedPublication {
 
 fn partial_error(published: &[PublishedFile], error: IssueError) -> IssueError {
     CertStoreError::PartialDeployment {
-        completed: published.iter().map(|file| file.destination.clone()).collect(),
+        completed: published
+            .iter()
+            .map(|file| file.destination.clone())
+            .collect(),
         cause: Box::new(error),
     }
     .into()
 }
 
 fn verify_contents(file: File, expected: &ExpectedFile, path: &Path) -> Result<(), IssueError> {
-    let metadata = file
-        .metadata()
-        .map_err(|error| path_error(DeploymentStage::Verify, path, &format_args!("verify metadata: {}", error)))?;
+    let metadata = file.metadata().map_err(|error| {
+        path_error(
+            DeploymentStage::Verify,
+            path,
+            &format_args!("verify metadata: {error}"),
+        )
+    })?;
     if !metadata.is_file() || metadata.len() != expected.length {
-        return Err(path_error(DeploymentStage::Verify, path, &"file type or length changed"));
+        return Err(path_error(
+            DeploymentStage::Verify,
+            path,
+            &"file type or length changed",
+        ));
     }
     #[cfg(unix)]
     if let Some(mode) = expected.mode {
         use std::os::unix::fs::PermissionsExt as _;
         if metadata.permissions().mode() & 0o7777 != mode {
-            return Err(path_error(DeploymentStage::Verify, path, &"permissions changed"));
+            return Err(path_error(
+                DeploymentStage::Verify,
+                path,
+                &"permissions changed",
+            ));
         }
     }
     let mut digest = Sha256::new();
@@ -216,9 +236,13 @@ fn verify_contents(file: File, expected: &ExpectedFile, path: &Path) -> Result<(
     let mut buffer = zeroize::Zeroizing::new([0_u8; 8192]);
     let mut length = 0_u64;
     loop {
-        let read = reader
-            .read(buffer.as_mut())
-            .map_err(|error| path_error(DeploymentStage::Verify, path, &format_args!("verify contents: {}", error)))?;
+        let read = reader.read(buffer.as_mut()).map_err(|error| {
+            path_error(
+                DeploymentStage::Verify,
+                path,
+                &format_args!("verify contents: {error}"),
+            )
+        })?;
         if read == 0 {
             break;
         }
@@ -226,7 +250,11 @@ fn verify_contents(file: File, expected: &ExpectedFile, path: &Path) -> Result<(
         length += read as u64;
     }
     if length != expected.length || <[u8; 32]>::from(digest.finalize()) != expected.digest {
-        return Err(path_error(DeploymentStage::Verify, path, &"contents changed"));
+        return Err(path_error(
+            DeploymentStage::Verify,
+            path,
+            &"contents changed",
+        ));
     }
     Ok(())
 }
@@ -238,12 +266,16 @@ fn stage_all(
     mut stage: impl FnMut(&Destination<'_>) -> Result<Temporary, IssueError>,
 ) -> Result<PreparedPublication, IssueError> {
     if files.is_empty() {
-        return Err(IssueError::from(CertStoreError::InvalidDeployment("exact deployment needs at least one file destination".into())));
+        return Err(IssueError::from(CertStoreError::InvalidDeployment(
+            "exact deployment needs at least one file destination".into(),
+        )));
     }
     let mut seen = std::collections::HashSet::new();
     for file in &files {
         if !seen.insert(&file.path) {
-            return Err(IssueError::from(CertStoreError::InvalidDeployment("deployment destinations must be distinct absolute paths".into())));
+            return Err(IssueError::from(CertStoreError::InvalidDeployment(
+                "deployment destinations must be distinct absolute paths".into(),
+            )));
         }
         inspect_destination(&file.path)?;
     }
@@ -257,7 +289,13 @@ fn stage_all(
                 temporary
                     .as_file()
                     .metadata()
-                    .map_err(|error| path_error(DeploymentStage::Prepare, &file.path, &format_args!("inspect staged permissions: {}", error)))?
+                    .map_err(|error| {
+                        path_error(
+                            DeploymentStage::Prepare,
+                            &file.path,
+                            &format_args!("inspect staged permissions: {error}"),
+                        )
+                    })?
                     .permissions()
                     .mode()
                     & 0o7777,
@@ -278,51 +316,87 @@ fn stage_all(
 }
 
 fn stage_file(file: &Destination<'_>) -> Result<Temporary, IssueError> {
-    let mut temporary = Temporary::create(&file.path)
-        .map_err(|error| path_error(DeploymentStage::Prepare, &file.path, &format_args!("stage file: {}", error)))?;
+    let mut temporary = Temporary::create(&file.path).map_err(|error| {
+        path_error(
+            DeploymentStage::Prepare,
+            &file.path,
+            &format_args!("stage file: {error}"),
+        )
+    })?;
     temporary
         .as_file_mut()
         .write_all(file.contents)
-        .map_err(|error| path_error(DeploymentStage::Prepare, &file.path, &format_args!("write file: {}", error)))?;
+        .map_err(|error| {
+            path_error(
+                DeploymentStage::Prepare,
+                &file.path,
+                &format_args!("write file: {error}"),
+            )
+        })?;
     #[cfg(unix)]
     if let Some(mode) = file.mode {
         use std::os::unix::fs::PermissionsExt as _;
         temporary
             .as_file()
             .set_permissions(fs::Permissions::from_mode(mode))
-            .map_err(|error| path_error(DeploymentStage::Prepare, &file.path, &format_args!("set permissions: {}", error)))?;
+            .map_err(|error| {
+                path_error(
+                    DeploymentStage::Prepare,
+                    &file.path,
+                    &format_args!("set permissions: {error}"),
+                )
+            })?;
     }
     #[cfg(not(unix))]
     if file.mode.is_some() {
-        return Err(IssueError::from(CertStoreError::InvalidDeployment("Unix file modes are unsupported on this platform".into())));
+        return Err(IssueError::from(CertStoreError::InvalidDeployment(
+            "Unix file modes are unsupported on this platform".into(),
+        )));
     }
-    temporary
-        .as_file()
-        .sync_all()
-        .map_err(|error| path_error(DeploymentStage::Prepare, &file.path, &format_args!("sync file: {}", error)))?;
+    temporary.as_file().sync_all().map_err(|error| {
+        path_error(
+            DeploymentStage::Prepare,
+            &file.path,
+            &format_args!("sync file: {error}"),
+        )
+    })?;
     Ok(temporary)
 }
 
 fn inspect_destination(path: &Path) -> Result<(), IssueError> {
     if !path.is_absolute() {
-        return Err(IssueError::from(CertStoreError::InvalidDeployment("deployment path must be absolute".into())));
+        return Err(IssueError::from(CertStoreError::InvalidDeployment(
+            "deployment path must be absolute".into(),
+        )));
     }
     let parent = parent(path)?;
-    crate::state_file::ensure_directory(parent)
-        .map_err(|error| path_error(DeploymentStage::Prepare, parent, &format_args!("inspect parent directory: {}", error)))?;
+    crate::state_file::ensure_directory(parent).map_err(|error| {
+        path_error(
+            DeploymentStage::Prepare,
+            parent,
+            &format_args!("inspect parent directory: {error}"),
+        )
+    })?;
     match fs::symlink_metadata(path) {
-        Ok(metadata) if !metadata.is_file() || metadata.file_type().is_symlink() => {
-            Err(path_error(DeploymentStage::Prepare, path, &"not a regular file"))
-        }
+        Ok(metadata) if !metadata.is_file() || metadata.file_type().is_symlink() => Err(
+            path_error(DeploymentStage::Prepare, path, &"not a regular file"),
+        ),
         Ok(_) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(path_error(DeploymentStage::Prepare, path, &format_args!("inspect destination: {}", error))),
+        Err(error) => Err(path_error(
+            DeploymentStage::Prepare,
+            path,
+            &format_args!("inspect destination: {error}"),
+        )),
     }
 }
 
 fn parent(path: &Path) -> Result<&Path, IssueError> {
-    path.parent()
-        .ok_or_else(|| IssueError::from(CertStoreError::InvalidDeployment("deployment path has no parent".into())))
+    path.parent().ok_or_else(|| {
+        IssueError::from(CertStoreError::InvalidDeployment(
+            "deployment path has no parent".into(),
+        ))
+    })
 }
 
 fn path_error(stage: DeploymentStage, path: &Path, detail: &dyn std::fmt::Display) -> IssueError {

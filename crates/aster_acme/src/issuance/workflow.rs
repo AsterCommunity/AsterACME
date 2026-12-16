@@ -125,7 +125,9 @@ impl Workflow {
         saved.check_recovery(time::OffsetDateTime::now_utc())?;
         execution.context.check().map_err(IssueError::from)?;
         if saved.challenge != solver.kind() {
-            return Err(IssueError::SolverContract("challenge solver method does not match saved request"));
+            return Err(IssueError::SolverContract(
+                "challenge solver method does not match saved request",
+            ));
         }
         if let Some(observer) = &self.observer {
             observer.discovering();

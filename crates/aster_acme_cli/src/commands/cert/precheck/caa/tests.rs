@@ -24,7 +24,9 @@ fn every_observation_is_rendered_without_changing_issuance_state() {
             cause: aster_acme::precheck::LookupCause::Dns,
             detail: "injected lookup failure".into(),
         }),
-        Err(Failure::Unavailable(aster_acme::precheck::Unavailability::CaaIdentitiesNotAdvertised)),
+        Err(Failure::Unavailable(
+            aster_acme::precheck::Unavailability::CaaIdentitiesNotAdvertised,
+        )),
         Err(Failure::TimedOut),
         Err(Failure::NotChecked),
         Err(Failure::UnsupportedInput),

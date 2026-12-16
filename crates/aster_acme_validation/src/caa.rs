@@ -131,7 +131,10 @@ pub async fn check(
     let name = identifier.strip_prefix("*.").unwrap_or(identifier);
     let normalized = aster_acme::identifier::DnsIdentifier::new(name)
         .map_err(|error| {
-            LookupError::new(aster_acme::precheck::LookupCause::InvalidName, error.to_string())
+            LookupError::new(
+                aster_acme::precheck::LookupCause::InvalidName,
+                error.to_string(),
+            )
         })?
         .value();
     let mut owner = normalized.as_str();

@@ -1,9 +1,9 @@
 //! Managed revocation leases load certificates without issuance/private-key prerequisites.
-use crate::issuance::{corrupt, file_error};
-use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreFile};
 use crate::issuance::{
     CliIssueStore, OpenMode, Session, read_journal, read_private, write_journal,
 };
+use crate::issuance::{corrupt, file_error};
+use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreFile};
 use aster_acme::{
     crypto::{JwsSigner, key::SoftwareSigningKey},
     issuance::{CertificateName, IssueError, IssueRecord, certificate},
@@ -33,7 +33,10 @@ impl CliIssueStore {
             .open_session(name, operation_id, OpenMode::Observation)
             .await?;
         if session.initial.phase != IssuancePhase::Completed {
-            return Err(corrupt(StoreFile::Journal, "the revocation target is not issued"));
+            return Err(corrupt(
+                StoreFile::Journal,
+                "the revocation target is not issued",
+            ));
         }
         let target = read_target(&session).await?;
         target.fingerprint()?;
@@ -73,7 +76,10 @@ impl ManagedRevocationSession {
 fn target(session: &Session, record: &IssueRecord) -> Result<RevocationTarget, IssueError> {
     session.verify_identity(record)?;
     if record.phase != IssuancePhase::Completed {
-        return Err(corrupt(StoreFile::Journal, "the revocation target is not issued"));
+        return Err(corrupt(
+            StoreFile::Journal,
+            "the revocation target is not issued",
+        ));
     }
     let chain = read_private(&session.generation.join("fullchain.pem"), 1024 * 1024)
         .map_err(file_error(StoreFile::Artifacts))?;
@@ -120,12 +126,17 @@ impl RevocationSession for ManagedRevocationSession {
             let mut record = read_journal(&path)?;
             let target = target(&session, &record)?;
             if checkpoint.check_target(&target)? != expected_target {
-                return Err(IssueError::from(CertStoreError::Stale(StaleState::RevocationTarget)));
+                return Err(IssueError::from(CertStoreError::Stale(
+                    StaleState::RevocationTarget,
+                )));
             }
             if record.revocation.state == RevocationState::Confirmed
                 && record.revocation != checkpoint
             {
-                return Err(corrupt(StoreFile::Revocation, "a confirmed revocation checkpoint cannot be replaced"));
+                return Err(corrupt(
+                    StoreFile::Revocation,
+                    "a confirmed revocation checkpoint cannot be replaced",
+                ));
             }
             record.revocation = checkpoint;
             write_journal(&path, &record)

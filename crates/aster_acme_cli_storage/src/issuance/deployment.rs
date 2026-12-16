@@ -1,8 +1,8 @@
 //! CLI-owned deployment bindings, artifact publication and reload checkpoints.
-use aster_acme::storage::issuance::CertStoreError;
 use crate::issuance::{CertificateName, IssueError, IssueRecord};
 use crate::toml_file::FileLease;
 use aster_acme::deployment::DeploymentPhase;
+use aster_acme::storage::issuance::CertStoreError;
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
 use zeroize::Zeroizing;
@@ -205,7 +205,9 @@ pub fn validate_id(id: &str) -> Result<(), IssueError> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
     {
-        return Err(IssueError::from(CertStoreError::InvalidDeployment("invalid deployment ID".into())));
+        return Err(IssueError::from(CertStoreError::InvalidDeployment(
+            "invalid deployment ID".into(),
+        )));
     }
     Ok(())
 }

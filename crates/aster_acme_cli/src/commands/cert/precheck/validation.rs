@@ -1,6 +1,7 @@
 //! Bounded advisory DNS/HTTP observations after the publication solver is ready.
 use crate::commands::cert::progress::Progress;
 use crate::common::output::MessageKind;
+use aster_acme::issuance::PublicationError;
 use aster_acme::precheck::{Runner, http::Http};
 use aster_acme::{
     challenge::ChallengeKind,
@@ -86,7 +87,9 @@ impl ChallengeSolver for Checked {
                     .check()
                     .map_or_else(IssueError::from, |()| IssueError::Cancelled),
                 aster_acme::precheck::Error::InvalidBudget => {
-                    IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "invalid HTTP precheck budget" })
+                    IssueError::from(PublicationError::Configuration {
+                        detail: "invalid HTTP precheck budget",
+                    })
                 }
             })?;
         if report

@@ -255,10 +255,10 @@ fn parse_san_address_decodes_ipv4_ipv6_and_rejects_other_lengths() {
         assert!(
             matches!(
                 parse_san_address(bytes),
-                Err(IssueError::ProtocolViolation {
-                    kind: crate::issuance::ViolationKind::Certificate,
-                    ..
-                })
+                Err(IssueError::ProtocolViolation(
+                    crate::issuance::ViolationKind::Certificate,
+                    _
+                ))
             ),
             "accepted {} bytes",
             bytes.len()

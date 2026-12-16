@@ -1,13 +1,13 @@
 //! Batch outcomes and cancellation are independent of transport timing and terminal state.
 
 use crate::commands::cert::render;
-use std::time::Duration;
 use crate::commands::cert::renewal::*;
 use crate::commands::cert::validation::ValidationMethod;
 use aster_acme::issuance::{IssueOutcome, ValidationRequirement};
 use aster_acme::storage::account::KeyAccess;
 use aster_acme::storage::query::IssueQuery;
 use std::cell::RefCell;
+use std::time::Duration;
 
 fn record(name: &str) -> IssueRecord {
     let mut record: IssueRecord = serde_json::from_value(serde_json::json!({
@@ -194,11 +194,8 @@ impl LocalFixture {
         let temp = tempfile::tempdir().unwrap();
         let directory =
             aster_acme_protocol::url::AcmeUrl::new("https://127.0.0.1:1/directory").unwrap();
-        let accounts = aster_acme_cli_storage::account::CliAccountStore::open(
-            temp.path(),
-            "default",
-        )
-        .unwrap();
+        let accounts =
+            aster_acme_cli_storage::account::CliAccountStore::open(temp.path(), "default").unwrap();
         let signer = accounts
             .signer(&directory, "default", KeyAccess::Create(None))
             .await

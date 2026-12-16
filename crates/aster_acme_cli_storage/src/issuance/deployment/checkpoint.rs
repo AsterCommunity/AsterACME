@@ -1,10 +1,8 @@
 //! Deployment checkpoint: leased file operations, not business policy.
-use aster_acme::storage::issuance::{CertStoreError, StaleState};
 use crate::issuance::deployment::{DeploymentBinding, DeploymentSession};
-use crate::issuance::{
-    CertificateName, CliIssueStore, IssueError, selection, write_selection,
-};
+use crate::issuance::{CertificateName, CliIssueStore, IssueError, selection, write_selection};
 use aster_acme::deployment::DeploymentPhase;
+use aster_acme::storage::issuance::{CertStoreError, StaleState};
 
 impl CliIssueStore {
     /// Retain the current issued generation for later deployment without loading secrets.
@@ -116,7 +114,9 @@ impl DeploymentSession {
             .last_error
             .clone_from(&self.definition.last_error);
         if configuration != self.definition {
-            return Err(IssueError::from(CertStoreError::Stale(StaleState::DeploymentCheckpoint)));
+            return Err(IssueError::from(CertStoreError::Stale(
+                StaleState::DeploymentCheckpoint,
+            )));
         }
         self.persist_binding(previous.clone()).await
     }
@@ -144,9 +144,13 @@ impl DeploymentSession {
                 .deployments
                 .iter_mut()
                 .find(|item| item.id == id)
-                .ok_or_else(|| IssueError::from(CertStoreError::Stale(StaleState::DeploymentBinding)))?;
+                .ok_or_else(|| {
+                    IssueError::from(CertStoreError::Stale(StaleState::DeploymentBinding))
+                })?;
             if *binding != expected {
-                return Err(IssueError::from(CertStoreError::Stale(StaleState::DeploymentCheckpoint)));
+                return Err(IssueError::from(CertStoreError::Stale(
+                    StaleState::DeploymentCheckpoint,
+                )));
             }
             *binding = stored;
             write_selection(&slot, &config)
@@ -197,7 +201,9 @@ impl DeploymentSession {
 
     fn check_attempted_generation(&self) -> Result<(), IssueError> {
         if self.definition.generation.as_deref() != Some(self.artifacts.generation.as_str()) {
-            return Err(IssueError::from(CertStoreError::Stale(StaleState::DeploymentCheckpoint)));
+            return Err(IssueError::from(CertStoreError::Stale(
+                StaleState::DeploymentCheckpoint,
+            )));
         }
         Ok(())
     }

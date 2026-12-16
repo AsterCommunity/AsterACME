@@ -78,7 +78,7 @@ pub async fn query_accounts(
                 continue;
             }
             crate::state_file::ensure_directory(&path)
-            .map_err(crate::account::file_error("accounts directory"))?;
+                .map_err(crate::account::file_error("accounts directory"))?;
             if let Some(record) = read_record(&path.join("account.toml"))? {
                 if !query.matches(&record) {
                     continue;

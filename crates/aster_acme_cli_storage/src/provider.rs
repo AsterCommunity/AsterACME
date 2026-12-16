@@ -368,7 +368,9 @@ fn profile_lock(root: &Path, name: &str) -> io::Result<crate::toml_file::FileLea
 
 fn ensure_profile_directory(root: &Path) -> io::Result<()> {
     crate::toml_file::durable_private_dir(root)?;
-    Ok(crate::toml_file::durable_private_dir(&root.join("providers"))?)
+    Ok(crate::toml_file::durable_private_dir(
+        &root.join("providers"),
+    )?)
 }
 
 fn read_profile(path: &Path) -> io::Result<ProviderProfile> {

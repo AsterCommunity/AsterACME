@@ -37,15 +37,13 @@ impl CliAccountStore {
     ///
     /// # Errors
     /// Rejects invalid names, symlinks, non-directories and I/O failures.
-    pub fn open(
-        root: impl Into<PathBuf>,
-        name: &str,
-    ) -> Result<Self, AccountStoreError> {
+    pub fn open(root: impl Into<PathBuf>, name: &str) -> Result<Self, AccountStoreError> {
         if !valid_account_name(name) {
             return Err(store_error("invalid account name"));
         }
         let root = root.into();
-        toml_file::durable_private_dir(&root).map_err(file_error("cannot prepare data directory"))?;
+        toml_file::durable_private_dir(&root)
+            .map_err(file_error("cannot prepare data directory"))?;
         toml_file::durable_private_dir(&root.join("accounts"))
             .map_err(file_error("cannot prepare accounts directory"))?;
         Ok(Self {

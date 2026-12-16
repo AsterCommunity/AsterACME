@@ -4,6 +4,7 @@ use crate::commands::cert::validation::{
     Arc, ChallengeKind, ChallengeSolver, IssueError, Progress,
 };
 use crate::common::output::MessageKind;
+use aster_acme::issuance::PublicationError;
 use aster_acme::{
     issuance::ValidationRequirement,
     solver::{ChallengePublication, ExecutionContext, ReadyResult},
@@ -61,7 +62,9 @@ impl ChallengeSolver for Manual {
             .iter()
             .any(|requirement| requirement.kind() != self.method)
         {
-            return Err(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "manual solver received another method's material" }));
+            return Err(IssueError::from(PublicationError::Material {
+                detail: "manual solver received another method's material",
+            }));
         }
         // Fresh scripted material must first be exposed to the caller. --yes only
         // confirms an operation; it does not mean newly issued files/TXT already exist.
@@ -92,7 +95,9 @@ impl ChallengeSolver for Manual {
                     "Action required: serve every HTTP file exactly as shown, reachable on public port 80"
                 }
                 ChallengeKind::TlsAlpn01 => {
-                    return Err(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "manual TLS-ALPN is not implemented" }));
+                    return Err(IssueError::from(PublicationError::Material {
+                        detail: "manual TLS-ALPN is not implemented",
+                    }));
                 }
             };
             let question = match self.method {
@@ -101,7 +106,9 @@ impl ChallengeSolver for Manual {
                 }
                 ChallengeKind::Http01 => "Are these HTTP challenge files publicly available?",
                 ChallengeKind::TlsAlpn01 => {
-                    return Err(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "manual TLS-ALPN is not implemented" }));
+                    return Err(IssueError::from(PublicationError::Material {
+                        detail: "manual TLS-ALPN is not implemented",
+                    }));
                 }
             };
             let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -140,7 +147,9 @@ impl ChallengeSolver for Manual {
                     ..ReadyResult::default()
                 })
             }
-            ChallengeKind::TlsAlpn01 => Err(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "manual TLS-ALPN is not implemented" })),
+            ChallengeKind::TlsAlpn01 => Err(IssueError::from(PublicationError::Material {
+                detail: "manual TLS-ALPN is not implemented",
+            })),
         }
     }
 }

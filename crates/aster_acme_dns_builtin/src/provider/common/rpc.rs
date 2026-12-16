@@ -134,10 +134,7 @@ pub(in crate::provider) fn api_error(
         possible_effect(mutation && !(trusted_rejection && details.classification.is_some()));
     let mut failure = ProviderError {
         code,
-        message: api_message(
-            provider_code.as_deref(),
-            details.request_id.as_deref(),
-        ),
+        message: api_message(details.request_id.as_deref()),
         side_effect,
         retry_after_seconds: None,
         provider_code,
@@ -169,16 +166,10 @@ pub(in crate::provider) fn api_error(
     failure
 }
 
-// The HTTP status is appended once by the provider operation runner.
-fn api_message(provider_code: Option<&str>, request_id: Option<&str>) -> String {
-    let mut message = match provider_code {
-        Some(provider_code) => format!(
-            "DNS API rejected or did not confirm the request (provider code {provider_code})"
-        ),
-        None => format!(
-            "DNS API rejected or did not confirm the request (provider code unavailable)"
-        ),
-    };
+// The HTTP status is appended once by the provider operation runner; the
+// provider code travels in `ProviderError::provider_code` for the product to render.
+fn api_message(request_id: Option<&str>) -> String {
+    let mut message = String::from("DNS API rejected or did not confirm the request");
     if let Some(request_id) = request_id {
         use std::fmt::Write as _;
         let _ = write!(message, ", request ID {request_id}");

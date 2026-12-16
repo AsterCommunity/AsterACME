@@ -1,6 +1,7 @@
 //! Fixed PKCS#10 CSR generation and issued leaf identity/key checks.
 use crate::identifier::{DnsIdentifier, Identifier};
 use crate::issuance::IssueError;
+use crate::issuance::ViolationKind;
 use rcgen::{CertificateParams, DistinguishedName, KeyPair, PublicKeyData as _, SanType};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use x509_parser::{pem::parse_x509_pem, prelude::FromDer as _, x509::X509Version};
@@ -29,7 +30,10 @@ fn parse_san_address(bytes: &[u8]) -> Result<IpAddr, IssueError> {
                 segments[7],
             )))
         }
-        _ => Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Certificate, detail: "issued certificate has a malformed iPAddress SAN" }),
+        _ => Err(IssueError::ProtocolViolation(
+            ViolationKind::Certificate,
+            "issued certificate has a malformed iPAddress SAN",
+        )),
     }
 }
 

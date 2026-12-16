@@ -4,6 +4,7 @@
 //! `developer-docs/rfc/dns-provider-protocol/0001-asteracme-dns-provider-protocol.md`.
 use crate::commands::cert::progress::Progress;
 use crate::common::output::MessageKind;
+use aster_acme::issuance::PublicationError;
 use aster_acme::{
     challenge::ChallengeKind,
     issuance::{IssueError, ValidationRequirement},
@@ -93,14 +94,18 @@ impl ProviderDns {
         if plan.cname_chain.is_empty()
             && self.dns_targets.get(&publication.identifier.value()) != Some(&plan.name)
         {
-            return Err(IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "explicit DNS target differs from saved configuration" }));
+            return Err(IssueError::from(PublicationError::Configuration {
+                detail: "explicit DNS target differs from saved configuration",
+            }));
         }
         if !plan.cname_chain.is_empty()
             && self
                 .dns_targets
                 .contains_key(&publication.identifier.value())
         {
-            return Err(IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "configured DNS target does not match saved route" }));
+            return Err(IssueError::from(PublicationError::Configuration {
+                detail: "configured DNS target does not match saved route",
+            }));
         }
         Ok(())
     }
@@ -138,7 +143,11 @@ impl ProviderDns {
         execution.check().map_err(IssueError::from)?;
         let mut records = Vec::new();
         for publication in publications {
-            let plan = publication.plan.as_ref().ok_or(IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "missing saved DNS publication route" }))?;
+            let plan = publication.plan.as_ref().ok_or(IssueError::from(
+                PublicationError::Configuration {
+                    detail: "missing saved DNS publication route",
+                },
+            ))?;
             self.validate_plan(publication, plan)?;
             if publication.receipt.is_none() {
                 records.push(plan.clone());
@@ -207,7 +216,9 @@ impl ChallengeSolver for ProviderDns {
                 continue;
             }
             let ValidationRequirement::Dns01 { name, value } = &publication.requirement else {
-                return Err(IssueError::from(aster_acme::issuance::PublicationError::Material { detail: "external DNS solver received non-DNS material" }));
+                return Err(IssueError::from(PublicationError::Material {
+                    detail: "external DNS solver received non-DNS material",
+                }));
             };
             let owner = absolute_name(name).map_err(IssueError::from)?;
             let (target, chain) =
@@ -244,10 +255,11 @@ impl ChallengeSolver for ProviderDns {
                         aster_acme_dns::routing::RouteError::Interrupted => interrupted(execution),
                         error => IssueError::DnsRouting(error),
                     })?;
-                    let target = chain
-                        .last()
-                        .cloned()
-                        .ok_or(IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "empty DNS route" }))?;
+                    let target = chain.last().cloned().ok_or(IssueError::from(
+                        PublicationError::Configuration {
+                            detail: "empty DNS route",
+                        },
+                    ))?;
                     (target, chain)
                 };
             updates.push(PublicationPlanUpdate {
@@ -282,7 +294,9 @@ impl ChallengeSolver for ProviderDns {
                 publication
                     .plan
                     .clone()
-                    .ok_or(IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "missing propagation route" }))
+                    .ok_or(IssueError::from(PublicationError::Configuration {
+                        detail: "missing propagation route",
+                    }))
             })
             .collect::<Result<Vec<_>, _>>()?;
         let visible = self.propagation
@@ -340,7 +354,9 @@ impl ChallengeSolver for ProviderDns {
                     outcome.completed.push(publication.publication_id.clone());
                     continue;
                 }
-                outcome.failure = Some(IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "DNS publication has no recovered cleanup receipt" }));
+                outcome.failure = Some(IssueError::from(PublicationError::Configuration {
+                    detail: "DNS publication has no recovered cleanup receipt",
+                }));
                 continue;
             };
             if receipt.ownership == RecordOwnership::Preexisting {
@@ -356,7 +372,9 @@ impl ChallengeSolver for ProviderDns {
             }
             let Some(plan) = publication.plan.clone() else {
                 if outcome.failure.is_none() {
-                    outcome.failure = Some(IssueError::from(aster_acme::issuance::PublicationError::Configuration { detail: "missing saved cleanup route" }));
+                    outcome.failure = Some(IssueError::from(PublicationError::Configuration {
+                        detail: "missing saved cleanup route",
+                    }));
                 }
                 continue;
             };

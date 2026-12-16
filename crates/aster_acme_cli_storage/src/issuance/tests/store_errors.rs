@@ -11,10 +11,19 @@ async fn inactive_account_is_rejected_before_any_generation_is_written() {
     account.account_url = None;
     let error = fixture.store.create(&request(), &account).await.err();
     assert!(
-        matches!(error, Some(IssueError::Store(CertStoreError::InactiveAccount))),
+        matches!(
+            error,
+            Some(IssueError::Store(CertStoreError::InactiveAccount))
+        ),
         "{error:?}"
     );
-    assert!(!fixture.store.slot(&request().name).join("cert.toml").exists());
+    assert!(
+        !fixture
+            .store
+            .slot(&request().name)
+            .join("cert.toml")
+            .exists()
+    );
 }
 
 #[tokio::test]
@@ -38,7 +47,9 @@ async fn an_unknown_operation_is_not_found_rather_than_a_storage_fault() {
     assert!(
         matches!(
             error,
-            Some(IssueError::Store(CertStoreError::NotFound(StoreEntry::Request)))
+            Some(IssueError::Store(CertStoreError::NotFound(
+                StoreEntry::Request
+            )))
         ),
         "{error:?}"
     );
@@ -52,9 +63,16 @@ async fn certificate_lock_contention_is_a_lease_wait_and_an_unusable_lock_a_stor
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let error = fixture.store.renew(&request().name, &fixture.account).await.err();
+    let error = fixture
+        .store
+        .renew(&request().name, &fixture.account)
+        .await
+        .err();
     assert!(
-        matches!(error, Some(IssueError::LeaseUnavailable(LeaseKind::Certificate))),
+        matches!(
+            error,
+            Some(IssueError::LeaseUnavailable(LeaseKind::Certificate))
+        ),
         "{error:?}"
     );
     drop(held);

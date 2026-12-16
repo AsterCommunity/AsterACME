@@ -113,11 +113,7 @@ async fn revocation_service(
             .await
             .unwrap(),
     );
-    let accounts = crate::account::CliAccountStore::open(
-        fixture.temp.path(),
-        "default",
-    )
-    .unwrap();
+    let accounts = crate::account::CliAccountStore::open(fixture.temp.path(), "default").unwrap();
     let signer = accounts
         .signer(
             &fixture.account.directory_url,
@@ -194,9 +190,9 @@ async fn revocation_child(
 #[tokio::test]
 #[ignore = "subprocess revocation lease fixture"]
 async fn cross_process_revocation_child() {
-    let store = CliIssueStore::new(
-        PathBuf::from(std::env::var_os("ASTER_REVOCATION_TEST_ROOT").unwrap()),
-    );
+    let store = CliIssueStore::new(PathBuf::from(
+        std::env::var_os("ASTER_REVOCATION_TEST_ROOT").unwrap(),
+    ));
     let name = CertificateName::new(&std::env::var("ASTER_REVOCATION_TEST_NAME").unwrap()).unwrap();
     let operation = std::env::var("ASTER_REVOCATION_TEST_OPERATION").unwrap();
     let held = std::env::var("ASTER_REVOCATION_TEST_HELD").unwrap() == "yes";

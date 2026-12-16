@@ -16,12 +16,10 @@ use tokio_util::sync::CancellationToken;
 async fn hold_registry(data_dir: &Path) -> std::fs::File {
     // A shared lease creates the private lock directories and file first.
     drop(
-        aster_acme_cli_storage::provider::ProviderProfileStore::new(
-            data_dir.to_path_buf(),
-        )
-        .lease()
-        .await
-        .unwrap(),
+        aster_acme_cli_storage::provider::ProviderProfileStore::new(data_dir.to_path_buf())
+            .lease()
+            .await
+            .unwrap(),
     );
     let file = std::fs::File::options()
         .read(true)

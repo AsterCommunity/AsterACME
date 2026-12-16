@@ -57,11 +57,7 @@ pub(crate) enum ObjectKind {
     Daemon,
 }
 
-pub(crate) fn object_lock(
-    root: &Path,
-    kind: ObjectKind,
-    name: &str,
-) -> Result<PathBuf, FileError> {
+pub(crate) fn object_lock(root: &Path, kind: ObjectKind, name: &str) -> Result<PathBuf, FileError> {
     let category = match kind {
         ObjectKind::Account => "accounts",
         ObjectKind::Certificate => "certificates",

@@ -68,11 +68,9 @@ pub(in crate::commands::cert) async fn transact(
         .load(&context.directory, &thumbprint)
         .await?
         .ok_or("No registered account exists.")?;
-    let _providers = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        data_dir.clone(),
-    )
-    .lease()
-    .await?;
+    let _providers = aster_acme_cli_storage::provider::ProviderProfileStore::new(data_dir.clone())
+        .lease()
+        .await?;
     validate_new_provider_binding(&start, &data_dir).await?;
     let allow_chain_prompt = matches!(start, Start::Issue(_)) && matches!(mode, RunMode::Single(_));
     let mut session = match start {

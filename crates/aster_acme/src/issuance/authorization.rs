@@ -1,4 +1,5 @@
 //! Pure authorization selection and material preparation; no transport or publication.
+use crate::issuance::ViolationKind;
 use crate::{
     challenge::{
         ChallengeKind, ChallengeMaterial, ChallengeToken, PublicationLifetime,
@@ -48,7 +49,10 @@ pub(super) fn prepare(
                         crate::challenge::known_method(&challenge.kind) == Some(record.challenge)
                     }),
                 }
-                .ok_or(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Authorization, detail: "CA did not offer the selected challenge method" })?;
+                .ok_or(IssueError::ProtocolViolation(
+                    ViolationKind::Authorization,
+                    "CA did not offer the selected challenge method",
+                ))?;
                 if crate::challenge::known_method(&challenge.kind) != Some(record.challenge) {
                     return Err(IssueError::InvalidInput("saved challenge method changed"));
                 }
@@ -138,7 +142,10 @@ impl AuthorizationMaterials<'_> {
         let material = match self.method {
             ChallengeKind::DnsPersist01 => {
                 let parameters = challenge.dns_persist_parameters().map_err(|_| {
-                    IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Challenge, detail: "selected dns-persist-01 omitted draft-02 issuerDomainNames" }
+                    IssueError::ProtocolViolation(
+                        ViolationKind::Challenge,
+                        "selected dns-persist-01 omitted draft-02 issuerDomainNames",
+                    )
                 })?;
                 ChallengeMaterial::DnsPersist01(DnsPersistRecord::derive(
                     dns()?,
@@ -183,7 +190,10 @@ fn token(challenge: &ChallengeObject) -> Result<ChallengeToken, IssueError> {
         .parameters
         .get("token")
         .and_then(serde_json::Value::as_str)
-        .ok_or(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Challenge, detail: "selected challenge omitted its required string token" })?;
+        .ok_or(IssueError::ProtocolViolation(
+            ViolationKind::Challenge,
+            "selected challenge omitted its required string token",
+        ))?;
     Ok(ChallengeToken::new(value)?)
 }
 

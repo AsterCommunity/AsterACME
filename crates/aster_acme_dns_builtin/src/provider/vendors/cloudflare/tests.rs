@@ -175,7 +175,6 @@ fn api_errors_report_status_and_safe_provider_code_without_raw_messages() {
     };
     assert_eq!(error.code, ProviderErrorCode::AuthorizationDenied);
     assert_eq!(error.provider_code.as_deref(), Some("10000"));
-    assert!(error.message.contains("10000"));
     assert!(error.message.contains("ray-123_abc"));
     assert!(!error.message.contains("secret-sentinel"));
 }

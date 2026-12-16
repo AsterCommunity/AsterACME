@@ -1,13 +1,11 @@
 //! Deployment configuration: leased file operations, not business policy.
-use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreLimit};
 use crate::issuance::deployment::session::selected_record;
 use crate::issuance::deployment::{
     DeploymentBinding, DeploymentDefinition, DeploymentTarget, permissions, targets, validate_id,
 };
-use crate::issuance::{
-    CertificateName, CliIssueStore, IssueError, selection, write_selection,
-};
+use crate::issuance::{CertificateName, CliIssueStore, IssueError, selection, write_selection};
 use aster_acme::deployment::DeploymentPhase;
+use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreLimit};
 
 const MAX_DEPLOYMENTS: usize = 32;
 const MAX_RELOAD_WORDS: usize = 64;
@@ -33,10 +31,15 @@ impl CliIssueStore {
             let mut config = selection(&slot)?;
             let current = selected_record(&slot, &name)?;
             if config.cert.name != name || !current.deployment_eligible() {
-                return Err(IssueError::from(CertStoreError::InvalidDeployment("adding a deployment requires a completed, non-revoked in_use certificate".into())));
+                return Err(IssueError::from(CertStoreError::InvalidDeployment(
+                    "adding a deployment requires a completed, non-revoked in_use certificate"
+                        .into(),
+                )));
             }
             if config.cert.deployments.len() >= MAX_DEPLOYMENTS {
-                return Err(IssueError::from(CertStoreError::Limit(StoreLimit::Deployments)));
+                return Err(IssueError::from(CertStoreError::Limit(
+                    StoreLimit::Deployments,
+                )));
             }
             let id = allocate_name(definition.name, &config.cert.deployments, || {
                 let random = crate::issuance::new_operation_id()?;
@@ -127,7 +130,9 @@ impl CliIssueStore {
             let count = config.cert.deployments.len();
             config.cert.deployments.retain(|item| item.id != id);
             if count == config.cert.deployments.len() {
-                return Err(IssueError::from(CertStoreError::NotFound(StoreEntry::Deployment)));
+                return Err(IssueError::from(CertStoreError::NotFound(
+                    StoreEntry::Deployment,
+                )));
             }
             write_selection(&slot, &config)
         })
@@ -147,14 +152,20 @@ pub(super) fn validate_binding(binding: &DeploymentBinding) -> Result<(), IssueE
             .iter()
             .any(|word| word.contains('\0') || word.len() > 4096)
     {
-        return Err(IssueError::from(CertStoreError::InvalidDeployment("reload command must contain a program and bounded arguments".into())));
+        return Err(IssueError::from(CertStoreError::InvalidDeployment(
+            "reload command must contain a program and bounded arguments".into(),
+        )));
     }
     if binding.timeout_seconds == 0 || binding.timeout_seconds > 3600 || binding.max_retries > 10 {
-        return Err(IssueError::from(CertStoreError::InvalidDeployment("deployment timeout or retry limit is out of range".into())));
+        return Err(IssueError::from(CertStoreError::InvalidDeployment(
+            "deployment timeout or retry limit is out of range".into(),
+        )));
     }
     match &binding.target {
         DeploymentTarget::Directory { path } if !path.is_absolute() => {
-            return Err(IssueError::from(CertStoreError::InvalidDeployment("deployment directory must be absolute".into())));
+            return Err(IssueError::from(CertStoreError::InvalidDeployment(
+                "deployment directory must be absolute".into(),
+            )));
         }
         DeploymentTarget::Files {
             certificate,
@@ -171,7 +182,9 @@ pub(super) fn validate_binding(binding: &DeploymentBinding) -> Result<(), IssueE
                 && private_key.is_none()
                 && pkcs12.is_none()
             {
-                return Err(IssueError::from(CertStoreError::InvalidDeployment("exact deployment needs at least one file destination".into())));
+                return Err(IssueError::from(CertStoreError::InvalidDeployment(
+                    "exact deployment needs at least one file destination".into(),
+                )));
             }
             let mut seen = std::collections::HashSet::new();
             for path in private_key
@@ -182,12 +195,16 @@ pub(super) fn validate_binding(binding: &DeploymentBinding) -> Result<(), IssueE
                 .chain(pkcs12.iter())
             {
                 if !path.is_absolute() || !seen.insert(path) {
-                    return Err(IssueError::from(CertStoreError::InvalidDeployment("deployment destinations must be distinct absolute paths".into())));
+                    return Err(IssueError::from(CertStoreError::InvalidDeployment(
+                        "deployment destinations must be distinct absolute paths".into(),
+                    )));
                 }
             }
             if pkcs12.is_none() && (pkcs12_password_env.is_some() || pkcs12_password_file.is_some())
             {
-                return Err(IssueError::from(CertStoreError::InvalidDeployment("PKCS#12 password sources require a PKCS#12 destination".into())));
+                return Err(IssueError::from(CertStoreError::InvalidDeployment(
+                    "PKCS#12 password sources require a PKCS#12 destination".into(),
+                )));
             }
             match (pkcs12_password_env, pkcs12_password_file) {
                 (Some(name), None) => {
@@ -198,16 +215,23 @@ pub(super) fn validate_binding(binding: &DeploymentBinding) -> Result<(), IssueE
                             .bytes()
                             .any(|byte| byte.is_ascii_control() || byte == b'=')
                     {
-                        return Err(IssueError::from(CertStoreError::InvalidDeployment("invalid PKCS#12 password environment variable name".into())));
+                        return Err(IssueError::from(CertStoreError::InvalidDeployment(
+                            "invalid PKCS#12 password environment variable name".into(),
+                        )));
                     }
                 }
                 (None, Some(path)) => {
                     if !path.is_absolute() {
-                        return Err(IssueError::from(CertStoreError::InvalidDeployment("PKCS#12 password file must be absolute".into())));
+                        return Err(IssueError::from(CertStoreError::InvalidDeployment(
+                            "PKCS#12 password file must be absolute".into(),
+                        )));
                     }
                 }
                 (Some(_), Some(_)) => {
-                    return Err(IssueError::from(CertStoreError::InvalidDeployment("a PKCS#12 deployment takes one password source, not both env and file".into())));
+                    return Err(IssueError::from(CertStoreError::InvalidDeployment(
+                        "a PKCS#12 deployment takes one password source, not both env and file"
+                            .into(),
+                    )));
                 }
                 (None, None) => {}
             }
@@ -225,7 +249,9 @@ pub(super) fn allocate_name(
     if let Some(id) = explicit {
         validate_id(&id)?;
         if existing.iter().any(|entry| entry.id == id) {
-            return Err(IssueError::from(CertStoreError::InvalidDeployment("deployment name already exists for this certificate".into())));
+            return Err(IssueError::from(CertStoreError::InvalidDeployment(
+                "deployment name already exists for this certificate".into(),
+            )));
         }
         return Ok(id);
     }
@@ -236,5 +262,7 @@ pub(super) fn allocate_name(
             return Ok(id);
         }
     }
-    Err(IssueError::from(CertStoreError::Limit(StoreLimit::NameAllocation)))
+    Err(IssueError::from(CertStoreError::Limit(
+        StoreLimit::NameAllocation,
+    )))
 }

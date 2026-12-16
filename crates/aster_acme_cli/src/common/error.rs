@@ -228,7 +228,7 @@ fn issue_diagnostic(issue: &aster_acme::issuance::IssueError) -> (String, Option
         IssueError::Transport(error)=>transport_diagnostic(error),
         IssueError::Store(error) => (issue.to_string(), Some(store::certificate_hint(error).into())),
         IssueError::AccountStore(error) => store::account(error),
-        IssueError::ProtocolViolation { .. } => (issue.to_string(), Some("The CA's response broke RFC 8555; nothing was decided from it. The saved request is retained: resume it later with cert issue --resume <CERTIFICATE>, and report persistent failures to the CA.".into())),
+        IssueError::ProtocolViolation(..) => (issue.to_string(), Some("The CA's response broke RFC 8555; nothing was decided from it. The saved request is retained: resume it later with cert issue --resume <CERTIFICATE>, and report persistent failures to the CA.".into())),
         IssueError::IdentifierKindMismatch { .. } => (issue.to_string(), Some("IP identifiers need an HTTP-01 or TLS-ALPN-01 method (RFC 8738): -c webroot, standalone, manual_http or tls_alpn. No order was created for a new request.".into())),
         IssueError::SolverContract(_) => (issue.to_string(), Some("This is a defect in a validation adapter, not in your configuration. The saved request is retained; report it with the command and its output.".into())),
         IssueError::Profile(_) => (issue.to_string(), Some("Run account show --profiles to list the profiles this CA advertises, then pass the exact name with cert issue --profile or account update --profile. Let's Encrypt IP identifiers require the shortlived profile. No order was created.".into())),
@@ -253,7 +253,6 @@ fn dns_provider_diagnostic(
             .provider_code
             .as_deref()
             .filter(|code| safe_provider_code(code))
-        && !message.contains(code)
     {
         let _ = write!(message, " (provider code: {code})");
     }

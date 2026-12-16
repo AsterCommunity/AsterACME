@@ -1,10 +1,10 @@
 //! Unix publication stays relative to opened directories, never reopens by path.
-use aster_acme::storage::issuance::{CertStoreError, StaleState};
+use crate::issuance::IssueError;
 use crate::issuance::deployment::publication::{
     ExpectedFile, inspect_destination, parent, path_error, verify_contents,
 };
-use crate::issuance::IssueError;
 use aster_acme::storage::issuance::DeploymentStage;
+use aster_acme::storage::issuance::{CertStoreError, StaleState};
 use rustix::fs::{AtFlags, Mode, OFlags, fstat, open, openat, renameat, statat, unlinkat};
 use std::{
     ffi::OsString,
@@ -45,30 +45,33 @@ impl Published {
     }
 
     fn check_identity(&self, path: &Path) -> Result<(), IssueError> {
-        inspect_destination(path).map_err(|error| {
-            path_error(DeploymentStage::Verify, path, &error)
-        })?;
-        let parent_metadata =
-            fs::metadata(parent(path)?).map_err(|error| path_error(DeploymentStage::Verify, path, &error))?;
+        inspect_destination(path)
+            .map_err(|error| path_error(DeploymentStage::Verify, path, &error))?;
+        let parent_metadata = fs::metadata(parent(path)?)
+            .map_err(|error| path_error(DeploymentStage::Verify, path, &error))?;
         let opened = self
             .directory
             .metadata()
             .map_err(|error| path_error(DeploymentStage::Verify, path, &error))?;
         if (parent_metadata.dev(), parent_metadata.ino()) != (opened.dev(), opened.ino()) {
-            return Err(IssueError::from(CertStoreError::Stale(StaleState::DeploymentDestination)));
+            return Err(IssueError::from(CertStoreError::Stale(
+                StaleState::DeploymentDestination,
+            )));
         }
         let stat = statat(
             &self.directory,
             &self.destination,
             AtFlags::SYMLINK_NOFOLLOW,
         )
-        .map_err(|error| {
-            path_error(DeploymentStage::Verify, path, &error)
-        })?;
+        .map_err(|error| path_error(DeploymentStage::Verify, path, &error))?;
         if !rustix::fs::FileType::from_raw_mode(stat.st_mode).is_file()
             || (stat.st_dev, stat.st_ino) != (self.identity.st_dev, self.identity.st_ino)
         {
-            return Err(path_error(DeploymentStage::Verify, path, &"file identity changed"));
+            return Err(path_error(
+                DeploymentStage::Verify,
+                path,
+                &"file identity changed",
+            ));
         }
         Ok(())
     }
@@ -80,8 +83,8 @@ impl Temporary {
         // the final directory: the kernel needs search permission on ancestors,
         // not read permission. O_NOFOLLOW rejects replacement of the final
         // component with a symlink; all later IO stays on the retained handle.
-        let resolved =
-            fs::canonicalize(parent(path)?).map_err(|error| path_error(DeploymentStage::Prepare, path, &error))?;
+        let resolved = fs::canonicalize(parent(path)?)
+            .map_err(|error| path_error(DeploymentStage::Prepare, path, &error))?;
         let directory = File::from(
             open(
                 &resolved,
@@ -111,7 +114,11 @@ impl Temporary {
             name,
             destination: path
                 .file_name()
-                .ok_or_else(|| IssueError::from(CertStoreError::InvalidDeployment("deployment destination has no filename".into())))?
+                .ok_or_else(|| {
+                    IssueError::from(CertStoreError::InvalidDeployment(
+                        "deployment destination has no filename".into(),
+                    ))
+                })?
                 .into(),
             committed: false,
         })
@@ -128,13 +135,16 @@ impl Temporary {
         // Rechecking the configured path catches visible replacements early;
         // security comes from the retained descriptor, not this path check.
         inspect_destination(path)?;
-        let current = fs::metadata(parent(path)?).map_err(|error| path_error(DeploymentStage::Prepare, path, &error))?;
+        let current = fs::metadata(parent(path)?)
+            .map_err(|error| path_error(DeploymentStage::Prepare, path, &error))?;
         let opened = self
             .directory
             .metadata()
             .map_err(|error| path_error(DeploymentStage::Prepare, path, &error))?;
         if (current.dev(), current.ino()) != (opened.dev(), opened.ino()) {
-            return Err(IssueError::from(CertStoreError::Stale(StaleState::DeploymentDestination)));
+            return Err(IssueError::from(CertStoreError::Stale(
+                StaleState::DeploymentDestination,
+            )));
         }
         match statat(
             &self.directory,
@@ -142,7 +152,9 @@ impl Temporary {
             AtFlags::SYMLINK_NOFOLLOW,
         ) {
             Ok(stat) if rustix::fs::FileType::from_raw_mode(stat.st_mode).is_file() => Ok(()),
-            Ok(_) => Err(IssueError::from(CertStoreError::InvalidDeployment("deployment destination is not a regular file".into()))),
+            Ok(_) => Err(IssueError::from(CertStoreError::InvalidDeployment(
+                "deployment destination is not a regular file".into(),
+            ))),
             Err(rustix::io::Errno::NOENT) => Ok(()),
             Err(error) => Err(path_error(DeploymentStage::Prepare, path, &error)),
         }
@@ -157,19 +169,22 @@ impl Temporary {
             .file
             .try_clone()
             .map_err(|error| path_error(DeploymentStage::Replace, path, &error))?;
-        let identity = fstat(&self.file).map_err(|error| path_error(DeploymentStage::Replace, path, &error))?;
+        let identity = fstat(&self.file)
+            .map_err(|error| path_error(DeploymentStage::Replace, path, &error))?;
         renameat(
             &self.directory,
             &self.name,
             &self.directory,
             &self.destination,
         )
-        .map_err(|error| {
-            path_error(DeploymentStage::Replace, path, &error)
-        })?;
+        .map_err(|error| path_error(DeploymentStage::Replace, path, &error))?;
         self.committed = true;
         self.directory.sync_all().map_err(|error| {
-            path_error(DeploymentStage::Replace, path, &format_args!("cannot sync the parent directory: {error}"))
+            path_error(
+                DeploymentStage::Replace,
+                path,
+                &format_args!("cannot sync the parent directory: {error}"),
+            )
         })?;
         Ok(Published {
             directory,

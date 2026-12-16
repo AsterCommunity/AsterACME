@@ -1,7 +1,9 @@
 //! [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555) issuance orchestration. All mutations follow durable checkpoints.
 
+use crate::issuance::ViolationKind;
 use crate::issuance::chain::ChainSelector;
 use crate::issuance::progress::{IssueEvent, IssueObserver};
+use crate::issuance::service::response::require_status;
 use crate::issuance::service::{
     execution::{bounded, bounded_context, check},
     response::{parse_order, schedule},
@@ -98,9 +100,7 @@ impl IssueService {
             .clone()
             .ok_or(IssueError::CreationUncertain)?;
         let response = bounded_context(execution, self.post(&url, b"")).await?;
-        if response.status != reqwest::StatusCode::OK {
-            return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Order, detail: "order query must return HTTP 200" });
-        }
+        require_status(&response, reqwest::StatusCode::OK, ViolationKind::Order)?;
         record.order = Some(parse_order(&response, &record)?);
         let urls = record
             .order
@@ -177,9 +177,7 @@ impl IssueService {
                 .clone()
                 .ok_or(IssueError::CreationUncertain)?;
             let response = bounded(execution, self.post(&url, b"")).await?;
-            if response.status != reqwest::StatusCode::OK {
-                return Err(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Order, detail: "order query must return HTTP 200" });
-            }
+            require_status(&response, reqwest::StatusCode::OK, ViolationKind::Order)?;
             record.order = Some(parse_order(&response, &record)?);
             let order = record
                 .order
@@ -230,7 +228,7 @@ impl IssueService {
                 OrderAction::Finalize => self.finalize(session, &mut record, execution).await?,
                 OrderAction::PollOrder | OrderAction::RefreshOrder => {}
                 OrderAction::DownloadCertificate => {
-                    let url = order.certificate.as_ref().ok_or(IssueError::ProtocolViolation { kind: crate::issuance::ViolationKind::Order, detail: "valid order omitted certificate URL" })?;
+                    let url = order.certificate.as_ref().ok_or(MISSING_CERTIFICATE_URL)?;
                     record = self.download(session, &mut record, url, execution).await?;
                     return self.completed(session, record, solver, execution).await;
                 }
@@ -271,7 +269,9 @@ impl IssueService {
             });
         }
         if solver.kind() != record.challenge {
-            return Err(IssueError::SolverContract("publication adapter does not implement the saved challenge method"));
+            return Err(IssueError::SolverContract(
+                "publication adapter does not implement the saved challenge method",
+            ));
         }
         record.check_recovery(time::OffsetDateTime::now_utc())?;
         if !record.new_order_intent_saved && record.order_url.is_none() {
@@ -358,6 +358,10 @@ impl IssueService {
 /// an explicit selection must be advertised before
 /// the first newOrder. Resumed orders keep their saved selection even when
 /// metadata drifts; a CA-side rejection stays the terminal evidence.
+/// RFC 8555 §7.1.3: a valid order carries its certificate URL.
+const MISSING_CERTIFICATE_URL: IssueError =
+    IssueError::ProtocolViolation(ViolationKind::Order, "valid order omitted certificate URL");
+
 pub(crate) fn validate_profile_availability(
     meta: &aster_acme_protocol::directory::DirectoryMeta,
     profile: Option<&str>,

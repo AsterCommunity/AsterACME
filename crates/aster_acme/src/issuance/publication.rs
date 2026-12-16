@@ -118,13 +118,17 @@ pub(super) fn apply_receipts(
     let mut changed = false;
     for update in updates {
         if !seen.insert(update.publication_id.as_str()) {
-            return Err(IssueError::SolverContract("publication solver returned a duplicate receipt ID"));
+            return Err(IssueError::SolverContract(
+                "publication solver returned a duplicate receipt ID",
+            ));
         }
         let auth = next
             .authorizations
             .iter_mut()
             .find(|auth| auth.publication_id.as_deref() == Some(update.publication_id.as_str()))
-            .ok_or(IssueError::SolverContract("publication solver returned an unknown receipt ID"))?;
+            .ok_or(IssueError::SolverContract(
+                "publication solver returned an unknown receipt ID",
+            ))?;
         if auth.publication_plan.is_none()
             || update.receipt.record_id.is_empty()
             || update.receipt.record_id.len() > 1024
@@ -139,7 +143,9 @@ pub(super) fn apply_receipts(
                 .as_ref()
                 .is_some_and(|previous| previous != &update.receipt)
         {
-            return Err(IssueError::SolverContract("publication solver changed a saved provider receipt"));
+            return Err(IssueError::SolverContract(
+                "publication solver changed a saved provider receipt",
+            ));
         }
         if auth.publication_receipt.is_none() {
             auth.publication_receipt = Some(update.receipt.clone());
@@ -239,7 +245,9 @@ pub(super) async fn cleanup_saved(
         .map(String::as_str)
         .collect::<std::collections::BTreeSet<_>>();
     if completed.len() != result.completed.len() || !completed.is_subset(&expected) {
-        return Err(IssueError::SolverContract("solver returned unknown or duplicate cleanup identities"));
+        return Err(IssueError::SolverContract(
+            "solver returned unknown or duplicate cleanup identities",
+        ));
     }
     if !completed.is_empty() {
         let mut next = record.clone();

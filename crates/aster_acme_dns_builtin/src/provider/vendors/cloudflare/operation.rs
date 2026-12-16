@@ -695,10 +695,7 @@ fn decode_response<T: serde::de::DeserializeOwned>(
         let mut failure = error(code, "Cloudflare API rejected the operation", side_effect);
         let provider_code = cloudflare_provider_code(&response.body);
         let request_id = cloudflare_request_id(&response.headers);
-        failure.message = cloudflare_message(
-            provider_code.as_deref(),
-            request_id.as_deref(),
-        );
+        failure.message = cloudflare_message(request_id.as_deref());
         failure.provider_code = provider_code;
         // Only an authenticated, parsed rejection can narrow unknown mutation effects.
         if response.status < 500
@@ -733,29 +730,17 @@ fn decode_response<T: serde::de::DeserializeOwned>(
         );
         let provider_code = cloudflare_provider_code(&response.body);
         let request_id = cloudflare_request_id(&response.headers);
-        failure.message = cloudflare_message(
-            provider_code.as_deref(),
-            request_id.as_deref(),
-        );
+        failure.message = cloudflare_message(request_id.as_deref());
         failure.provider_code = provider_code;
         return Err(failure);
     }
     Ok(decoded)
 }
 
-// The HTTP status is appended once by the provider operation runner.
-fn cloudflare_message(
-    provider_code: Option<&str>,
-    request_id: Option<&str>,
-) -> String {
-    let mut message = match provider_code {
-        Some(provider_code) => format!(
-            "Cloudflare API rejected or did not confirm the operation (provider code {provider_code})"
-        ),
-        None => format!(
-            "Cloudflare API rejected or did not confirm the operation (provider code unavailable)"
-        ),
-    };
+// The HTTP status is appended once by the provider operation runner; the
+// provider code travels in `ProviderError::provider_code` for the product to render.
+fn cloudflare_message(request_id: Option<&str>) -> String {
+    let mut message = String::from("Cloudflare API rejected or did not confirm the operation");
     if let Some(request_id) = request_id {
         use std::fmt::Write as _;
         let _ = write!(message, ", request ID {request_id}");

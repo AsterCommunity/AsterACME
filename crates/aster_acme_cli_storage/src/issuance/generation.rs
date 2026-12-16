@@ -1,14 +1,16 @@
 //! Managed-definition creation, scheduled renewal and restart-safe generation preparation.
-use crate::issuance::{corrupt, file_error, io_error, read_private};
-use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreEntry, StoreFile, StoreLimit};
-use crate::state_file::FileError;
 use crate::issuance::{
     AccountRecord, CertificateConfig, CertificateName, CertificateSelection, CliIssueStore,
     IssuancePhase, IssueError, IssueRecord, IssueRequest, RenewalPreparation, Session,
     SubmissionState, atomic_write, certificate, check_material, fs, material_digest,
     new_operation_id, read_generations, selection, write_journal, write_selection,
 };
+use crate::issuance::{corrupt, file_error, io_error, read_private};
 use crate::issuance::{publication, removal};
+use crate::state_file::FileError;
+use aster_acme::storage::issuance::{
+    CertStoreError, StaleState, StoreEntry, StoreFile, StoreLimit,
+};
 
 use std::path::Path;
 
@@ -19,10 +21,9 @@ impl CliIssueStore {
         account: &AccountRecord,
     ) -> Result<RenewalPreparation, IssueError> {
         validate_initialization(&input, account)?;
-        let provider_registry =
-            crate::provider::ProviderProfileStore::new(self.root.clone())
-                .lease()
-                .await?;
+        let provider_registry = crate::provider::ProviderProfileStore::new(self.root.clone())
+            .lease()
+            .await?;
         let name = match &input {
             Initialization::New(request) => &request.name,
             Initialization::Renewal(name) | Initialization::Scheduled { name, .. } => name,
@@ -54,7 +55,7 @@ impl CliIssueStore {
                 ))));
             }
             if generations.len() >= 1024 {
-                return Err(IssueError::from(CertStoreError::Limit(StoreLimit::Generations)));
+                return Err(CertStoreError::Limit(StoreLimit::Generations).into());
             }
             let operation_id = new_operation_id()?;
             let material = certificate::generate(&request.identifiers, request.key_algorithm)?;
@@ -98,14 +99,15 @@ impl CliIssueStore {
             };
             let generation = slot.join(record.generation_name());
             fs::create_dir(&generation)
-                .map_err(|_| io_error(StoreFile::Generation, "cannot create a unique generation directory"))?;
-            crate::state_file::prepare_directory(&generation).map_err(file_error(StoreFile::Generation))?;
+                .map_err(|_| io_error(StoreFile::Generation, "cannot create it"))?;
+            crate::state_file::prepare_directory(&generation)
+                .map_err(file_error(StoreFile::Generation))?;
             // Make the generation visible before writing private material. An interrupted
             // initialization is listed and fails closed on resume, never generates a new key.
             write_journal(&generation.join("operation.toml"), &record)?;
             write_material(&generation, &material)?;
             crate::state_file::sync_directory(&slot)
-                .map_err(|_| io_error(StoreFile::Generation, "cannot sync the generation parent"))?;
+                .map_err(|_| io_error(StoreFile::Catalog, "cannot sync a new generation"))?;
             write_journal(&generation.join("operation.toml"), &record)?;
             Ok(RenewalPreparation::Ready(Box::new(Session::new(
                 slot, generation, lease, record,
@@ -182,7 +184,10 @@ fn live_in_use(
         .cloned()
         .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::InUse)))?;
     if in_use.unfinished() || !publication::NATIVE.matches(slot, &in_use)? {
-        return Err(corrupt(StoreFile::Configuration, "the in_use selection is inconsistent"));
+        return Err(corrupt(
+            StoreFile::Configuration,
+            "the in_use selection is inconsistent",
+        ));
     }
     in_use.is_in_use = true;
     Ok((in_use, records))
@@ -242,7 +247,9 @@ fn predecessor(
         .find(|record| record.operation_id == in_use)
         .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::InUse)))?;
     if Some(&record.account_url) != account.account_url.as_ref() {
-        return Err(IssueError::from(CertStoreError::Stale(StaleState::RenewalPredecessor)));
+        return Err(IssueError::from(CertStoreError::Stale(
+            StaleState::RenewalPredecessor,
+        )));
     }
     let chain = read_private(
         &slot.join(record.generation_name()).join("fullchain.pem"),
@@ -301,7 +308,11 @@ fn initialize_definition(
                     return Err(IssueError::NameAlreadyExists(request.name.clone()));
                 }
                 Err(FileError::NotFound) => {}
-                Err(_) => return Err(IssueError::from(CertStoreError::Unsafe { file: StoreFile::Configuration })),
+                Err(_) => {
+                    return Err(IssueError::from(CertStoreError::Unsafe {
+                        file: StoreFile::Configuration,
+                    }));
+                }
             }
             if !read_generations(slot, &request.name)?.is_empty() {
                 return Err(IssueError::NameAlreadyExists(request.name.clone()));
@@ -338,13 +349,19 @@ fn initialize_definition(
                 || config.cert.account_id != account.account_id
                 || config.cert.directory != account.directory_url
             {
-                return Err(corrupt(StoreFile::Configuration, "the certificate definition does not match the selected account"));
+                return Err(corrupt(
+                    StoreFile::Configuration,
+                    "the certificate definition does not match the selected account",
+                ));
             }
             if read_generations(slot, name)?
                 .iter()
                 .any(|record| !config.cert.matches_record(record))
             {
-                return Err(corrupt(StoreFile::Configuration, "saved generations do not match the certificate definition"));
+                return Err(corrupt(
+                    StoreFile::Configuration,
+                    "saved generations do not match the certificate definition",
+                ));
             }
             // An explicit key choice is the algorithm for the new generation.
             let key_algorithm = input.key_algorithm().unwrap_or(config.cert.key_algorithm);
