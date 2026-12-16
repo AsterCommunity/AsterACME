@@ -49,19 +49,19 @@ impl aster_acme::precheck::order::Observer<aster_acme_validation::caa::Report> f
                         "CAA {name}: CAA precheck timed out; result unknown, continuing to CA"
                     ),
                 ),
-                Err(Failure::Unavailable { reason }) => self.progress.output.progress(
+                Err(Failure::Unavailable(unavailability)) => self.progress.output.progress(
                     MessageKind::Warning,
                     &format!(
                         "CAA {name}: precheck unavailable: {}; CA will perform its own CAA check",
-                        crate::common::output::safe(reason)
+                        crate::common::output::safe(&unavailability.to_string())
                     ),
                 ),
-                Err(Failure::LookupFailed { reason }) => {
+                Err(Failure::LookupFailed { cause, detail }) => {
                     self.progress.output.progress(
                         MessageKind::Warning,
                         &format!(
-                            "CAA {name}: DNS lookup failed: {}; result unknown, continuing to CA",
-                            crate::common::output::safe(reason)
+                            "CAA {name}: {cause} failed: {}; result unknown, continuing to CA",
+                            crate::common::output::safe(detail)
                         ),
                     );
                 }

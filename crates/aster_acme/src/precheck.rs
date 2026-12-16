@@ -16,18 +16,17 @@ pub mod order;
 /// Ordinary observation failure, not an ACME or issuance failure.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Failure {
-    /// Resolver or other checker configuration is unavailable.
-    #[error("precheck configuration unavailable: {reason}")]
-    Unavailable {
-        /// Checker-owned cause, including initialization stage when known.
-        /// Render as untrusted text; never include credentials or full configurations.
-        reason: String,
-    },
-    /// Lookup/request failed; the checker-owned cause is retained for diagnostics.
-    #[error("precheck lookup failed: {reason}")]
+    /// The checker cannot run for this request.
+    #[error("precheck unavailable: {0}")]
+    Unavailable(Unavailability),
+    /// Lookup or request failed; the checker-owned cause keeps its category.
+    #[error("precheck {cause} failed: {detail}")]
     LookupFailed {
-        /// Sanitized lookup cause, never credentials or a full configuration.
-        reason: String,
+        /// Which observation failed.
+        cause: LookupCause,
+        /// Sanitized cause, never credentials or a full configuration.
+        /// Render as untrusted text.
+        detail: String,
     },
     /// The checker cannot inspect this input.
     #[error("unsupported precheck input")]
@@ -38,6 +37,41 @@ pub enum Failure {
     /// Stage budget was exhausted before this input was inspected.
     #[error("input was not checked before the stage budget expired")]
     NotChecked,
+}
+
+/// Why a checker cannot run at all.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Unavailability {
+    /// The CA directory names no CAA issuer domains to compare against.
+    #[error("CA directory does not advertise caaIdentities")]
+    CaaIdentitiesNotAdvertised,
+    /// The local DNS resolver could not be configured.
+    #[error("local DNS resolver unavailable: {detail}")]
+    Resolver {
+        /// Sanitized initialization stage and cause.
+        detail: String,
+    },
+}
+
+/// Which observation a [`Failure::LookupFailed`] describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookupCause {
+    /// The name to look up is not a valid DNS name.
+    InvalidName,
+    /// The DNS query failed.
+    Dns,
+    /// The HTTP request for challenge content failed.
+    Http,
+}
+
+impl std::fmt::Display for LookupCause {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::InvalidName => "name validation",
+            Self::Dns => "DNS lookup",
+            Self::Http => "HTTP request",
+        })
+    }
 }
 
 /// Inject an observer, including external/custom resolvers and transports.

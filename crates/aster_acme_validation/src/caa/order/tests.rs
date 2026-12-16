@@ -89,16 +89,17 @@ fn resolver_initialization_cause_survives_every_unavailable_report_entry() {
     let error = crate::resolver::InitializationError::SystemConfiguration(
         "failed to parse nameserver address: invalid IP address syntax".into(),
     );
-    let report = unavailable(3, &error.to_string());
+    let reason = Unavailability::Resolver {
+        detail: error.to_string(),
+    };
+    let report = unavailable(3, &reason);
     assert_eq!(report.observations.len(), 3);
     for (index, item) in report.observations.iter().enumerate() {
         assert_eq!(item.index, index);
         assert_eq!(
             item.result.as_ref().unwrap_err(),
-            &Failure::Unavailable {
-                reason: error.to_string()
-            }
+            &Failure::Unavailable(reason.clone())
         );
     }
-    assert_eq!(unavailable(0, &error.to_string()).observations.len(), 0);
+    assert_eq!(unavailable(0, &reason).observations.len(), 0);
 }

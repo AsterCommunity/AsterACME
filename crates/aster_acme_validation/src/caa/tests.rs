@@ -12,7 +12,7 @@ impl Lookup for Fake {
     async fn lookup(&self, name: &str) -> Result<Vec<Property>, LookupError> {
         self.queries.lock().unwrap().push(name.into());
         if self.fails {
-            return Err(LookupError::new("injected resolver failure"));
+            return Err(LookupError::new(aster_acme::precheck::LookupCause::Dns, "injected resolver failure"));
         }
         Ok(self.values.get(name).cloned().unwrap_or_default())
     }
@@ -137,8 +137,10 @@ async fn observer_preserves_lookup_cause_as_lookup_failure() {
         .unwrap_err();
     assert!(matches!(
         error,
-        aster_acme::precheck::Failure::LookupFailed { reason }
-            if reason.contains("injected resolver failure")
+        aster_acme::precheck::Failure::LookupFailed {
+            cause: aster_acme::precheck::LookupCause::Dns,
+            detail,
+        } if detail == "injected resolver failure"
     ));
 }
 

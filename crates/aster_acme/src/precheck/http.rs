@@ -37,7 +37,8 @@ impl Check for Http<'_> {
             .check_http_challenge(url, content.as_bytes(), remaining)
             .await
             .map_err(|error| Failure::LookupFailed {
-                reason: error.to_string(),
+                cause: crate::precheck::LookupCause::Http,
+                detail: error.to_string(),
             })
     }
 }

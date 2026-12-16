@@ -21,11 +21,10 @@ fn every_observation_is_rendered_without_changing_issuance_state() {
     observer.starting();
     for result in [
         Err(Failure::LookupFailed {
-            reason: "injected lookup failure".into(),
+            cause: aster_acme::precheck::LookupCause::Dns,
+            detail: "injected lookup failure".into(),
         }),
-        Err(Failure::Unavailable {
-            reason: "CA directory does not advertise caaIdentities".into(),
-        }),
+        Err(Failure::Unavailable(aster_acme::precheck::Unavailability::CaaIdentitiesNotAdvertised)),
         Err(Failure::TimedOut),
         Err(Failure::NotChecked),
         Err(Failure::UnsupportedInput),
@@ -79,11 +78,10 @@ fn only_matching_or_unrestricted_caa_results_use_info() {
         );
     }
     for failure in [
-        Failure::Unavailable {
-            reason: "CA directory does not advertise caaIdentities".into(),
-        },
+        Failure::Unavailable(aster_acme::precheck::Unavailability::CaaIdentitiesNotAdvertised),
         Failure::LookupFailed {
-            reason: "injected lookup failure".into(),
+            cause: aster_acme::precheck::LookupCause::Dns,
+            detail: "injected lookup failure".into(),
         },
         Failure::TimedOut,
         Failure::NotChecked,
@@ -125,9 +123,9 @@ fn unavailable_caa_reports_actual_initialization_cause_separately_from_ca_metada
         let (output, stdout, diagnostics) = crate::common::session::tests::session(json);
         let progress = Progress::new(output);
         Display::new(&saved, &progress).observed(&Report::<aster_acme_validation::caa::Report> {
-            observations: vec![Entry { index: 1, result: Err(Failure::Unavailable {
-                reason: "cannot load system DNS configuration: failed to parse nameserver address: invalid IP address syntax\n\u{1b}[31m".into(),
-            }) }],
+            observations: vec![Entry { index: 1, result: Err(Failure::Unavailable(aster_acme::precheck::Unavailability::Resolver {
+                detail: "cannot load system DNS configuration: failed to parse nameserver address: invalid IP address syntax\n\u{1b}[31m".into(),
+            })) }],
         });
         assert_eq!(stdout.text(), "");
         let text = diagnostics.text();

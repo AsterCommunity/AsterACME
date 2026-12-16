@@ -31,14 +31,15 @@ impl aster_acme::precheck::Check for Caa<'_> {
         _: &aster_acme::solver::ExecutionContext,
     ) -> Result<Report, aster_acme::precheck::Failure> {
         if self.request.issuers.is_empty() {
-            return Err(aster_acme::precheck::Failure::Unavailable {
-                reason: "CA directory does not advertise caaIdentities".into(),
-            });
+            return Err(aster_acme::precheck::Failure::Unavailable(
+                aster_acme::precheck::Unavailability::CaaIdentitiesNotAdvertised,
+            ));
         }
         check(self.lookup, input, &self.request)
             .await
             .map_err(|error| aster_acme::precheck::Failure::LookupFailed {
-                reason: error.to_string(),
+                cause: error.cause,
+                detail: error.detail,
             })
     }
 }
@@ -66,16 +67,19 @@ pub trait Lookup: Send + Sync {
 }
 /// DNS observation failed; intentionally excludes response data and credentials.
 #[derive(Debug, thiserror::Error)]
-#[error("local CAA DNS lookup failed: {reason}")]
+#[error("local CAA {cause} failed: {detail}")]
 pub struct LookupError {
-    reason: String,
+    cause: aster_acme::precheck::LookupCause,
+    detail: String,
 }
 impl LookupError {
-    /// Preserve a sanitized resolver or input-validation cause for advisory diagnostics.
+    /// Keep the failed observation's category with a sanitized resolver or
+    /// input-validation cause for advisory diagnostics.
     #[must_use]
-    pub fn new(reason: impl Into<String>) -> Self {
+    pub fn new(cause: aster_acme::precheck::LookupCause, detail: impl Into<String>) -> Self {
         Self {
-            reason: reason.into(),
+            cause,
+            detail: detail.into(),
         }
     }
 }
@@ -107,7 +111,10 @@ impl Lookup for SystemLookup {
                 })
                 .collect()),
             Err(error) if empty_answer(&error) => Ok(Vec::new()),
-            Err(error) => Err(LookupError::new(error.to_string())),
+            Err(error) => Err(LookupError::new(
+                aster_acme::precheck::LookupCause::Dns,
+                error.to_string(),
+            )),
         }
     }
 }
@@ -123,7 +130,9 @@ pub async fn check(
 ) -> Result<Report, LookupError> {
     let name = identifier.strip_prefix("*.").unwrap_or(identifier);
     let normalized = aster_acme::identifier::DnsIdentifier::new(name)
-        .map_err(|error| LookupError::new(error.to_string()))?
+        .map_err(|error| {
+            LookupError::new(aster_acme::precheck::LookupCause::InvalidName, error.to_string())
+        })?
         .value();
     let mut owner = normalized.as_str();
     let request = Request {
