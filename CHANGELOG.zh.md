@@ -10,6 +10,8 @@
 
 ### 变更
 
+- **AsterForge 改为锁定 git revision（#68、#69、#70）** — 全部共享 Forge crate（`aster_forge_http`、`aster_forge_utils`、`aster_forge_panic`、`aster_forge_macros`、`aster_forge_process`）改为来自同一个 AsterForge git revision，不再使用已发布的 alpha 版本；AsterForge 0.1.0-beta.1 发布到 crates.io 后改回精确版本。HTTP 客户端不再在运行时选择 TLS 后端：rustls 与 AWS-LC provider 由 workspace 中 `aster_forge_http` 的 feature 在编译期选定，依赖图中只保留一个 rustls crypto provider。reload 输出流读取失败时报告 I/O 错误类别（例如 `[output read failed: broken pipe]`），不再输出错误全文。代码中不再直接读取 `std::time::SystemTime::now`：CA 轮询调度用同一次墙钟读数计算 `Retry-After` 日期的等待时间，DNS provider 的 `Retry-After` 日期按 `time` 时钟计算。`chrono` 经由 `aster_forge_utils` 重新进入依赖树；AsterACME 自身代码仍只使用 `time`。库 API 破坏性变更：HTTP 客户端配置被拒绝时报 `TransportError::ClientConfiguration`，不再是 `TransportError::Network`；`wire_enum!` 协议枚举（`ProblemKind`、`AccountStatus`、`OrderStatus`、`AuthorizationStatus`、`ChallengeStatus`、`WireChallengeKind`）不再能转换为 `String`，改为提供借用的 `as_str()` 与 `Display`。
+
 - **已保存的 `dns_external` 记录不再按 DNS provider 记录处理（#78）** — `dns_external` solver ID 只由 0.1.0-alpha.1 写出。带此 ID 的记录现在与其他非 provider solver 一样处理：其上待清理的 DNS 发布不再让 `cert remove` 拒绝并提示一条 `provider cleanup` 根本处理不了的命令，也不再算作阻止 `provider remove` 的引用。这类记录发布过的 TXT 值仍留在 DNS 服务商处，需要手动删除。`dns_provider` 记录行为不变。库 API 破坏性变更：删除 `aster_acme_cli_storage::issuance::ProviderSolverId::LegacyExternal`，`ProviderSolverId::from_saved_id("dns_external")` 返回 `Other`。
 
 - **Profile TTL 为 0 现在表示使用 DNS 服务的默认 TTL（#77）** — DNS provider Profile 的 `ttl_seconds = 0` 不指定 TTL：DNS 服务有文档化默认值时 provider 省略该字段；没有时发送该服务所有套餐都接受的文档值。ADPP 请求省略 `ttl_seconds` 字段。此前宿主会发送 0 并在运行 provider 前将其拒绝，每次 present 都失败，订单无法推进。内置 provider 对 0 的处理如下；非 0 值行为不变：

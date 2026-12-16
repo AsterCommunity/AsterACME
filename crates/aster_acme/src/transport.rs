@@ -112,6 +112,9 @@ pub enum TransportError {
     /// Durable ACME submission intent failed before the request was sent.
     #[error("could not persist ACME submission intent: {0}")]
     SubmissionIntent(String),
+    /// The HTTP client refused its configuration; no request was sent.
+    #[error("the ACME HTTP client could not be configured; no request was sent")]
+    ClientConfiguration,
     /// Underlying network failure; mutations may already have happened remotely.
     #[error("ACME network request failed: {0}")]
     Network(NetworkFailure),
