@@ -1,16 +1,11 @@
 //! Provider-neutral types and interface for individual DNS records.
-use crate::provider::common::{
-    marker::{is_publication_marker, matches_publication, publication},
-    rpc::invalid,
-};
+use crate::provider::common::native::invalid;
 use aster_acme_dns::{
     CleanupStatus, DnsRecord, ProviderError,
-    backend::configuration_error,
-    operation::{HttpRequest, HttpResponse},
+    operation::{HttpRequest, HttpResponse, RequestKind},
     routing::absolute_name,
 };
 use serde::{Deserialize, Serialize};
-pub(in crate::provider) const PAGE_SIZE: u32 = 100;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -25,11 +20,11 @@ impl Zone {
             || id.len() > 80
             || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         {
-            return Err(invalid(false));
+            return Err(invalid(RequestKind::Read));
         }
         Ok(Self {
             id,
-            name: absolute_name(name).map_err(|_| invalid(false))?,
+            name: absolute_name(name).map_err(|_| invalid(RequestKind::Read))?,
         })
     }
 
@@ -58,42 +53,59 @@ pub(in crate::provider) struct Page<T> {
     pub total: u32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::provider) enum RecordMarking {
+/// Where the publication marker lives on a record.
+pub(in crate::provider) enum Marking<'a> {
+    /// The create request carries the marker.
     Inline,
-    AfterCreate,
+    /// The marker is set by a separate request after the record exists.
+    AfterCreate(&'a dyn RemarkApi),
+}
+
+/// Lower TTL bound passed to [`IndividualApi::create`].
+pub(in crate::provider) enum MinimumTtl<'a> {
+    /// The vendor's create request applies its own documented range.
+    Documented,
+    /// The bound depends on the zone's plan; read it once per operation.
+    PerZone(&'a dyn ZoneTtlApi),
+}
+
+/// How the zone containing the publication owner is found.
+pub(in crate::provider) enum ZoneSource<'a> {
+    /// List every zone and take the longest containing one.
+    Discover,
+    /// Read the one configured zone and check it contains the owner.
+    Pinned(&'a dyn PinnedZoneApi),
+}
+
+pub(in crate::provider) trait RemarkApi: Send + Sync {
+    fn set_remark(&self, id: &str, marker: &str) -> Result<HttpRequest, ProviderError>;
+    fn remarked(&self, response: HttpResponse) -> Result<(), ProviderError>;
+}
+
+pub(in crate::provider) trait ZoneTtlApi: Send + Sync {
+    fn zone_ttl(&self, zone: &Zone) -> Result<HttpRequest, ProviderError>;
+    fn minimum_ttl(&self, response: HttpResponse, zone: &Zone) -> Result<u32, ProviderError>;
+}
+
+pub(in crate::provider) trait PinnedZoneApi: Send + Sync {
+    fn pinned(&self) -> Result<HttpRequest, ProviderError>;
+    fn pinned_zone(&self, response: HttpResponse) -> Result<Zone, ProviderError>;
 }
 
 pub(in crate::provider) trait IndividualApi: Send + Sync {
-    const MARKING: RecordMarking;
-    fn marker(&self, publication_id: &str) -> String {
-        publication(publication_id)
-    }
-    fn validate_marker(&self, _marker: &str) -> Result<(), ProviderError> {
-        Ok(())
-    }
-    fn owns_marker(&self, marker: &str, publication_id: &str) -> bool {
-        matches_publication(marker, publication_id)
-    }
-    fn is_publication_marker(&self, marker: &str) -> bool {
-        is_publication_marker(marker)
-    }
-    fn set_remark(&self, _id: &str, _marker: &str) -> Result<HttpRequest, ProviderError> {
-        Err(configuration_error(
-            "provider does not support a separate remark request",
-        ))
-    }
-    fn remarked(&self, _response: HttpResponse) -> Result<(), ProviderError> {
-        Err(invalid(true))
-    }
+    /// Marker prefix; the marker is the prefix followed by the publication ID.
+    const MARKER_PREFIX: &'static str;
+    /// Longest marker the vendor's note field accepts, in bytes.
+    const MARKER_MAX: usize;
+    /// Entries requested per zone or record page.
+    const PAGE_SIZE: u32;
+    /// Whether `id` has the vendor's record ID shape.
+    fn valid_record_id(id: &str) -> bool;
+    fn marking(&self) -> Marking<'_>;
+    fn minimum_ttl(&self) -> MinimumTtl<'_>;
+    fn zone_source(&self) -> ZoneSource<'_>;
     fn discover(&self, page: u32) -> Result<HttpRequest, ProviderError>;
     fn zones(&self, response: HttpResponse, page: u32) -> Result<Page<Zone>, ProviderError>;
-    fn verify_zone(&self, _zone: &Zone) -> Result<Option<HttpRequest>, ProviderError> {
-        Ok(None)
-    }
-    fn checked_zone(&self, _response: HttpResponse, _zone: &Zone) -> Result<u32, ProviderError> {
-        Err(invalid(false))
-    }
     fn list(&self, zone: &Zone, relative: &str, page: u32) -> Result<HttpRequest, ProviderError>;
     fn records(
         &self,
@@ -107,20 +119,22 @@ pub(in crate::provider) trait IndividualApi: Send + Sync {
         response: HttpResponse,
         zone: &Zone,
     ) -> Result<Option<Record>, ProviderError>;
+    /// `minimum_ttl` is the zone's bound read through [`MinimumTtl::PerZone`].
     fn create(
         &self,
         zone: &Zone,
         relative: &str,
         record: &DnsRecord,
         marker: &str,
-        minimum_ttl: u32,
+        minimum_ttl: Option<u32>,
     ) -> Result<HttpRequest, ProviderError>;
     fn created(&self, response: HttpResponse) -> Result<String, ProviderError>;
     fn delete(&self, zone: &Zone, id: &str) -> Result<HttpRequest, ProviderError>;
     fn deleted(&self, response: HttpResponse, id: &str) -> Result<CleanupStatus, ProviderError>;
 }
 
-pub(in crate::provider) fn valid_id(id: &str) -> bool {
+/// Decimal record IDs as issued by Alibaba Cloud DNS and `DNSPod`.
+pub(in crate::provider) fn decimal_id(id: &str) -> bool {
     id.len() <= 24
         && id.bytes().all(|b| b.is_ascii_digit())
         && id.as_bytes().first().is_some_and(|b| *b != b'0')

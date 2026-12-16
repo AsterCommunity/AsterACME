@@ -1,27 +1,34 @@
-//! Durable individual-record state and event dispatch.
+//! Executor for individual-record publications: I/O, pagination and persistence around
+//! the pure decisions in `decision`.
 mod discovery;
 mod factory;
-mod publication;
 use crate::provider::common::{
-    individual::api::{IndividualApi, Record, Zone},
+    individual::{
+        api::{IndividualApi, Marking, MinimumTtl, Record, Zone},
+        decision::{
+            Context, Decision, Facts, Listing, Mark, MarkerState, Observation, Outcome, Phase,
+            Then, next,
+        },
+    },
+    marker::marked_id,
+    native::{invalid, transport},
     retry::ReadRetry,
-    rpc::{error, transport},
 };
 use aster_acme_dns::{
-    CleanupStatus, DnsRecord, ProviderError, ProviderErrorCode, RecordOwnership, SideEffect,
-    backend::configuration_error,
+    DnsRecord, PublicationReceipt, RecordOwnership,
     operation::{
-        HttpRequest, ProviderAction, ProviderEffect, ProviderEvent, ProviderOperation,
-        ProviderOutcome, RecoveryState,
+        HttpRequest, HttpResponse, OperationError, ProviderAction, ProviderEffect, ProviderEvent,
+        ProviderOperation, ProviderOutcome, RecoveryState, RequestKind,
     },
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, sync::Arc};
+pub(in crate::provider) use factory::Resume;
 const MAX_PAGES: u32 = 100;
-const MAX_SNAPSHOT: usize = 1000;
 
 pub(in crate::provider) struct IndividualFactory<A>(pub Arc<A>);
 
+/// Saved publication state; the serialized form is the published checkpoint format.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Checkpoint {
@@ -29,33 +36,29 @@ struct Checkpoint {
     phase: Phase,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "snake_case", tag = "state", deny_unknown_fields)]
-enum Phase {
-    Resolved,
-    Preexisting { ids: BTreeSet<String> },
-    CreateIntent,
-    Rejected,
-    Created { id: String },
-    RemarkIntent { id: String },
-    Marked { id: String },
-    DeleteIntent { id: String },
-}
-
 enum Stage {
     Start,
     Zones(u32),
-    VerifyZone,
+    PinnedZone,
+    ZoneTtl,
     List(u32),
-    Reconcile,
     Inspect,
-    Send(HttpRequest),
-    Created,
-    RemarkSend(HttpRequest),
-    Remarked,
-    Deleted,
-    Finish(Result<ProviderOutcome, ProviderError>),
+    Waiting,
+    ZoneSaved,
+    Saved(Then),
+    Create,
+    Remark,
+    Delete,
     Done,
+}
+
+/// Paged reads accumulate here until the listing is complete.
+#[derive(Default)]
+struct Scan {
+    seen: BTreeSet<String>,
+    total: Option<u32>,
+    zones: Vec<Zone>,
+    listing: Listing,
 }
 
 struct Operation<A> {
@@ -63,16 +66,14 @@ struct Operation<A> {
     action: ProviderAction,
     owner: String,
     marker: String,
-    saved: Option<Checkpoint>,
+    /// Known once resolved or loaded from a checkpoint.
+    zone: Option<Zone>,
+    /// Zone ID a converted legacy checkpoint expects discovery to find again.
+    expected_zone: Option<String>,
+    phase: Phase,
     stage: Stage,
-    best_zone: Option<Zone>,
-    ambiguous_zone: bool,
-    seen: BTreeSet<String>,
-    same_value: BTreeSet<String>,
-    marked: Option<Record>,
-    borrowable: Option<Record>,
-    total: Option<u32>,
-    minimum_ttl: u32,
+    scan: Scan,
+    minimum_ttl: Option<u32>,
     read_retry: ReadRetry,
 }
 
@@ -84,35 +85,29 @@ impl<A: IndividualApi> Operation<A> {
         }
     }
 
-    fn saved(&self) -> Result<&Checkpoint, ProviderError> {
-        self.saved.as_ref().ok_or_else(invalid_checkpoint)
+    fn zone(&self) -> Result<&Zone, OperationError> {
+        self.zone
+            .as_ref()
+            .ok_or(OperationError::Invariant("DNS zone is not resolved"))
     }
 
-    fn relative(&self) -> Result<&str, ProviderError> {
-        self.saved()?
-            .zone
+    fn relative(&self) -> Result<&str, OperationError> {
+        self.zone()?
             .relative(&self.owner)
-            .ok_or_else(invalid_checkpoint)
+            .ok_or(OperationError::Invariant("DNS zone does not contain the owner"))
     }
 
-    fn checkpoint(&mut self, phase: Phase, next: Stage) -> Result<ProviderEffect, ProviderError> {
-        self.save(
-            Checkpoint {
-                zone: self.saved()?.zone.clone(),
-                phase,
-            },
-            next,
-        )
-    }
-
-    fn save(&mut self, saved: Checkpoint, next: Stage) -> Result<ProviderEffect, ProviderError> {
-        let data = serde_json::to_value(&saved).map_err(|_| invalid_checkpoint())?;
-        self.saved = Some(saved);
-        self.stage = next;
-        Ok(ProviderEffect::Checkpoint(RecoveryState {
-            version: 1,
-            data,
-        }))
+    fn context(&self) -> Context {
+        let (cleanup, receipt) = match &self.action {
+            ProviderAction::Present(_) => (false, None),
+            ProviderAction::Cleanup(request) => (true, Some(request.receipt.ownership)),
+        };
+        Context {
+            cleanup,
+            mark: mark(&*self.api),
+            receipt,
+            retry: self.read_retry.available(),
+        }
     }
 
     fn http(&mut self, request: HttpRequest, next: Stage) -> ProviderEffect {
@@ -120,112 +115,258 @@ impl<A: IndividualApi> Operation<A> {
         ProviderEffect::Http(request)
     }
 
-    fn start(&mut self) -> Result<ProviderEffect, ProviderError> {
-        if matches!(&self.action, ProviderAction::Cleanup(request) if request.receipt.ownership == RecordOwnership::Preexisting)
+    fn checkpoint(&mut self, next: Stage) -> Result<ProviderEffect, OperationError> {
+        let checkpoint = Checkpoint {
+            zone: self.zone()?.clone(),
+            phase: self.phase.clone(),
+        };
+        let data = serde_json::to_value(&checkpoint)
+            .map_err(|_| OperationError::Invariant("cannot encode DNS record checkpoint"))?;
+        self.stage = next;
+        Ok(ProviderEffect::Checkpoint(RecoveryState {
+            version: 1,
+            data,
+        }))
+    }
+
+    /// The zone is known: read the zone's TTL bound when publishing, then decide.
+    fn resumed(&mut self) -> Result<ProviderEffect, OperationError> {
+        if let (ProviderAction::Present(_), MinimumTtl::PerZone(api), None) =
+            (&self.action, self.api.minimum_ttl(), self.minimum_ttl)
         {
-            return Ok(ProviderEffect::Complete(ProviderOutcome::Cleaned(
-                CleanupStatus::Retained,
-            )));
+            let request = api.zone_ttl(self.zone()?)?;
+            return Ok(self.http(request, Stage::ZoneTtl));
         }
-        if let Some(saved) = &self.saved {
-            if let Some(request) = self.api.verify_zone(&saved.zone)? {
-                return Ok(self.http(request, Stage::VerifyZone));
+        self.decide(Observation::Resumed)
+    }
+
+    fn decide(&mut self, observation: Observation) -> Result<ProviderEffect, OperationError> {
+        match next(&self.context(), &self.phase, observation) {
+            Decision::Read => self.read(),
+            Decision::Wait => {
+                let until = self
+                    .read_retry
+                    .next()
+                    .ok_or(OperationError::Invariant("read retry budget exhausted"))?;
+                self.stage = Stage::Waiting;
+                Ok(ProviderEffect::WaitUntil(until))
             }
-            self.read()
-        } else {
-            self.discover(1)
+            Decision::Save { phase, then } => {
+                self.phase = phase;
+                self.checkpoint(Stage::Saved(then))
+            }
+            Decision::Finish(result) => self.finish(result),
+            Decision::Invariant(message) => Err(OperationError::Invariant(message)),
         }
     }
 
-    fn read(&mut self) -> Result<ProviderEffect, ProviderError> {
-        let saved = self.saved()?;
-        let (request, next) = match &saved.phase {
-            Phase::Created { id }
-            | Phase::RemarkIntent { id }
-            | Phase::Marked { id }
-            | Phase::DeleteIntent { id } => (self.api.inspect(&saved.zone, id)?, Stage::Inspect),
-            _ => (
-                self.api.list(&saved.zone, self.relative()?, 1)?,
-                Stage::List(1),
-            ),
+    fn then(&mut self, then: Then) -> Result<ProviderEffect, OperationError> {
+        match then {
+            Then::Read => self.read(),
+            Then::Finish(result) => self.finish(result),
+            Then::Create => {
+                let request = self.api.create(
+                    self.zone()?,
+                    self.relative()?,
+                    self.record(),
+                    &self.marker,
+                    self.minimum_ttl,
+                )?;
+                Ok(self.http(request, Stage::Create))
+            }
+            Then::Remark => {
+                let Marking::AfterCreate(api) = self.api.marking() else {
+                    return Err(OperationError::Invariant("remark without a remark API"));
+                };
+                let id = self
+                    .phase
+                    .record_id()
+                    .ok_or(OperationError::Invariant("remark without a record"))?;
+                let request = api.set_remark(id, &self.marker)?;
+                Ok(self.http(request, Stage::Remark))
+            }
+            Then::Delete => {
+                let id = self
+                    .phase
+                    .record_id()
+                    .ok_or(OperationError::Invariant("delete without a record"))?;
+                let request = self.api.delete(self.zone()?, id)?;
+                Ok(self.http(request, Stage::Delete))
+            }
+        }
+    }
+
+    fn finish(
+        &mut self,
+        result: Result<Outcome, aster_acme_dns::ProviderError>,
+    ) -> Result<ProviderEffect, OperationError> {
+        self.stage = Stage::Done;
+        Ok(ProviderEffect::Complete(match result? {
+            Outcome::Presented { record, ownership } => {
+                ProviderOutcome::Presented(PublicationReceipt {
+                    record_id: record.id,
+                    effective_ttl_seconds: Some(record.ttl),
+                    ownership,
+                })
+            }
+            Outcome::Cleaned(status) => ProviderOutcome::Cleaned(status),
+        }))
+    }
+
+    fn read(&mut self) -> Result<ProviderEffect, OperationError> {
+        let request = match self.phase.record_id() {
+            Some(id) => {
+                let request = self.api.inspect(self.zone()?, id)?;
+                return Ok(self.http(request, Stage::Inspect));
+            }
+            None => {
+                self.scan = Scan::default();
+                self.api.list(self.zone()?, self.relative()?, 1)?
+            }
         };
-        Ok(self.http(request, next))
+        Ok(self.http(request, Stage::List(1)))
+    }
+
+    fn facts(&self, record: Record) -> Result<Facts, OperationError> {
+        let marker = match record.marker.as_deref() {
+            None | Some("") => MarkerState::Absent,
+            Some(marker) => match marked_id(A::MARKER_PREFIX, marker) {
+                Some(id) if id == self.record().publication_id => MarkerState::Ours,
+                Some(_) => MarkerState::OtherPublication,
+                None => MarkerState::Operator,
+            },
+        };
+        Ok(Facts {
+            same_value: record.relative_name.eq_ignore_ascii_case(self.relative()?)
+                && record.kind == "TXT"
+                && record.value == self.record().value,
+            id: record.id,
+            default_line: record.default_line,
+            enabled: record.enabled,
+            ttl: record.ttl,
+            marker,
+        })
+    }
+
+    fn listed(&mut self, response: HttpResponse, page: u32) -> Result<ProviderEffect, OperationError> {
+        let page_records = self.api.records(response, self.zone()?, page)?;
+        let more = self.has_more(page, page_records.entries.len(), page_records.total)?;
+        let mark = mark(&*self.api);
+        for record in page_records.entries {
+            if !A::valid_record_id(&record.id) || !self.scan.seen.insert(record.id.clone()) {
+                return Err(invalid(RequestKind::Read).into());
+            }
+            let facts = self.facts(record)?;
+            if !self.scan.listing.add(mark, facts) {
+                return Err(invalid(RequestKind::Read).into());
+            }
+        }
+        if more {
+            let request = self.api.list(self.zone()?, self.relative()?, page + 1)?;
+            return Ok(self.http(request, Stage::List(page + 1)));
+        }
+        let listing = std::mem::take(&mut self.scan.listing);
+        self.decide(Observation::Listed(listing))
+    }
+
+    fn inspected(&mut self, response: HttpResponse) -> Result<ProviderEffect, OperationError> {
+        let record = self
+            .api
+            .inspected(response, self.zone()?)?
+            .map(|record| self.facts(record))
+            .transpose()?;
+        self.decide(Observation::Inspected(record))
+    }
+
+    /// Validate page bookkeeping; `true` when another page follows.
+    fn has_more(&mut self, page: u32, len: usize, total: u32) -> Result<bool, OperationError> {
+        let offset = (page - 1) * A::PAGE_SIZE;
+        let expected = total.saturating_sub(offset).min(A::PAGE_SIZE);
+        if total > MAX_PAGES * A::PAGE_SIZE
+            || self.scan.total.is_some_and(|previous| previous != total)
+            || usize::try_from(expected).ok() != Some(len)
+        {
+            return Err(invalid(RequestKind::Read).into());
+        }
+        self.scan.total = Some(total);
+        Ok(total > offset + A::PAGE_SIZE)
+    }
+}
+
+fn mark<A: IndividualApi>(api: &A) -> Mark {
+    match api.marking() {
+        Marking::Inline => Mark::Inline,
+        Marking::AfterCreate(_) => Mark::AfterCreate,
     }
 }
 
 impl<A: IndividualApi> ProviderOperation for Operation<A> {
-    fn advance(&mut self, event: ProviderEvent) -> Result<ProviderEffect, ProviderError> {
+    fn advance(&mut self, event: ProviderEvent) -> Result<ProviderEffect, OperationError> {
         match (std::mem::replace(&mut self.stage, Stage::Done), event) {
-            (Stage::Start, ProviderEvent::Start | ProviderEvent::CheckpointSaved) => self.start(),
+            (Stage::Start, ProviderEvent::Start) if self.zone.is_some() => self.resumed(),
+            (Stage::Start, ProviderEvent::Start) => self.resolve_zone(),
             (Stage::Zones(page), ProviderEvent::Http(response)) => {
                 self.discovered(response.map_err(transport)?, page)
             }
-            (Stage::VerifyZone, ProviderEvent::Http(response)) => {
-                self.minimum_ttl = self
-                    .api
-                    .checked_zone(response.map_err(transport)?, &self.saved()?.zone)?;
-                self.read()
+            (Stage::PinnedZone, ProviderEvent::Http(response)) => {
+                self.pinned(response.map_err(transport)?)
+            }
+            (Stage::ZoneTtl, ProviderEvent::Http(response)) => {
+                let MinimumTtl::PerZone(api) = self.api.minimum_ttl() else {
+                    return Err(OperationError::Invariant("zone TTL without a zone TTL API"));
+                };
+                self.minimum_ttl =
+                    Some(api.minimum_ttl(response.map_err(transport)?, self.zone()?)?);
+                self.decide(Observation::Resumed)
             }
             (Stage::List(page), ProviderEvent::Http(response)) => {
                 self.listed(response.map_err(transport)?, page)
             }
-            (Stage::Reconcile, ProviderEvent::Timer) => self.read(),
             (Stage::Inspect, ProviderEvent::Http(response)) => {
                 self.inspected(response.map_err(transport)?)
             }
-            (Stage::Remarked, ProviderEvent::Http(response)) => {
-                self.remarked(response.map_err(transport)?)
-            }
-            (Stage::RemarkSend(request), ProviderEvent::CheckpointSaved) => {
-                Ok(self.http(request, Stage::Remarked))
-            }
-            (Stage::Send(request), ProviderEvent::CheckpointSaved) => {
-                let next = if matches!(self.action, ProviderAction::Present(_)) {
-                    Stage::Created
-                } else {
-                    Stage::Deleted
-                };
-                Ok(self.http(request, next))
-            }
-            (Stage::Created, ProviderEvent::Http(response)) => {
-                match response
+            (Stage::Waiting, ProviderEvent::Timer) => self.read(),
+            (Stage::ZoneSaved, ProviderEvent::CheckpointSaved) => self.resumed(),
+            (Stage::Saved(then), ProviderEvent::CheckpointSaved) => self.then(then),
+            (Stage::Create, ProviderEvent::Http(response)) => {
+                let created = response
                     .map_err(transport)
                     .and_then(|response| self.api.created(response))
-                {
-                    Ok(id) => self.save_created(id),
-                    Err(failure) if failure.side_effect == SideEffect::None => {
-                        self.checkpoint(Phase::Rejected, Stage::Finish(Err(failure)))
-                    }
-                    Err(failure) => Err(failure),
-                }
+                    .and_then(|id| {
+                        if A::valid_record_id(&id) {
+                            Ok(id)
+                        } else {
+                            Err(invalid(RequestKind::Mutation))
+                        }
+                    });
+                self.decide(Observation::Created(created))
             }
-            (Stage::Deleted, ProviderEvent::Http(response)) => {
-                let Phase::DeleteIntent { id } = &self.saved()?.phase else {
-                    return Err(invalid_checkpoint());
+            (Stage::Remark, ProviderEvent::Http(response)) => {
+                let Marking::AfterCreate(api) = self.api.marking() else {
+                    return Err(OperationError::Invariant("remark without a remark API"));
                 };
+                api.remarked(response.map_err(transport)?)?;
+                self.decide(Observation::Remarked)
+            }
+            (Stage::Delete, ProviderEvent::Http(response)) => {
+                let id = self
+                    .phase
+                    .record_id()
+                    .ok_or(OperationError::Invariant("delete without a record"))?;
                 let status = self.api.deleted(response.map_err(transport)?, id)?;
-                Ok(ProviderEffect::Complete(ProviderOutcome::Cleaned(status)))
+                self.decide(Observation::Deleted(status))
             }
-            (Stage::Finish(result), ProviderEvent::CheckpointSaved) => {
-                result.map(ProviderEffect::Complete)
-            }
-            _ => Err(configuration_error("invalid DNS record operation event")),
+            _ => Err(OperationError::Invariant("invalid DNS record operation event")),
         }
     }
 }
 
-fn invalid_checkpoint() -> ProviderError {
-    configuration_error("invalid or incompatible DNS record checkpoint")
-}
-
-fn not_owned(uncertain: bool) -> ProviderError {
-    error(
-        ProviderErrorCode::RecordNotOwned,
-        "cannot prove ownership of the exact TXT record; inspect remote DNS before retrying",
-        if uncertain {
-            SideEffect::Unknown
-        } else {
-            SideEffect::None
-        },
-    )
+/// Receipt ownership must be backed by the saved phase before cleanup touches DNS.
+fn cleanup_backed(ownership: RecordOwnership, phase: &Phase, record_id: &str) -> bool {
+    ownership == RecordOwnership::Preexisting
+        || matches!(
+            phase,
+            Phase::Created { id } | Phase::Marked { id } | Phase::DeleteIntent { id }
+                if id == record_id
+        )
 }

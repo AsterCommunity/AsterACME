@@ -1,5 +1,5 @@
 //! Huawei TXT presentation and value-bound publication markers.
-use crate::provider::common::marker::is_publication_marker;
+use crate::provider::common::marker::{ASTERACME, marked_id};
 use aster_acme_dns::{ProviderError, backend::configuration_error};
 pub(super) fn has_marker(description: &str, marker: &str) -> bool {
     description
@@ -21,15 +21,11 @@ fn matches_publication_marker(actual: &str, expected: &str) -> bool {
     actual == expected && parse_huawei_marker(actual).is_some()
 }
 
-fn valid_huawei_marker(id: &str, hash: &str) -> bool {
-    is_publication_marker(&format!("asteracme-{id}"))
-        && hash.len() == 64
-        && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
+/// `asteracme-<publication ID>=<SHA-256 of the value, hex>`.
 fn parse_huawei_marker(marker: &str) -> Option<(&str, &str)> {
-    let (id, hash) = marker.strip_prefix("asteracme-")?.split_once('=')?;
-    valid_huawei_marker(id, hash).then_some((id, hash))
+    let (prefixed, hash) = marker.split_once('=')?;
+    let id = marked_id(ASTERACME, prefixed)?;
+    (hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some((id, hash))
 }
 
 pub(super) fn add_marker(description: &str, marker: &str) -> Result<String, ProviderError> {
@@ -40,6 +36,8 @@ pub(super) fn add_marker(description: &str, marker: &str) -> Result<String, Prov
     } else {
         format!("{description};{marker}")
     };
+    // Descriptions hold at most 255 characters; counting bytes is the stricter bound.
+    // <https://support.huaweicloud.com/api-dns/CreateRecordSet.html>
     if result.len() > 255 {
         return Err(configuration_error(
             "Huawei DNS RRset description exceeds 255 bytes",

@@ -5,22 +5,25 @@
 //! <https://help.aliyun.com/zh/sdk/product-overview/v3-request-structure-and-signature>
 use crate::provider::common::{
     individual::{
-        api::{IndividualApi, PAGE_SIZE, Page, Record, RecordMarking, Zone, valid_id},
+        api::{
+            IndividualApi, Marking, MinimumTtl, Page, Record, RemarkApi, Zone, ZoneSource,
+            ZoneTtlApi, decimal_id,
+        },
         lifecycle::IndividualFactory,
     },
-    rpc::{
-        ApiErrorDetails, api_error, decode, hex, hmac256, invalid, key_field, settings, sha256,
-        validate_keys,
+    native::{
+        ApiErrorDetails, api_error, decode, invalid, key_field, safe_provider_code,
+        safe_request_id, settings,
     },
+    rpc::{canonical_query, hex, hmac256, sha256, validate_keys},
 };
-use aster_acme_dns::operation::HttpMethod;
 use aster_acme_dns::{
     CleanupStatus, DnsRecord, ProviderError, ProviderErrorCode,
     backend::{
-        BackendConfig, BackendDescriptor, BackendImplementation, BackendRegistration, DnsBackend,
-        MutationModel, configuration_error,
+        BackendDescriptor, BackendImplementation, BackendRegistration, BackendSettings,
+        Configured, DnsBackend, MutationModel, configuration_error,
     },
-    operation::{HttpRequest, HttpResponse},
+    operation::{HttpMethod, HttpRequest, HttpResponse, RequestKind},
     routing::absolute_name,
 };
 use serde::Deserialize;
@@ -39,28 +42,18 @@ const VERSION: &str = "2015-01-09";
 // <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-adddomainrecord>
 const MAX_TTL: u32 = 86400;
 
-#[derive(Clone, Copy)]
-enum AliyunAction {
-    DescribeDomains,
-    DescribeDomainInfo,
-    DescribeDomainRecords,
-    DescribeDomainRecordInfo,
-    AddDomainRecord,
-    UpdateDomainRecordRemark,
-    DeleteDomainRecord,
-}
+const PAGE_SIZE: u32 = 100;
 
-impl AliyunAction {
-    const fn wire(self) -> &'static str {
-        match self {
-            Self::DescribeDomains => "DescribeDomains",
-            Self::DescribeDomainInfo => "DescribeDomainInfo",
-            Self::DescribeDomainRecords => "DescribeDomainRecords",
-            Self::DescribeDomainRecordInfo => "DescribeDomainRecordInfo",
-            Self::AddDomainRecord => "AddDomainRecord",
-            Self::UpdateDomainRecordRemark => "UpdateDomainRecordRemark",
-            Self::DeleteDomainRecord => "DeleteDomainRecord",
-        }
+aster_forge_macros::str_enum! {
+    /// Alibaba Cloud DNS API action names, sent verbatim as `x-acs-action`.
+    enum AliyunAction {
+        DescribeDomains => "DescribeDomains",
+        DescribeDomainInfo => "DescribeDomainInfo",
+        DescribeDomainRecords => "DescribeDomainRecords",
+        DescribeDomainRecordInfo => "DescribeDomainRecordInfo",
+        AddDomainRecord => "AddDomainRecord",
+        UpdateDomainRecordRemark => "UpdateDomainRecordRemark",
+        DeleteDomainRecord => "DeleteDomainRecord",
     }
 }
 
@@ -84,37 +77,26 @@ struct Keys {
     access_key_secret: String,
 }
 
-fn keys(config: &BackendConfig) -> Result<Keys, ProviderError> {
-    let keys: Keys = settings(config)?;
-    validate_keys(&keys.access_key_id, &keys.access_key_secret)?;
-    Ok(keys)
-}
-
 impl DnsBackend for AliyunBackend {
     fn descriptor(&self) -> BackendDescriptor {
         BackendDescriptor {
             id: BACKEND_ID,
             label: "Alibaba Cloud DNS",
             config_version: 1,
-            executable: false,
             mutation_model: MutationModel::IndividualRecords,
             fields: FIELDS,
         }
     }
 
-    fn validate(&self, config: &BackendConfig) -> Result<(), ProviderError> {
-        keys(config).map(|_| ())
-    }
-
-    fn binding(&self, config: &BackendConfig) -> Result<String, ProviderError> {
-        keys(config)?;
-        Ok("alidns-public".into())
-    }
-
-    fn create(&self, config: &BackendConfig) -> Result<BackendImplementation, ProviderError> {
-        Ok(BackendImplementation::Native(Arc::new(IndividualFactory(
-            Arc::new(keys(config)?),
-        ))))
+    fn configure(&self, config: &BackendSettings) -> Result<Configured, ProviderError> {
+        let keys: Keys = settings(config)?;
+        validate_keys(&keys.access_key_id, &keys.access_key_secret)?;
+        Ok(Configured {
+            binding: "alidns-public".into(),
+            implementation: BackendImplementation::Native(Arc::new(IndividualFactory(Arc::new(
+                keys,
+            )))),
+        })
     }
 }
 
@@ -123,7 +105,7 @@ impl Keys {
         &self,
         action: AliyunAction,
         parameters: &[(&str, &str)],
-        mutation: bool,
+        kind: RequestKind,
     ) -> Result<HttpRequest, ProviderError> {
         let now = OffsetDateTime::now_utc()
             .replace_nanosecond(0)
@@ -134,7 +116,7 @@ impl Keys {
         let mut nonce = [0; 16];
         aws_lc_rs::rand::fill(&mut nonce)
             .map_err(|_| configuration_error("cannot generate ACS3 request nonce"))?;
-        Ok(self.signed(action, parameters, &date, &hex(&nonce), mutation))
+        Ok(self.signed(action, parameters, &date, &hex(&nonce), kind))
     }
 
     fn signed(
@@ -143,28 +125,30 @@ impl Keys {
         parameters: &[(&str, &str)],
         date: &str,
         nonce: &str,
-        mutation: bool,
+        kind: RequestKind,
     ) -> HttpRequest {
-        let query = query(parameters);
+        // ACS3 canonical queries percent-encode everything outside the RFC 3986
+        // unreserved set, then sort by encoded name and value.
+        let query = canonical_query(parameters);
         let payload = sha256(b"");
         let signed =
             "host;x-acs-action;x-acs-content-sha256;x-acs-date;x-acs-signature-nonce;x-acs-version";
         let canonical = format!(
             "GET\n/\n{query}\nhost:{HOST}\nx-acs-action:{}\nx-acs-content-sha256:{payload}\nx-acs-date:{date}\nx-acs-signature-nonce:{nonce}\nx-acs-version:{VERSION}\n\n{signed}\n{payload}",
-            action.wire()
+            action.as_str()
         );
         let to_sign = format!("ACS3-HMAC-SHA256\n{}", sha256(canonical.as_bytes()));
         let signature =
             hex(hmac256(self.access_key_secret.as_bytes(), to_sign.as_bytes()).as_ref());
         HttpRequest {
-            operation: Some(action.wire().into()),
+            operation: Some(action.as_str().into()),
             method: HttpMethod::Get,
             url: format!("https://{HOST}/?{query}"),
             headers: vec![
                 ("host".into(), HOST.into()),
                 ("accept".into(), "application/json".into()),
                 ("cache-control".into(), "no-store".into()),
-                ("x-acs-action".into(), action.wire().into()),
+                ("x-acs-action".into(), action.as_str().into()),
                 ("x-acs-content-sha256".into(), payload),
                 ("x-acs-date".into(), date.into()),
                 ("x-acs-signature-nonce".into(), nonce.into()),
@@ -178,7 +162,7 @@ impl Keys {
                 ),
             ],
             body: Vec::new(),
-            mutation,
+            kind,
         }
     }
 }
@@ -257,9 +241,9 @@ impl AliRecord {
         } else {
             &self.puny_code
         };
-        let name = absolute_name(name).map_err(|_| invalid(false))?;
+        let name = absolute_name(name).map_err(|_| invalid(RequestKind::Read))?;
         if zone.name != name {
-            return Err(invalid(false));
+            return Err(invalid(RequestKind::Read));
         }
         Ok(Record {
             id: self.record_id,
@@ -285,63 +269,35 @@ struct Pagination {
 impl Pagination {
     fn total(&self, page: u32) -> Result<u32, ProviderError> {
         if self.page_number != page || self.page_size != PAGE_SIZE {
-            return Err(invalid(false));
+            return Err(invalid(RequestKind::Read));
         }
         Ok(self.total_count)
     }
 }
 
 impl IndividualApi for Keys {
-    const MARKING: RecordMarking = RecordMarking::AfterCreate;
+    const MARKER_PREFIX: &'static str = "acme-";
+    // Record remarks are limited to 50 characters.
+    // <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-updatedomainrecordremark>
+    const MARKER_MAX: usize = 50;
+    const PAGE_SIZE: u32 = PAGE_SIZE;
 
-    fn marker(&self, publication_id: &str) -> String {
-        // Alibaba Cloud limits record remarks to 50 characters.
-        format!("acme-{publication_id}")
+    fn valid_record_id(id: &str) -> bool {
+        decimal_id(id)
     }
 
-    fn owns_marker(&self, marker: &str, publication_id: &str) -> bool {
-        marker == self.marker(publication_id)
+    fn marking(&self) -> Marking<'_> {
+        // AddDomainRecord takes no remark parameter, so the marker is set afterwards.
+        // <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-adddomainrecord>
+        Marking::AfterCreate(self)
     }
 
-    fn is_publication_marker(&self, marker: &str) -> bool {
-        marker.strip_prefix("acme-").is_some_and(|id| {
-            !id.is_empty()
-                && id.len() <= 90
-                && id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        })
+    fn minimum_ttl(&self) -> MinimumTtl<'_> {
+        MinimumTtl::PerZone(self)
     }
 
-    fn validate_marker(&self, marker: &str) -> Result<(), ProviderError> {
-        if marker.len() > 50 {
-            return Err(configuration_error(
-                "Alibaba Cloud DNS record remark exceeds 50 characters",
-            ));
-        }
-        Ok(())
-    }
-
-    fn set_remark(&self, id: &str, marker: &str) -> Result<HttpRequest, ProviderError> {
-        self.validate_marker(marker)?;
-        self.request(
-            AliyunAction::UpdateDomainRecordRemark,
-            &[("RecordId", id), ("Remark", marker)],
-            true,
-        )
-    }
-
-    fn remarked(&self, response: HttpResponse) -> Result<(), ProviderError> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "PascalCase")]
-        struct UpdatedRemark {
-            request_id: String,
-        }
-        let result: UpdatedRemark = decode(payload(&response, true)?, true)?;
-        if result.request_id.is_empty() {
-            return Err(invalid(true));
-        }
-        Ok(())
+    fn zone_source(&self) -> ZoneSource<'_> {
+        ZoneSource::Discover
     }
 
     fn discover(&self, page: u32) -> Result<HttpRequest, ProviderError> {
@@ -351,7 +307,7 @@ impl IndividualApi for Keys {
                 ("PageNumber", &page.to_string()),
                 ("PageSize", &PAGE_SIZE.to_string()),
             ],
-            false,
+            RequestKind::Read,
         )
     }
 
@@ -368,7 +324,7 @@ impl IndividualApi for Keys {
             #[serde(rename = "Domains")]
             domains: Zones,
         }
-        let body: Listing = decode(payload(&response, false)?, false)?;
+        let body: Listing = decode(payload(&response, RequestKind::Read)?, RequestKind::Read)?;
         Ok(Page {
             total: body.pagination.total(page)?,
             entries: body
@@ -378,26 +334,6 @@ impl IndividualApi for Keys {
                 .map(ListedZone::zone)
                 .collect::<Result<_, _>>()?,
         })
-    }
-
-    fn verify_zone(&self, zone: &Zone) -> Result<Option<HttpRequest>, ProviderError> {
-        self.request(
-            AliyunAction::DescribeDomainInfo,
-            &[
-                ("DomainName", zone.name.trim_end_matches('.')),
-                ("NeedDetailAttributes", "true"),
-            ],
-            false,
-        )
-        .map(Some)
-    }
-
-    fn checked_zone(&self, response: HttpResponse, zone: &Zone) -> Result<u32, ProviderError> {
-        let observed: DomainInfo = decode(payload(&response, false)?, false)?;
-        if observed.zone.zone()? != *zone || !(1..=MAX_TTL).contains(&observed.min_ttl) {
-            return Err(invalid(false));
-        }
-        Ok(observed.min_ttl)
     }
 
     fn list(&self, zone: &Zone, relative: &str, page: u32) -> Result<HttpRequest, ProviderError> {
@@ -411,7 +347,7 @@ impl IndividualApi for Keys {
                 ("PageNumber", &page.to_string()),
                 ("PageSize", &PAGE_SIZE.to_string()),
             ],
-            false,
+            RequestKind::Read,
         )
     }
 
@@ -433,7 +369,7 @@ impl IndividualApi for Keys {
             #[serde(rename = "DomainRecords")]
             records: Records,
         }
-        let body: Listing = decode(payload(&response, false)?, false)?;
+        let body: Listing = decode(payload(&response, RequestKind::Read)?, RequestKind::Read)?;
         Ok(Page {
             total: body.pagination.total(page)?,
             entries: body
@@ -449,7 +385,7 @@ impl IndividualApi for Keys {
         self.request(
             AliyunAction::DescribeDomainRecordInfo,
             &[("RecordId", id)],
-            false,
+            RequestKind::Read,
         )
     }
 
@@ -461,9 +397,9 @@ impl IndividualApi for Keys {
         if missing(&response) {
             return Ok(None);
         }
-        let body: RecordInfo = decode(payload(&response, false)?, false)?;
+        let body: RecordInfo = decode(payload(&response, RequestKind::Read)?, RequestKind::Read)?;
         if body.domain_id.as_ref().is_some_and(|id| id != &zone.id) {
-            return Err(invalid(false));
+            return Err(invalid(RequestKind::Read));
         }
         body.record.into_record(zone).map(Some)
     }
@@ -474,8 +410,9 @@ impl IndividualApi for Keys {
         relative: &str,
         record: &DnsRecord,
         _: &str,
-        minimum_ttl: u32,
+        minimum_ttl: Option<u32>,
     ) -> Result<HttpRequest, ProviderError> {
+        let minimum_ttl = minimum_ttl.ok_or_else(|| invalid(RequestKind::Read))?;
         let ttl = record
             .ttl_seconds
             .seconds()
@@ -490,7 +427,11 @@ impl IndividualApi for Keys {
         if let Some(ttl) = &ttl {
             parameters.push(("TTL", ttl));
         }
-        self.request(AliyunAction::AddDomainRecord, &parameters, true)
+        self.request(
+            AliyunAction::AddDomainRecord,
+            &parameters,
+            RequestKind::Mutation,
+        )
     }
 
     fn created(&self, response: HttpResponse) -> Result<String, ProviderError> {
@@ -498,7 +439,11 @@ impl IndividualApi for Keys {
     }
 
     fn delete(&self, _: &Zone, id: &str) -> Result<HttpRequest, ProviderError> {
-        self.request(AliyunAction::DeleteDomainRecord, &[("RecordId", id)], true)
+        self.request(
+            AliyunAction::DeleteDomainRecord,
+            &[("RecordId", id)],
+            RequestKind::Mutation,
+        )
     }
 
     fn deleted(&self, response: HttpResponse, id: &str) -> Result<CleanupStatus, ProviderError> {
@@ -506,19 +451,63 @@ impl IndividualApi for Keys {
             return Ok(CleanupStatus::AlreadyAbsent);
         }
         if record_id(&response)? != id {
-            return Err(invalid(true));
+            return Err(invalid(RequestKind::Mutation));
         }
         Ok(CleanupStatus::Removed)
     }
 }
 
+impl RemarkApi for Keys {
+    fn set_remark(&self, id: &str, marker: &str) -> Result<HttpRequest, ProviderError> {
+        self.request(
+            AliyunAction::UpdateDomainRecordRemark,
+            &[("RecordId", id), ("Remark", marker)],
+            RequestKind::Mutation,
+        )
+    }
+
+    fn remarked(&self, response: HttpResponse) -> Result<(), ProviderError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct UpdatedRemark {
+            request_id: String,
+        }
+        let result: UpdatedRemark = decode(payload(&response, RequestKind::Mutation)?, RequestKind::Mutation)?;
+        if result.request_id.is_empty() {
+            return Err(invalid(RequestKind::Mutation));
+        }
+        Ok(())
+    }
+}
+
+impl ZoneTtlApi for Keys {
+    fn zone_ttl(&self, zone: &Zone) -> Result<HttpRequest, ProviderError> {
+        self.request(
+            AliyunAction::DescribeDomainInfo,
+            &[
+                ("DomainName", zone.name.trim_end_matches('.')),
+                ("NeedDetailAttributes", "true"),
+            ],
+            RequestKind::Read,
+        )
+    }
+
+    fn minimum_ttl(&self, response: HttpResponse, zone: &Zone) -> Result<u32, ProviderError> {
+        let observed: DomainInfo = decode(payload(&response, RequestKind::Read)?, RequestKind::Read)?;
+        if observed.zone.zone()? != *zone || !(1..=MAX_TTL).contains(&observed.min_ttl) {
+            return Err(invalid(RequestKind::Read));
+        }
+        Ok(observed.min_ttl)
+    }
+}
+
 fn record_id(response: &HttpResponse) -> Result<String, ProviderError> {
-    let body = payload(response, true)?;
+    let body = payload(response, RequestKind::Mutation)?;
     body["RecordId"]
         .as_str()
-        .filter(|id| valid_id(id))
+        .filter(|id| decimal_id(id))
         .map(str::to_owned)
-        .ok_or_else(|| invalid(true))
+        .ok_or_else(|| invalid(RequestKind::Mutation))
 }
 
 fn missing(response: &HttpResponse) -> bool {
@@ -531,25 +520,32 @@ fn missing(response: &HttpResponse) -> bool {
         })
 }
 
-fn payload(response: &HttpResponse, mutation: bool) -> Result<Value, ProviderError> {
+fn payload(response: &HttpResponse, kind: RequestKind) -> Result<Value, ProviderError> {
     let body = serde_json::from_slice::<Value>(&response.body);
     let api_error_body = serde_json::from_slice::<AliyunErrorBody>(&response.body).ok();
     let code = api_error_body
         .as_ref()
         .and_then(|error| error.code.as_deref());
     if response.status == 200 && code.is_none() {
-        return body.map_err(|_| invalid(mutation));
+        return body.map_err(|_| invalid(kind));
     }
     let request_id = api_error_body
         .as_ref()
         .and_then(|error| error.request_id.as_deref())
-        .and_then(safe_request_id);
+        .and_then(|id| safe_request_id(id, 16));
     Err(api_error(
         response,
-        mutation,
+        kind,
         ApiErrorDetails {
             classification: classify(code),
-            provider_code: code.and_then(safe_provider_code),
+            // Documented common error codes shorter than the generic 16-byte floor.
+            // <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-errorcode>
+            provider_code: code.and_then(|code| {
+                safe_provider_code(
+                    code,
+                    &["MissingParameter", "InvalidParameter", "RequestLimitExceeded"],
+                )
+            }),
             request_id,
         },
     ))
@@ -560,56 +556,6 @@ fn payload(response: &HttpResponse, mutation: bool) -> Result<Value, ProviderErr
 struct AliyunErrorBody {
     code: Option<String>,
     request_id: Option<String>,
-}
-
-fn safe_provider_code(code: &str) -> Option<String> {
-    let known_short = matches!(
-        code,
-        "MissingParameter" | "InvalidParameter" | "RequestLimitExceeded"
-    );
-    ((16..=128).contains(&code.len()) || known_short)
-        .then_some(code)
-        .filter(|code| {
-            code.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-        })
-        .map(str::to_owned)
-}
-
-fn query(parameters: &[(&str, &str)]) -> String {
-    // ACS3 canonical queries percent-encode everything outside the RFC 3986
-    // unreserved set (<https://www.rfc-editor.org/rfc/rfc3986#section-2.3>),
-    // then sort by encoded name/value before joining.
-    fn encode(input: &str) -> String {
-        let mut result = String::new();
-        for byte in input.bytes() {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-                result.push(char::from(byte));
-            } else {
-                use std::fmt::Write as _;
-                let _ = write!(result, "%{byte:02X}");
-            }
-        }
-        result
-    }
-    let mut encoded: Vec<_> = parameters
-        .iter()
-        .map(|(name, value)| (encode(name), encode(value)))
-        .collect();
-    encoded.sort_unstable();
-    encoded
-        .into_iter()
-        .map(|(name, value)| format!("{name}={value}"))
-        .collect::<Vec<_>>()
-        .join("&")
-}
-
-fn safe_request_id(id: &str) -> Option<String> {
-    ((16..=128).contains(&id.len())
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
-    .then(|| id.to_owned())
 }
 
 fn classify(code: Option<&str>) -> Option<(ProviderErrorCode, &'static str)> {

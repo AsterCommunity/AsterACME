@@ -14,6 +14,11 @@ impl ReadRetry {
         }
     }
 
+    /// Whether one more wait is allowed.
+    pub(in crate::provider) const fn available(&self) -> bool {
+        self.remaining > 0
+    }
+
     pub(in crate::provider) fn next(&mut self) -> Option<Instant> {
         if self.remaining == 0 {
             return None;

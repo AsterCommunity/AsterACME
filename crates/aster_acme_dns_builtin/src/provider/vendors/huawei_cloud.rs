@@ -7,14 +7,17 @@
 //! declares only the whole-object operations:
 //! <https://github.com/huaweicloud/huaweicloud-sdk-go-v3/blob/3da3be180a23bcbf8f6e668606c6ef26e76e95af/services/dns/v2/dns_meta.go#L1711>
 use crate::provider::{
-    common::rpc::{key_field, settings, validate_keys},
+    common::{
+        native::{key_field, settings},
+        rpc::validate_keys,
+    },
     vendors::huawei_cloud::operation::Factory,
 };
 use aster_acme_dns::{
     ProviderError,
     backend::{
-        BackendConfig, BackendDescriptor, BackendImplementation, BackendRegistration, DnsBackend,
-        MutationModel, configuration_error,
+        BackendDescriptor, BackendImplementation, BackendRegistration, BackendSettings,
+        Configured, DnsBackend, MutationModel, configuration_error,
     },
 };
 use serde::Deserialize;
@@ -50,7 +53,7 @@ fn default_region() -> String {
     DEFAULT_REGION.into()
 }
 
-fn decode_config(config: &BackendConfig) -> Result<Config, ProviderError> {
+fn decode_config(config: &BackendSettings) -> Result<Config, ProviderError> {
     let mut config: Config = settings(config)?;
     validate_keys(&config.access_key_id, &config.access_key_secret)?;
     if config.region.len() > 32
@@ -102,32 +105,21 @@ impl DnsBackend for HuaweiCloudBackend {
             id: BACKEND_ID,
             label: "Huawei Cloud DNS (non-atomic RRset)",
             config_version: 1,
-            executable: false,
             mutation_model: MutationModel::BestEffortRrsets,
             fields: FIELDS,
         }
     }
 
-    fn validate(&self, config: &BackendConfig) -> Result<(), ProviderError> {
-        decode_config(config).map(|_| ())
-    }
-
-    fn binding(&self, config: &BackendConfig) -> Result<String, ProviderError> {
+    fn configure(&self, config: &BackendSettings) -> Result<Configured, ProviderError> {
         let config = decode_config(config)?;
-        Ok(format!(
-            "{}:{}:best-effort",
-            config.region,
-            config
-                .project_id
-                .as_ref()
-                .map_or_else(|| "auto".into(), |id| id.to_ascii_lowercase())
-        ))
-    }
-
-    fn create(&self, config: &BackendConfig) -> Result<BackendImplementation, ProviderError> {
-        Ok(BackendImplementation::Native(Arc::new(Factory {
-            config: decode_config(config)?,
-        })))
+        Ok(Configured {
+            binding: format!(
+                "{}:{}:best-effort",
+                config.region,
+                config.project_id.as_deref().unwrap_or("auto")
+            ),
+            implementation: BackendImplementation::Native(Arc::new(Factory { config })),
+        })
     }
 }
 

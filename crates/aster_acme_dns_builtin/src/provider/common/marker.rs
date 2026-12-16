@@ -1,16 +1,17 @@
-pub(in crate::provider) fn publication(id: &str) -> String {
-    format!("asteracme-{id}")
+//! Publication markers: a vendor-chosen prefix followed by the publication ID.
+
+/// Prefix used where the vendor's note field has room for it.
+pub(in crate::provider) const ASTERACME: &str = "asteracme-";
+
+pub(in crate::provider) fn marker(prefix: &str, publication_id: &str) -> String {
+    format!("{prefix}{publication_id}")
 }
 
-pub(in crate::provider) fn is_publication_marker(marker: &str) -> bool {
-    let Some(marker) = marker.strip_prefix("asteracme-") else {
-        return false;
-    };
-    valid_publication_id(marker)
-}
-
-pub(in crate::provider) fn matches_publication(marker: &str, id: &str) -> bool {
-    marker == publication(id)
+/// The publication ID carried by `marker`, when it has `prefix` and a valid ID.
+pub(in crate::provider) fn marked_id<'a>(prefix: &str, marker: &'a str) -> Option<&'a str> {
+    marker
+        .strip_prefix(prefix)
+        .filter(|id| valid_publication_id(id))
 }
 
 fn valid_publication_id(id: &str) -> bool {
