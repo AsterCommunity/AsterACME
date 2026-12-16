@@ -101,18 +101,36 @@ async fn preparation_failure_before_a_mutation_leaves_it_retryable() {
             .create(&request(), &fixture.account)
             .await
             .unwrap();
-        assert!(matches!(
-            service
-                .run(session.as_mut(), &Dns(true), &execution())
-                .await,
-            Err(IssueError::Crypto(CryptoError::Signing))
-        ));
+        let result = service
+            .run(session.as_mut(), &Dns(true), &execution())
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(IssueError::Transport(
+                    aster_acme::transport::TransportError::Crypto(CryptoError::Signing)
+                ))
+            ),
+            "{step:?}: {:?}",
+            result.as_ref().err()
+        );
         let saved = session.record().await.unwrap();
         assert!(!marker(&saved, step), "{step:?}");
         let posts = fixture.server.received_requests().await.unwrap();
         let sent = |prefix: &str| posts.iter().any(|r| r.url.path().starts_with(prefix));
         match step {
-            Step::NewOrder => assert!(!sent("/vendor/create")),
+            Step::NewOrder => {
+                assert!(!sent("/vendor/create"));
+                // Nothing was sent, so the same request can create its order.
+                let retried = service
+                    .run(session.as_mut(), &Dns(true), &execution())
+                    .await;
+                assert!(
+                    !matches!(retried, Err(IssueError::CreationUncertain)),
+                    "{:?}",
+                    retried.as_ref().err()
+                );
+            }
             Step::Acknowledge => assert!(!sent("/challenge")),
             Step::Finalize => assert!(!sent("/finalize")),
         }

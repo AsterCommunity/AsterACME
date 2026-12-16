@@ -521,13 +521,25 @@ async fn explicit_problem_refusals_preserve_old_identity_and_allow_a_later_rotat
         Mock::given(method("POST")).and(path("/vendor/rollover"))
             .respond_with(ResponseTemplate::new(status).insert_header("Location",format!("{}/other-account",fixture.server.uri()))
                 .set_body_json(serde_json::json!({"type":"urn:ietf:params:acme:error:unauthorized","detail":"refused"})))
-            .expect(1).mount(&fixture.server).await;
-        assert!(
-            fixture
-                .service
-                .rotate_key(fixture.store.as_ref(), None, None)
-                .await
-                .is_err()
+            .expect(2).mount(&fixture.server).await;
+        // A refused rollover starts over: the second call sends keyChange again
+        // instead of reconciling an uncertain one.
+        for _ in 0..2 {
+            assert!(matches!(
+                fixture
+                    .service
+                    .rotate_key(fixture.store.as_ref(), None, None)
+                    .await,
+                Err(aster_acme::account::AccountError::Transport(_))
+            ));
+        }
+        assert_eq!(
+            post_count(
+                &fixture.server.received_requests().await.unwrap(),
+                "/vendor/rollover"
+            ),
+            2,
+            "{status}"
         );
         let record = fixture
             .store
