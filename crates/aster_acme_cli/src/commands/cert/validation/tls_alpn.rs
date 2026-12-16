@@ -10,7 +10,7 @@ use crate::commands::cert::validation::{
 };
 use crate::common::output::MessageKind;
 use aster_acme::{
-    issuance::ValidationRequirement,
+    issuance::{ListenerFailure, ListenerKind, PublicationError, ValidationRequirement},
     solver::{ChallengePublication, CleanupResult, ExecutionContext, ReadyResult, RestoreResult},
 };
 use async_trait::async_trait;
@@ -20,7 +20,12 @@ use rcgen::{
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, crypto::CryptoProvider, sign::CertifiedKey};
-use std::{collections::BTreeMap, fmt, net::SocketAddr, sync::RwLock};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    net::SocketAddr,
+    sync::{PoisonError, RwLock},
+};
 use tokio::sync::Mutex;
 use tokio_rustls::TlsAcceptor;
 
@@ -57,9 +62,12 @@ impl TlsAlpn {
         }
         if let Some(active) = listener.as_ref() {
             if active.is_finished() {
-                return Err(IssueError::Publication(
-                    "TLS-ALPN listener stopped unexpectedly".into(),
-                ));
+                return Err(PublicationError::Listener {
+                    kind: ListenerKind::TlsAlpn,
+                    address: self.address,
+                    failure: ListenerFailure::Stopped,
+                }
+                .into());
             }
             return Ok(());
         }
@@ -71,15 +79,20 @@ impl TlsAlpn {
             .with_cert_resolver(self.resolver.clone());
         config.alpn_protocols = vec![ALPN.to_vec()];
         let acceptor = TlsAcceptor::from(Arc::new(config));
-        let active = Listener::bind(self.address, execution, move |stream| {
-            let acceptor = acceptor.clone();
-            async move {
-                if let Ok(mut tls) = acceptor.accept(stream).await {
-                    // RFC 8737 carries no application data after the handshake.
-                    let _ = tokio::io::AsyncWriteExt::shutdown(&mut tls).await;
+        let active = Listener::bind(
+            ListenerKind::TlsAlpn,
+            self.address,
+            execution,
+            move |stream| {
+                let acceptor = acceptor.clone();
+                async move {
+                    if let Ok(mut tls) = acceptor.accept(stream).await {
+                        // RFC 8737 carries no application data after the handshake.
+                        let _ = tokio::io::AsyncWriteExt::shutdown(&mut tls).await;
+                    }
                 }
-            }
-        })
+            },
+        )
         .await;
         let active = match active {
             Ok(active) => active,
@@ -170,6 +183,10 @@ struct Entry {
 
 #[derive(Default)]
 struct SniResolver {
+    /// Every write is one step over fully built values (`extend` of prepared
+    /// entries, or `clear`), so a writer that panics leaves either the old or
+    /// the new table, never half of a change. A poisoned lock therefore holds a
+    /// consistent table, and every access recovers it with `into_inner`.
     certificates: RwLock<BTreeMap<String, Entry>>,
 }
 
@@ -190,7 +207,7 @@ impl SniResolver {
         let mut entries = self
             .certificates
             .write()
-            .map_err(|_| IssueError::Publication("TLS challenge table is unavailable".into()))?;
+            .unwrap_or_else(PoisonError::into_inner);
         let provider = rustls::crypto::aws_lc_rs::default_provider();
         let mut additions = BTreeMap::new();
         for (sni, (digest, identifier)) in desired {
@@ -218,9 +235,10 @@ impl SniResolver {
     }
 
     fn clear(&self) {
-        if let Ok(mut entries) = self.certificates.write() {
-            entries.clear();
-        }
+        self.certificates
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 }
 
@@ -238,7 +256,7 @@ impl rustls::server::ResolvesServerCert for SniResolver {
             .to_ascii_lowercase();
         self.certificates
             .read()
-            .ok()?
+            .unwrap_or_else(PoisonError::into_inner)
             .get(&name)
             .map(|entry| entry.certificate.clone())
     }

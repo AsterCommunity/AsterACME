@@ -9,7 +9,7 @@ use crate::commands::cert::validation::{
 };
 use crate::common::output::MessageKind;
 use aster_acme::{
-    issuance::ValidationRequirement,
+    issuance::{PublicationError, ValidationRequirement},
     solver::{ChallengePublication, CleanupResult, ExecutionContext, ReadyResult},
 };
 use aster_acme_cli_storage::state_file;
@@ -28,6 +28,16 @@ use std::{
 #[cfg(unix)]
 mod anchored;
 pub(in crate::commands::cert::validation) mod workers;
+
+/// Every webroot filesystem failure shares one recovery: inspect the named
+/// path and keep isolated cleanup entries until ownership is verified, so
+/// the detail always starts with the path that failed.
+fn failure(path: &Path, error: impl std::fmt::Display) -> IssueError {
+    PublicationError::Webroot {
+        detail: format!("{}: {error}", path.display()),
+    }
+    .into()
+}
 
 pub(super) struct Webroot {
     pub(super) workers: workers::Workers,
@@ -193,7 +203,7 @@ fn paths(
 fn prepare_paths(root: &Path, create: bool) -> Result<(), IssueError> {
     #[cfg(windows)]
     let mut guard = state_file::windows_guard::DirectoryGuard::open(root)
-        .map_err(|error| IssueError::Publication(error.to_string()))?;
+        .map_err(|error| failure(root, error))?;
     let mut directory = root.to_path_buf();
     for part in [".well-known", "acme-challenge"] {
         directory.push(part);
@@ -228,7 +238,7 @@ fn prepare_paths(root: &Path, create: bool) -> Result<(), IssueError> {
         #[cfg(windows)]
         guard
             .pin(&directory)
-            .map_err(|error| IssueError::Publication(error.to_string()))?;
+            .map_err(|error| failure(&directory, error))?;
     }
     Ok(())
 }
@@ -284,11 +294,12 @@ fn remove_owned(
 #[cfg(windows)]
 fn pin_directories(root: &Path) -> Result<state_file::windows_guard::DirectoryGuard, IssueError> {
     let mut guard = state_file::windows_guard::DirectoryGuard::open(root)
-        .map_err(|error| IssueError::Publication(error.to_string()))?;
+        .map_err(|error| failure(root, error))?;
+    let challenges = root.join(".well-known/acme-challenge");
     guard
         .pin(&root.join(".well-known"))
-        .and_then(|()| guard.pin(&root.join(".well-known/acme-challenge")))
-        .map_err(|error| IssueError::Publication(error.to_string()))?;
+        .and_then(|()| guard.pin(&challenges))
+        .map_err(|error| failure(&challenges, error))?;
     Ok(guard)
 }
 
@@ -424,7 +435,7 @@ fn unlink_owned(path: &Path, expected: &File, content: &[u8]) -> Result<bool, Is
         .map_err(|_| IssueError::InvalidInput("cannot isolate HTTP cleanup"))?;
     #[cfg(windows)]
     let _quarantine_guard = state_file::windows_guard::DirectoryGuard::open(quarantine.path())
-        .map_err(|error| IssueError::Publication(error.to_string()))?;
+        .map_err(|error| failure(quarantine.path(), error))?;
     let moved = quarantine.path().join("entry");
     match fs::rename(path, &moved) {
         Ok(()) => {}
@@ -455,10 +466,13 @@ fn unlink_owned(path: &Path, expected: &File, content: &[u8]) -> Result<bool, Is
         .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink());
     if !regular || fs::hard_link(&moved, path).is_err() {
         let retained = quarantine.keep();
-        return Err(IssueError::Publication(format!(
-            "HTTP cleanup path changed; retained isolated content at {}",
-            retained.display()
-        )));
+        return Err(failure(
+            path,
+            format_args!(
+                "cleanup path changed; retained isolated content at {}",
+                retained.display()
+            ),
+        ));
     }
     #[cfg(windows)]
     drop(restore_guard);

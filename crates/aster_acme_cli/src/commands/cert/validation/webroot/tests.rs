@@ -119,6 +119,19 @@ fn invalid_paths_wrong_methods_changed_receipts_and_nonregular_files_are_rejecte
     assert_eq!(fs::read(&receipt).unwrap(), b"incomplete or changed");
 }
 
+/// Webroot failures are typed and start with the path that failed.
+#[cfg(unix)]
+fn assert_webroot_failure(error: &IssueError, path: &Path) {
+    assert!(
+        matches!(
+            error,
+            IssueError::Publication(PublicationError::Webroot { detail })
+                if detail.starts_with(&format!("{}: ", path.display()))
+        ),
+        "{error}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn symlinked_challenge_directories_and_files_are_not_followed() {
@@ -126,14 +139,20 @@ fn symlinked_challenge_directories_and_files_are_not_followed() {
     let temp = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     symlink(outside.path(), temp.path().join(".well-known")).unwrap();
-    assert!(publish(temp.path(), OP, &requirement()).is_err());
+    assert_webroot_failure(
+        &publish(temp.path(), OP, &requirement()).unwrap_err(),
+        &temp.path().join(".well-known/acme-challenge"),
+    );
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
     fs::remove_file(temp.path().join(".well-known")).unwrap();
     let (target, _, _) = paths(temp.path(), OP, &requirement(), true).unwrap();
     let key = outside.path().join("key");
     fs::write(&key, b"retain").unwrap();
     symlink(&key, &target).unwrap();
-    assert!(publish(temp.path(), OP, &requirement()).is_err());
+    assert_webroot_failure(
+        &publish(temp.path(), OP, &requirement()).unwrap_err(),
+        &target,
+    );
     assert_eq!(fs::read(key).unwrap(), b"retain");
 }
 
