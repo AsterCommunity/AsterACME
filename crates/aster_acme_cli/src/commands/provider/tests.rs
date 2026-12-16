@@ -883,4 +883,5 @@ fn malformed_provider_and_external_dns_arguments_are_rejected() {
 }
 mod builtin;
 
+mod report_json;
 mod ttl;
