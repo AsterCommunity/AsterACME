@@ -137,7 +137,7 @@ fn record() -> DnsRecord {
         cname_chain: vec!["_acme-challenge.example.com.".into()],
         name: "_acme-challenge.example.com.".into(),
         value: "value".into(),
-        ttl_seconds: Some(120),
+        ttl_seconds: 120.into(),
     }
 }
 fn result() -> RecordResult {
@@ -202,7 +202,7 @@ fn maximum_record_batch_and_dns01_value_are_accepted_exactly() {
             let mut record = record();
             record.publication_id = format!("pub-{index}");
             record.value = "x".repeat(255);
-            record.ttl_seconds = Some(2_147_483_647);
+            record.ttl_seconds = 2_147_483_647.into();
             record
         })
         .collect::<Vec<_>>();
@@ -385,4 +385,19 @@ fn explicit_target_is_sent_without_claiming_a_resolved_cname_chain() {
     );
     assert!(value["records"][0].get("challenge_name").is_none());
     assert!(value["records"][0].get("cname_chain").is_none());
+}
+
+#[test]
+fn service_default_ttl_is_omitted_from_the_wire_and_seconds_are_sent_as_is() {
+    for (ttl, expected) in [(0, None), (1, Some(1)), (120, Some(120))] {
+        let mut record = record();
+        record.ttl_seconds = ttl.into();
+        let request = request(Action::Present, &context(), &[record], &[]).unwrap();
+        validate_request(&request).unwrap();
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(
+            json["records"][0]["record"].get("ttl_seconds").cloned(),
+            expected.map(serde_json::Value::from)
+        );
+    }
 }

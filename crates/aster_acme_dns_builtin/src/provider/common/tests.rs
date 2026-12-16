@@ -17,7 +17,7 @@ pub(in crate::provider) fn record() -> DnsRecord {
         ],
         name: "target.child.validation.net.".into(),
         value: "challenge-value".into(),
-        ttl_seconds: Some(120),
+        ttl_seconds: 120.into(),
     }
 }
 

@@ -91,6 +91,10 @@ fn reconcile_failure(
 }
 
 fn intent(machine: &mut dyn ProviderOperation) -> RecoveryState {
+    create_intent(machine, 600)
+}
+
+fn create_intent(machine: &mut dyn ProviderOperation, ttl: u32) -> RecoveryState {
     start(machine);
     let cp = saved(reply(machine, &list(vec![])).unwrap(), "create_intent");
     let request = http(
@@ -104,7 +108,7 @@ fn intent(machine: &mut dyn ProviderOperation) -> RecoveryState {
     assert_eq!(body["Domain"], "child.validation.net");
     assert_eq!(body["Remark"], "asteracme-publication-1");
     assert_eq!(body["RecordLine"], "默认");
-    assert_eq!(body["TTL"], 600);
+    assert_eq!(body["TTL"], ttl);
     assert_eq!(body["Status"], "ENABLE");
     assert_eq!(body["RecordLineId"], "0");
     assert!(body.get("RecordType").is_none());
@@ -460,4 +464,16 @@ fn vendor_error_fields_are_parsed_and_redacted_at_the_tencent_boundary() {
     assert!(failure.message.contains("req-1234567890123456"));
     assert!(!failure.message.contains("secret text"));
     assert_eq!(super::safe_provider_code("dummysecret"), None);
+}
+
+#[test]
+fn service_default_ttl_sends_the_all_plan_minimum_and_requested_seconds_are_clamped() {
+    for (requested, ttl) in [(0, 600), (1, 600), (3600, 3600), (700_000, 604_800)] {
+        let mut record = record();
+        record.ttl_seconds = requested.into();
+        let mut op = factory()
+            .start(ProviderAction::Present(record), Some(resolved()))
+            .unwrap();
+        create_intent(op.as_mut(), ttl);
+    }
 }

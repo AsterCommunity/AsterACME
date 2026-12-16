@@ -120,6 +120,7 @@ class MockCloudflareHandler(BaseHTTPRequestHandler):
                     {"code": 813, "message": "Rate limit exceeded"}]},
                     extra_headers={"Retry-After": "30"})
             body = self._body()
+            state.create_bodies.append(body)
             state.create_counter += 1
             record_id = "cf-record-{0}".format(state.create_counter)
             record = {"id": record_id, "type": body.get("type"),
@@ -153,6 +154,7 @@ class MockState:
         self.zones = {"example.com": [ZONE_EXAMPLE], "validation.net": [ZONE_NET]}
         self.records = {"zone-example": {}, "zone-net": {}}
         self.create_counter = 0
+        self.create_bodies = []
         self.fail_next_create = False
         self.ambiguous_zone_names = {}
         self.requests = []
@@ -253,6 +255,25 @@ class CloudflareAdppTest(unittest.TestCase):
         return merged
 
     # ---- 用例 ----
+
+    def test_omitted_ttl_creates_without_ttl_so_cloudflare_uses_its_default(self):
+        entry = self.entry("pub-default-ttl")
+        del entry["record"]["ttl_seconds"]
+        request = {"protocol": "com.astercosm.acme.adpp", "version": 1,
+                   "request_id": "req-default-ttl", "action": "present",
+                   "context": self.context(), "records": [entry]}
+        response = self.run_request(request)
+        self.assertIsNone(response["error"])
+        self.assertEqual(response["results"][0]["status"], "present")
+        self.assertEqual(len(self.state.create_bodies), 1)
+        self.assertNotIn("ttl", self.state.create_bodies[0])
+        # A requested TTL is still sent, clamped to Cloudflare's range.
+        clamped = self.entry("pub-low-ttl", value="other-value", ttl=1)
+        request["records"] = [clamped]
+        request["request_id"] = "req-low-ttl"
+        response = self.run_request(request)
+        self.assertIsNone(response["error"])
+        self.assertEqual(self.state.create_bodies[1]["ttl"], 60)
 
     def test_present_create_then_cleanup_removes(self):
         request = {"protocol": "com.astercosm.acme.adpp", "version": 1,

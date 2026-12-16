@@ -142,7 +142,7 @@ fn solver(cloud: Arc<Cloud>, root: &std::path::Path, config: &BackendConfig) -> 
         )
         .unwrap();
     ProviderDns {
-        ttl_seconds: 120,
+        ttl_seconds: 120.into(),
         context: ProviderContext {
             provider_instance_id: "native".into(),
             provider_profile_version: 1,

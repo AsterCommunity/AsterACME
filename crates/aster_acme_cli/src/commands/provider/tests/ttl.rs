@@ -31,11 +31,9 @@ async fn ttl_options_persist_show_and_update_without_changing_other_configuratio
     let json: serde_json::Value =
         serde_json::from_str(&render(&report, Format::plain(true)).unwrap()).unwrap();
     assert_eq!(json["profiles"][0]["ttl_seconds"], 0);
-    assert!(
-        render(&report, Format::plain(false))
-            .unwrap()
-            .contains("Requested TTL (seconds):")
-    );
+    let text = render(&report, Format::plain(false)).unwrap();
+    assert!(text.contains("Requested TTL (seconds):"));
+    assert!(text.contains("0 (DNS service default)"));
     let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
         temp.path().into(),
         std::time::Duration::from_secs(1),
@@ -65,8 +63,18 @@ async fn ttl_options_persist_show_and_update_without_changing_other_configuratio
         .await
         .unwrap();
         let mut expected = before.clone();
-        expected.ttl_seconds = ttl.parse().unwrap();
+        expected.ttl_seconds = ttl.parse::<u32>().unwrap().into();
         assert_eq!(store.get("dns".into()).await.unwrap(), expected);
+        if ttl == "300" {
+            let shown = execute(
+                command(&["show", "dns", "--data-dir", root]),
+                &CommandContext::new(true),
+            )
+            .await
+            .unwrap();
+            let text = render(&shown, Format::plain(false)).unwrap();
+            assert!(!text.contains("DNS service default"));
+        }
     }
 }
 

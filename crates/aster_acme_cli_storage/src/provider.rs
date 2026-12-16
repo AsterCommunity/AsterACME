@@ -1,6 +1,7 @@
 //! Private, per-profile storage for external and built-in DNS providers.
 
 use aster_acme::issuance::{IssueError, LeaseKind};
+use aster_acme_dns::RequestedTtl;
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -15,9 +16,10 @@ const PROFILE_LIMIT: usize = 64 * 1024;
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderProfile {
-    /// Requested DNS record TTL. Backends own provider-specific limits.
+    /// Requested DNS record TTL; `0` uses the DNS service's default. Providers own
+    /// the DNS service's limits.
     #[serde(default = "default_ttl")]
-    pub ttl_seconds: u32,
+    pub ttl_seconds: RequestedTtl,
     /// Stable backend type selected through the validated provider registry.
     pub backend_id: String,
     /// Backend-owned configuration version, independent of profile and ADPP wire versions.
@@ -47,8 +49,8 @@ pub struct ProviderProfile {
     pub provider_custom: serde_json::Map<String, serde_json::Value>,
 }
 
-fn default_ttl() -> u32 {
-    120
+fn default_ttl() -> RequestedTtl {
+    RequestedTtl::from(120)
 }
 fn default_timeout() -> u64 {
     30
@@ -132,7 +134,10 @@ impl ProviderProfile {
     /// Rejects unsupported versions, invalid zones, paths, arguments and resource bounds.
     pub fn validate(&self) -> io::Result<()> {
         if !(1..=300).contains(&self.timeout_seconds)
-            || self.ttl_seconds > i32::MAX as u32
+            || self
+                .ttl_seconds
+                .seconds()
+                .is_some_and(|ttl| ttl > i32::MAX as u32)
             || !(1..=3600).contains(&self.propagation_timeout)
             || !(1..=60).contains(&self.propagation_interval)
             || self.provider_profile_version != PROFILE_VERSION
@@ -748,18 +753,23 @@ mod tests {
         let mut value = serde_json::to_value(&original).unwrap();
         value.as_object_mut().unwrap().remove("ttl_seconds");
         let defaulted: ProviderProfile = serde_json::from_value(value).unwrap();
-        assert_eq!(defaulted.ttl_seconds, 120);
+        assert_eq!(defaulted.ttl_seconds.seconds(), Some(120));
         for ttl in [0, 1, 120, 2_147_483_647] {
             let mut profile = original.clone();
-            profile.ttl_seconds = ttl;
+            profile.ttl_seconds = ttl.into();
             profile.validate().unwrap();
-            let decoded: ProviderProfile =
-                toml::from_str(&toml::to_string(&profile).unwrap()).unwrap();
-            assert_eq!(decoded.ttl_seconds, ttl);
+            let encoded = toml::to_string(&profile).unwrap();
+            assert!(encoded.contains(&format!("ttl_seconds = {ttl}\n")));
+            let decoded: ProviderProfile = toml::from_str(&encoded).unwrap();
+            assert_eq!(u32::from(decoded.ttl_seconds), ttl);
         }
+        let mut saved = toml::to_string(&original).unwrap();
+        saved = saved.replace("ttl_seconds = 120\n", "ttl_seconds = 0\n");
+        let decoded: ProviderProfile = toml::from_str(&saved).unwrap();
+        assert_eq!(decoded.ttl_seconds, RequestedTtl::ServiceDefault);
         for ttl in [2_147_483_648, u32::MAX] {
             let mut profile = original.clone();
-            profile.ttl_seconds = ttl;
+            profile.ttl_seconds = ttl.into();
             assert!(profile.validate().is_err());
         }
     }

@@ -46,6 +46,7 @@ struct Dns {
     cancel_during_present_timeout: AtomicBool,
     timeout_cleanup: AtomicBool,
     per_record_timeout: AtomicBool,
+    received_ttls: Mutex<Vec<aster_acme_dns::RequestedTtl>>,
 }
 #[async_trait]
 impl DnsLookup for Dns {
@@ -75,6 +76,10 @@ impl DnsProvider for Dns {
         execution: &ProviderExecution,
     ) -> Result<Vec<PresentResult>, ProviderFailure> {
         self.present_calls.fetch_add(1, Ordering::SeqCst);
+        self.received_ttls
+            .lock()
+            .unwrap()
+            .extend(records.iter().map(|record| record.ttl_seconds));
         let timed_out = self.timeout_present.swap(false, Ordering::SeqCst);
         if timed_out {
             tokio::time::sleep_until(tokio::time::Instant::from_std(execution.deadline)).await;
@@ -211,7 +216,7 @@ fn timeout_error() -> ProviderError {
 
 fn solver(dns: Arc<Dns>) -> ProviderDns {
     ProviderDns {
-        ttl_seconds: 120,
+        ttl_seconds: 120.into(),
         context: ProviderContext {
             provider_instance_id: "test-provider".into(),
             provider_profile_version: 1,
@@ -320,7 +325,7 @@ fn timed_publication(id: &str, ownership: RecordOwnership) -> ChallengePublicati
         ],
         name: "delegated.validation.net.".into(),
         value: "expected".into(),
-        ttl_seconds: Some(120),
+        ttl_seconds: 120.into(),
     };
     let receipt = PublicationReceipt {
         effective_ttl_seconds: Some(120),
@@ -670,7 +675,7 @@ async fn cleanup_keeps_processing_later_records_after_invalid_saved_routes() {
         ],
         name: "target.attacker.test.".into(),
         value: "expected".into(),
-        ttl_seconds: Some(120),
+        ttl_seconds: 120.into(),
     };
     let mut valid = invalid_chain.clone();
     valid.publication_id = "valid".into();
@@ -854,6 +859,7 @@ mod cloudflare;
     feature = "dns-huawei-cloud"
 ))]
 mod signed_rpc;
+mod ttl;
 
 #[tokio::test]
 async fn explicit_target_skips_cname_lookup_survives_restart_and_cleans_saved_target() {
@@ -966,51 +972,4 @@ async fn multiple_owners_use_explicit_mapping_or_independent_dns_resolution() {
             .is_err()
     );
     assert_eq!(dns.route_queries.load(Ordering::SeqCst), 4);
-}
-
-#[tokio::test]
-async fn saved_publication_ttl_survives_profile_changes_and_lost_response_reconciliation() {
-    let mut fixture = Fixture::new(ValidationMethod::DnsProvider).await;
-    let dns = Arc::new(Dns::default());
-    dns.lose_response.store(true, Ordering::SeqCst);
-    let mut first = solver(dns.clone());
-    first.ttl_seconds = 300;
-    assert!(run(&mut fixture, &first, &controls()).await.is_err());
-    let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
-    assert_eq!(
-        saved.authorizations[0]
-            .publication_plan
-            .as_ref()
-            .unwrap()
-            .ttl_seconds,
-        Some(300)
-    );
-    assert_eq!(
-        dns.records
-            .lock()
-            .unwrap()
-            .values()
-            .next()
-            .unwrap()
-            .0
-            .ttl_seconds,
-        Some(300)
-    );
-    fixture.reopen().await;
-    let mut changed = solver(dns.clone());
-    changed.ttl_seconds = 900;
-    let IssueOutcome::Completed { record, .. } =
-        run(&mut fixture, &changed, &controls()).await.unwrap()
-    else {
-        panic!("not completed")
-    };
-    assert_eq!(
-        record.authorizations[0]
-            .publication_plan
-            .as_ref()
-            .unwrap()
-            .ttl_seconds,
-        Some(300)
-    );
-    assert_eq!(dns.writes.load(Ordering::SeqCst), 1);
 }

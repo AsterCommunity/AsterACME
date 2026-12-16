@@ -156,7 +156,7 @@ fn record() -> DnsRecord {
         cname_chain: vec!["_acme-challenge.example.test.".into(), ZONE.into()],
         name: "_acme-challenge.child.example.test.".into(),
         value: "challenge-value".into(),
-        ttl_seconds: Some(120),
+        ttl_seconds: 120.into(),
     }
 }
 

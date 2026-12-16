@@ -88,7 +88,7 @@ executable = "/absolute/path/my-dns-provider"
 args = []
 allowed_zones = [] # 默认不限制；例如 ["example.com"] 可启用附加限制
 timeout_seconds = 30
-ttl_seconds = 120 # 请求值；0..2147483647，厂商可采用最小值
+ttl_seconds = 120 # 请求值；0..2147483647；0 不指定 TTL（见下文）；厂商可采用最小值
 propagation_timeout = 5 # 本地建议性检查的预算
 propagation_interval = 5 # 发布成功后、首次检查前的等待
 
@@ -142,7 +142,7 @@ provider `present` 成功只表示 DNS API 操作已完成或完成对账。保�
 
 `timeout_seconds` 为每次 provider 调用（含内置批次或外部进程）1–300 秒；`propagation_timeout` 现在表示单次本地检查预算（1–3600 秒）；`propagation_interval` 现在表示检查前等待（1–60 秒），不再表示轮询间隔。已有 Profile 使用文件中明确保存的数值，不自动重写；例如旧文件的 `propagation_timeout = 120` 会给单次检查最多 120 秒，可手动改为 5。额外等待固定为 10 秒。共享策略位于 `aster_acme_dns`，供外部及内置 adapter 复用。
 
-`ttl_seconds` 默认 120，采用 RFC 2181 §8 的 `0..=2147483647` 范围。它是请求值，Cloudflare 当前将其限制到 60–86400；其他 backend 拥有各自的限制。TTL 不会清除已有递归或负缓存，也不代表传播等待时间。第一次写入前把 TTL 与目标和值一起固定在 publication plan 中；修改 Profile 只影响尚未生成计划的新发布，恢复、对账与清理继续使用已保存的计划，不因配置变化改写同一 publication ID。可通过 `provider add/update NAME --ttl-seconds 300` 设置；show 的人类和 JSON 输出也展示请求值。
+`ttl_seconds` 默认 120，采用 RFC 2181 §8 的 `0..=2147483647` 范围。它是请求值，Cloudflare 当前将其限制到 60–86400；其他 backend 拥有各自的限制。0 不指定 TTL：DNS 服务有文档化默认值时省略字段；没有时发送该服务所有套餐都接受的文档值（DNSPod 600）。ADPP 请求省略 `ttl_seconds` 字段，由 provider 按此规则处理；内置 provider 中 Cloudflare、阿里云和华为云省略 TTL，DNSPod 的 CreateTXTRecord 文档未写明默认值，因此发送 600。TTL 不会清除已有递归或负缓存，也不代表传播等待时间。第一次写入前把 TTL 与目标和值一起固定在 publication plan 中；修改 Profile 只影响尚未生成计划的新发布，恢复、对账与清理继续使用已保存的计划，不因配置变化改写同一 publication ID。可通过 `provider add/update NAME --ttl-seconds 300` 设置；show 的人类和 JSON 输出也展示请求值。
 
 ## 恢复、所有权和清理
 

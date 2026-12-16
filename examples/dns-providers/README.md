@@ -40,7 +40,7 @@ Cloudflare token 需要 `Zone → DNS → Edit` 权限并授权到目标 zone。
 - **用户记录保护**：无匹配 comment 的同值记录标为 `preexisting`，cleanup 返回 `retained`，永不删除。
 - **精确清理**：`created` 回执按 record ID + 精确值核对后才删除；值已被改动则 `record_not_owned` 失败关闭，保留记录。
 - **错误映射**：401/403/429/5xx 分别映射为 ADPP 的 `authentication_failed`/`authorization_denied`/`rate_limited`/`provider_unavailable`；结构化拒绝可证明无副作用，仅传输层失败标 `unknown`。
-- **TTL**：按请求值写入，收敛到 Cloudflare 允许的 60–86400 秒；缺省 120 秒。
+- **TTL**：按请求值写入，收敛到 Cloudflare 允许的 60–86400 秒；请求省略 `ttl_seconds` 时创建请求不带 `ttl`，由 Cloudflare 使用自动 TTL。
 - stderr 输出人类可读诊断；stdout 只承载协议响应。脚本自身不打印 token。
 
 ## 本地测试

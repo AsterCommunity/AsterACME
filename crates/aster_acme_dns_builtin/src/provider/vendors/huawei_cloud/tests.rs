@@ -14,6 +14,8 @@ use aster_acme_dns::{
 };
 use serde_json::{Value, json};
 
+mod ttl;
+
 fn config() -> Config {
     Config {
         access_key_id: "AccessKey".into(),
@@ -32,7 +34,7 @@ fn record() -> DnsRecord {
         ],
         name: "delegated.validation.net.".into(),
         value: "our-value".into(),
-        ttl_seconds: Some(120),
+        ttl_seconds: 120.into(),
     }
 }
 fn factory() -> Factory {

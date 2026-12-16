@@ -14,7 +14,7 @@
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, time::Instant};
+use std::{collections::BTreeMap, num::NonZeroU32, time::Instant};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
@@ -46,6 +46,43 @@ impl std::fmt::Debug for ProviderContext {
     }
 }
 
+/// TTL requested for a published record.
+///
+/// Persisted as whole seconds, where `0` specifies no TTL: the provider uses the DNS
+/// service's documented default, or, when the DNS service documents none, a documented
+/// value that every plan of that service accepts. Saved plans keep their integer shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "u32", into = "u32")]
+pub enum RequestedTtl {
+    /// Specify no TTL; the provider uses the DNS service's default.
+    ServiceDefault,
+    /// Request this TTL; providers may clamp it to the DNS service's accepted range.
+    Seconds(NonZeroU32),
+}
+
+impl RequestedTtl {
+    /// Requested seconds, or `None` for the DNS service's default.
+    #[must_use]
+    pub const fn seconds(self) -> Option<u32> {
+        match self {
+            Self::ServiceDefault => None,
+            Self::Seconds(seconds) => Some(seconds.get()),
+        }
+    }
+}
+
+impl From<u32> for RequestedTtl {
+    fn from(seconds: u32) -> Self {
+        NonZeroU32::new(seconds).map_or(Self::ServiceDefault, Self::Seconds)
+    }
+}
+
+impl From<RequestedTtl> for u32 {
+    fn from(ttl: RequestedTtl) -> Self {
+        ttl.seconds().unwrap_or(0)
+    }
+}
+
 /// Exact DNS-01 record requested by one ACME authorization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,8 +97,8 @@ pub struct DnsRecord {
     pub name: String,
     /// Logical TXT value without presentation quotes.
     pub value: String,
-    /// Requested TTL; provider may apply a documented minimum/default.
-    pub ttl_seconds: Option<u32>,
+    /// Requested TTL, frozen with the plan; providers may apply documented limits.
+    pub ttl_seconds: RequestedTtl,
 }
 
 /// Ownership classification for a published exact value.
