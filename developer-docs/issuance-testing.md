@@ -131,7 +131,7 @@ DNS建议性预检覆盖有/无TXT、系统解析器错误、独立短超时均�
 
 HTTP跳转与等待来源收尾：实际用户staging记录表明HTTP80入口302到HTTPS后可签发；本地建议性预检调整为最多10次HTTP/HTTPS跳转，并共享2秒预算及8192字节上限，HTTPS仍执行正常TLS校验，不采用CA可能使用的跳过证书策略。回归覆盖重定向到正确内容、循环11次请求上限、无Location/非法scheme、内容不匹配/超限；ACME签名请求禁跳转测试保持。每次等待不再被进度节流隐藏，debug输出响应解析后的Retry-After及调度来源；CA未提供有效值时仍显示本地间隔。2项transport专项和168项CLI测试、严格Clippy通过，本轮不重新对公网CA下单。
 
-Invalid订单与webroot日志补齐：376项工作区测试通过（88 library、174 CLI、88 storage、14 core、10 protocol、2 validation）；本机和Windows GNU all-targets严格Clippy零warning。loopback CA验证invalid订单顶层problem保存、无顶层error时challenge error补查保存、第二次恢复零CA请求；CLI真实子进程human/JSON展示原始问题说明，不输出resume建议，key/CSR/journal字节不变，离线show仍保留problem。首次invalid的HTTP查询成功不伪装成HTTP400。无problem明确告知CA未提供，不猜实际失败原因。用户ftp.esaps.net记录只读检查发现order invalid但未存problem，未执行公网刷新或重下单。
+Invalid订单与webroot日志补齐：376项工作区测试通过（88 library、174 CLI、88 storage、14 core、10 protocol、2 validation）；本机和Windows GNU all-targets严格Clippy零warning。loopback CA验证invalid订单顶层problem保存、无顶层error时challenge error补查保存、第二次恢复零CA请求；CLI真实子进程human/JSON展示原始问题说明，不输出resume建议，key/CSR/journal字节不变，离线show仍保留problem。首次invalid的HTTP查询成功不伪装成HTTP400。无problem明确告知CA未提供，不猜实际失败原因。用户ftp.example.com记录只读检查发现order invalid但未存problem，未执行公网刷新或重下单。
 
 Webroot实际文件操作返回FileAction区分Published/Reused/Borrowed/Removed/Retained/Missing，INFO逐项输出绝对路径，DEBUG展示公开URL和配置映射指引（HTTP80入口、可允许HTTPS跳转、避免认证/应用重写）。测试核验不会把借用/替换文件记录为已删除；公开验证材料不涉及私钥。
 
