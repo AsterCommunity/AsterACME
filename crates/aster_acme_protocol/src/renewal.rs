@@ -54,44 +54,4 @@ pub fn information_url(endpoint: &AcmeUrl, identifier: &str) -> Result<AcmeUrl, 
 }
 
 #[cfg(test)]
-mod tests {
-    use crate::renewal::*;
-
-    #[test]
-    fn discovered_paths_queries_and_identifier_boundaries() {
-        for endpoint in ["https://ca.example/custom", "https://ca.example/custom/"] {
-            assert_eq!(
-                information_url(&AcmeUrl::new(endpoint).unwrap(), "aYhb.AIdlQyE")
-                    .unwrap()
-                    .as_str(),
-                "https://ca.example/custom/aYhb.AIdlQyE"
-            );
-        }
-        assert_eq!(
-            information_url(
-                &AcmeUrl::new("https://ca.example/custom?tenant=1").unwrap(),
-                "a.b"
-            )
-            .unwrap()
-            .as_str(),
-            "https://ca.example/custom/a.b?tenant=1"
-        );
-        for id in ["", "a", ".a", "a.", "a.b.c", "a../b", "a.b=", "a.b?x"] {
-            assert!(information_url(&AcmeUrl::new("https://ca.example/ari").unwrap(), id).is_err());
-        }
-    }
-}
-
-#[cfg(test)]
-mod wire_tests {
-    #[test]
-    fn rfc9773_explanation_url_uses_the_exact_registered_spelling() {
-        let value = serde_json::json!({"suggestedWindow":{"start":"2026-11-12T00:00:00Z","end":"2026-11-13T00:00:00Z"},"explanationURL":"https://ca.example/notice"});
-        let info: crate::renewal::RenewalInfo = serde_json::from_value(value.clone()).unwrap();
-        assert_eq!(
-            info.explanation_url.as_deref(),
-            Some("https://ca.example/notice")
-        );
-        assert_eq!(serde_json::to_value(info).unwrap(), value);
-    }
-}
+mod tests;
