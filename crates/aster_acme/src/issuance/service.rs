@@ -6,7 +6,9 @@ use crate::issuance::service::{
     execution::{bounded, bounded_context, check},
     response::{parse_order, schedule},
 };
-use crate::issuance::{IssueError, IssueExecution, IssueIdentity, IssueOutcome, IssueRecord};
+use crate::issuance::{
+    IssueError, IssueExecution, IssueIdentity, IssueOutcome, IssueRecord, ProfileError,
+};
 use crate::solver::ChallengeSolver;
 use crate::storage::issuance::IssueSession;
 use crate::transport::{AcmeClient, AcmeResponse};

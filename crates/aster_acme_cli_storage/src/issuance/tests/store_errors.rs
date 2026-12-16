@@ -68,11 +68,9 @@ async fn certificate_lock_contention_is_a_lease_wait_and_an_unusable_lock_a_stor
     )
     .unwrap();
     fs::create_dir(&lock).unwrap();
-    let error = fixture
-        .store
-        .prepare_removal(&other, removal::RemovalScope::All)
-        .await
-        .err();
+    let mut blocked = request();
+    blocked.name = other;
+    let error = fixture.store.create(&blocked, &fixture.account).await.err();
     assert!(
         matches!(
             error,
