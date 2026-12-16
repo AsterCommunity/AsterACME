@@ -99,13 +99,11 @@ fn read_answer(
         check(execution, stop)?;
         crossterm::queue!(output, MoveToColumn(0), Clear(ClearType::UntilNewLine))
             .map_err(confirmation_failure)?;
-        write!(output, "> {question} (y/N) {}", input.text)
-            .map_err(confirmation_failure)?;
+        write!(output, "> {question} (y/N) {}", input.text).map_err(confirmation_failure)?;
         let trailing = u16::try_from(input.text.len() - input.cursor)
             .map_err(|_| IssueError::InvalidInput("confirmation input is too long"))?;
         if trailing > 0 {
-            crossterm::queue!(output, MoveLeft(trailing))
-                .map_err(confirmation_failure)?;
+            crossterm::queue!(output, MoveLeft(trailing)).map_err(confirmation_failure)?;
         }
         output.flush().map_err(confirmation_failure)?;
         // poll/read are paired on this one thread, with a bounded poll even

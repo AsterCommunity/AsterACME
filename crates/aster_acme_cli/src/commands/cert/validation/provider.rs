@@ -245,3 +245,6 @@ pub(crate) async fn cleanup_provider(
     solver.shutdown().await;
     result
 }
+
+#[cfg(test)]
+mod tests;

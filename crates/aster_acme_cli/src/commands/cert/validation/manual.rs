@@ -127,11 +127,10 @@ impl ChallengeSolver for Manual {
             *self
                 .prompt
                 .lock()
-                .map_err(|_| confirmation_failure("reader state poisoned"))? =
-                Some(PromptTask {
-                    stop,
-                    handle: Some(handle),
-                });
+                .map_err(|_| confirmation_failure("reader state poisoned"))? = Some(PromptTask {
+                stop,
+                handle: Some(handle),
+            });
             let confirmed = receiver
                 .await
                 .map_err(|_| confirmation_failure("reader stopped"))??;

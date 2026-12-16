@@ -1,8 +1,7 @@
 //! Minimal HTTP-01 publication: exact Host/path GETs, no filesystem or generic routes.
 //! Hyper owns HTTP parsing; the shared listener owns bounded connection lifetimes.
 use crate::commands::cert::validation::{
-    Arc, ChallengeKind, ChallengeSolver, IssueError, Progress,
-    listener::Listener,
+    Arc, ChallengeKind, ChallengeSolver, IssueError, Progress, listener::Listener,
 };
 use crate::common::output::MessageKind;
 use aster_acme::{

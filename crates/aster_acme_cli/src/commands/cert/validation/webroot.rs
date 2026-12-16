@@ -434,9 +434,8 @@ fn unlink_owned(path: &Path, expected: &File, content: &[u8]) -> Result<bool, Is
         .tempdir_in(parent)
         .map_err(|_| IssueError::InvalidInput("cannot isolate HTTP cleanup"))?;
     #[cfg(windows)]
-    let _quarantine_guard =
-        state_file::windows_guard::DirectoryGuard::open(quarantine.path())
-            .map_err(|error| failure(quarantine.path(), error))?;
+    let _quarantine_guard = state_file::windows_guard::DirectoryGuard::open(quarantine.path())
+        .map_err(|error| failure(quarantine.path(), error))?;
     let moved = quarantine.path().join("entry");
     match fs::rename(path, &moved) {
         Ok(()) => {}

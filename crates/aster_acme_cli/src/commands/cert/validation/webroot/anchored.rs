@@ -29,13 +29,12 @@ pub(super) fn publish(
     let stage = match directory.create(receipt, content.as_bytes()) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            let (file, bytes) =
-                directory
-                    .read(receipt)
-                    .map_err(|error| failure(&receipt_path, error))?
-                    .ok_or(IssueError::InvalidInput(
-                        "HTTP ownership record disappeared",
-                    ))?;
+            let (file, bytes) = directory
+                .read(receipt)
+                .map_err(|error| failure(&receipt_path, error))?
+                .ok_or(IssueError::InvalidInput(
+                    "HTTP ownership record disappeared",
+                ))?;
             if bytes != content.as_bytes() {
                 return Err(IssueError::InvalidInput(
                     "HTTP ownership file changed; retain it for inspection",
@@ -88,12 +87,21 @@ pub(super) fn remove(
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or(IssueError::InvalidInput("invalid receipt filename"))?;
-    let Some((stage, bytes)) = directory.read(receipt).map_err(|error| failure(&receipt_path, error))? else {
-        return Ok(if directory.read(name).map_err(|error| failure(&target, error))?.is_some() {
-            FileAction::Retained
-        } else {
-            FileAction::Missing
-        });
+    let Some((stage, bytes)) = directory
+        .read(receipt)
+        .map_err(|error| failure(&receipt_path, error))?
+    else {
+        return Ok(
+            if directory
+                .read(name)
+                .map_err(|error| failure(&target, error))?
+                .is_some()
+            {
+                FileAction::Retained
+            } else {
+                FileAction::Missing
+            },
+        );
     };
     if bytes != content.as_bytes() {
         return Err(IssueError::InvalidInput(
@@ -101,7 +109,10 @@ pub(super) fn remove(
         ));
     }
     let mut action = FileAction::Missing;
-    if let Some((file, bytes)) = directory.read(name).map_err(|error| failure(&target, error))? {
+    if let Some((file, bytes)) = directory
+        .read(name)
+        .map_err(|error| failure(&target, error))?
+    {
         if bytes != content.as_bytes() {
             return Err(IssueError::InvalidInput(
                 "HTTP challenge changed; cleanup retained the files",

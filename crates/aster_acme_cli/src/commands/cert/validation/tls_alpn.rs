@@ -6,8 +6,7 @@
 //! `acme-tls/1` are both present; IP identifiers are keyed by their
 //! IN-ADDR.ARPA/IP6.ARPA reverse name, the SNI form [RFC 8738 §6](https://datatracker.ietf.org/doc/html/rfc8738#section-6) mandates.
 use crate::commands::cert::validation::{
-    Arc, ChallengeKind, ChallengeSolver, IssueError, Progress,
-    listener::Listener,
+    Arc, ChallengeKind, ChallengeSolver, IssueError, Progress, listener::Listener,
 };
 use crate::common::output::MessageKind;
 use aster_acme::{
@@ -200,14 +199,14 @@ impl SniResolver {
         address: SocketAddr,
     ) -> Result<(), IssueError> {
         let desired = validated_requirements(requirements)?;
-        let mut entries =
-            self.certificates
-                .write()
-                .map_err(|_| PublicationError::Listener {
-                    kind: ListenerKind::TlsAlpn,
-                    address,
-                    failure: ListenerFailure::ChallengeTable,
-                })?;
+        let mut entries = self
+            .certificates
+            .write()
+            .map_err(|_| PublicationError::Listener {
+                kind: ListenerKind::TlsAlpn,
+                address,
+                failure: ListenerFailure::ChallengeTable,
+            })?;
         let provider = rustls::crypto::aws_lc_rs::default_provider();
         let mut additions = BTreeMap::new();
         for (sni, (digest, identifier)) in desired {

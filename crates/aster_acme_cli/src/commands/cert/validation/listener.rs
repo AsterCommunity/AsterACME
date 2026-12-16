@@ -41,16 +41,15 @@ impl Listener {
                 result.map_err(|_| IssueError::TimedOut)?.map_err(|error| PublicationError::Listener { kind, address, failure: ListenerFailure::Bind { detail: error.to_string() } })?
             }
         };
-        let address =
-            listener
-                .local_addr()
-                .map_err(|error| PublicationError::Listener {
-                    kind,
-                    address,
-                    failure: ListenerFailure::Address {
-                        detail: error.to_string(),
-                    },
-                })?;
+        let address = listener
+            .local_addr()
+            .map_err(|error| PublicationError::Listener {
+                kind,
+                address,
+                failure: ListenerFailure::Address {
+                    detail: error.to_string(),
+                },
+            })?;
         let stop = CancellationToken::new();
         let stopped = stop.clone();
         let cancellation = execution.cancellation.clone();
