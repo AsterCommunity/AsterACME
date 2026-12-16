@@ -90,7 +90,10 @@ pub(super) fn detail_lines(profile: &ProfileView, color: bool) -> CliResult<Vec<
         ),
         field(
             "Requested TTL (seconds):",
-            &profile.ttl_seconds.to_string(),
+            &match profile.ttl_seconds {
+                aster_acme_dns::RequestedTtl::ProviderDefault => "0 (provider default)".to_owned(),
+                aster_acme_dns::RequestedTtl::Seconds(seconds) => seconds.to_string(),
+            },
             color,
         ),
         field("Backend:", &safe(&profile.backend_id), color),

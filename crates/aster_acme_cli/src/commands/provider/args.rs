@@ -55,7 +55,7 @@ pub(crate) struct AddArgs {
     /// Optional allowed DNS zone suffix; repeat to restrict, omit to allow all zones.
     #[arg(long = "allow-zone", value_name = "DOMAIN")]
     pub(super) allowed_zones: Vec<String>,
-    /// Requested DNS TTL in seconds (0..=2147483647); backends may apply their limits.
+    /// Requested DNS TTL in seconds (0..=2147483647); 0 uses the provider's default TTL; backends may apply their limits.
     #[arg(long, value_parser = clap::value_parser!(u32).range(0..=2_147_483_647))]
     pub(super) ttl_seconds: Option<u32>,
     #[command(flatten)]
@@ -95,7 +95,7 @@ pub(crate) struct UpdateArgs {
     /// Replace backend-owned configuration from a private TOML file.
     #[arg(long, value_name = "PATH")]
     pub(super) settings_file: Option<PathBuf>,
-    /// Requested DNS TTL in seconds (0..=2147483647); backends may apply their limits.
+    /// Requested DNS TTL in seconds (0..=2147483647); 0 uses the provider's default TTL; backends may apply their limits.
     #[arg(long, value_parser = clap::value_parser!(u32).range(0..=2_147_483_647))]
     pub(super) ttl_seconds: Option<u32>,
     #[command(flatten)]

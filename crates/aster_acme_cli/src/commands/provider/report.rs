@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct ProfileView {
-    pub(super) ttl_seconds: u32,
+    pub(super) ttl_seconds: aster_acme_dns::RequestedTtl,
     pub(super) backend_id: String,
     pub(super) backend_config_version: u32,
     pub(super) name: String,

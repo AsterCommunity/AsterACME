@@ -33,8 +33,9 @@ use zeroize::ZeroizeOnDrop;
 pub const BACKEND_ID: &str = "com.astercosm.acme.dns.aliyun";
 const HOST: &str = "alidns.aliyuncs.com";
 const VERSION: &str = "2015-01-09";
-// AddDomainRecord accepts TTL values up to 86400 seconds (default 600); larger
-// request values are clamped to this public maximum.
+// AddDomainRecord's TTL parameter is optional (default 600 seconds), so the
+// provider default omits it. Requested values up to 86400 seconds are accepted;
+// larger values are clamped to this public maximum.
 // <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-adddomainrecord>
 const MAX_TTL: u32 = 86400;
 
@@ -477,20 +478,19 @@ impl IndividualApi for Keys {
     ) -> Result<HttpRequest, ProviderError> {
         let ttl = record
             .ttl_seconds
-            .unwrap_or(600)
-            .clamp(minimum_ttl, MAX_TTL);
-        self.request(
-            AliyunAction::AddDomainRecord,
-            &[
-                ("DomainName", zone.name.trim_end_matches('.')),
-                ("RR", relative),
-                ("Type", "TXT"),
-                ("Value", &record.value),
-                ("Line", "default"),
-                ("TTL", &ttl.to_string()),
-            ],
-            true,
-        )
+            .seconds()
+            .map(|ttl| ttl.clamp(minimum_ttl, MAX_TTL).to_string());
+        let mut parameters = vec![
+            ("DomainName", zone.name.trim_end_matches('.')),
+            ("RR", relative),
+            ("Type", "TXT"),
+            ("Value", record.value.as_str()),
+            ("Line", "default"),
+        ];
+        if let Some(ttl) = &ttl {
+            parameters.push(("TTL", ttl));
+        }
+        self.request(AliyunAction::AddDomainRecord, &parameters, true)
     }
 
     fn created(&self, response: HttpResponse) -> Result<String, ProviderError> {

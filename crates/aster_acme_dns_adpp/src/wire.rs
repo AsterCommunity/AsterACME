@@ -60,7 +60,7 @@ pub struct RecordData {
     pub name: String,
     /// Logical TXT value without presentation quotes.
     pub value: String,
-    /// Optional requested TTL.
+    /// Requested TTL (1..=2147483647); absent asks the provider for its own default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_seconds: Option<u32>,
 }

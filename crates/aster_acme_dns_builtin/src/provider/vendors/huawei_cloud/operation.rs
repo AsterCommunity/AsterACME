@@ -186,7 +186,8 @@ struct RecordsetCreateBody {
     name: String,
     #[serde(rename = "type")]
     kind: &'static str,
-    ttl: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ttl: Option<u32>,
     records: Vec<String>,
     description: String,
 }
@@ -867,11 +868,15 @@ impl Operation {
             WriteKind::Create => serde_json::to_vec(&RecordsetCreateBody {
                 name: owner,
                 kind: "TXT",
+                // CreateRecordSet's `ttl` is optional (default 300, range
+                // 1~2147483647), so the provider default omits it. Requested
+                // values keep the existing 300 lower bound.
+                // <https://support.huaweicloud.com/api-dns/CreateRecordSet.html>
                 ttl: self
                     .record()
                     .ttl_seconds
-                    .unwrap_or(300)
-                    .clamp(300, 2_147_483_647),
+                    .seconds()
+                    .map(|ttl| ttl.clamp(300, 2_147_483_647)),
                 records: self.desired.iter().cloned().collect(),
                 description: add_marker(&self.original_description, &marker)?,
             }),

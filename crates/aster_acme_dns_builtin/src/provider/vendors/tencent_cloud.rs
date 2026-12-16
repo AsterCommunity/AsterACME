@@ -106,6 +106,20 @@ struct CreateTxtRecordRequest<'a> {
     remark: &'a str,
 }
 
+// CreateTXTRecord accepts TTL 1..=604800 with a plan-dependent minimum, and the
+// official page does not state a default for an omitted TTL:
+// <https://cloud.tencent.com/document/api/1427/112178>
+// The provider default therefore sends 600 explicitly. 600 is the free plan's
+// minimum and every other plan's minimum is lower, so every plan accepts it; the
+// 604800 maximum is the same for all plans. Requested values are clamped to
+// 600..=604800 so that they are accepted on every plan.
+// <https://docs.dnspod.com/dns/help-ttl-zh/> (free 600, professional 120,
+// enterprise 60, flagship 1)
+// <https://www.dnspod.cn/Products/DNS> (free 600, professional 60)
+// <https://docs.dnspod.cn/dns/old_package/> (legacy plans: free 600, others lower)
+const PLAN_SAFE_TTL: u32 = 600;
+const MAX_TTL: u32 = 604_800;
+
 const FIELDS: &[aster_acme_dns::backend::ConfigField] = &[
     key_field("secret_id", "Tencent Cloud SecretID"),
     key_field("secret_key", "Tencent Cloud SecretKey"),
@@ -440,7 +454,10 @@ impl IndividualApi for Keys {
                 record_line: "默认",
                 record_line_id: DEFAULT_LINE,
                 value: &record.value,
-                ttl: record.ttl_seconds.unwrap_or(600).clamp(600, 604_800),
+                ttl: record
+                    .ttl_seconds
+                    .seconds()
+                    .map_or(PLAN_SAFE_TTL, |ttl| ttl.clamp(PLAN_SAFE_TTL, MAX_TTL)),
                 status: "ENABLE",
                 remark: marker,
             },
