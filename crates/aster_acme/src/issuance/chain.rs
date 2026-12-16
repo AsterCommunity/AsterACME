@@ -370,12 +370,6 @@ pub fn chain_identity(chain: &[u8]) -> Result<ChainIdentity, IssueError> {
     })
 }
 
-pub(crate) fn leaf_der(chain: &[u8]) -> Result<Vec<u8>, IssueError> {
-    let (_, leaf) = parse_x509_pem(chain)
-        .map_err(|_| IssueError::InvalidInput("invalid certificate chain PEM"))?;
-    Ok(leaf.contents)
-}
-
 /// Extract [`Link`](https://www.rfc-editor.org/rfc/rfc8555.html#section-7.4.2)
 /// `rel="alternate"` certificate URLs from the download response headers.
 /// URLs are consumed once per download and never persisted.

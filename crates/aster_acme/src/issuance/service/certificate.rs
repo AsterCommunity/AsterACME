@@ -168,7 +168,7 @@ impl IssueService {
         default: DownloadedChain,
         execution: &IssueExecution,
     ) -> Result<Vec<DownloadedChain>, IssueError> {
-        let leaf = chain::leaf_der(&default.pem)?;
+        let leaf = crate::issuance::certificate::leaf_der(&default.pem)?;
         let mut candidates = vec![default];
         for url in alternates {
             match execution
@@ -185,7 +185,7 @@ impl IssueService {
                         &record.identifiers,
                     )
                     .and_then(|_| {
-                        if chain::leaf_der(&response.body)? != leaf {
+                        if crate::issuance::certificate::leaf_der(&response.body)? != leaf {
                             return Err(IssueError::InvalidInput(
                                 "alternate chain has a different leaf",
                             ));

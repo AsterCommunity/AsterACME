@@ -114,3 +114,31 @@ fn rejects_invalid_and_too_short_intervals_without_returning_expired_times() {
         plan_created
     );
 }
+
+#[test]
+fn sample_bounds_choose_only_permitted_instants() {
+    let start = at(1);
+    let nanos = Duration::nanoseconds;
+    assert_eq!(
+        sample_in(start, start + nanos(1), Bounds::StartInclusive).unwrap(),
+        Some(start)
+    );
+    assert_eq!(
+        sample_in(start, start, Bounds::StartInclusive).unwrap(),
+        None
+    );
+    assert_eq!(
+        sample_in(start, start + nanos(1), Bounds::Exclusive).unwrap(),
+        None
+    );
+    for _ in 0..16 {
+        assert_eq!(
+            sample_in(start, start + nanos(2), Bounds::Exclusive).unwrap(),
+            Some(start + nanos(1))
+        );
+    }
+    assert_eq!(
+        sample_in(start + nanos(1), start, Bounds::Exclusive).unwrap(),
+        None
+    );
+}
