@@ -1,7 +1,8 @@
-//! Automatic admission is rechecked after acquiring a process-shared certificate lease.
+//! Daemon and explicit retries; automatic admission is rechecked after acquiring a
+//! process-shared certificate lease.
 
 use crate::commands::cert::deployment::publication::run_target;
-use crate::commands::cert::deployment::tests::Fixture;
+use crate::commands::cert::deployment::tests::*;
 use aster_acme::deployment::{DeploymentIntent, DeploymentPhase};
 use aster_acme_cli_storage::issuance::{CliIssueStore, DeploymentBinding, DeploymentPatch};
 use std::{fs, path::Path, time::Duration};
@@ -305,5 +306,209 @@ async fn two_daemons_only_reload_once_and_the_waiter_observes_the_new_backoff() 
         saved
             .retry_at
             .is_some_and(|at| at > time::OffsetDateTime::now_utc())
+    );
+}
+
+#[tokio::test]
+async fn daemon_retries_only_due_known_deployment_failures_and_reschedules_them() {
+    let fixture = Fixture::new().await;
+    fixture
+        .add("scheduled-failure", child_command("failure"), 0)
+        .await;
+    let binding = fixture.status("scheduled-failure").await;
+    let mut session = fixture
+        .store
+        .open_deployment(&fixture.name, &binding.id, None)
+        .await
+        .unwrap();
+    session
+        .save_state(
+            DeploymentPhase::ReloadFailed,
+            1,
+            Some("injected reload failure".into()),
+        )
+        .await
+        .unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    let first = session
+        .record_failure(
+            DeploymentPhase::ReloadFailed,
+            1,
+            "injected reload failure".into(),
+            now,
+        )
+        .await
+        .unwrap();
+    drop(session);
+
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let idle = retry_due(
+        &fixture.store,
+        Duration::from_secs(5),
+        &cancellation,
+        &crate::common::context::CommandContext::new(true),
+        managed_candidates(&fixture.store).await,
+    )
+    .await;
+    assert!(idle.is_empty(), "future retry must not execute early");
+
+    let mut session = fixture
+        .store
+        .open_deployment(&fixture.name, &binding.id, None)
+        .await
+        .unwrap();
+    session
+        .save_state(
+            DeploymentPhase::ReloadFailed,
+            1,
+            Some("injected reload failure".into()),
+        )
+        .await
+        .unwrap();
+    session
+        .record_failure(
+            DeploymentPhase::ReloadFailed,
+            1,
+            "injected reload failure".into(),
+            now - time::Duration::minutes(30),
+        )
+        .await
+        .unwrap();
+    drop(session);
+
+    let attempted = retry_due(
+        &fixture.store,
+        Duration::from_secs(5),
+        &cancellation,
+        &crate::common::context::CommandContext::new(true),
+        managed_candidates(&fixture.store).await,
+    )
+    .await;
+    assert_eq!(attempted.len(), 1);
+    assert!(attempted[0].has_failures());
+    let saved = fixture.status("scheduled-failure").await;
+    assert_eq!(saved.phase, DeploymentPhase::ReloadFailed);
+    assert_eq!(saved.retry_failures, 3);
+    assert!(saved.retry_at.is_some_and(|retry_at| retry_at > now));
+    assert!(first.retry_at.is_some_and(|retry_at| retry_at > now));
+}
+
+#[tokio::test]
+async fn daemon_never_replays_uncertain_reload_and_recovers_interrupted_publication() {
+    let fixture = Fixture::new().await;
+    fixture.add("uncertain", child_command("success"), 0).await;
+    let binding = fixture.status("uncertain").await;
+    let mut session = fixture
+        .store
+        .open_deployment(&fixture.name, &binding.id, None)
+        .await
+        .unwrap();
+    session
+        .save_state(DeploymentPhase::Publishing, 0, None)
+        .await
+        .unwrap();
+    session
+        .save_state(
+            DeploymentPhase::ReloadUncertain,
+            1,
+            Some("reload result unknown".into()),
+        )
+        .await
+        .unwrap();
+    drop(session);
+
+    fixture
+        .add("publication-crash", child_command("success"), 0)
+        .await;
+    let binding = fixture.status("publication-crash").await;
+    let mut session = fixture
+        .store
+        .open_deployment(&fixture.name, &binding.id, None)
+        .await
+        .unwrap();
+    session
+        .save_state(DeploymentPhase::Publishing, 0, None)
+        .await
+        .unwrap();
+    drop(session);
+
+    let recovered = retry_due(
+        &fixture.store,
+        Duration::from_secs(5),
+        &tokio_util::sync::CancellationToken::new(),
+        &crate::common::context::CommandContext::new(true),
+        managed_candidates(&fixture.store).await,
+    )
+    .await;
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(
+        fixture.status("publication-crash").await.phase,
+        DeploymentPhase::Deployed
+    );
+    assert_eq!(
+        fixture.status("uncertain").await.phase,
+        DeploymentPhase::ReloadUncertain
+    );
+}
+
+#[tokio::test]
+async fn explicit_retry_recovers_failed_publication_and_binding_validation_is_durable() {
+    let fixture = Fixture::new().await;
+    let generation = fixture.generation().await;
+    let target = fixture.add("nginx", child_command("success"), 0).await;
+    let definition = fixture.status("nginx").await;
+    assert!(
+        fixture
+            .store
+            .add_deployment(&fixture.name, as_definition(definition))
+            .await
+            .is_err()
+    );
+    std::fs::create_dir(target.join("fullchain.pem")).unwrap();
+    assert_eq!(
+        run_one(
+            &fixture.store,
+            &fixture.name,
+            "nginx",
+            DeploymentIntent::AfterIssuance {
+                generation: &generation
+            },
+            Some(&fixture.progress),
+            None,
+            Some(&crate::common::session::OutputSession::new(true))
+        )
+        .await
+        .unwrap()
+        .binding
+        .phase,
+        DeploymentPhase::PublishFailed
+    );
+    std::fs::remove_dir(target.join("fullchain.pem")).unwrap();
+    let recovered = run_one(
+        &fixture.store,
+        &fixture.name,
+        "nginx",
+        aster_acme::deployment::DeploymentIntent::Explicit,
+        Some(&fixture.progress),
+        None,
+        Some(&crate::common::session::OutputSession::new(true)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(recovered.binding.phase, DeploymentPhase::Deployed);
+    assert_eq!(recovered.binding.attempts, 1);
+    assert_eq!(recovered.binding.last_error, None);
+    fixture
+        .store
+        .remove_deployment(&fixture.name, "nginx")
+        .await
+        .unwrap();
+    assert!(target.join("private-key.pem").exists());
+    assert!(
+        fixture
+            .store
+            .remove_deployment(&fixture.name, "nginx")
+            .await
+            .is_err()
     );
 }
