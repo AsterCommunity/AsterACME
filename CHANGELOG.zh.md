@@ -23,6 +23,10 @@
 
   Profile 与签发 journal 仍保存整数 TTL；旧版本以 0 冻结的发布计划恢复时按 provider 默认处理。计划 TTL 为 `null` 的 journal（没有任何发布版本写出过）会被拒绝，错误信息指出 `publication_plan.ttl_seconds`。`provider show` 显示 `0 (provider default)`，JSON 输出仍为 `0`。库 API 破坏性变更：`aster_acme_dns::DnsRecord::ttl_seconds` 由 `Option<u32>` 改为新类型 `aster_acme_dns::RequestedTtl`（`ProviderDefault` 或 `Seconds(NonZeroU32)`，序列化为整数，0 即 `ProviderDefault`）；`aster_acme_cli_storage::provider::ProviderProfile::ttl_seconds` 由 `u32` 改为 `RequestedTtl`。
 
+### 修复
+
+- **Provider registry 锁争用不再推进续期退避（#76）** — 另一个进程（例如 `provider add/edit/remove`）在锁超时内一直持有 DNS provider registry 时，`cert renew` 与 daemon 改为报告 `provider registry execution lock is unavailable: lock wait timed out` 并给出锁争用提示，已保存的失败次数和重试时间保持不变，与其他租约争用的既有承诺一致。registry 锁路径不安全时仍是计入退避的存储错误，报告改为 `Could not access certificate storage: <原因>` 加存储提示，不再与超时合并为 `provider registry is busy or unsafe`（或裸露的 `provider registry is busy`）。所有租约的锁等待消息结尾统一为 `: lock wait timed out`，不再附带内部锁错误文本。库 API 变更：`IssueError::LeaseUnavailable(&'static str, String)` 改为 `IssueError::LeaseUnavailable(LeaseKind)`，`LeaseKind { Account, Certificate, Daemon, ProviderRegistry }`；`ProviderProfileStore::lease` 返回 `Result<ProviderLease, IssueError>`。
+
 ## [0.1.0-alpha.4] - 2026-11-29
 
 ### 新增

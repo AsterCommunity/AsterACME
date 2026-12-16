@@ -23,6 +23,10 @@
 
   Profiles and issuance journals keep their integer TTL. A publication plan frozen with 0 by an earlier version resumes with the provider default. A journal whose plan TTL is `null`, which no release writes, is refused with an error that names `publication_plan.ttl_seconds`. `provider show` prints `0 (provider default)`; its JSON output still reports `0`. Library break: `aster_acme_dns::DnsRecord::ttl_seconds` changes from `Option<u32>` to the new `aster_acme_dns::RequestedTtl` (`ProviderDefault` or `Seconds(NonZeroU32)`, serialized as an integer where 0 is `ProviderDefault`), and `aster_acme_cli_storage::provider::ProviderProfile::ttl_seconds` changes from `u32` to `RequestedTtl`.
 
+### Fixed
+
+- **Provider registry contention no longer advances renewal backoff (#76)** — When another process holds the DNS provider registry (for example `provider add/edit/remove`) through the lock timeout, `cert renew` and the daemon now report `provider registry execution lock is unavailable: lock wait timed out` with the lock-contention hint, and the saved failure count and retry time stay unchanged, as already promised for other lease contention. An unsafe registry lock path is still a storage failure that counts toward backoff, now reported as `Could not access certificate storage: <cause>` with the storage hint instead of the combined `provider registry is busy or unsafe` (or the bare `provider registry is busy`). Lock wait messages for every lease now end in `: lock wait timed out` instead of the inner lock error text. Library break: `IssueError::LeaseUnavailable(&'static str, String)` becomes `IssueError::LeaseUnavailable(LeaseKind)` with `LeaseKind { Account, Certificate, Daemon, ProviderRegistry }`, and `ProviderProfileStore::lease` returns `Result<ProviderLease, IssueError>`.
+
 ## [0.1.0-alpha.4] - 2026-11-29
 
 ### Added

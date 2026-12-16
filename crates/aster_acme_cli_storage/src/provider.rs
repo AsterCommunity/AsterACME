@@ -1,5 +1,6 @@
 //! Private, per-profile storage for external and built-in DNS providers.
 
+use aster_acme::issuance::{IssueError, LeaseKind};
 use aster_acme_dns::RequestedTtl;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -178,15 +179,29 @@ impl ProviderProfileStore {
 
     /// Acquire a shared registry lease before creating or executing certificate references.
     /// # Errors
-    /// Reports unsafe lock files, lock contention deadlines and I/O failure.
-    pub async fn lease(&self) -> io::Result<ProviderLease> {
+    /// Reports lock contention through the deadline as
+    /// [`IssueError::LeaseUnavailable`], so it never advances renewal backoff;
+    /// unsafe lock files and I/O failures remain storage errors.
+    pub async fn lease(&self) -> Result<ProviderLease, IssueError> {
         let root = self.root.clone();
         let timeout = self.lock_timeout;
         tokio::task::spawn_blocking(move || {
-            catalog_lock(&root, timeout, true).map(|lease| ProviderLease { _lease: lease })
+            catalog_lock(&root, timeout, true)
+                .map(|lease| ProviderLease { _lease: lease })
+                .map_err(|error| {
+                    if error.kind() == io::ErrorKind::TimedOut {
+                        IssueError::LeaseUnavailable(LeaseKind::ProviderRegistry)
+                    } else {
+                        IssueError::Store(crate::account::store_error(&error.to_string()))
+                    }
+                })
         })
         .await
-        .map_err(|_| io::Error::other("provider registry lock worker failed"))?
+        .map_err(|_| {
+            IssueError::Store(crate::account::store_error(
+                "provider registry lock worker failed",
+            ))
+        })?
     }
 
     /// Edit the latest profile under the registry and per-profile locks.

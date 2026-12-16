@@ -86,7 +86,7 @@ impl CliIssueStore {
         let lease = tokio::task::spawn_blocking(move || {
             let lease = toml_file::lock(&path, timeout).map_err(|error| {
                 if error.kind() == std::io::ErrorKind::TimedOut {
-                    IssueError::LeaseUnavailable("certificate", error.to_string())
+                    IssueError::LeaseUnavailable(aster_acme::issuance::LeaseKind::Certificate)
                 } else {
                     failure(&format!("certificate lock failed: {error}"))
                 }
