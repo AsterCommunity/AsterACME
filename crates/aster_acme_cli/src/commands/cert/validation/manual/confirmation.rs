@@ -1,4 +1,5 @@
 //! A scoped terminal reader owns raw mode and polls interruption while idle.
+use crate::commands::cert::validation::manual::confirmation_failure;
 use aster_acme::{issuance::IssueError, solver::ExecutionContext};
 use crossterm::{
     cursor::{MoveLeft, MoveToColumn},
@@ -65,26 +66,22 @@ fn check(execution: &ExecutionContext, stop: &CancellationToken) -> Result<(), I
     Ok(())
 }
 
-fn terminal_error(error: &io::Error) -> IssueError {
-    IssueError::Publication(format!("confirmation terminal failed: {error}"))
-}
-
 pub(super) fn confirm(
     question: &str,
     execution: &ExecutionContext,
     stop: &CancellationToken,
 ) -> Result<bool, IssueError> {
     check(execution, stop)?;
-    let mut terminal = Terminal::open().map_err(|error| terminal_error(&error))?;
+    let mut terminal = Terminal::open().map_err(confirmation_failure)?;
     let mut output = io::stderr();
     let result = read_answer(question, execution, stop, &mut output);
     // End the active prompt even when cancellation or I/O interrupts it. The
     // same reader thread restores terminal mode before the worker is joined.
     let newline = write!(output, "\r\n").and_then(|()| output.flush());
-    terminal.restore().map_err(|error| terminal_error(&error))?;
+    terminal.restore().map_err(confirmation_failure)?;
     match result {
         Ok(answer) => {
-            newline.map_err(|error| terminal_error(&error))?;
+            newline.map_err(confirmation_failure)?;
             Ok(answer)
         }
         Err(error) => Err(error),
@@ -101,16 +98,14 @@ fn read_answer(
     loop {
         check(execution, stop)?;
         crossterm::queue!(output, MoveToColumn(0), Clear(ClearType::UntilNewLine))
-            .map_err(|error| terminal_error(&error))?;
-        write!(output, "> {question} (y/N) {}", input.text)
-            .map_err(|error| terminal_error(&error))?;
+            .map_err(confirmation_failure)?;
+        write!(output, "> {question} (y/N) {}", input.text).map_err(confirmation_failure)?;
         let trailing = u16::try_from(input.text.len() - input.cursor)
             .map_err(|_| IssueError::InvalidInput("confirmation input is too long"))?;
         if trailing > 0 {
-            crossterm::queue!(output, MoveLeft(trailing))
-                .map_err(|error| terminal_error(&error))?;
+            crossterm::queue!(output, MoveLeft(trailing)).map_err(confirmation_failure)?;
         }
-        output.flush().map_err(|error| terminal_error(&error))?;
+        output.flush().map_err(confirmation_failure)?;
         // poll/read are paired on this one thread, with a bounded poll even
         // when the terminal has no input. No other task reads terminal events.
         while !event::poll(
@@ -120,12 +115,12 @@ fn read_answer(
                     .saturating_duration_since(std::time::Instant::now()),
             ),
         )
-        .map_err(|error| terminal_error(&error))?
+        .map_err(confirmation_failure)?
         {
             check(execution, stop)?;
         }
         check(execution, stop)?;
-        let key = match event::read().map_err(|error| terminal_error(&error))? {
+        let key = match event::read().map_err(confirmation_failure)? {
             Event::Key(key) => key,
             Event::Paste(text) => {
                 input.paste(&text);
@@ -141,9 +136,9 @@ fn read_answer(
             AnswerAction::Accepted(answer) => {
                 check(execution, stop)?;
                 crossterm::queue!(output, MoveToColumn(0), Clear(ClearType::UntilNewLine))
-                    .map_err(|error| terminal_error(&error))?;
+                    .map_err(confirmation_failure)?;
                 write!(output, "> {question} {}", if answer { "Yes" } else { "No" })
-                    .map_err(|error| terminal_error(&error))?;
+                    .map_err(confirmation_failure)?;
                 return Ok(answer);
             }
             AnswerAction::Continue => {}

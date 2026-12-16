@@ -201,8 +201,14 @@ async fn occupied_port_fails_without_displacing_existing_server() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(error, IssueError::Publication(_)));
-    assert!(error.to_string().contains(&address.to_string()));
+    assert!(matches!(
+        error,
+        IssueError::Publication(aster_acme::issuance::PublicationError::Listener {
+            kind: aster_acme::issuance::ListenerKind::Standalone,
+            address: reported,
+            failure: aster_acme::issuance::ListenerFailure::Bind { .. },
+        }) if reported == address
+    ));
     assert!(tokio::net::TcpStream::connect(address).await.is_ok());
 }
 
@@ -404,4 +410,35 @@ async fn ipv6_listener_uses_same_lifecycle_when_loopback_is_available() {
     );
     solver.shutdown().await;
     assert_released(address).await;
+}
+
+#[tokio::test]
+async fn listener_stopped_while_challenges_are_outstanding_reports_its_own_failure() {
+    let solver = Standalone::new(([127, 0, 0, 1], 0).into(), progress());
+    let first = execution();
+    solver
+        .ready(&publications(&[material("example.com", TOKEN)]), &first)
+        .await
+        .unwrap();
+    // Ending the first invocation's context stops the listener task it started.
+    first.cancellation.cancel();
+    while !solver.listener.lock().await.as_ref().unwrap().is_finished() {
+        tokio::task::yield_now().await;
+    }
+    let error = solver
+        .ready(
+            &publications(&[material("other.example", OTHER)]),
+            &execution(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        IssueError::Publication(aster_acme::issuance::PublicationError::Listener {
+            kind: aster_acme::issuance::ListenerKind::Standalone,
+            failure: aster_acme::issuance::ListenerFailure::Stopped,
+            ..
+        })
+    ));
+    solver.shutdown().await;
 }

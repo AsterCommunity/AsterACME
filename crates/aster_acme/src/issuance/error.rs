@@ -3,6 +3,100 @@ use crate::issuance::CertificateName;
 use crate::storage::account::AccountStoreError;
 use thiserror::Error;
 
+/// Sanitized validation publication failure; never includes credentials or keys.
+#[derive(Debug, Error)]
+pub enum PublicationError {
+    /// A challenge listener could not serve while challenges were outstanding.
+    #[error("{kind} listener on {address} {failure}")]
+    Listener {
+        /// Validation method the listener serves.
+        kind: ListenerKind,
+        /// Configured listen address.
+        address: std::net::SocketAddr,
+        /// What went wrong with the listener.
+        failure: ListenerFailure,
+    },
+    /// A challenge file under the webroot could not be written, verified or removed.
+    #[error("webroot challenge file failed: {detail}")]
+    Webroot {
+        /// Sanitized cause, including any retained cleanup path.
+        detail: String,
+    },
+    /// The saved DNS provider profile bound to the certificate could not be loaded.
+    #[error("cannot load DNS provider profile '{profile}': {detail}")]
+    Provider {
+        /// Saved provider profile name.
+        profile: String,
+        /// Sanitized cause.
+        detail: String,
+    },
+}
+
+/// Validation method served by a challenge listener.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListenerKind {
+    /// HTTP-01 served by a temporary standalone HTTP listener.
+    Standalone,
+    /// TLS-ALPN-01 served by a temporary TLS listener.
+    TlsAlpn,
+}
+
+impl std::fmt::Display for ListenerKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Standalone => "HTTP-01 standalone",
+            Self::TlsAlpn => "TLS-ALPN-01",
+        })
+    }
+}
+
+/// Why a challenge listener could not serve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListenerFailure {
+    /// The listen address could not be bound.
+    Bind {
+        /// Sanitized operating-system cause.
+        detail: String,
+    },
+    /// The bound socket address could not be read back.
+    Address {
+        /// Sanitized operating-system cause.
+        detail: String,
+    },
+    /// The listener task ended before cleanup.
+    Stopped,
+}
+
+impl std::fmt::Display for ListenerFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bind { detail } => write!(formatter, "cannot bind: {detail}"),
+            Self::Address { detail } => {
+                write!(formatter, "cannot read its bound address: {detail}")
+            }
+            Self::Stopped => formatter.write_str("stopped unexpectedly"),
+        }
+    }
+}
+
+/// Operator decision reported by [`IssueError::Interaction`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InteractionPurpose {
+    /// Confirmation that manually published challenge material is in place.
+    ValidationConfirmation,
+    /// Choice among the CA's alternate certificate chains.
+    ChainSelection,
+}
+
+impl std::fmt::Display for InteractionPurpose {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::ValidationConfirmation => "validation confirmation",
+            Self::ChainSelection => "certificate chain selection",
+        })
+    }
+}
+
 /// Lease whose lock wait timed out, reported by [`IssueError::LeaseUnavailable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaseKind {
@@ -75,9 +169,18 @@ pub enum IssueError {
     /// the detail names the request and every advertised alternative.
     #[error("{0}")]
     InvalidProfile(String),
-    /// Sanitized application publication failure; never include credentials or keys.
+    /// Validation publication failure, typed where the solver built it.
     #[error("validation publication failed: {0}")]
-    Publication(String),
+    Publication(#[from] PublicationError),
+    /// An operator decision requested by a challenge solver or chain selector
+    /// could not be read; nothing was decided and the saved request is unchanged.
+    #[error("{purpose} prompt failed: {detail}")]
+    Interaction {
+        /// Decision that was being requested.
+        purpose: InteractionPurpose,
+        /// Sanitized cause of the prompt failure.
+        detail: String,
+    },
     /// Structured DNS provider or external process failure.
     #[error(transparent)]
     DnsProvider(#[from] aster_acme_dns::ProviderFailure),

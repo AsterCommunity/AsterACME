@@ -45,6 +45,7 @@ fn prompt_chain(
     let decision = select_chain(candidates, |labels| {
         bounded::prompt(
             launch,
+            aster_acme::issuance::InteractionPurpose::ChainSelection,
             &Prompt::Select {
                 message: "Certificate chain:".into(),
                 choices: labels.to_vec(),
@@ -57,6 +58,7 @@ fn prompt_chain(
     confirm_preference(decision, || {
         bounded::prompt(
             launch,
+            aster_acme::issuance::InteractionPurpose::ChainSelection,
             &Prompt::Confirm {
                 message: "Prefer this chain for future renewals?".into(),
             },
@@ -307,5 +309,49 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// Re-executes the test binary into no test at all: the prompt child exits
+    /// without a selection whether or not the test runs on a terminal.
+    fn launch_without_worker(command: &mut std::process::Command, _payload: &str) {
+        command.args(["--exact", "no::such::prompt::worker"]);
+    }
+
+    #[test]
+    fn failed_chain_prompt_reports_chain_selection_interaction() {
+        use crate::commands::cert::execute::chain_selector::prompt_chain;
+        use crate::common::session::OutputSession;
+        use aster_acme::{
+            issuance::{InteractionPurpose, IssueError},
+            solver::ExecutionContext,
+        };
+        let candidates = ["Default", "Alternate"].map(|name| ChainCandidate {
+            is_default: name == "Default",
+            identity: ChainIdentity {
+                dn: format!("CN={name}"),
+                common_name: Some(name.to_owned()),
+                fingerprint_sha256: "0123456789abcdef0123456789abcdef".to_owned(),
+            },
+        });
+        let execution = ExecutionContext {
+            cancellation: tokio_util::sync::CancellationToken::new(),
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
+        };
+        let result = prompt_chain(
+            launch_without_worker,
+            &candidates,
+            &OutputSession::new(false),
+            &execution,
+        );
+        assert!(
+            matches!(
+                result,
+                Err(IssueError::Interaction {
+                    purpose: InteractionPurpose::ChainSelection,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
     }
 }

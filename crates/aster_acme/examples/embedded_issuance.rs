@@ -45,7 +45,7 @@ use aster_acme::{
     identifier::Identifier,
     issuance::{
         CertificateName, IssueError, IssueExecution, IssueIdentity, IssueOutcome, IssueRecord,
-        IssueRequest, RenewalRetryState, ValidationRequirement, certificate,
+        IssueRequest, PublicationError, RenewalRetryState, ValidationRequirement, certificate,
         progress::{IssueEvent, IssueObserver},
         workflow::{Workflow, WorkflowObserver},
     },
@@ -369,9 +369,9 @@ impl IssueSession for EmbeddedIssueSession {
                 ("ca.pem", artifacts.ca_chain.as_str()),
                 ("private-key.pem", artifacts.private_key.as_str()),
             ] {
-                if let Err(error) = std::fs::write(staging.join(file), contents) {
+                if std::fs::write(staging.join(file), contents).is_err() {
                     let _ = std::fs::remove_dir_all(&staging);
-                    return Err(IssueError::Publication(error.to_string()));
+                    return Err(account_store_error("cannot write example artifacts").into());
                 }
             }
             if output.exists() {
@@ -380,9 +380,9 @@ impl IssueSession for EmbeddedIssueSession {
                     "example in_use artifacts already exist",
                 ));
             }
-            if let Err(error) = std::fs::rename(&staging, &output) {
+            if std::fs::rename(&staging, &output).is_err() {
                 let _ = std::fs::remove_dir_all(&staging);
-                return Err(IssueError::Publication(error.to_string()));
+                return Err(account_store_error("cannot expose example artifacts").into());
             }
             let mut completed = record.clone();
             completed.is_in_use = true;
@@ -633,10 +633,14 @@ impl ChallengeSolver for EmbeddedWebroot {
             })?;
             tokio::fs::create_dir_all(directory)
                 .await
-                .map_err(|error| IssueError::Publication(error.to_string()))?;
+                .map_err(|error| PublicationError::Webroot {
+                    detail: format!("{}: {error}", directory.display()),
+                })?;
             tokio::fs::write(&target, content.as_bytes())
                 .await
-                .map_err(|error| IssueError::Publication(error.to_string()))?;
+                .map_err(|error| PublicationError::Webroot {
+                    detail: format!("{}: {error}", target.display()),
+                })?;
             println!("published challenge file: {}", target.display());
             newly.push((target, content));
         }
@@ -674,7 +678,10 @@ impl ChallengeSolver for EmbeddedWebroot {
             match tokio::fs::read(&target).await {
                 Ok(bytes) if bytes == content.as_bytes() => {
                     if let Err(error) = tokio::fs::remove_file(&target).await {
-                        return Err(IssueError::Publication(error.to_string()));
+                        return Err(PublicationError::Webroot {
+                            detail: format!("{}: {error}", target.display()),
+                        }
+                        .into());
                     }
                     println!("removed owned challenge file: {}", target.display());
                 }
