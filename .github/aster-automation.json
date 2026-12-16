@@ -387,8 +387,8 @@
       "message": "格式或静态检查失败；先运行 cargo fmt --all --check 和 cargo clippy --workspace --all-targets 定位。"
     },
     {
-      "pattern": "check-workspace-deps|check-rust-imports|check-test-cfg|check-tls-backend|check-dependency-features|check-precheck-features",
-      "message": "仓库自检脚本失败；对照 scripts/ 下对应检查输出，确认依赖 features、import 边界或 TLS backend 是否漂移。"
+      "pattern": "check-workspace-deps|check-rust-imports|check-test-cfg|check-file-length|check-tls-backend|check-dependency-features|check-precheck-features",
+      "message": "仓库自检脚本失败；对照 scripts/ 下对应检查输出，确认依赖 features、import 边界、文件行数或 TLS backend 是否漂移。"
     },
     {
       "pattern": "iana|registry|problem\\.rs",

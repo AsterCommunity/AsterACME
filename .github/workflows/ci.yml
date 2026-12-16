@@ -28,6 +28,7 @@ jobs:
       - run: python3 scripts/check-workspace-deps.py
       - run: python3 scripts/check-rust-imports.py
       - run: python3 scripts/check-test-cfg.py
+      - run: python3 scripts/check-file-length.py
       - run: python3 scripts/check-doc-links.py
       - run: python3 scripts/check-tls-backend.py
       - run: python3 scripts/check-dependency-features.py
