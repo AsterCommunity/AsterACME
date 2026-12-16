@@ -22,7 +22,7 @@ CLI 解析/选择测试验证 -d/-a/-n/-c/-f、resume 与新申请参数互斥�
 
 ## 尚未验收
 
-未执行 Pebble、真实断电注入、Windows ACL 或硬件密钥。真实 CA staging 签发、Cloudflare provider 自动写入与完整公网传播已有用户实测验收（见[Cloudflare ADPP 实测验收](#cloudflare-adpp-实测staging签发验收2026-11-16)）；provider 中断恢复、preexisting TXT 保留、DNS provider 续期、CNAME 委派与其他厂商 provider 仍单独验收。相邻证书签名验证不代表公众信任路径验证；客户端不会将 staging 根加入系统。ARI续期计划、TLS-ALPN-01和账户签名吊销有本地mock/存储/loopback TLS验收；周期调度的当前契约见[生命周期](certificate-lifecycle.md)。
+未执行 Pebble、真实断电注入、Windows ACL 或硬件密钥。真实 CA staging 签发、Cloudflare provider 自动写入与完整公网传播已有用户实测验收（见[Cloudflare ADPP 实测验收](#cloudflare-adpp-实测staging签发验收2026-11-16)）；provider 中断恢复、preexisting TXT 保留、dns_external 续期、CNAME 委派与其他厂商 provider 仍单独验收。相邻证书签名验证不代表公众信任路径验证；客户端不会将 staging 根加入系统。ARI续期计划、TLS-ALPN-01和账户签名吊销有本地mock/存储/loopback TLS验收；周期调度的当前契约见[生命周期](certificate-lifecycle.md)。
 
 部署专项使用临时目录、真实证书产物与 Rust 测试子进程，覆盖当前版本发布、同版本幂等跳过、续期后新版本/密钥发布及绑定保留、多目标失败继续、非零退出有界重试、启动失败、超时/取消检查点和不自动重放、发布失败后显式恢复、租约与续期/移除互斥、移除绑定保留发布文件。渲染测试覆盖空列表、全部状态配色与可见宽度对齐、控制字符转义、单次及批量 JSON/退出码和命令参数不回显；存储测试覆盖目录/精确路径、非法参数和链接拒绝。PTY 另验证无名称选择（Enter）和取消（Escape）；这些均不代表真实 nginx/systemd 或 Windows 服务 reload 验收。
 
@@ -267,7 +267,7 @@ CLI/文件集成回归使用生产preparation事务和真实journal：删除整�
 - 新增覆盖：冻结CNAME路由、恰好8跳/超深/循环/zone标签边界、传播取消与期限、同owner多TXT与分片；ADPP关联ID/action/逐记录集合、必填字段/重复键/错误码/回执长度与TTL/批次数上界、部分失败和自定义值直接回显脱敏；并校验RFC全部7个JSON示例与wire类型一致。
 - 真实本地进程覆盖：不继承ENV、并行排空stdout/stderr、超量输出、非UTF-8字节捕获、完整stdin与断管、启动失败、启动前/启动后取消、期限、非零退出。现有reload回归继续验证本地Unix进程组、继承pipe的后代终止与流式UTF-8处理；Windows Job Object沿用原机制，但本轮没有Windows原生运行证据。
 - loopback CA覆盖：路由保存失败时零DNS写入；回执保存失败时零ack；provider响应丢失后重用同一publication ID及路由，零重复newOrder/DNS创建；取消传播前保存回执；精确预存TXT保留；清理失败保留已签发证书，离线重试无CA调用；provider限流下限跨resume保留。
-- 可选zone策略与maintenance补充：省略或空allowed_zones默认允许全部合法发布域，非空列表限制最终TXT owner，`--clear-zones`可清除；覆盖跨域CNAME默认放行、显式限制仍拒绝、Profile缺省字段及CLI添加/清除限制。daemon准入回归纳入DNS provider，续期后统一部署入口实际发布新一代fullchain/私钥的测试通过。
+- 可选zone策略与maintenance补充：省略或空allowed_zones默认允许全部合法发布域，非空列表限制最终TXT owner，`--clear-zones`可清除；覆盖跨域CNAME默认放行、显式限制仍拒绝、Profile缺省字段及CLI添加/清除限制。daemon准入回归纳入dns_external，续期后统一部署入口实际发布新一代fullchain/私钥的测试通过。
 - Profile与CLI覆盖：独立私有TOML、敏感Debug与人类/JSON视图、原子失败不抹掉custom、坏版本/名称/zone/路径/尺寸/权限/链接拒绝、registry共享租约与引用事务拒删，以及`registry` Profile名称不与锁载体冲突。`provider --help`已用真实CLI入口核对六个子命令。
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all --check`、`RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked`通过。独立feature矩阵通过；关闭预检的库不引入Hickory，CLI external DNS独立使用resolver。workspace/import/TLS/生产feature策略、12项Python测试、workflow concurrency/path契约、本地文档链接及`git diff HEAD --check`通过。
 
@@ -281,7 +281,7 @@ CLI/文件集成回归使用生产preparation事务和真实journal：删除整�
 
 清理验收：签发成功后在 zone 权威 NS 查询 `_acme-challenge.test.849239.xyz` 的 TXT 为空，终态自动清理无残留；一方 Cloudflare provider 的 present→传播→CA 验证→精确清理在真实环境闭环。
 
-本轮未覆盖：provider 中断后同 publication_id 恢复对账、preexisting TXT 保留、DNS provider 续期、CNAME 委派、生产 CA、其他 DNS provider 与 Linux/Windows 平台。
+本轮未覆盖：provider 中断后同 publication_id 恢复对账、preexisting TXT 保留、dns_external 续期、CNAME 委派、生产 CA、其他 DNS provider 与 Linux/Windows 平台。
 
 ## 可靠性与边界回归（2026-11-18）
 
