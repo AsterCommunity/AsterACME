@@ -7,7 +7,7 @@ use crate::issuance::service::{
 };
 use crate::issuance::{IssueError, IssueExecution, IssueRecord};
 use crate::storage::issuance::IssueSession;
-use crate::transport::json_payload;
+use crate::transport::TransportError;
 use aster_acme_core::workflow::{IssuancePhase, SubmissionState};
 use aster_acme_protocol::{
     order::{FinalizeRequest, NewOrderRequest, WireIdentifier},
@@ -43,11 +43,12 @@ impl IssueService {
                 .and_then(|previous| previous.certificate_id.clone()),
             None => None,
         };
-        let body = json_payload(&NewOrderRequest {
+        let body = serde_json::to_vec(&NewOrderRequest {
             identifiers: &identifiers,
             replaces: record.submitted_replaces.as_deref(),
             profile: record.profile.as_deref(),
-        })?;
+        })
+        .map_err(TransportError::Json)?;
         record.new_order_intent_saved = true;
         record.phase = IssuancePhase::CreatingOrder;
         session.save(record).await?;
@@ -81,7 +82,7 @@ impl IssueService {
             return Err(IssueError::InvalidInput("newOrder must return HTTP 201"));
         }
         // Save the Location before parsing its body; malformed JSON must not lose recovery.
-        let location = self.client.account_location(&response)?;
+        let location = self.client.location(&response)?;
         record.order_url = Some(location.clone());
         session.save(record).await?;
         tracing::debug!(operation_id = %record.operation_id, has_order_url = true, "newOrder Location checkpoint persisted");
@@ -110,7 +111,8 @@ impl IssueService {
             .finalize
             .clone();
         let csr = URL_SAFE_NO_PAD.encode(session.csr().await?);
-        let body = json_payload(&FinalizeRequest { csr: &csr })?;
+        let body =
+            serde_json::to_vec(&FinalizeRequest { csr: &csr }).map_err(TransportError::Json)?;
         record.finalize_submitted = SubmissionState::Submitted;
         record.phase = IssuancePhase::Finalizing;
         session.save(record).await?;

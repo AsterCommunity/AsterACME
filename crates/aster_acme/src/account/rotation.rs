@@ -2,10 +2,7 @@
 
 use crate::account::{AccountError, AccountRecord, AccountService};
 use crate::storage::account::{AccountRotation, AccountRotationStore};
-use crate::{
-    crypto::JwsSigner,
-    transport::{TransportError, json_payload},
-};
+use crate::{crypto::JwsSigner, transport::TransportError};
 use aster_acme_core::account::{AccountAction, AccountOperation, KeyRotation, KeyRotationPhase};
 use aster_acme_protocol::account::AccountObject;
 use std::sync::Arc;
@@ -216,7 +213,7 @@ impl AccountService {
             phase: KeyRotationPhase::Prepared,
         });
         session.save(record).await?;
-        let payload = json_payload(&inner)?;
+        let payload = serde_json::to_vec(&inner).map_err(TransportError::Json)?;
         let submitted = std::sync::atomic::AtomicBool::new(false);
         let response = self
             .client

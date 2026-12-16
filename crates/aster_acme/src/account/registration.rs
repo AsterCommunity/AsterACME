@@ -5,7 +5,7 @@ use crate::account::{
     validate_contacts,
 };
 use crate::storage::account::AccountLease;
-use crate::{crypto::JwsSigner, transport::json_payload};
+use crate::{crypto::JwsSigner, transport::TransportError};
 use aster_acme_core::account::{AccountAction, AccountOperation, AccountRecordState};
 use aster_acme_protocol::url::AcmeUrl;
 use aster_acme_protocol::{
@@ -96,7 +96,7 @@ impl AccountService {
             }
             Err(error) => return Err(error),
         };
-        let account_url = self.client.account_location(&response)?;
+        let account_url = self.client.location(&response)?;
         if !matches!(
             response.status,
             reqwest::StatusCode::OK | reqwest::StatusCode::CREATED
@@ -163,7 +163,7 @@ impl AccountService {
         if response.status != reqwest::StatusCode::OK {
             return Err(AccountError::InvalidResponse);
         }
-        let account_url = self.client.account_location(&response)?;
+        let account_url = self.client.location(&response)?;
         let account: AccountObject =
             serde_json::from_slice(&response.body).map_err(|_| AccountError::InvalidResponse)?;
         record.account_url = Some(account_url.clone());
@@ -296,15 +296,17 @@ impl AccountService {
             (Some(_), true) | (None, _) => None,
         };
         let body = if only_return_existing {
-            json_payload(&FindAccountRequest {
+            serde_json::to_vec(&FindAccountRequest {
                 only_return_existing: true,
-            })?
+            })
+            .map_err(TransportError::Json)?
         } else {
-            json_payload(&NewAccountRequest {
+            serde_json::to_vec(&NewAccountRequest {
                 contact: (!record.contacts.is_empty()).then_some(record.contacts.as_slice()),
                 terms_of_service_agreed: record.accepted_terms_url.as_ref().map(|_| true),
                 external_account_binding: binding.as_ref(),
-            })?
+            })
+            .map_err(TransportError::Json)?
         };
         let response = self
             .client

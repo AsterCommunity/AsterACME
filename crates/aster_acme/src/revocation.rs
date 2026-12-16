@@ -4,7 +4,7 @@ use crate::{
     issuance::IssueError,
     solver::ExecutionContext,
     storage::revocation::RevocationSession,
-    transport::{AcmeClient, AcmeResponse, TransportError, json_payload},
+    transport::{AcmeClient, AcmeResponse, TransportError},
 };
 use aster_acme_core::revocation::{RevocationAction, RevocationState, revocation_action};
 use aster_acme_protocol::{
@@ -230,10 +230,11 @@ impl RevocationService {
                 .ok_or(IssueError::RevocationInput(
                     "CA does not advertise certificate revocation",
                 ))?;
-        let payload = json_payload(&RevocationRequest {
+        let payload = serde_json::to_vec(&RevocationRequest {
             certificate: URL_SAFE_NO_PAD.encode(&target.certificate_der),
             reason,
-        })?;
+        })
+        .map_err(TransportError::Json)?;
         let previous = record.clone();
         record.state = RevocationState::Pending;
         record.reason = reason;

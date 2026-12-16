@@ -13,7 +13,7 @@ use crate::solver::ChallengeSolver;
 use crate::storage::issuance::IssueSession;
 use crate::{
     challenge::PublicationAccountProof, identifier::authorization_identifier,
-    transport::json_payload,
+    transport::TransportError,
 };
 use aster_acme_core::{
     machine::{ChallengeAction, challenge_action},
@@ -251,7 +251,8 @@ impl IssueService {
                     {
                         return Err(IssueError::Expired);
                     }
-                    let payload = json_payload(&AcknowledgeRequest {})?;
+                    let payload =
+                        serde_json::to_vec(&AcknowledgeRequest {}).map_err(TransportError::Json)?;
                     let response = match execution.context.run(self.post(&url, &payload)).await? {
                         Ok(response) => response,
                         Err(

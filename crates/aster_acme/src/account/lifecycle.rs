@@ -3,7 +3,7 @@
 use crate::account::{
     AccountError, AccountService, AcmeAccount, ContactUpdateError, validate_contacts,
 };
-use crate::{crypto::JwsSigner, transport::json_payload};
+use crate::{crypto::JwsSigner, transport::TransportError};
 use aster_acme_core::{
     account::{AccountAction, AccountOperation, DeactivationState},
     protocol::AccountStatus,
@@ -48,7 +48,8 @@ impl AccountService {
                 .ok_or(AccountError::AccountDoesNotExist)?;
             record.contacts.clone_from(&contacts);
             self.store.save(&record, &lease).await?;
-            let payload = json_payload(&AccountUpdateRequest { contact: &contacts })?;
+            let payload = serde_json::to_vec(&AccountUpdateRequest { contact: &contacts })
+                .map_err(TransportError::Json)?;
             Ok::<_, AccountError>((record, account_url, payload, lease))
         }
         .await
@@ -215,9 +216,10 @@ impl AccountService {
                 &account_url,
                 signer,
                 Some(&account_url),
-                &json_payload(&AccountStatusRequest {
+                &serde_json::to_vec(&AccountStatusRequest {
                     status: AccountStatus::Deactivated,
-                })?,
+                })
+                .map_err(TransportError::Json)?,
             )
             .await?;
         if response.status != reqwest::StatusCode::OK {
