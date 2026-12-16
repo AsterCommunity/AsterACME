@@ -71,12 +71,6 @@ aster_forge_macros::wire_enum! {
     }
 }
 
-impl std::fmt::Display for ProblemKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&String::from(self.clone()))
-    }
-}
-
 fn default_problem_kind() -> ProblemKind {
     ProblemKind::Unknown("about:blank".into())
 }

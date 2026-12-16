@@ -364,7 +364,7 @@ async fn terminal_authorization_and_selected_challenge_failures_keep_problem_and
         else {
             panic!("expected authorization failure");
         };
-        assert_eq!(String::from(actual), status);
+        assert_eq!(actual.as_str(), status);
         assert_eq!(problem.kind, ProblemKind::Dns);
         assert_eq!(problem.detail.as_deref(), Some("TXT missing"));
         assert_eq!(problem.subproblems.len(), 1);

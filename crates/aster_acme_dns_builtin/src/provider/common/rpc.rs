@@ -153,7 +153,8 @@ pub(in crate::provider) fn api_error(
                     let value = std::str::from_utf8(value).ok()?.trim();
                     value.parse::<u64>().ok().or_else(|| {
                         let date = httpdate::parse_http_date(value).ok()?;
-                        let delta = date.duration_since(std::time::SystemTime::now()).ok()?;
+                        let now = std::time::SystemTime::from(time::OffsetDateTime::now_utc());
+                        let delta = date.duration_since(now).ok()?;
                         Some(
                             delta
                                 .as_secs()
