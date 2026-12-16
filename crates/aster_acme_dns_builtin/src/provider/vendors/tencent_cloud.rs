@@ -585,7 +585,7 @@ struct ErrorBody {
 }
 
 /// Documented error codes that prove the request was refused. Common codes
-/// (`AuthFailure.*`, `RequestLimitExceeded.*`) are on the DNSPod error-code page, the
+/// (`AuthFailure.*`, `RequestLimitExceeded.*`) are on the `DNSPod` error-code page, the
 /// DNSPod-specific ones in the SDK's error list. `InvalidParameter.RecordExist`,
 /// `InvalidParameterValue.RecordExist` and `InvalidParameterValue.TTLTooSmall` appear in
 /// neither as of 2026-12-17 and are kept from the original live observations.

@@ -345,22 +345,9 @@ impl RegisteredProvider {
                     if kind == RequestKind::Mutation {
                         write_permitted = false;
                     }
-                    if execution.expired() {
-                        event = ProviderEvent::Http(Err(HttpFailure {
-                            code: ProviderErrorCode::ProviderTimeout,
-                            side_effect: SideEffect::None,
-                        }));
-                        continue;
-                    }
-                    mutated |= kind == RequestKind::Mutation;
-                    let response = execution
-                        .run(self.host.http.execute(request, execution))
-                        .await
-                        .unwrap_or(Err(HttpFailure {
-                            code: ProviderErrorCode::ProviderTimeout,
-                            side_effect: kind.side_effect_if_failed(),
-                        }));
-                    event = ProviderEvent::Http(response);
+                    // An expired invocation never dispatches, so nothing can have changed.
+                    mutated |= kind == RequestKind::Mutation && !execution.expired();
+                    event = ProviderEvent::Http(self.exchange(request, execution).await);
                 }
                 ProviderEffect::Checkpoint(state) => {
                     if state.version == 0
@@ -408,6 +395,26 @@ impl RegisteredProvider {
             }
         }
         Err(interrupted(mutated))
+    }
+
+    /// Send one request within the execution bounds; an expired invocation sends nothing.
+    async fn exchange(
+        &self,
+        request: HttpRequest,
+        execution: &ProviderExecution,
+    ) -> Result<HttpResponse, HttpFailure> {
+        let timeout = |side_effect| HttpFailure {
+            code: ProviderErrorCode::ProviderTimeout,
+            side_effect,
+        };
+        if execution.expired() {
+            return Err(timeout(SideEffect::None));
+        }
+        let kind = request.kind;
+        execution
+            .run(self.host.http.execute(request, execution))
+            .await
+            .unwrap_or(Err(timeout(kind.side_effect_if_failed())))
     }
 
     async fn bind_external(

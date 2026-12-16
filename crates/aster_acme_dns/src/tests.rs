@@ -689,6 +689,10 @@ fn provider_error_renders_its_context_once_in_a_fixed_order() {
     );
 }
 
+fn name<'a>(zone: &'a (&'static str, &'static str)) -> &'a str {
+    zone.1
+}
+
 #[test]
 fn zone_matching_respects_labels_and_reports_missing_or_ambiguous_zones() {
     use crate::routing::{ZoneMatch, longest_zone, zone_contains};
@@ -704,9 +708,6 @@ fn zone_matching_respects_labels_and_reports_missing_or_ambiguous_zones() {
         ("3", "a.example.com."),
         ("4", "b.example.com."),
     ];
-    fn name<'a>(zone: &'a (&'static str, &'static str)) -> &'a str {
-        zone.1
-    }
     assert_eq!(
         longest_zone(&zones, name, "_acme-challenge.a.example.com.")
             .unwrap()

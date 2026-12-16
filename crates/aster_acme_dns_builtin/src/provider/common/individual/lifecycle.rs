@@ -142,7 +142,7 @@ impl<A: IndividualApi> Operation<A> {
     }
 
     fn decide(&mut self, observation: Observation) -> Result<ProviderEffect, OperationError> {
-        match next(&self.context(), &self.phase, observation) {
+        match next(self.context(), &self.phase, observation) {
             Decision::Read => self.read(),
             Decision::Wait => {
                 let until = self
@@ -215,16 +215,12 @@ impl<A: IndividualApi> Operation<A> {
     }
 
     fn read(&mut self) -> Result<ProviderEffect, OperationError> {
-        let request = match self.phase.record_id() {
-            Some(id) => {
-                let request = self.api.inspect(self.zone()?, id)?;
-                return Ok(self.http(request, Stage::Inspect));
-            }
-            None => {
-                self.scan = Scan::default();
-                self.api.list(self.zone()?, self.relative()?, 1)?
-            }
-        };
+        if let Some(id) = self.phase.record_id() {
+            let request = self.api.inspect(self.zone()?, id)?;
+            return Ok(self.http(request, Stage::Inspect));
+        }
+        self.scan = Scan::default();
+        let request = self.api.list(self.zone()?, self.relative()?, 1)?;
         Ok(self.http(request, Stage::List(1)))
     }
 

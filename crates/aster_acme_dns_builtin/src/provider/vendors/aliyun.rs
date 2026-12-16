@@ -577,7 +577,7 @@ struct AliyunErrorBody {
 /// `DomainRecordConflict`, `InvalidDomainName.NoExist`, the `Invalid*` parameter codes) come
 /// from the Alidns error-code list; `Throttling.*`, `InvalidAccessKeyId.NotFound`,
 /// `SignatureDoesNotMatch`, `InvalidSecurityToken.Expired` and `Forbidden.*` are the
-/// OpenAPI gateway's common codes.
+/// `OpenAPI` gateway's common codes.
 /// <https://help.aliyun.com/document_detail/2355841.html>
 /// <https://api.aliyun.com/document/Alidns/2015-01-09/errorCode>
 fn classify(code: Option<&str>) -> Option<(ProviderErrorCode, &'static str)> {

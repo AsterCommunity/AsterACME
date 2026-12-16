@@ -24,8 +24,11 @@ fn zone_fields(phase: &str) -> Value {
 }
 
 fn with(mut base: Value, extra: Value) -> Value {
-    for (key, value) in extra.as_object().unwrap() {
-        base[key] = value.clone();
+    let Value::Object(extra) = extra else {
+        panic!("extra fields are a JSON object")
+    };
+    for (key, value) in extra {
+        base[key] = value;
     }
     base
 }

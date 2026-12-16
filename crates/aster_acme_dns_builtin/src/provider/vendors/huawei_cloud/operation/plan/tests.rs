@@ -230,6 +230,10 @@ fn key_rows_of_the_table() {
             ProviderErrorCode::RecordNotOwned
         ));
     }
+}
+
+#[test]
+fn cleanup_rows_of_the_table() {
     // Cleanup keeps later values and confirms its own write by absence.
     let presented = Phase::Presented {
         recordset_id: "rs-1".into(),

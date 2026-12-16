@@ -1,6 +1,15 @@
 //! Publication markers: a vendor-chosen prefix followed by the publication ID.
 
 /// Prefix used where the vendor's note field has room for it.
+#[cfg_attr(
+    not(any(
+        test,
+        feature = "cloudflare",
+        feature = "tencent_cloud",
+        feature = "huawei_cloud"
+    )),
+    expect(dead_code, reason = "Alibaba Cloud DNS uses its own shorter prefix")
+)]
 pub(in crate::provider) const ASTERACME: &str = "asteracme-";
 
 pub(in crate::provider) fn marker(prefix: &str, publication_id: &str) -> String {

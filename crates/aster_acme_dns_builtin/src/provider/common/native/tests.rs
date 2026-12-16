@@ -25,84 +25,85 @@ fn details(classified: bool) -> ApiErrorDetails {
     }
 }
 
+/// (status, vendor classified?, expected code, side effect of a failed mutation)
+const TABLE: [(u16, bool, ProviderErrorCode, SideEffect); 12] = [
+    (
+        200,
+        true,
+        ProviderErrorCode::RecordConflict,
+        SideEffect::None,
+    ),
+    (
+        200,
+        false,
+        ProviderErrorCode::InternalError,
+        SideEffect::Unknown,
+    ),
+    (
+        400,
+        true,
+        ProviderErrorCode::RecordConflict,
+        SideEffect::None,
+    ),
+    (
+        400,
+        false,
+        ProviderErrorCode::InternalError,
+        SideEffect::Unknown,
+    ),
+    (
+        401,
+        false,
+        ProviderErrorCode::AuthenticationFailed,
+        SideEffect::Unknown,
+    ),
+    (
+        403,
+        false,
+        ProviderErrorCode::AuthorizationDenied,
+        SideEffect::Unknown,
+    ),
+    (
+        404,
+        true,
+        ProviderErrorCode::RecordConflict,
+        SideEffect::None,
+    ),
+    (
+        408,
+        true,
+        ProviderErrorCode::ProviderTimeout,
+        SideEffect::Unknown,
+    ),
+    (
+        429,
+        false,
+        ProviderErrorCode::RateLimited,
+        SideEffect::Unknown,
+    ),
+    (
+        500,
+        true,
+        ProviderErrorCode::ProviderUnavailable,
+        SideEffect::Unknown,
+    ),
+    (
+        503,
+        false,
+        ProviderErrorCode::ProviderUnavailable,
+        SideEffect::Unknown,
+    ),
+    (
+        301,
+        false,
+        ProviderErrorCode::InternalError,
+        SideEffect::Unknown,
+    ),
+];
+
 #[test]
 fn status_and_vendor_classification_table_decides_code_and_side_effect() {
-    // (status, vendor classified?, expected code, mutation side effect)
-    let table = [
-        (
-            200,
-            true,
-            ProviderErrorCode::RecordConflict,
-            SideEffect::None,
-        ),
-        (
-            200,
-            false,
-            ProviderErrorCode::InternalError,
-            SideEffect::Unknown,
-        ),
-        (
-            400,
-            true,
-            ProviderErrorCode::RecordConflict,
-            SideEffect::None,
-        ),
-        (
-            400,
-            false,
-            ProviderErrorCode::InternalError,
-            SideEffect::Unknown,
-        ),
-        (
-            401,
-            false,
-            ProviderErrorCode::AuthenticationFailed,
-            SideEffect::Unknown,
-        ),
-        (
-            403,
-            false,
-            ProviderErrorCode::AuthorizationDenied,
-            SideEffect::Unknown,
-        ),
-        (
-            404,
-            true,
-            ProviderErrorCode::RecordConflict,
-            SideEffect::None,
-        ),
-        // A timeout or server failure never proves a rejection, even with a vendor code.
-        (
-            408,
-            true,
-            ProviderErrorCode::ProviderTimeout,
-            SideEffect::Unknown,
-        ),
-        (
-            429,
-            false,
-            ProviderErrorCode::RateLimited,
-            SideEffect::Unknown,
-        ),
-        (
-            500,
-            true,
-            ProviderErrorCode::ProviderUnavailable,
-            SideEffect::Unknown,
-        ),
-        (
-            503,
-            false,
-            ProviderErrorCode::ProviderUnavailable,
-            SideEffect::Unknown,
-        ),
-        (
-            301,
-            false,
-            ProviderErrorCode::InternalError,
-            SideEffect::Unknown,
-        ),
-    ];
+    let table = TABLE;
     for (status, classified, code, side_effect) in table {
         let mutation = api_error(
             &response(status, &[]),

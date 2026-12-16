@@ -1,7 +1,7 @@
 //! Zone resolution before any record is read: complete discovery or the pinned zone.
 use crate::provider::common::individual::{
     api::{IndividualApi, Page, Zone, ZoneSource},
-    lifecycle::{Operation, Stage},
+    lifecycle::{Operation, Scan, Stage},
 };
 use crate::provider::common::native::invalid;
 use aster_acme_dns::{
@@ -94,7 +94,7 @@ impl<A: IndividualApi> Operation<A> {
             )
             .into());
         }
-        self.scan = Default::default();
+        self.scan = Scan::default();
         self.zone = Some(zone);
         self.checkpoint(Stage::ZoneSaved)
     }

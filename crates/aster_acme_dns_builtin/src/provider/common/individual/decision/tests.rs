@@ -130,7 +130,7 @@ fn contexts() -> Vec<Context> {
 }
 
 /// Whether the observation can follow the phase at all.
-fn possible(context: &Context, phase: &Phase, observation: &Observation) -> bool {
+fn possible(context: Context, phase: &Phase, observation: &Observation) -> bool {
     if !context.cleanup && matches!(phase, Phase::DeleteIntent { .. }) {
         return false;
     }
@@ -154,9 +154,9 @@ fn every_transition_keeps_the_lifecycle_invariants() {
         for phase in phases() {
             for observation in observations() {
                 let label = format!("{context:?} / {phase:?} / {observation:?}");
-                let possible = possible(&context, &phase, &observation);
+                let possible = possible(context, &phase, &observation);
                 let resumed = matches!(observation, Observation::Resumed);
-                let decision = next(&context, &phase, observation);
+                let decision = next(context, &phase, observation);
                 checked += 1;
                 if !possible {
                     assert!(
@@ -248,7 +248,7 @@ fn not_owned(decision: &Decision, side_effect: SideEffect) -> bool {
 
 #[test]
 fn listings_create_borrow_reconcile_or_refuse() {
-    let decide = |phase: &Phase, listing| next(&PRESENT, phase, Observation::Listed(listing));
+    let decide = |phase: &Phase, listing| next(PRESENT, phase, Observation::Listed(listing));
     assert!(matches!(
         decide(&Phase::Resolved, Listing::default()),
         Decision::Save {
@@ -303,7 +303,7 @@ fn listings_create_borrow_reconcile_or_refuse() {
     };
     assert!(not_owned(
         &next(
-            &exhausted,
+            exhausted,
             &Phase::CreateIntent,
             Observation::Listed(Listing::default())
         ),
@@ -316,7 +316,7 @@ fn listings_create_borrow_reconcile_or_refuse() {
     };
     assert!(not_owned(
         &next(
-            &after,
+            after,
             &Phase::CreateIntent,
             Observation::Listed(Listing::default())
         ),
@@ -329,7 +329,7 @@ fn inspection_gives_receipts_remarks_and_deletes_only_for_the_exact_record() {
     let created = Phase::Created { id: "1".into() };
     assert!(matches!(
         next(
-            &PRESENT,
+            PRESENT,
             &created,
             Observation::Inspected(Some(facts("1", MarkerState::Ours)))
         ),
@@ -340,7 +340,7 @@ fn inspection_gives_receipts_remarks_and_deletes_only_for_the_exact_record() {
     ));
     assert!(not_owned(
         &next(
-            &PRESENT,
+            PRESENT,
             &created,
             Observation::Inspected(Some(facts("1", MarkerState::Absent)))
         ),
@@ -348,7 +348,7 @@ fn inspection_gives_receipts_remarks_and_deletes_only_for_the_exact_record() {
     ));
     assert!(matches!(
         next(
-            &CLEANUP,
+            CLEANUP,
             &created,
             Observation::Inspected(Some(facts("1", MarkerState::Ours)))
         ),
@@ -359,18 +359,18 @@ fn inspection_gives_receipts_remarks_and_deletes_only_for_the_exact_record() {
     ));
     assert!(not_owned(
         &next(
-            &CLEANUP,
+            CLEANUP,
             &created,
             Observation::Inspected(Some(facts("1", MarkerState::Operator)))
         ),
         SideEffect::None
     ));
     assert!(matches!(
-        next(&CLEANUP, &created, Observation::Inspected(None)),
+        next(CLEANUP, &created, Observation::Inspected(None)),
         Decision::Finish(Ok(Outcome::Cleaned(CleanupStatus::AlreadyAbsent)))
     ));
     assert!(matches!(
-        next(&PRESENT, &created, Observation::Inspected(None)),
+        next(PRESENT, &created, Observation::Inspected(None)),
         Decision::Wait
     ));
 
@@ -381,7 +381,7 @@ fn inspection_gives_receipts_remarks_and_deletes_only_for_the_exact_record() {
     let remark = Phase::RemarkIntent { id: "1".into() };
     assert!(matches!(
         next(
-            &after,
+            after,
             &remark,
             Observation::Inspected(Some(facts("1", MarkerState::Absent)))
         ),
@@ -392,7 +392,7 @@ fn inspection_gives_receipts_remarks_and_deletes_only_for_the_exact_record() {
     ));
     assert!(matches!(
         next(
-            &after,
+            after,
             &remark,
             Observation::Inspected(Some(facts("1", MarkerState::Ours)))
         ),
@@ -404,7 +404,7 @@ fn inspection_gives_receipts_remarks_and_deletes_only_for_the_exact_record() {
     for operator in [MarkerState::Operator, MarkerState::OtherPublication] {
         assert!(not_owned(
             &next(
-                &after,
+                after,
                 &remark,
                 Observation::Inspected(Some(facts("1", operator)))
             ),
@@ -414,7 +414,7 @@ fn inspection_gives_receipts_remarks_and_deletes_only_for_the_exact_record() {
     // A marked record must keep its marker even where marking happens after create.
     assert!(not_owned(
         &next(
-            &after,
+            after,
             &Phase::Marked { id: "1".into() },
             Observation::Inspected(Some(facts("1", MarkerState::Absent)))
         ),

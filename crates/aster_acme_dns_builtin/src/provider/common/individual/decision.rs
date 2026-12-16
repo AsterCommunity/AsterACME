@@ -184,7 +184,7 @@ pub(in crate::provider) enum Decision {
 }
 
 pub(in crate::provider) fn next(
-    context: &Context,
+    context: Context,
     phase: &Phase,
     observation: Observation,
 ) -> Decision {
@@ -247,7 +247,7 @@ pub(in crate::provider) fn next(
     }
 }
 
-fn listed(context: &Context, phase: &Phase, listing: Listing) -> Decision {
+fn listed(context: Context, phase: &Phase, listing: Listing) -> Decision {
     let uncertain = matches!(phase, Phase::CreateIntent);
     match listing.ours {
         Ours::Conflicting => return Decision::Finish(Err(not_owned(true))),
@@ -295,7 +295,7 @@ fn listed(context: &Context, phase: &Phase, listing: Listing) -> Decision {
     }
 }
 
-fn inspected(context: &Context, phase: &Phase, id: &str, record: Option<Facts>) -> Decision {
+fn inspected(context: Context, phase: &Phase, id: &str, record: Option<Facts>) -> Decision {
     if context.cleanup && matches!(phase, Phase::RemarkIntent { .. }) {
         return Decision::Invariant("cleanup of a record that was never marked");
     }

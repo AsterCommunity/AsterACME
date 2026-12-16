@@ -117,8 +117,7 @@ pub(super) fn decide(
             Phase::Resolved | Phase::Rejected => {
                 let mut desired = observed
                     .as_ref()
-                    .map(|set| set.values.clone())
-                    .unwrap_or_default();
+                    .map_or_else(BTreeSet::new, |set| set.values.clone());
                 desired.insert(target.to_owned());
                 Decision::Write {
                     kind: if observed.is_some() {

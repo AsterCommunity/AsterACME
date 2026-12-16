@@ -35,9 +35,9 @@ pub(super) struct Checkpoint {
 pub(super) enum Phase {
     /// Nothing was written by this publication.
     Resolved,
-    /// A publication write may be in flight; the ID is set once the RRset is known.
+    /// A publication write may be in flight; the ID is set once the `RRset` is known.
     PresentIntent { recordset_id: Option<String> },
-    /// The value is published in this RRset.
+    /// The value is published in this `RRset`.
     Presented {
         recordset_id: String,
         ownership: RecordOwnership,
@@ -110,58 +110,61 @@ impl Checkpoint {
     }
 }
 
+/// The seven checkpoint variants v0.1.0-alpha.4 wrote.
+// TODO(v0.1.0-beta.1): remove together with alpha.4 checkpoint support.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", tag = "phase", deny_unknown_fields)]
+enum Legacy {
+    ProjectResolved {
+        project_id: String,
+        resolved_project_id: Option<String>,
+    },
+    ZoneResolved {
+        zone_id: String,
+        zone_name: String,
+        resolved_project_id: Option<String>,
+    },
+    PresentIntent {
+        zone_id: String,
+        zone_name: String,
+        recordset_id: Option<String>,
+        #[expect(dead_code, reason = "alpha.4 echo of the RRset text, read and dropped")]
+        original_description: String,
+        resolved_project_id: Option<String>,
+    },
+    Presented {
+        zone_id: String,
+        zone_name: String,
+        recordset_id: String,
+        #[expect(dead_code, reason = "alpha.4 echo of the RRset text, read and dropped")]
+        original_description: String,
+        created: bool,
+        resolved_project_id: Option<String>,
+    },
+    CleanupIntent {
+        zone_id: String,
+        zone_name: String,
+        recordset_id: String,
+        #[expect(dead_code, reason = "alpha.4 echo of the RRset text, read and dropped")]
+        original_description: String,
+        resolved_project_id: Option<String>,
+    },
+    Cleaned {
+        recordset_id: String,
+        status: CleanupStatus,
+        resolved_project_id: Option<String>,
+    },
+    Rejected {
+        zone_id: String,
+        zone_name: String,
+        resolved_project_id: Option<String>,
+    },
+}
+
 /// Convert a checkpoint written by v0.1.0-alpha.4: seven `phase`-tagged variants with the
 /// zone repeated in most of them, plus a `resolved_project_id` key added beside the tag.
 // TODO(v0.1.0-beta.1): remove together with alpha.4 checkpoint support.
 fn legacy_checkpoint(data: Value) -> Result<Checkpoint, OperationError> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "snake_case", tag = "phase", deny_unknown_fields)]
-    enum Legacy {
-        ProjectResolved {
-            project_id: String,
-            resolved_project_id: Option<String>,
-        },
-        ZoneResolved {
-            zone_id: String,
-            zone_name: String,
-            resolved_project_id: Option<String>,
-        },
-        PresentIntent {
-            zone_id: String,
-            zone_name: String,
-            recordset_id: Option<String>,
-            #[expect(dead_code, reason = "alpha.4 echo of the RRset text, read and dropped")]
-            original_description: String,
-            resolved_project_id: Option<String>,
-        },
-        Presented {
-            zone_id: String,
-            zone_name: String,
-            recordset_id: String,
-            #[expect(dead_code, reason = "alpha.4 echo of the RRset text, read and dropped")]
-            original_description: String,
-            created: bool,
-            resolved_project_id: Option<String>,
-        },
-        CleanupIntent {
-            zone_id: String,
-            zone_name: String,
-            recordset_id: String,
-            #[expect(dead_code, reason = "alpha.4 echo of the RRset text, read and dropped")]
-            original_description: String,
-            resolved_project_id: Option<String>,
-        },
-        Cleaned {
-            recordset_id: String,
-            status: CleanupStatus,
-            resolved_project_id: Option<String>,
-        },
-        Rejected {
-            zone_id: String,
-            zone_name: String,
-            resolved_project_id: Option<String>,
-        },
-    }
     let zone = |id: String, name: String| -> Result<Option<Zone>, OperationError> {
         Ok(Some(Zone {
             id,

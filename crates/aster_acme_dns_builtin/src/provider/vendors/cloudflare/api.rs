@@ -99,7 +99,7 @@ impl Cloudflare {
         }
     }
 
-    fn record(&self, record: CfRecord, zone: &Zone) -> Result<Record, ProviderError> {
+    fn record(record: CfRecord, zone: &Zone) -> Result<Record, ProviderError> {
         let owner = absolute_name(&record.name).map_err(|_| invalid(RequestKind::Read))?;
         let relative = zone
             .relative(&owner)
@@ -216,7 +216,7 @@ impl IndividualApi for Cloudflare {
                 .result
                 .ok_or_else(|| invalid(RequestKind::Read))?
                 .into_iter()
-                .map(|record| self.record(record, zone))
+                .map(|record| Self::record(record, zone))
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -240,7 +240,7 @@ impl IndividualApi for Cloudflare {
         }
         let envelope: Envelope<CfRecord> = payload(&response, RequestKind::Read)?;
         let record = envelope.result.ok_or_else(|| invalid(RequestKind::Read))?;
-        self.record(record, zone).map(Some)
+        Self::record(record, zone).map(Some)
     }
 
     fn create(

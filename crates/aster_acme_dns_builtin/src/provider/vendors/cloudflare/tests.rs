@@ -22,9 +22,10 @@ pub(super) const REC: &str = "11111111111111111111111111111111";
 const TOKEN: &str = "sensitive-sentinel";
 
 pub(super) fn settings(custom: Value) -> BackendSettings {
-    BackendSettings::Native {
-        custom: custom.as_object().unwrap().clone(),
-    }
+    let Value::Object(custom) = custom else {
+        panic!("settings are a JSON object")
+    };
+    BackendSettings::Native { custom }
 }
 
 pub(super) fn factory(zone: Option<&str>) -> Arc<dyn OperationFactory> {
@@ -59,18 +60,16 @@ fn respond(status: u16, body: &Value) -> ProviderEvent {
 }
 
 pub(super) fn ok(result: Value) -> ProviderEvent {
-    respond(
-        200,
-        &json!({"success": true, "errors": [], "result": result}),
-    )
+    let mut body = json!({"success": true, "errors": []});
+    body["result"] = result;
+    respond(200, &body)
 }
 
 pub(super) fn page(result: Value, page: u32, total: u32) -> ProviderEvent {
-    respond(
-        200,
-        &json!({"success": true, "errors": [], "result": result,
-            "result_info": {"page": page, "per_page": 50, "total_count": total}}),
-    )
+    let mut body = json!({"success": true, "errors": [],
+        "result_info": {"page": page, "per_page": 50, "total_count": total}});
+    body["result"] = result;
+    respond(200, &body)
 }
 
 fn rejected(status: u16, code: u64) -> ProviderEvent {

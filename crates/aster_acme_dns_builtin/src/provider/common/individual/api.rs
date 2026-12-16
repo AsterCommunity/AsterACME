@@ -56,6 +56,10 @@ pub(in crate::provider) struct Page<T> {
 /// Where the publication marker lives on a record.
 pub(in crate::provider) enum Marking<'a> {
     /// The create request carries the marker.
+    #[cfg_attr(
+        not(any(test, feature = "cloudflare", feature = "tencent_cloud")),
+        expect(dead_code, reason = "Alibaba Cloud DNS alone marks after create")
+    )]
     Inline,
     /// The marker is set by a separate request after the record exists.
     #[cfg_attr(
@@ -68,6 +72,10 @@ pub(in crate::provider) enum Marking<'a> {
 /// Lower TTL bound passed to [`IndividualApi::create`].
 pub(in crate::provider) enum MinimumTtl<'a> {
     /// The vendor's create request applies its own documented range.
+    #[cfg_attr(
+        not(any(test, feature = "cloudflare", feature = "tencent_cloud")),
+        expect(dead_code, reason = "Alibaba Cloud DNS alone reads a per-zone bound")
+    )]
     Documented,
     /// The bound depends on the zone's plan; read it once per operation.
     #[cfg_attr(

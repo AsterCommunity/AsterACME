@@ -48,9 +48,10 @@ pub(super) fn record() -> DnsRecord {
 }
 
 pub(super) fn settings(custom: Value) -> BackendSettings {
-    BackendSettings::Native {
-        custom: custom.as_object().unwrap().clone(),
-    }
+    let Value::Object(custom) = custom else {
+        panic!("settings are a JSON object")
+    };
+    BackendSettings::Native { custom }
 }
 
 pub(super) fn factory() -> Factory {
