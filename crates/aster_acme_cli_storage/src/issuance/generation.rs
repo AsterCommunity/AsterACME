@@ -8,7 +8,7 @@ use crate::issuance::{
 };
 use crate::issuance::{publication, removal};
 use crate::toml_file::{ensure_real_dir, read_private};
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 impl CliIssueStore {
     pub(super) async fn initialize(
@@ -24,7 +24,9 @@ impl CliIssueStore {
                 .map_err(|_| failure("provider registry is busy or unsafe"))?;
         let name = match &input {
             Initialization::New(request) => &request.name,
-            Initialization::Renewal(name) | Initialization::Scheduled { name, .. } => name,
+            Initialization::Renewal(name)
+            | Initialization::Scheduled { name, .. }
+            | Initialization::Rekey { name, .. } => name,
         };
         let lease = self.lease(name).await?;
         let slot = self.slot(name);
@@ -35,26 +37,20 @@ impl CliIssueStore {
                 return Ok(RenewalPreparation::NotDue(Box::new(in_use)));
             }
             let renewal_of = prepare_initialization(&slot, &input, &account)?;
-            let request = initialize_definition(&slot, input, &account)?;
+            let request = initialize_definition(&slot, &input, &account)?;
             let generations = read_generations(&slot, &request.name)?;
             if let Some(record) = aster_acme::renewal::admission::existing(
                 &generations,
                 renewal_of.as_ref(),
                 time::OffsetDateTime::now_utc(),
             )? {
-                let generation = slot.join(record.generation_name());
-                check_material(&generation, record)?;
-                return Ok(RenewalPreparation::Ready(Box::new(Session::new(
-                    slot,
-                    generation,
-                    lease,
-                    record.clone(),
-                ))));
+                return resume_existing(&slot, &input, record, lease);
             }
             if generations.len() >= 1024 {
                 return Err(failure("certificate generation limit reached"));
             }
             let operation_id = new_operation_id()?;
+            advance_definition(&slot, &input)?;
             let material = certificate::generate(&request.identifiers, request.key_algorithm)?;
             let record = IssueRecord {
                 is_in_use: false,
@@ -129,6 +125,11 @@ fn recover_and_check_schedule(
             immediate,
             ..
         } => check_renewal_schedule(slot, expected_in_use, *immediate),
+        Initialization::Rekey {
+            expected_in_use,
+            key_algorithm,
+            ..
+        } => check_rekey(slot, expected_in_use, *key_algorithm),
         Initialization::New(_) | Initialization::Renewal(_) => Ok(None),
     }
 }
@@ -139,10 +140,16 @@ fn validate_initialization(
 ) -> Result<(), IssueError> {
     match input {
         Initialization::New(request) => validate_request(request, account),
-        Initialization::Renewal(_) | Initialization::Scheduled { .. } if !account.is_usable() => {
+        Initialization::Renewal(_)
+        | Initialization::Scheduled { .. }
+        | Initialization::Rekey { .. }
+            if !account.is_usable() =>
+        {
             Err(failure("renewal requires an active account"))
         }
-        Initialization::Renewal(_) | Initialization::Scheduled { .. } => Ok(()),
+        Initialization::Renewal(_)
+        | Initialization::Scheduled { .. }
+        | Initialization::Rekey { .. } => Ok(()),
     }
 }
 
@@ -152,6 +159,47 @@ pub(super) fn check_renewal_schedule(
     immediate: bool,
 ) -> Result<Option<IssueRecord>, IssueError> {
     use aster_acme::renewal::admission::RenewalAdmission;
+    let (in_use, records) = live_in_use(slot, expected_in_use)?;
+    let now = time::OffsetDateTime::now_utc();
+    match aster_acme::renewal::admission::request(&in_use, &records, immediate, now)? {
+        RenewalAdmission::NotDue => Ok(Some(in_use)),
+        RenewalAdmission::Start | RenewalAdmission::Resume => Ok(None),
+    }
+}
+
+/// Validate the selected `in_use` generation for an explicit key change.
+/// A different algorithm bypasses the saved renewal time but never replaces
+/// an unfinished renewal generated for another algorithm.
+pub(super) fn check_rekey(
+    slot: &Path,
+    expected_in_use: &str,
+    key_algorithm: aster_acme::crypto::key_algorithm::KeyAlgorithm,
+) -> Result<Option<IssueRecord>, IssueError> {
+    let (in_use, records) = live_in_use(slot, expected_in_use)?;
+    if in_use.key_algorithm == key_algorithm {
+        // Same algorithm is not a change: keep normal due-time semantics.
+        drop(records);
+        return check_renewal_schedule(slot, expected_in_use, false);
+    }
+    let pending = records.iter().find(|record| {
+        record.resume_candidate()
+            && record
+                .renewal_of
+                .as_ref()
+                .is_some_and(|previous| previous.operation_id == in_use.operation_id)
+    });
+    match pending {
+        Some(child) if child.key_algorithm != key_algorithm => Err(failure(
+            "an unfinished renewal with another key type exists; resume or remove it before changing the key type",
+        )),
+        _ => Ok(None),
+    }
+}
+
+fn live_in_use(
+    slot: &Path,
+    expected_in_use: &str,
+) -> Result<(IssueRecord, Vec<IssueRecord>), IssueError> {
     removal::ensure_idle(slot)?;
     let config = selection(slot)?;
     if config.cert.in_use.as_deref() != Some(expected_in_use) {
@@ -171,11 +219,49 @@ pub(super) fn check_renewal_schedule(
         ));
     }
     in_use.is_in_use = true;
-    let now = time::OffsetDateTime::now_utc();
-    match aster_acme::renewal::admission::request(&in_use, &records, immediate, now)? {
-        RenewalAdmission::NotDue => Ok(Some(in_use)),
-        RenewalAdmission::Start | RenewalAdmission::Resume => Ok(None),
+    Ok((in_use, records))
+}
+
+// Unfinished renewals are only resumed by a request whose key choice matches
+// the material already generated; an explicit rekey never silently reuses
+// material generated for another algorithm.
+fn resume_existing(
+    slot: &Path,
+    input: &Initialization,
+    record: &IssueRecord,
+    lease: Arc<crate::toml_file::FileLease>,
+) -> Result<RenewalPreparation, IssueError> {
+    if let Initialization::Rekey { key_algorithm, .. } = input
+        && record.key_algorithm != *key_algorithm
+    {
+        return Err(failure(
+            "an unfinished renewal with another key type exists; resume or remove it before changing the key type",
+        ));
     }
+    let generation = slot.join(record.generation_name());
+    check_material(&generation, record)?;
+    Ok(RenewalPreparation::Ready(Box::new(Session::new(
+        slot.to_path_buf(),
+        generation,
+        lease,
+        record.clone(),
+    ))))
+}
+
+// An explicit key change advances the definition and is persisted before
+// material generation so a resumed renewal keeps the new default. Existing
+// generations keep their own recorded choice.
+fn advance_definition(slot: &Path, input: &Initialization) -> Result<(), IssueError> {
+    let Initialization::Rekey { key_algorithm, .. } = input else {
+        return Ok(());
+    };
+    let config = selection(slot)?;
+    if config.cert.key_algorithm == *key_algorithm {
+        return Ok(());
+    }
+    let mut updated = config;
+    updated.cert.key_algorithm = *key_algorithm;
+    write_selection(slot, &updated)
 }
 
 // Validate the live selection under the object lease before key generation.
@@ -188,16 +274,18 @@ fn prepare_initialization(
         Initialization::New(_) => {
             crate::toml_file::durable_private_dir(slot)?;
         }
-        Initialization::Renewal(_) | Initialization::Scheduled { .. } => {}
+        Initialization::Renewal(_)
+        | Initialization::Scheduled { .. }
+        | Initialization::Rekey { .. } => {}
     }
     ensure_real_dir(slot)?;
     private_dir(slot)?;
     removal::ensure_idle(slot)?;
     let renewal_of = match input {
         Initialization::New(_) => None,
-        Initialization::Renewal(_) | Initialization::Scheduled { .. } => {
-            predecessor(slot, account)?
-        }
+        Initialization::Renewal(_)
+        | Initialization::Scheduled { .. }
+        | Initialization::Rekey { .. } => predecessor(slot, account)?,
     };
     Ok(renewal_of)
 }
@@ -256,6 +344,11 @@ pub(super) enum Initialization {
         expected_in_use: String,
         immediate: bool,
     },
+    Rekey {
+        name: CertificateName,
+        expected_in_use: String,
+        key_algorithm: aster_acme::crypto::key_algorithm::KeyAlgorithm,
+    },
 }
 
 fn validate_request(request: &IssueRequest, account: &AccountRecord) -> Result<(), IssueError> {
@@ -269,7 +362,7 @@ fn validate_request(request: &IssueRequest, account: &AccountRecord) -> Result<(
 // The certificate lease covers definition lookup, name claiming and generation writes.
 fn initialize_definition(
     slot: &Path,
-    input: Initialization,
+    input: &Initialization,
     account: &AccountRecord,
 ) -> Result<IssueRequest, IssueError> {
     match input {
@@ -277,13 +370,13 @@ fn initialize_definition(
             match read_private(&slot.join("cert.toml"), 64 * 1024) {
                 Ok(_) => {
                     selection(slot)?;
-                    return Err(IssueError::NameAlreadyExists(request.name));
+                    return Err(IssueError::NameAlreadyExists(request.name.clone()));
                 }
                 Err(StorageError::NotFound) => {}
                 Err(_) => return Err(failure("unsafe certificate configuration")),
             }
             if !read_generations(slot, &request.name)?.is_empty() {
-                return Err(IssueError::NameAlreadyExists(request.name));
+                return Err(IssueError::NameAlreadyExists(request.name.clone()));
             }
             write_selection(
                 slot,
@@ -309,11 +402,13 @@ fn initialize_definition(
                     },
                 },
             )?;
-            Ok(request)
+            Ok(request.clone())
         }
-        Initialization::Renewal(name) | Initialization::Scheduled { name, .. } => {
+        Initialization::Renewal(name)
+        | Initialization::Scheduled { name, .. }
+        | Initialization::Rekey { name, .. } => {
             let config = selection(slot)?;
-            if config.cert.name != name
+            if config.cert.name != *name
                 || config.cert.account_id != account.account_id
                 || config.cert.directory != account.directory_url
             {
@@ -321,7 +416,7 @@ fn initialize_definition(
                     "renewal definition does not match the selected account",
                 ));
             }
-            if read_generations(slot, &name)?
+            if read_generations(slot, name)?
                 .iter()
                 .any(|record| !config.cert.matches_record(record))
             {
@@ -329,13 +424,18 @@ fn initialize_definition(
                     "saved generations do not match the managed certificate definition",
                 ));
             }
+            // An explicit key choice is the algorithm for the new generation.
+            let key_algorithm = match input {
+                Initialization::Rekey { key_algorithm, .. } => *key_algorithm,
+                _ => config.cert.key_algorithm,
+            };
             let request = IssueRequest {
                 challenge: config.cert.challenge,
                 solver_id: config.cert.solver_id,
                 solver_config: config.cert.solver_config,
-                name,
+                name: name.clone(),
                 identifiers: config.cert.identifiers,
-                key_algorithm: config.cert.key_algorithm,
+                key_algorithm,
                 profile: config.cert.profile,
                 chain_selection: config.cert.preferred_chain.map(|chain| {
                     aster_acme::issuance::ChainSelection::Named {

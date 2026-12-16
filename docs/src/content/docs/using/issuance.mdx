@@ -27,7 +27,7 @@ aster-acme cert issue -n example-cert -a default \
 JSON 结果用 `operation.chain_fallback` 保留回退证据（`requested` 和 `reason`：`unavailable` 或 `ambiguous`），实际链仍在 `operation.selected_chain`；不额外输出进度文档，未回退时省略该字段。
 
 
-签发为每个世代固定生成密钥与 CSR:恢复不生成替代材料,续期沿用同一域名/账户/算法。新密钥与 CSR 在任何 CA 请求前生成;取消交互不会留下半初始化的身份。
+签发为每个世代固定生成密钥与 CSR:恢复不生成替代材料,续期沿用同一域名/账户/算法(可用 `cert renew NAME -k` 显式更换算法并立即重新签发)。新密钥与 CSR 在任何 CA 请求前生成;取消交互不会留下半初始化的身份。
 
 **相似订单防重复**:新请求没有显式名称时,若库里存在完整定义匹配的未完成候选,终端默认选择恢复或新建;脚本遇到唯一匹配会直接失败并给出精确恢复命令,避免静默重复下单。
 

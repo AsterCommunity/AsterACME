@@ -340,6 +340,7 @@ async fn real_transactions_keep_not_due_material_unchanged_skip_unissued_and_con
         run: &fixture.run,
         immediate: false,
         automatic: false,
+        key_algorithm: None,
         cancellation: Some(&token),
         cli: &fixture.cli,
     };
@@ -397,6 +398,7 @@ async fn now_failure_is_reported_per_item_and_preserves_the_previous_in_use_cert
         run: &fixture.run,
         immediate: true,
         automatic: false,
+        key_algorithm: None,
         cancellation: Some(&token),
         cli: &fixture.cli,
     };
@@ -517,6 +519,7 @@ async fn certificate_lock_timeout_is_one_failure_and_does_not_stop_the_next_due_
         run: &fixture.run,
         immediate: false,
         automatic: false,
+        key_algorithm: None,
         cancellation: Some(&token),
         cli: &fixture.cli,
     };
@@ -562,6 +565,7 @@ async fn missing_account_before_session_creation_gets_one_persisted_backoff() {
         run: &fixture.run,
         immediate: true,
         automatic: false,
+        key_algorithm: None,
         cancellation: Some(&token),
         cli: &fixture.cli,
     };
@@ -645,6 +649,7 @@ async fn unreadable_account_key_and_fixed_csr_failures_are_checkpointed_before_s
             run: &fixture.run,
             immediate: true,
             automatic: false,
+            key_algorithm: None,
             cancellation: Some(&token),
             cli: &fixture.cli,
         };

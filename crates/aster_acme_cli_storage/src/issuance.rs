@@ -142,10 +142,13 @@ struct CertificateSelection {
 }
 
 impl CertificateSelection {
+    /// Check a generation against the managed definition. `key_algorithm` is
+    /// the intended choice for the next generation, so it is deliberately not
+    /// part of this identity: existing generations keep their own choice, and
+    /// an explicit algorithm change advances the definition for new ones.
     fn matches_record(&self, record: &IssueRecord) -> bool {
         self.name == record.name
             && self.identifiers == record.identifiers
-            && self.key_algorithm == record.key_algorithm
             && self.profile == record.profile
             && self.account_name == record.account_name
             && self.account_id == record.account_id
@@ -416,6 +419,32 @@ impl CliIssueStore {
                 name: name.clone(),
                 expected_in_use: expected_in_use.into(),
                 immediate,
+            },
+            account,
+        )
+        .await
+    }
+
+    /// Change the managed certificate's key algorithm and issue a new generation
+    /// immediately, regardless of the saved renewal time.
+    ///
+    /// # Errors
+    /// Rejects stale `in_use`, an unfinished renewal generated with another
+    /// algorithm, and uncertain revocation; returns
+    /// `RenewalPreparation::NotDue` only when the requested algorithm equals the
+    /// current `in_use` one and that certificate is not due.
+    pub async fn rekey(
+        &self,
+        name: &CertificateName,
+        expected_in_use: &str,
+        key_algorithm: aster_acme::crypto::key_algorithm::KeyAlgorithm,
+        account: &AccountRecord,
+    ) -> Result<RenewalPreparation, IssueError> {
+        self.initialize(
+            Initialization::Rekey {
+                name: name.clone(),
+                expected_in_use: expected_in_use.into(),
+                key_algorithm,
             },
             account,
         )

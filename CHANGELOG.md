@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Renew with a new certificate key algorithm (#72)** — `cert renew NAME -k/--key-type` changes the managed certificate's key algorithm and issues a new generation immediately regardless of the saved renewal time. The new generation is generated with the chosen algorithm, `cert.toml` advances before material generation, and the previous `in_use` generation keeps its recorded algorithm, key/CSR and artifacts until the new certificate is fully validated and promoted. The renewal log shows the new algorithm and, when it changed, the previous one. A different algorithm is refused while an unfinished renewal with another algorithm exists (the same algorithm resumes it); `--all`, the daemon and scheduled renewals keep using the saved definition. CA rejections (e.g. `badCSR`) are retained as-is; there is no automatic fallback.
+
 ## [0.1.0-alpha.4] - 2026-11-29
 
 ### Added

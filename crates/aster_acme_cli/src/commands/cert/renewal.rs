@@ -60,6 +60,7 @@ pub(super) async fn execute(
                 run: &args.run,
                 immediate: args.now,
                 automatic: false,
+                key_algorithm: None,
                 cancellation: Some(&cancellation),
                 cli,
             };
@@ -98,6 +99,7 @@ pub(super) async fn execute(
                 run: &args.run,
                 immediate: args.now,
                 automatic: false,
+                key_algorithm: args.key_algorithm,
                 cancellation: None,
                 cli,
             };
@@ -126,6 +128,7 @@ pub(crate) async fn execute_automatic(
         run,
         immediate: false,
         automatic: true,
+        key_algorithm: None,
         cancellation: Some(cancellation),
         cli,
     };
@@ -146,6 +149,7 @@ pub(crate) struct Transaction<'a> {
     run: &'a RunArgs,
     immediate: bool,
     automatic: bool,
+    key_algorithm: Option<aster_acme::crypto::key_algorithm::KeyAlgorithm>,
     cancellation: Option<&'a CancellationToken>,
     cli: &'a crate::common::context::CommandContext,
 }
@@ -167,11 +171,12 @@ impl RenewalExecutor for Transaction<'_> {
             self.settings.clone(),
             options,
             self.store,
-            Start::Renew {
+            Start::Renew(crate::commands::cert::execute::RenewStart {
                 name: record.name.clone(),
                 expected_in_use: record.operation_id.clone(),
                 now: self.immediate,
-            },
+                key_algorithm: self.key_algorithm,
+            }),
             self.run,
             mode,
             self.cli,

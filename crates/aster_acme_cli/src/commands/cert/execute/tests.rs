@@ -322,7 +322,7 @@ async fn renewal_material_logs_name_before_ca_for_each_batch_item() {
                 operation_id: "p".repeat(43),
                 certificate_id: None,
             });
-            report_material(&context, &record, &progress).unwrap();
+            report_material(&context, &record, None, &progress).unwrap();
             progress.observe(&IssueEvent::CertificateSaved { name: record.name });
         }
         assert_eq!(stdout.text(), "");
@@ -346,6 +346,126 @@ async fn renewal_material_logs_name_before_ca_for_each_batch_item() {
             );
         }
     }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Single scenario covers both unchanged and changed renewal log labels"
+)]
+#[tokio::test]
+async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_changed() {
+    use aster_acme::crypto::key_algorithm::KeyAlgorithm;
+    use aster_acme_cli_storage::issuance::RenewalPreparation;
+    let temp = tempfile::tempdir().unwrap();
+    let options = AccountArgs {
+        data_dir: Some(temp.path().into()),
+        ca_directory: Some("https://ca.example/directory".into()),
+        ..AccountArgs::default()
+    };
+    let context = CliSettings::load(&options)
+        .await
+        .unwrap()
+        .account(&options)
+        .await
+        .unwrap();
+    let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+    let account = allocation_account();
+    let request = IssueRequest {
+        chain_selection: None,
+        challenge: aster_acme::challenge::ChallengeKind::Dns01,
+        solver_id: "manual_dns".into(),
+        solver_config: serde_json::json!({}),
+        key_algorithm: KeyAlgorithm::EcdsaP256,
+        name: CertificateName::new("web").unwrap(),
+        identifiers: vec![Identifier::Dns(DnsIdentifier::new("example.com").unwrap())],
+        profile: None,
+        account_name: "default".into(),
+    };
+    let initial = store.create(&request, &account).await.unwrap();
+    let mut record = initial.record().await.unwrap();
+    let generation = temp.path().join("certs/web").join(record.generation_name());
+    let key = rcgen::KeyPair::try_from(
+        std::fs::read(generation.join("private-key.pk8"))
+            .unwrap()
+            .as_slice(),
+    )
+    .unwrap();
+    let chain = rcgen::CertificateParams::new(vec!["example.com".into()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap()
+        .pem();
+    record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    initial.complete(&record, chain.as_bytes()).await.unwrap();
+    drop(initial);
+    // Same algorithm: the label keeps the plain form with no previous suffix.
+    let RenewalPreparation::Ready(same) = store
+        .prepare_renewal(&record.name, &record.operation_id, true, &account)
+        .await
+        .unwrap()
+    else {
+        panic!("renewal session expected")
+    };
+    let mut same_record = same.record().await.unwrap();
+    let same_generation = temp
+        .path()
+        .join("certs/web")
+        .join(same_record.generation_name());
+    let same_key = rcgen::KeyPair::try_from(
+        std::fs::read(same_generation.join("private-key.pk8"))
+            .unwrap()
+            .as_slice(),
+    )
+    .unwrap();
+    let same_chain = rcgen::CertificateParams::new(vec!["example.com".into()])
+        .unwrap()
+        .self_signed(&same_key)
+        .unwrap()
+        .pem();
+    same_record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    same.complete(&same_record, same_chain.as_bytes())
+        .await
+        .unwrap();
+    drop(same);
+    let (output, _, stderr) = crate::common::session::tests::session(false);
+    report_material(
+        &context,
+        &same_record,
+        Some(record.key_algorithm),
+        &Progress::new(output),
+    )
+    .unwrap();
+    let text = stderr.text();
+    assert!(text.contains("Renewing web with ecdsa-p256"), "{text}");
+    assert!(!text.contains("previous"), "{text}");
+    // A different algorithm shows both the new and the previous choice.
+    let RenewalPreparation::Ready(rekeyed) = store
+        .rekey(
+            &record.name,
+            &same_record.operation_id,
+            KeyAlgorithm::EcdsaP384,
+            &account,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("rekey session expected")
+    };
+    let rekeyed_record = rekeyed.record().await.unwrap();
+    drop(rekeyed);
+    let (output, _, stderr) = crate::common::session::tests::session(false);
+    report_material(
+        &context,
+        &rekeyed_record,
+        Some(same_record.key_algorithm),
+        &Progress::new(output),
+    )
+    .unwrap();
+    let text = stderr.text();
+    assert!(
+        text.contains("Renewing web with ecdsa-p384 (previous: ecdsa-p256)"),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -478,6 +598,7 @@ async fn renew_not_due_uses_saved_definition_and_never_contacts_ca_or_creates_a_
         },
         now: false,
         all: false,
+        key_algorithm: None,
         run: crate::commands::cert::args::RunArgs {
             max_polls: Some(30),
             poll_interval: None,

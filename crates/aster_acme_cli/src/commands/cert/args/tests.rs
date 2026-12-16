@@ -299,7 +299,6 @@ fn renew_reuses_saved_definition_and_has_distinct_timing_dns_and_confirmation_fl
     for args in [
         vec!["--force"],
         vec!["-f"],
-        vec!["--key-type", "rsa-2048"],
         vec!["-d", "example.com"],
         vec!["-a", "other"],
         vec!["--resume", "web"],
@@ -334,6 +333,43 @@ fn renew_reuses_saved_definition_and_has_distinct_timing_dns_and_confirmation_fl
     };
     assert!(args.now);
     assert!(!args.run.yes);
+    assert!(args.key_algorithm.is_none());
+}
+
+#[test]
+fn renew_key_type_accepts_all_algorithms_and_conflicts_with_batch() {
+    use aster_acme::crypto::key_algorithm::KeyAlgorithm;
+    for algorithm in KeyAlgorithm::ALL {
+        let parsed =
+            Args::try_parse_from(["aster-acme", "cert", "renew", "web", "-k", algorithm.name()])
+                .unwrap();
+        let Command::Cert { command } = parsed.command else {
+            panic!("cert expected")
+        };
+        let CertCommand::Renew(args) = command else {
+            panic!("renew expected")
+        };
+        assert_eq!(args.key_algorithm, Some(algorithm));
+    }
+    // Omitted keeps the saved definition choice.
+    let parsed = Args::try_parse_from(["aster-acme", "cert", "renew", "web"]).unwrap();
+    let Command::Cert { command } = parsed.command else {
+        panic!("cert expected")
+    };
+    let CertCommand::Renew(args) = command else {
+        panic!("renew expected")
+    };
+    assert!(args.key_algorithm.is_none());
+    for args in [
+        vec!["--key-type", "rsa-1024"],
+        vec!["-k", "unknown"],
+        vec!["--all", "-k", "ecdsa-p384"],
+        vec!["--all", "--key-type", "ecdsa-p256"],
+    ] {
+        assert!(
+            Args::try_parse_from(["aster-acme", "cert", "renew"].into_iter().chain(args)).is_err()
+        );
+    }
 }
 #[test]
 fn batch_renewal_all_conflicts_with_names_but_not_explicit_execution_policies() {

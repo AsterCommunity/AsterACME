@@ -2772,6 +2772,8 @@ async fn recovery_refuses_key_algorithm_mismatch_even_when_material_digest_is_un
     drop(session);
     record.key_algorithm = KeyAlgorithm::Rsa2048;
     write_journal(&path, &record).unwrap();
+    // Recovery of the tampered generation fails closed on the material check:
+    // the recorded choice must agree with the actual PKCS#8 key and CSR.
     assert!(
         fixture
             .store
@@ -2779,13 +2781,16 @@ async fn recovery_refuses_key_algorithm_mismatch_even_when_material_digest_is_un
             .await
             .is_err()
     );
-    assert!(
-        fixture
-            .store
-            .renew(&record.name, &fixture.account)
-            .await
-            .is_err()
-    );
+    // A tampered unfinished record is not resumed as renewal material; a new
+    // generation is created using the definition's saved key choice.
+    let renewed = fixture
+        .store
+        .renew(&record.name, &fixture.account)
+        .await
+        .unwrap();
+    let next = renewed.record().await.unwrap();
+    assert_ne!(next.operation_id, record.operation_id);
+    assert_eq!(next.key_algorithm, KeyAlgorithm::EcdsaP256);
 }
 
 #[tokio::test]
@@ -3234,6 +3239,294 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
             .len(),
         2
     );
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "One scenario asserts immediate rekey, history preservation and resume"
+)]
+#[tokio::test]
+async fn explicit_key_change_issues_a_new_generation_immediately_and_keeps_old_history() {
+    use aster_acme::crypto::key_algorithm::KeyAlgorithm;
+    let fixture = fixture().await;
+    let current = completed_generation(&fixture).await;
+    assert_eq!(current.key_algorithm, KeyAlgorithm::EcdsaP256);
+    let slot = fixture.store.slot(&current.name);
+    let old_generation = slot.join(current.generation_name());
+    let old_key = fs::read(old_generation.join("private-key.pk8")).unwrap();
+    let old_chain = fs::read(old_generation.join("fullchain.pem")).unwrap();
+    // Not due: the unqualified renewal must stay NotDue and create nothing.
+    assert!(matches!(
+        fixture
+            .store
+            .prepare_renewal(
+                &current.name,
+                &current.operation_id,
+                false,
+                &fixture.account
+            )
+            .await,
+        Ok(RenewalPreparation::NotDue(_))
+    ));
+    // A different algorithm ignores the saved renewal time and issues at once.
+    let RenewalPreparation::Ready(session) = fixture
+        .store
+        .rekey(
+            &current.name,
+            &current.operation_id,
+            KeyAlgorithm::EcdsaP384,
+            &fixture.account,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("explicit key change must not be NotDue")
+    };
+    let next = session.record().await.unwrap();
+    assert_ne!(next.operation_id, current.operation_id);
+    assert_eq!(next.key_algorithm, KeyAlgorithm::EcdsaP384);
+    assert_eq!(
+        next.renewal_of.as_ref().unwrap().operation_id,
+        current.operation_id
+    );
+    let next_generation = slot.join(next.generation_name());
+    let next_key = fs::read(next_generation.join("private-key.pk8")).unwrap();
+    KeyAlgorithm::EcdsaP384.validate_key(&next_key).unwrap();
+    assert_ne!(next_key, old_key);
+    // The definition now targets P-384 for future generations.
+    assert_eq!(
+        selection(&slot).unwrap().cert.key_algorithm,
+        KeyAlgorithm::EcdsaP384
+    );
+    // The old generation's material and journal key choice are untouched and
+    // still openable under its own algorithm. Drop the new generation's lease first.
+    assert_eq!(
+        fs::read(old_generation.join("private-key.pk8")).unwrap(),
+        old_key
+    );
+    assert_eq!(
+        fs::read(old_generation.join("fullchain.pem")).unwrap(),
+        old_chain
+    );
+    // The new generation is unfinished and does not replace in_use yet.
+    assert_eq!(
+        selection(&slot).unwrap().cert.in_use.as_deref(),
+        Some(current.operation_id.as_str())
+    );
+    drop(session);
+    let old = fixture
+        .store
+        .open(&current.name, &current.operation_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        old.record().await.unwrap().key_algorithm,
+        KeyAlgorithm::EcdsaP256
+    );
+    assert_eq!(
+        old.csr().await.unwrap(),
+        fs::read(old_generation.join("request.der")).unwrap()
+    );
+    drop(old);
+    // Repeating the same explicit request resumes that same generation, never a second one.
+    let RenewalPreparation::Ready(resumed) = fixture
+        .store
+        .rekey(
+            &current.name,
+            &current.operation_id,
+            KeyAlgorithm::EcdsaP384,
+            &fixture.account,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("resumed generation expected")
+    };
+    assert_eq!(
+        resumed.record().await.unwrap().operation_id,
+        next.operation_id
+    );
+    drop(resumed);
+    assert_eq!(
+        fixture
+            .store
+            .query(IssueQuery::default())
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn explicit_key_change_refuses_stale_in_use_and_unfinished_renewals_before_material() {
+    use aster_acme::crypto::key_algorithm::KeyAlgorithm;
+    let fixture = fixture().await;
+    let first = completed_generation(&fixture).await;
+    let stale = fixture
+        .store
+        .rekey(
+            &first.name,
+            &first.operation_id,
+            KeyAlgorithm::EcdsaP384,
+            &fixture.account,
+        )
+        .await;
+    assert!(matches!(stale, Ok(RenewalPreparation::Ready(_))));
+    let RenewalPreparation::Ready(pending) = stale.unwrap() else {
+        unreachable!()
+    };
+    let pending_record = pending.record().await.unwrap();
+    drop(pending);
+    let generations = fixture.store.query(IssueQuery::default()).await.unwrap();
+    assert_eq!(generations.len(), 2);
+    // A different explicit algorithm must not silently reuse or replace the
+    // unfinished P-384 renewal that was generated for P-521.
+    let error = fixture
+        .store
+        .rekey(
+            &first.name,
+            &first.operation_id,
+            KeyAlgorithm::EcdsaP521,
+            &fixture.account,
+        )
+        .await
+        .err()
+        .expect("unfinished renewal with another key type must block a rekey");
+    assert!(error.to_string().contains("unfinished renewal"), "{error}");
+    assert_eq!(
+        fixture
+            .store
+            .query(IssueQuery::default())
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        selection(&fixture.store.slot(&first.name))
+            .unwrap()
+            .cert
+            .key_algorithm,
+        KeyAlgorithm::EcdsaP384
+    );
+    // A stale in_use selection is rejected regardless of the algorithm request.
+    assert!(
+        fixture
+            .store
+            .rekey(
+                &first.name,
+                "stale",
+                KeyAlgorithm::EcdsaP521,
+                &fixture.account,
+            )
+            .await
+            .is_err()
+    );
+    // Same algorithm as the unfinished child resumes it instead of starting a new one.
+    let RenewalPreparation::Ready(resumed) = fixture
+        .store
+        .rekey(
+            &first.name,
+            &first.operation_id,
+            KeyAlgorithm::EcdsaP384,
+            &fixture.account,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("same algorithm must resume the pending renewal")
+    };
+    assert_eq!(
+        resumed.record().await.unwrap().operation_id,
+        pending_record.operation_id
+    );
+}
+
+#[tokio::test]
+async fn explicit_key_change_to_same_algorithm_keeps_scheduled_renewal_semantics() {
+    use aster_acme::crypto::key_algorithm::KeyAlgorithm;
+    let fixture = fixture().await;
+    let current = completed_generation(&fixture).await;
+    // Same algorithm is not a change: the saved schedule still decides.
+    assert!(matches!(
+        fixture
+            .store
+            .rekey(
+                &current.name,
+                &current.operation_id,
+                KeyAlgorithm::EcdsaP256,
+                &fixture.account,
+            )
+            .await,
+        Ok(RenewalPreparation::NotDue(_))
+    ));
+    assert_eq!(
+        fixture
+            .store
+            .query(IssueQuery::default())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn completed_key_change_promotes_p384_and_definition_drives_future_renewals() {
+    use aster_acme::crypto::key_algorithm::KeyAlgorithm;
+    let fixture = fixture().await;
+    let current = completed_generation(&fixture).await;
+    let slot = fixture.store.slot(&current.name);
+    let RenewalPreparation::Ready(session) = fixture
+        .store
+        .rekey(
+            &current.name,
+            &current.operation_id,
+            KeyAlgorithm::EcdsaP384,
+            &fixture.account,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("explicit key change expected")
+    };
+    let mut record = session.record().await.unwrap();
+    let chain = leaf_for(&slot.join(record.generation_name()), &record.identifiers);
+    record.phase = IssuancePhase::Completed;
+    session.complete(&record, chain.as_bytes()).await.unwrap();
+    drop(session);
+    // Now the definition targets P-384: a later scheduled renewal inherits it.
+    let RenewalPreparation::Ready(renewal) = fixture
+        .store
+        .prepare_renewal(&current.name, &record.operation_id, true, &fixture.account)
+        .await
+        .unwrap()
+    else {
+        panic!("scheduled renewal expected")
+    };
+    let next = renewal.record().await.unwrap();
+    assert_eq!(next.key_algorithm, KeyAlgorithm::EcdsaP384);
+    assert_eq!(
+        next.renewal_of.as_ref().unwrap().operation_id,
+        record.operation_id
+    );
+    let key = fs::read(slot.join(next.generation_name()).join("private-key.pk8")).unwrap();
+    KeyAlgorithm::EcdsaP384.validate_key(&key).unwrap();
+    // History keeps each generation's own recorded choice.
+    let mut by_id = fixture
+        .store
+        .query(IssueQuery::default())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|record| (record.operation_id, record.key_algorithm))
+        .collect::<Vec<_>>();
+    by_id.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(by_id.len(), 3);
+    assert!(by_id.contains(&(current.operation_id, KeyAlgorithm::EcdsaP256)));
+    assert!(by_id.contains(&(record.operation_id, KeyAlgorithm::EcdsaP384)));
+    assert!(by_id.contains(&(next.operation_id, KeyAlgorithm::EcdsaP384)));
 }
 
 #[tokio::test]
