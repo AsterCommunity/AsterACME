@@ -611,3 +611,25 @@ fn dns_identifier_construction_and_deserialization_share_one_rule_set() {
         assert_eq!(from_json, parsed);
     }
 }
+
+#[test]
+fn account_store_contention_is_a_lease_wait_and_other_failures_keep_their_kind() {
+    use crate::issuance::{IssueError, LeaseKind};
+    use crate::storage::account::{AccountStoreError, AccountStoreErrorKind};
+    assert!(matches!(
+        IssueError::from(AccountStoreError::new(
+            AccountStoreErrorKind::LockUnavailable,
+            "busy"
+        )),
+        IssueError::LeaseUnavailable(LeaseKind::Account)
+    ));
+    for kind in [
+        AccountStoreErrorKind::KeyMissing,
+        AccountStoreErrorKind::Other,
+    ] {
+        assert!(matches!(
+            IssueError::from(AccountStoreError::new(kind, "failed")),
+            IssueError::AccountStore(error) if error.kind == kind
+        ));
+    }
+}

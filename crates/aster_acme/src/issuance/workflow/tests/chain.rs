@@ -495,6 +495,31 @@ async fn selector_abandon_cancels_resumably_after_the_certificate_was_issued() {
 }
 
 #[tokio::test]
+async fn an_out_of_range_selection_is_a_selector_contract_violation() {
+    let mut f = Fixture::new().await;
+    mount_chain_ca(&f, AlternateResponse::Valid, 1).await;
+    let selector = Arc::new(FixedSelector {
+        decision: crate::issuance::ChainDecision::Selected {
+            index: 9,
+            remember: false,
+        },
+        seen: Mutex::new(Vec::new()),
+        requested: Mutex::new(None),
+    });
+    let solver = Solver(AtomicUsize::new(0), true);
+    let mut context = execution();
+    context.context.deadline = Instant::now() + Duration::from_secs(30);
+    let error = f
+        .workflow_with_selector(selector)
+        .run(f.identity(), &mut f.session, &solver, &context)
+        .await
+        .err()
+        .expect("an unknown candidate must not be published");
+    assert!(matches!(error, IssueError::SolverContract(_)), "{error:?}");
+    assert!(f.session.1.lock().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn failed_alternates_are_dropped_without_endangering_the_default_chain() {
     let mut f = Fixture::new().await;
     mount_chain_ca(&f, AlternateResponse::ServerError, 1).await;

@@ -465,3 +465,18 @@ fn pkcs12_publication_requires_preparation_and_uses_key_permissions() {
         );
     }
 }
+
+#[tokio::test]
+async fn deployment_ownership_contention_is_a_lease_wait_not_a_storage_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = crate::issuance::CliIssueStore::new(temp.path().into());
+    let held = store.deployment_config_lease().await.unwrap();
+    assert!(matches!(
+        store.deployment_config_lease().await.err(),
+        Some(IssueError::LeaseUnavailable(
+            aster_acme::issuance::LeaseKind::DeploymentConfiguration
+        ))
+    ));
+    drop(held);
+    store.deployment_config_lease().await.unwrap();
+}

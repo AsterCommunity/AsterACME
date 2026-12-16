@@ -694,3 +694,14 @@ pub(crate) fn publications(
         )
         .collect()
 }
+
+#[test]
+fn an_unknown_saved_implementation_is_an_unusable_validation_configuration() {
+    use aster_acme::issuance::{IssueError, PublicationError};
+    assert!(matches!(
+        ValidationMethod::from_id("retired_solver"),
+        Err(IssueError::Publication(
+            PublicationError::Configuration { .. }
+        ))
+    ));
+}
