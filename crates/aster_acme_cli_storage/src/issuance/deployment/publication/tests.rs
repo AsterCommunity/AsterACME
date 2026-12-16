@@ -1,5 +1,18 @@
 //! Complete-set preparation, failure cleanup and explicit commit/retry boundaries.
 use crate::issuance::deployment::publication::*;
+use aster_acme::issuance::IssueError;
+use aster_acme::storage::issuance::{CertStoreError, StaleState};
+
+/// Unwrap a partial-set failure into its completed paths and the store cause.
+fn partial(error: IssueError) -> (Vec<PathBuf>, CertStoreError) {
+    let IssueError::Store(CertStoreError::PartialDeployment { completed, cause }) = error else {
+        panic!("expected a partial deployment, got {error:?}");
+    };
+    let IssueError::Store(cause) = *cause else {
+        panic!("expected a store cause, got {cause:?}");
+    };
+    (completed, cause)
+}
 
 const FILES: [&str; 4] = ["fullchain.pem", "cert.pem", "ca.pem", "private-key.pem"];
 
@@ -217,10 +230,12 @@ fn commit_failure_can_leave_a_partial_set_but_releases_staging_and_explicit_retr
         prepared.files[1].temporary.as_file(),
     ))
     .unwrap();
-    let error = prepared.commit().unwrap_err().to_string();
-    assert!(error.contains("replace destination") && error.contains("cert.pem"));
-    assert!(error.contains("partial or changed set") && error.contains("reload is forbidden"));
-    assert!(error.contains(&root.path().join("fullchain.pem").display().to_string()));
+    let (completed, cause) = partial(prepared.commit().unwrap_err());
+    assert_eq!(completed, [root.path().join("fullchain.pem")]);
+    assert!(
+        matches!(&cause, CertStoreError::Destination { path, stage: DeploymentStage::Replace, .. } if path == &root.path().join("cert.pem")),
+        "{cause:?}"
+    );
     assert_eq!(
         fs::read(root.path().join("fullchain.pem")).unwrap(),
         b"new-chain"
@@ -273,10 +288,12 @@ fn post_commit_verification_rejects_changed_missing_and_replaced_files() {
                     }
                 }
             })
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("verification"), "{error}");
-        assert!(error.contains("reload is forbidden"), "{error}");
+            .unwrap_err();
+        let (_, cause) = partial(error);
+        assert!(
+            matches!(cause, CertStoreError::Destination { stage: DeploymentStage::Verify, .. }),
+            "{cause:?}"
+        );
         assert_no_temporaries(root.path());
     }
 }
@@ -549,9 +566,12 @@ fn post_commit_verification_detects_parent_renames_without_touching_replacement_
                 fs::create_dir(&target).unwrap();
             }
         })
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("parent directory changed"), "{error}");
+        .unwrap_err();
+    let (_, cause) = partial(error);
+    assert!(
+        matches!(cause, CertStoreError::Stale(StaleState::DeploymentDestination)),
+        "{cause:?}"
+    );
     assert!(fs::read_dir(&target).unwrap().next().is_none());
     assert_eq!(fs::read(moved.join("cert.pem")).unwrap(), b"new-leaf");
 }

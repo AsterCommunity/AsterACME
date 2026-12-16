@@ -59,11 +59,19 @@ async fn released_plan_ttls_read_as_service_default_or_seconds_and_keep_their_in
 #[tokio::test]
 async fn null_plan_ttl_is_rejected_with_the_journal_field_named() {
     let (_f, path) = released_journal("null").await;
-    let error = read_journal(&path).unwrap_err().to_string();
+    let error = read_journal(&path).unwrap_err();
     assert!(
-        error.contains(
-            "certs/<name>/<generation>/operation.toml: authorizations_json[].publication_plan.ttl_seconds is null"
+        matches!(
+            error,
+            aster_acme::issuance::IssueError::Store(
+                aster_acme::storage::issuance::CertStoreError::NullPublicationTtl
+            )
         ),
-        "{error}"
+        "{error:?}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("authorizations_json[].publication_plan.ttl_seconds is null")
     );
 }
