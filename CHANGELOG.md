@@ -14,7 +14,7 @@
 
 - **One classification for every mutating request (#82)** — Key rollover, revocation, contact updates, deactivation, newOrder, challenge acknowledgement and finalize now classify the CA's answer with one table: any 2xx is accepted; a 4xx with an ACME problem document (except 408/429) is an explicit rejection; 408 and 429 mean "retry later"; a 4xx without a problem document, 3xx, 5xx and a connection lost after sending leave the result unknown; a failure before anything was sent changes nothing. Behaviour changes:
   - Key rollover answered with a 403 or 404 problem is now an explicit rejection: the pending rotation is cleared and `account rotate-key` can start over. Before, only 400 and 409 cleared it.
-  - `account deactivate` no longer leaves a pending deactivation when the request could not be sent (for example, no nonce), and an explicit CA rejection returns the account to its previous state instead of blocking it as uncertain.
+  - `account remove --deactivate` no longer leaves a pending deactivation when the request could not be sent (for example, no nonce), and an explicit CA rejection returns the account to its previous state instead of blocking it as uncertain.
   - newOrder, challenge acknowledgement and finalize save their "submitted" marker immediately before sending, so a failure while preparing the request no longer leaves the certificate request blocked as uncertain.
   - A 4xx response without an ACME problem document (for example, from a proxy) is always an unknown result. `cert remove --failed` no longer treats such a newOrder response as a definitive failure.
   - Automatic renewal treats a saved newOrder 408 like 429: it waits for the CA's Retry-After instead of blocking as uncertain.

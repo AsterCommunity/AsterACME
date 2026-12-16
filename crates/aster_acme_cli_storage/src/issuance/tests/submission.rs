@@ -136,3 +136,88 @@ async fn preparation_failure_before_a_mutation_leaves_it_retryable() {
         }
     }
 }
+
+/// Writes the intent, then reports the write as failed (for example, a failed
+/// directory sync after the rename).
+struct LandsThenFails {
+    inner: Box<dyn aster_acme::storage::issuance::IssueSession>,
+    step: Step,
+    armed: AtomicBool,
+}
+
+#[async_trait]
+impl aster_acme::storage::issuance::IssueSession for LandsThenFails {
+    async fn record(&self) -> Result<IssueRecord, IssueError> {
+        self.inner.record().await
+    }
+    async fn save(&self, record: &IssueRecord) -> Result<(), IssueError> {
+        self.inner.save(record).await?;
+        if marker(record, self.step) && self.armed.swap(false, Ordering::SeqCst) {
+            return Err(IssueError::InvalidInput("injected sync failure"));
+        }
+        Ok(())
+    }
+    async fn csr(&self) -> Result<Vec<u8>, IssueError> {
+        self.inner.csr().await
+    }
+    async fn certificate_key(&self) -> Result<Vec<u8>, IssueError> {
+        self.inner.certificate_key().await
+    }
+    async fn complete(
+        &self,
+        record: &IssueRecord,
+        chain: &[u8],
+    ) -> Result<IssueRecord, IssueError> {
+        self.inner.complete(record, chain).await
+    }
+    async fn record_renewal_failure(
+        &self,
+        failure: aster_acme::renewal::admission::RenewalFailure,
+    ) -> Result<aster_acme::issuance::RenewalRetryState, IssueError> {
+        self.inner.record_renewal_failure(failure).await
+    }
+}
+
+#[tokio::test]
+async fn an_intent_write_that_landed_but_failed_is_rolled_back_on_disk() {
+    for step in [Step::NewOrder, Step::Acknowledge, Step::Finalize] {
+        let fixture = fixture().await;
+        mount_flow(&fixture).await;
+        let mut session = LandsThenFails {
+            inner: fixture
+                .store
+                .create(&request(), &fixture.account)
+                .await
+                .unwrap(),
+            step,
+            armed: AtomicBool::new(true),
+        };
+        let result = fixture
+            .service
+            .run(&mut session, &Dns(true), &execution())
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(IssueError::InvalidInput("injected sync failure"))
+            ),
+            "{step:?}: {:?}",
+            result.as_ref().err()
+        );
+        let durable = fixture
+            .store
+            .query(IssueQuery::default())
+            .await
+            .unwrap()
+            .remove(0);
+        assert!(!marker(&durable, step), "{step:?}");
+        if matches!(step, Step::NewOrder) {
+            // The create mock expects exactly one newOrder; send it now.
+            let retried = fixture
+                .service
+                .run(&mut session, &Dns(true), &execution())
+                .await;
+            assert!(!matches!(retried, Err(IssueError::CreationUncertain)));
+        }
+    }
+}

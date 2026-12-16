@@ -263,6 +263,7 @@ impl IssueService {
                         SubmissionOutcome::NotSent(NotSent::Intent(error)) => {
                             record.authorizations[index].acknowledgement =
                                 SubmissionState::NotSubmitted;
+                            session.save(record).await?;
                             return Err(error);
                         }
                         SubmissionOutcome::Unknown(error) => return Err(error.into()),

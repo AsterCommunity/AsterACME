@@ -70,9 +70,11 @@ impl IssueService {
             SubmissionOutcome::Accepted(response) => response,
             SubmissionOutcome::NotSent(NotSent::Preparation(error)) => return Err(error.into()),
             SubmissionOutcome::NotSent(NotSent::Intent(error)) => {
-                // Nothing was sent: an unconfirmed intent write must not block a retry.
+                // Nothing was sent; persist the rollback because a failed intent
+                // write may still have landed and would otherwise block a retry.
                 record.new_order_intent_saved = false;
                 record.phase = previous_phase;
+                session.save(record).await?;
                 return Err(error);
             }
             SubmissionOutcome::Rejected(error)
@@ -146,6 +148,7 @@ impl IssueService {
             SubmissionOutcome::NotSent(NotSent::Intent(error)) => {
                 record.finalize_submitted = SubmissionState::NotSubmitted;
                 record.phase = previous_phase;
+                session.save(record).await?;
                 return Err(error);
             }
             SubmissionOutcome::Deferred(error) => {
