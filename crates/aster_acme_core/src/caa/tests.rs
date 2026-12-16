@@ -7,20 +7,22 @@ fn p(tag: &str, value: &str) -> Property {
         value: value.as_bytes().into(),
     }
 }
-fn request(wildcard: bool) -> Request<'static> {
+fn request() -> Request<'static> {
     Request {
         issuers: &[],
         account_uri: Some("https://ca.example/account/1"),
         method: "dns-01",
-        wildcard,
     }
+}
+fn name(wildcard: bool) -> &'static str {
+    if wildcard { "*.example.com" } else { "example.com" }
 }
 #[test]
 fn issuer_alternatives_additive_authorizations_and_empty_values() {
     let issuers = vec!["ca.example".into(), "alias.example".into()];
     let r = Request {
         issuers: &issuers,
-        ..request(false)
+        ..request()
     };
     for (properties, expected) in [
         (vec![], Observation::Unrestricted),
@@ -42,10 +44,10 @@ fn issuer_alternatives_additive_authorizations_and_empty_values() {
         (vec![p("issue", "other.example")], Observation::NoMatch),
         (vec![p("ISSUE", " \tca.example\t ")], Observation::Matches),
     ] {
-        assert_eq!(evaluate(&properties, &r), expected, "{properties:?}");
+        assert_eq!(evaluate(&properties, &r, "example.com"), expected, "{properties:?}");
     }
     assert_eq!(
-        evaluate(&[p("issue", "ca.example")], &request(false)),
+        evaluate(&[p("issue", "ca.example")], &request(), "example.com"),
         Observation::Unknown
     );
 }
@@ -55,14 +57,14 @@ fn wildcard_precedence_stops_at_the_effective_rrset() {
     for wildcard in [false, true] {
         let r = Request {
             issuers: &issuers,
-            ..request(wildcard)
+            ..request()
         };
         assert_eq!(
-            evaluate(&[p("issue", "ca.example")], &r),
+            evaluate(&[p("issue", "ca.example")], &r, name(wildcard)),
             Observation::Matches
         );
         assert_eq!(
-            evaluate(&[p("issuewild", ";")], &r),
+            evaluate(&[p("issuewild", ";")], &r, name(wildcard)),
             if wildcard {
                 Observation::NoMatch
             } else {
@@ -72,8 +74,7 @@ fn wildcard_precedence_stops_at_the_effective_rrset() {
         assert_eq!(
             evaluate(
                 &[p("issue", "ca.example"), p("issuewild", "other.example")],
-                &r
-            ),
+                &r, name(wildcard)),
             if wildcard {
                 Observation::NoMatch
             } else {
@@ -81,7 +82,7 @@ fn wildcard_precedence_stops_at_the_effective_rrset() {
             }
         );
         assert_eq!(
-            evaluate(&[p("issue", ";"), p("issuewild", "ca.example")], &r),
+            evaluate(&[p("issue", ";"), p("issuewild", "ca.example")], &r, name(wildcard)),
             if wildcard {
                 Observation::Matches
             } else {
@@ -95,14 +96,14 @@ fn critical_properties_are_unknown_without_claiming_ca_capability() {
     let issuers = vec!["ca.example".into()];
     let r = Request {
         issuers: &issuers,
-        ..request(false)
+        ..request()
     };
     let unknown = Property {
         critical: true,
         ..p("future", "x")
     };
     assert_eq!(
-        evaluate(&[p("issue", "ca.example"), unknown], &r),
+        evaluate(&[p("issue", "ca.example"), unknown], &r, "example.com"),
         Observation::Unknown
     );
     assert_eq!(
@@ -111,8 +112,7 @@ fn critical_properties_are_unknown_without_claiming_ca_capability() {
                 critical: true,
                 ..p("issue", "ca.example")
             }],
-            &r
-        ),
+            &r, "example.com"),
         Observation::Matches
     );
     assert_eq!(
@@ -121,8 +121,7 @@ fn critical_properties_are_unknown_without_claiming_ca_capability() {
                 value: vec![255],
                 ..p("issue", "")
             }],
-            &r
-        ),
+            &r, "example.com"),
         Observation::NoMatch
     );
 }
@@ -131,7 +130,7 @@ fn rfc8657_parameters_apply_per_record_and_do_not_become_global_restrictions() {
     let issuers = vec!["ca.example".into()];
     let r = Request {
         issuers: &issuers,
-        ..request(false)
+        ..request()
     };
     for (value, expected) in [
         (
@@ -162,7 +161,7 @@ fn rfc8657_parameters_apply_per_record_and_do_not_become_global_restrictions() {
             Observation::NoMatch,
         ),
     ] {
-        assert_eq!(evaluate(&[p("issue", value)], &r), expected, "{value}");
+        assert_eq!(evaluate(&[p("issue", value)], &r, "example.com"), expected, "{value}");
     }
     assert_eq!(
         evaluate(
@@ -173,8 +172,7 @@ fn rfc8657_parameters_apply_per_record_and_do_not_become_global_restrictions() {
                 ),
                 p("issue", "ca.example")
             ],
-            &r
-        ),
+            &r, "example.com"),
         Observation::Matches
     );
     assert_eq!(
@@ -186,8 +184,7 @@ fn rfc8657_parameters_apply_per_record_and_do_not_become_global_restrictions() {
             &Request {
                 account_uri: None,
                 ..r
-            }
-        ),
+            }, "example.com"),
         Observation::Unknown
     );
 }

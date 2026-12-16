@@ -39,7 +39,6 @@ async fn nearest_nonempty_set_wins_and_is_never_merged_with_parent() {
         issuers: &issuers,
         account_uri: None,
         method: "dns-01",
-        wildcard: false,
     };
     let report = check(&fake, "sub.example.com", &req).await.unwrap();
     assert_eq!(report.source.as_deref(), Some("example.com"));
@@ -65,7 +64,6 @@ async fn empty_alias_result_climbs_original_name_not_alias_target_parents() {
         issuers: &[],
         account_uri: None,
         method: "dns-01",
-        wildcard: true,
     };
     let report = check(&fake, "*.alias.example.com", &req).await.unwrap();
     assert_eq!(report.observation, Observation::Unrestricted);
@@ -85,7 +83,6 @@ async fn empty_tree_queries_tld_but_not_root_and_errors_do_not_mean_unrestricted
         issuers: &[],
         account_uri: None,
         method: "http-01",
-        wildcard: false,
     };
     assert_eq!(
         check(&fake, "a.example.com", &req)
@@ -122,7 +119,6 @@ async fn observer_preserves_lookup_cause_as_lookup_failure() {
             issuers: &issuers,
             account_uri: None,
             method: "dns-01",
-            wildcard: false,
         },
     );
     let error = checker
@@ -210,7 +206,6 @@ async fn recursive_wire_lookup_chases_alias_and_preserves_critical_flag() {
         issuers: &issuers,
         account_uri: None,
         method: "http-01",
-        wildcard: false,
     };
     let report = tokio::time::timeout(
         std::time::Duration::from_secs(3),
@@ -245,7 +240,6 @@ async fn nonrestricting_child_set_shadows_restricting_parent_and_wildcard_comes_
         issuers: &issuers,
         account_uri: None,
         method: "dns-01",
-        wildcard: false,
     };
     assert_eq!(
         check(&fake, "child.example.com", &req)

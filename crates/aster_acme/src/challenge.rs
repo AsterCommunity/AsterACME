@@ -35,14 +35,15 @@ pub enum ChallengeKind {
 }
 
 impl ChallengeKind {
-    /// Protocol name used in saved definitions and progress messages.
+    /// ACME wire label ([RFC 8555 §8](https://www.rfc-editor.org/rfc/rfc8555.html#section-8)),
+    /// identical to the serialized form. Products choose their own display spelling.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Dns01 => "DNS-01",
-            Self::DnsPersist01 => "DNS-PERSIST-01",
-            Self::Http01 => "HTTP-01",
-            Self::TlsAlpn01 => "TLS-ALPN-01",
+            Self::Dns01 => "dns-01",
+            Self::DnsPersist01 => "dns-persist-01",
+            Self::Http01 => "http-01",
+            Self::TlsAlpn01 => "tls-alpn-01",
         }
     }
 

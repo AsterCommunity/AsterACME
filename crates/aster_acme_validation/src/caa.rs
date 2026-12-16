@@ -135,19 +135,13 @@ pub async fn check(
         })?
         .value();
     let mut owner = normalized.as_str();
-    let request = Request {
-        wildcard: identifier.starts_with("*."),
-        issuers: request.issuers,
-        account_uri: request.account_uri,
-        method: request.method,
-    };
     loop {
         let properties = lookup.lookup(&format!("{owner}.")).await?;
         if !properties.is_empty() {
             return Ok(Report {
                 identifier: identifier.into(),
                 source: Some(owner.into()),
-                observation: evaluate(&properties, &request),
+                observation: evaluate(&properties, request, identifier),
                 properties,
             });
         }
