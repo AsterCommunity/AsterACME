@@ -10,7 +10,7 @@ use crate::{
     solver::ExecutionContext,
     transport::{AcmeClient, RetryAfter, TransportError, retry_after},
 };
-use aster_acme_core::renewal::{RenewalAction, renewal_action};
+use aster_acme_core::renewal::{AriEndpoint, RenewalAction, renewal_action};
 use aster_acme_protocol::renewal::{RenewalInfo, SuggestedWindow, information_url};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
@@ -47,7 +47,15 @@ pub fn refresh_due(record: &IssueRecord, now: OffsetDateTime) -> bool {
         && record.renewal.as_ref().is_some_and(|plan| {
             now < plan.not_after
                 && matches!(
-                    renewal_action(plan.certificate_id.is_some(), plan.next_check_at, now),
+                    renewal_action(
+                        if plan.certificate_id.is_some() {
+                            AriEndpoint::Advertised
+                        } else {
+                            AriEndpoint::Unavailable
+                        },
+                        plan.next_check_at,
+                        now
+                    ),
                     RenewalAction::Query
                 )
         })
