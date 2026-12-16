@@ -79,14 +79,54 @@ impl StateDirectory {
     }
 }
 
+/// Why a managed state file or directory could not be used. Built where each
+/// check fails, so callers never decode an [`io::ErrorKind`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum FileError {
+    /// The file or directory does not exist.
+    #[error("managed state file does not exist")]
+    NotFound,
+    /// The file exceeds the caller's byte limit.
+    #[error("managed state file exceeds its size limit")]
+    TooLarge,
+    /// The path is a link, reparse point or special file, or its ownership or
+    /// permissions are not private.
+    #[error("managed state path is linked, not a regular entry, or not private")]
+    Unsafe,
+    /// Any other filesystem failure; operating-system detail may contain local
+    /// paths and is intentionally dropped.
+    #[error("managed state file I/O failed")]
+    Io,
+}
+
+// Platform helpers and the configuration editor keep an `io::Result` surface.
+impl From<FileError> for io::Error {
+    fn from(error: FileError) -> Self {
+        let kind = match error {
+            FileError::NotFound => io::ErrorKind::NotFound,
+            FileError::TooLarge => io::ErrorKind::InvalidData,
+            FileError::Unsafe => io::ErrorKind::PermissionDenied,
+            FileError::Io => io::ErrorKind::Other,
+        };
+        Self::new(kind, error)
+    }
+}
+
+fn metadata(path: &Path) -> Result<fs::Metadata, FileError> {
+    fs::symlink_metadata(path).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => FileError::NotFound,
+        _ => FileError::Io,
+    })
+}
+
 /// Validate directories before entering or enumerating managed storage.
 ///
 /// # Errors
-/// Rejects links/reparse points and non-directory objects.
-pub fn ensure_directory(path: &Path) -> io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
+/// [`FileError::Unsafe`] for links/reparse points and non-directory objects.
+pub fn ensure_directory(path: &Path) -> Result<(), FileError> {
+    let metadata = metadata(path)?;
     if !metadata.is_dir() || platform::linked(&metadata) {
-        return Err(io::Error::other("storage path is not a real directory"));
+        return Err(FileError::Unsafe);
     }
     Ok(())
 }
@@ -94,33 +134,49 @@ pub fn ensure_directory(path: &Path) -> io::Result<()> {
 /// Apply the platform's directory policy; Windows intentionally inherits its ACL.
 ///
 /// # Errors
-/// Reports path/permission failures without weakening Unix checks.
-pub fn prepare_directory(path: &Path) -> io::Result<()> {
+/// [`FileError::Unsafe`] when the directory is not owner-controlled on Unix.
+pub fn prepare_directory(path: &Path) -> Result<(), FileError> {
     ensure_directory(path)?;
-    platform::prepare_directory(path)
+    platform::prepare_directory(path).map_err(|_| FileError::Unsafe)
 }
 
 /// Read a secret without creating a missing file.
 ///
 /// # Errors
-/// Rejects links, unsafe permissions, oversized files and IO errors.
-pub fn read_private(path: &Path, maximum: usize) -> io::Result<Vec<u8>> {
-    let metadata = fs::symlink_metadata(path)?;
+/// Distinguishes a missing file, an oversized file and an unsafe (linked,
+/// special or non-private) file from other I/O failures.
+pub fn read_private(path: &Path, maximum: usize) -> Result<Vec<u8>, FileError> {
+    let metadata = metadata(path)?;
     if !metadata.is_file() || platform::linked(&metadata) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "unsafe managed file",
-        ));
+        return Err(FileError::Unsafe);
     }
-    platform::check_private(&metadata)?;
+    platform::check_private(&metadata).map_err(|_| FileError::Unsafe)?;
     if metadata.len() > u64::try_from(maximum).unwrap_or(u64::MAX) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "managed file exceeds size limit",
-        ));
+        return Err(FileError::TooLarge);
     }
-    let (directory, name) = location(path)?;
-    directory.read(name, maximum)
+    let (directory, name) = location(path).map_err(|_| FileError::Io)?;
+    // Read one byte past the limit so growth after the size check is still
+    // reported as oversized rather than as a generic failure.
+    let bytes = directory
+        .read(name, maximum.saturating_add(1))
+        .map_err(|_| FileError::Io)?;
+    if bytes.len() > maximum {
+        return Err(FileError::TooLarge);
+    }
+    Ok(bytes)
+}
+
+/// Atomically replace a managed private file, creating missing parent directories.
+///
+/// # Errors
+/// Keeps the previous file on failure; an unsafe destination is refused as I/O failure.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
+    let parent = path.parent().ok_or(FileError::NotFound)?;
+    fs::create_dir_all(parent).map_err(|_| FileError::Io)?;
+    let (directory, name) = location(path).map_err(|_| FileError::Io)?;
+    directory
+        .atomic_write(name, bytes)
+        .map_err(|_| FileError::Io)
 }
 
 /// Read a user-managed secret using its opened handle, without managed-name or parent-owner rules.

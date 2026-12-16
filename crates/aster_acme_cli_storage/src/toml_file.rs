@@ -7,10 +7,9 @@
 //! <https://github.com/AsterCommunity/AsterFs/issues/3>
 //! <https://github.com/AsterCommunity/AsterFs/issues/4>
 
-use crate::account::{StorageError, store_error};
-use aster_acme::storage::account::AccountStoreError;
+use crate::state_file::FileError;
 use std::{
-    fs::{self, File},
+    fs::File,
     io,
     path::{Path, PathBuf},
     time::Duration,
@@ -18,10 +17,10 @@ use std::{
 
 /// Create private state directories and sync each new entry in its parent.
 /// Syncing a child alone cannot make its name durable across a power loss.
-pub(crate) fn durable_private_dir(path: &Path) -> Result<(), AccountStoreError> {
+pub(crate) fn durable_private_dir(path: &Path) -> Result<(), FileError> {
     if !path.is_absolute() {
         let absolute = std::env::current_dir()
-            .map_err(|_| store_error("cannot resolve state directory"))?
+            .map_err(|_| FileError::Io)?
             .join(path);
         return durable_private_dir(&absolute);
     }
@@ -29,24 +28,22 @@ pub(crate) fn durable_private_dir(path: &Path) -> Result<(), AccountStoreError> 
         let parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
-            .ok_or_else(|| store_error("missing state directory parent"))?;
+            .ok_or(FileError::NotFound)?;
         if !parent.exists() {
             durable_private_dir(parent)?;
         }
-        match fs::create_dir(path) {
+        match std::fs::create_dir(path) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(_) => return Err(store_error("cannot create state directory")),
+            Err(_) => return Err(FileError::Io),
         }
     }
-    ensure_real_dir(path)?;
-    private_dir(path)?;
+    crate::state_file::prepare_directory(path)?;
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
-        crate::state_file::sync_directory(parent)
-            .map_err(|_| store_error("cannot sync state directory parent"))?;
+        crate::state_file::sync_directory(parent).map_err(|_| FileError::Io)?;
     }
     Ok(())
 }
@@ -64,7 +61,7 @@ pub(crate) fn object_lock(
     root: &Path,
     kind: ObjectKind,
     name: &str,
-) -> Result<PathBuf, AccountStoreError> {
+) -> Result<PathBuf, FileError> {
     let category = match kind {
         ObjectKind::Account => "accounts",
         ObjectKind::Certificate => "certificates",
@@ -90,21 +87,41 @@ impl Drop for FileLease {
         let _ = self.0.unlock();
     }
 }
-pub(crate) enum LockError {
-    Busy,
-    Io,
+
+/// Whether a lease admits other readers of the same lock file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LockMode {
+    /// Readers that only need the protected set to stay stable, such as
+    /// certificate references to the provider registry.
+    Shared,
+    /// Writers and whole-object operations.
+    Exclusive,
 }
 
-pub(crate) fn try_lock(path: &Path) -> Result<File, LockError> {
-    let parent = path.parent().ok_or(LockError::Io)?;
-    fs::create_dir_all(parent).map_err(|_| LockError::Io)?;
-    ensure_real_dir(parent).map_err(|_| LockError::Io)?;
-    private_dir(parent).map_err(|_| LockError::Io)?;
-    let file = open_lock(path).map_err(|_| LockError::Io)?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(std::fs::TryLockError::WouldBlock) => Err(LockError::Busy),
-        Err(_) => Err(LockError::Io),
+/// Why a bounded process lock was not acquired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum LockError {
+    /// Another process held a conflicting lease through the whole timeout.
+    #[error("state lock is held by another operation")]
+    Busy,
+    /// The lock file or its directory could not be opened safely, or locking failed.
+    #[error("cannot open or lock the state lock file")]
+    Io,
+    /// The caller's timeout is zero or longer than five minutes.
+    #[error("invalid state lock timeout")]
+    InvalidTimeout,
+}
+
+// Configuration and provider-profile edits keep an `io::Result` surface for the CLI;
+// contention stays recognizable there as a timeout.
+impl From<LockError> for io::Error {
+    fn from(error: LockError) -> Self {
+        let kind = match error {
+            LockError::Busy => io::ErrorKind::TimedOut,
+            LockError::Io => io::ErrorKind::Other,
+            LockError::InvalidTimeout => io::ErrorKind::InvalidInput,
+        };
+        Self::new(kind, error)
     }
 }
 
@@ -113,61 +130,33 @@ pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
     directory.open_lock(name)
 }
 
-pub(crate) fn read_private(path: &Path, max: u64) -> Result<Vec<u8>, StorageError> {
-    let limit = aster_forge_utils::numbers::u64_to_usize(max, "state file limit")
-        .map_err(|_| StorageError::TooLarge)?;
-    crate::state_file::read_private(path, limit).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => StorageError::NotFound,
-        io::ErrorKind::InvalidData => StorageError::TooLarge,
-        io::ErrorKind::PermissionDenied => StorageError::InsecurePath,
-        _ => StorageError::Io,
-    })
-}
-
-pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("missing parent"))?;
-    fs::create_dir_all(parent)?;
-    let (directory, name) = crate::state_file::location(path)?;
-    directory.atomic_write(name, bytes)
-}
-
-pub(crate) fn ensure_real_dir(path: &Path) -> Result<(), AccountStoreError> {
-    crate::state_file::ensure_directory(path)
-        .map_err(|_| store_error("storage path is not a real directory"))
-}
-
-pub(crate) fn private_dir(path: &Path) -> Result<(), AccountStoreError> {
-    crate::state_file::prepare_directory(path)
-        .map_err(|_| store_error("storage directory is unsafe or inaccessible"))
-}
-
-/// Acquire the same bounded process lock for configuration edits and account operations.
+/// The one bounded process lock used by accounts, certificates, providers, the
+/// daemon and configuration edits. Polls until `timeout` elapses.
 ///
 /// # Errors
-/// Rejects invalid deadlines, unsafe files, lock timeouts and I/O failures.
-pub(crate) fn lock(path: &Path, timeout: Duration) -> io::Result<FileLease> {
+/// [`LockError::Busy`] after the timeout, [`LockError::InvalidTimeout`] for a zero or
+/// over-five-minute deadline, and [`LockError::Io`] for unsafe or unopenable lock files.
+pub(crate) fn lock(path: &Path, timeout: Duration, mode: LockMode) -> Result<FileLease, LockError> {
     if timeout.is_zero() || timeout > Duration::from_secs(300) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid file lock timeout",
-        ));
+        return Err(LockError::InvalidTimeout);
     }
+    let parent = path.parent().ok_or(LockError::Io)?;
+    std::fs::create_dir_all(parent).map_err(|_| LockError::Io)?;
+    crate::state_file::prepare_directory(parent).map_err(|_| LockError::Io)?;
+    let file = open_lock(path).map_err(|_| LockError::Io)?;
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        match try_lock(path) {
-            Ok(file) => return Ok(FileLease(file)),
-            Err(LockError::Busy) if std::time::Instant::now() < deadline => {
+        let attempt = match mode {
+            LockMode::Shared => file.try_lock_shared(),
+            LockMode::Exclusive => file.try_lock(),
+        };
+        match attempt {
+            Ok(()) => return Ok(FileLease(file)),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(LockError::Busy) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "state file lock timed out",
-                ));
-            }
-            Err(LockError::Io) => return Err(io::Error::other("cannot open state file lock")),
+            Err(std::fs::TryLockError::WouldBlock) => return Err(LockError::Busy),
+            Err(std::fs::TryLockError::Error(_)) => return Err(LockError::Io),
         }
     }
 }
@@ -184,7 +173,7 @@ where
 {
     tokio::task::spawn_blocking(move || {
         let path = absolute(path)?;
-        let _lease = lock(&sidecar(&path)?, timeout)?;
+        let _lease = lock(&sidecar(&path)?, timeout, LockMode::Exclusive)?;
         let bytes = read_text(&path, 65536)?;
         let text = edit(std::str::from_utf8(&bytes).map_err(io::Error::other)?)?;
         write_text(&path, &text, 65536)
@@ -215,7 +204,7 @@ pub async fn load_or_create(
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let _lease = lock(&sidecar(&path)?, timeout)?;
+        let _lease = lock(&sidecar(&path)?, timeout, LockMode::Exclusive)?;
         match read_text(&path, 65536) {
             Ok(bytes) => Ok(bytes),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
