@@ -24,7 +24,7 @@ pub(crate) fn build() -> Result<HttpClient, TransportError> {
         .connect_timeout(Duration::from_secs(10))
         .user_agent(concat!("AsterACME/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(TransportError::Network)
+        .map_err(crate::transport::NetworkFailure::from_client)
 }
 
 /// Shared validation for an explicit command User-Agent override.

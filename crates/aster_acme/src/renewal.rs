@@ -363,7 +363,9 @@ impl RenewalService {
 
 fn temporary(error: &TransportError) -> bool {
     match error {
-        TransportError::Network(error) => error.is_timeout(),
+        TransportError::Network(failure) => {
+            failure.kind == crate::transport::NetworkFailureKind::Timeout
+        }
         TransportError::Problem { status, .. } | TransportError::HttpStatus { status, .. } => {
             (500..600).contains(status)
         }

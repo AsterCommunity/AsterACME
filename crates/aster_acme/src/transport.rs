@@ -46,6 +46,54 @@ pub enum RetryAfter {
     At(SystemTime),
 }
 
+/// Network failure below HTTP, classified where the HTTP client reported it.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{kind}: {detail}")]
+pub struct NetworkFailure {
+    /// What kind of failure the HTTP client reported.
+    pub kind: NetworkFailureKind,
+    /// Sanitized client description without the request URL.
+    pub detail: String,
+}
+
+/// Category of a [`NetworkFailure`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkFailureKind {
+    /// The connect or total request deadline elapsed; a mutation may have arrived.
+    Timeout,
+    /// No connection (DNS, TCP or TLS) was established.
+    Connect,
+    /// Any other failure while sending or reading the request.
+    Other,
+}
+
+impl std::fmt::Display for NetworkFailureKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Timeout => "timed out",
+            Self::Connect => "connection failed",
+            Self::Other => "request failed",
+        })
+    }
+}
+
+impl NetworkFailure {
+    /// Classify an HTTP client failure at the transport boundary.
+    pub(crate) fn from_client(error: reqwest::Error) -> TransportError {
+        let kind = if error.is_timeout() {
+            NetworkFailureKind::Timeout
+        } else if error.is_connect() {
+            NetworkFailureKind::Connect
+        } else {
+            NetworkFailureKind::Other
+        };
+        TransportError::Network(Self {
+            kind,
+            detail: error.without_url().to_string(),
+        })
+    }
+}
+
 /// Transport or protocol failure. Raw bodies and signed requests are not included.
 #[derive(Debug, Error)]
 pub enum TransportError {
@@ -66,7 +114,7 @@ pub enum TransportError {
     SubmissionIntent(String),
     /// Underlying network failure; mutations may already have happened remotely.
     #[error("ACME network request failed: {0}")]
-    Network(#[from] reqwest::Error),
+    Network(NetworkFailure),
     /// Bounded response exceeded its allowed size.
     #[error("ACME response exceeds the 1 MiB limit")]
     BodyTooLarge,
@@ -215,7 +263,7 @@ impl HttpPool {
                 "ACME transport failed"
             );
         }
-        let response = read_response(sent?).await?;
+        let response = read_response(sent.map_err(NetworkFailure::from_client)?).await?;
         tracing::debug!(
             request_kind = "directory",
             status = response.status.as_u16(),
@@ -292,7 +340,8 @@ impl AcmeClient {
             )
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
-            .await?,
+            .await
+            .map_err(NetworkFailure::from_client)?,
         )
         .await?;
         if response.status != StatusCode::OK {
@@ -321,7 +370,8 @@ impl AcmeClient {
             &self.options,
         )
         .send()
-        .await?;
+        .await
+        .map_err(NetworkFailure::from_client)?;
         let status = response.status();
         if status != StatusCode::OK && status != StatusCode::NO_CONTENT {
             return Err(response_error(&read_response(response).await?));
@@ -406,7 +456,7 @@ impl AcmeClient {
                     "ACME transport failed"
                 );
             }
-            let response = read_response(sent?).await?;
+            let response = read_response(sent.map_err(NetworkFailure::from_client)?).await?;
             tracing::debug!(
                 request_kind = "signed_post",
                 nonce_retry = attempt,
@@ -530,7 +580,11 @@ async fn read_response(mut response: reqwest::Response) -> Result<AcmeResponse, 
     let status = response.status();
     let headers = response.headers().clone();
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(NetworkFailure::from_client)?
+    {
         if chunk.len() > MAX_BODY_BYTES - body.len() {
             return Err(TransportError::BodyTooLarge);
         }

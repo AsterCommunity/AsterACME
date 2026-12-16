@@ -277,7 +277,7 @@ fn transport_diagnostic(error: &TransportError) -> (String, Option<String>) {
             (format!("{rejection}; no replacement request was sent: {cause}"), hint)
         },
         TransportError::Problem {status,problem,retry_after} => self::problem::diagnostic(*status, problem, retry_after.as_ref()),
-        TransportError::Network(network) if network.is_timeout() => ("The CA request timed out.".into(),Some("The remote result may be unknown. Retry with the same account and data directory; its saved key is retained.".into())),
+        TransportError::Network(network) if network.kind == aster_acme::transport::NetworkFailureKind::Timeout => ("The CA request timed out.".into(),Some("The remote result may be unknown. Retry with the same account and data directory; its saved key is retained.".into())),
         TransportError::Network(_) => ("Could not connect to the CA securely.".into(),Some("Check the directory URL, network and TLS trust. The saved account key is retained.".into())),
         TransportError::HttpStatus {status,..} => (format!("The CA returned HTTP {status} without a usable ACME response."),Some("Check the directory URL and retry later with the same account.".into())),
         other => (other.to_string(),None),
