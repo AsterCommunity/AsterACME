@@ -63,10 +63,6 @@ fn tls_alpn_listener_failures_name_port_443_and_their_cause() {
             "cannot read its bound address: bad descriptor",
         ),
         (ListenerFailure::Stopped, "stopped unexpectedly"),
-        (
-            ListenerFailure::ChallengeTable,
-            "challenge table is unavailable",
-        ),
     ] {
         let (_, rendered_message, hint) = rendered(&listener(ListenerKind::TlsAlpn, 443, failure));
         assert_eq!(
@@ -78,6 +74,23 @@ fn tls_alpn_listener_failures_name_port_443_and_their_cause() {
             "Check that 0.0.0.0:443 is the intended TLS-ALPN-01 listen address, that no other process uses port 443, that this process may bind it, and that public port 443 reaches it. Saved challenge material is retained; resume with cert issue --resume <CERTIFICATE>."
         );
     }
+}
+
+#[test]
+fn corrupted_tls_alpn_challenge_state_is_not_a_listen_address_problem() {
+    let (_, message, hint) = rendered(&listener(
+        ListenerKind::TlsAlpn,
+        443,
+        ListenerFailure::ChallengeTable,
+    ));
+    assert_eq!(
+        message,
+        "validation publication failed: TLS-ALPN-01 listener on 0.0.0.0:443 challenge table is unavailable"
+    );
+    assert_eq!(
+        hint,
+        "The TLS-ALPN-01 challenge state in this process was corrupted by an internal failure; the listen address needs no change. Run cert issue --resume <CERTIFICATE> again."
+    );
 }
 
 #[test]
@@ -129,7 +142,7 @@ fn prompt_failures_are_not_publication_failures_and_offer_noninteractive_resume(
     );
     assert_eq!(
         hint,
-        "The challenge material is saved unchanged. Publish it as shown, then run cert issue --resume <CERTIFICATE> --yes, or resume in an interactive terminal."
+        "The saved request is unchanged. Inspect its validation requirements with cert show <CERTIFICATE>, publish them, then run cert issue --resume <CERTIFICATE> --yes, or resume in an interactive terminal."
     );
 
     let (_, message, hint) = rendered(&IssueError::Interaction {
@@ -146,18 +159,79 @@ fn prompt_failures_are_not_publication_failures_and_offer_noninteractive_resume(
     );
 }
 
-#[test]
-fn every_hint_flag_combines_with_resume() {
-    for extra in [
-        &["--yes"][..],
-        &["--chain", "ISRG Root X1"][..],
-        &["--default-chain"][..],
-    ] {
-        let mut command_line = vec!["aster-acme", "cert", "issue", "--resume", "web"];
-        command_line.extend_from_slice(extra);
-        assert!(
-            <crate::app::Args as clap::Parser>::try_parse_from(&command_line).is_ok(),
-            "{command_line:?}"
-        );
+/// Every `cert ...` command a hint suggests, with placeholders filled in;
+/// `X or --flag` yields a second command with the last option replaced.
+fn suggested_commands(hint: &str) -> Vec<Vec<String>> {
+    let mut commands = Vec::new();
+    for start in hint.match_indices("cert ").map(|(index, _)| index) {
+        let mut words = hint[start..]
+            .split_whitespace()
+            .map(|word| word.trim_end_matches(['.', ',', ';']))
+            .peekable();
+        let mut command = vec!["aster-acme".to_owned()];
+        command.extend(words.by_ref().take(2).map(str::to_owned));
+        let mut last_option = command.len();
+        while let Some(word) = words.next() {
+            match word {
+                "or" if words.peek().is_some_and(|next| next.starts_with("--")) => {
+                    let mut alternative = command[..last_option].to_vec();
+                    alternative.extend(words.next().map(str::to_owned));
+                    commands.push(alternative);
+                }
+                option if option.starts_with("--") => {
+                    last_option = command.len();
+                    command.push(option.to_owned());
+                }
+                placeholder if placeholder.starts_with('<') => command.push(
+                    match placeholder {
+                        "<CERTIFICATE>" => "web",
+                        "<CHAIN>" => "ISRG Root X1",
+                        other => panic!("unexpected placeholder {other}"),
+                    }
+                    .to_owned(),
+                ),
+                _ => break,
+            }
+        }
+        commands.push(command);
     }
+    commands
+}
+
+#[test]
+fn every_suggested_command_parses() {
+    let hints = [
+        crate::common::error::publication::publication_hint(&PublicationError::Listener {
+            kind: ListenerKind::Standalone,
+            address: ([0, 0, 0, 0], 80).into(),
+            failure: ListenerFailure::Stopped,
+        }),
+        crate::common::error::publication::publication_hint(&PublicationError::Listener {
+            kind: ListenerKind::TlsAlpn,
+            address: ([0, 0, 0, 0], 443).into(),
+            failure: ListenerFailure::ChallengeTable,
+        }),
+        crate::common::error::publication::publication_hint(&PublicationError::Provider {
+            profile: "prod".into(),
+            detail: String::new(),
+        }),
+        crate::common::error::publication::interaction_hint(
+            InteractionPurpose::ValidationConfirmation,
+        )
+        .to_owned(),
+        crate::common::error::publication::interaction_hint(InteractionPurpose::ChainSelection)
+            .to_owned(),
+    ];
+    let mut parsed = 0;
+    for hint in hints {
+        for command in suggested_commands(&hint) {
+            assert!(
+                <crate::app::Args as clap::Parser>::try_parse_from(&command).is_ok(),
+                "{command:?} from {hint}"
+            );
+            parsed += 1;
+        }
+    }
+    // Listener, table, provider, show + resume --yes, --chain and --default-chain.
+    assert_eq!(parsed, 7);
 }

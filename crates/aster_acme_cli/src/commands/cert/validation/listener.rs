@@ -38,18 +38,19 @@ impl Listener {
             biased;
             () = execution.cancellation.cancelled() => return Err(IssueError::Cancelled),
             result = tokio::time::timeout_at(execution.deadline.into(), TcpListener::bind(address)) => {
-                result.map_err(|_| IssueError::TimedOut)?.map_err(|error| failure(kind, address, ListenerFailure::Bind { detail: error.to_string() }))?
+                result.map_err(|_| IssueError::TimedOut)?.map_err(|error| PublicationError::Listener { kind, address, failure: ListenerFailure::Bind { detail: error.to_string() } })?
             }
         };
-        let address = listener.local_addr().map_err(|error| {
-            failure(
-                kind,
-                address,
-                ListenerFailure::Address {
-                    detail: error.to_string(),
-                },
-            )
-        })?;
+        let address =
+            listener
+                .local_addr()
+                .map_err(|error| PublicationError::Listener {
+                    kind,
+                    address,
+                    failure: ListenerFailure::Address {
+                        detail: error.to_string(),
+                    },
+                })?;
         let stop = CancellationToken::new();
         let stopped = stop.clone();
         let cancellation = execution.cancellation.clone();
@@ -108,21 +109,6 @@ impl Listener {
             let _ = task.await;
         }
     }
-}
-
-/// Build the typed listener failure where it happens, so the CLI hint names the
-/// listener's address and port instead of guessing from message text.
-pub(super) fn failure(
-    kind: ListenerKind,
-    address: SocketAddr,
-    failure: ListenerFailure,
-) -> IssueError {
-    PublicationError::Listener {
-        kind,
-        address,
-        failure,
-    }
-    .into()
 }
 
 fn retry_accept(error: &std::io::Error) -> bool {

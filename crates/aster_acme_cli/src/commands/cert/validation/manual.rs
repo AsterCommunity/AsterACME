@@ -123,18 +123,18 @@ impl ChallengeSolver for Manual {
                     let answer = confirm(question, &execution, &worker_stop, &progress);
                     let _ = sender.send(answer);
                 })
-                .map_err(|_| confirmation_failure("cannot start the reader".into()))?;
+                .map_err(|_| confirmation_failure("cannot start the reader"))?;
             *self
                 .prompt
                 .lock()
-                .map_err(|_| confirmation_failure("reader state poisoned".into()))? =
+                .map_err(|_| confirmation_failure("reader state poisoned"))? =
                 Some(PromptTask {
                     stop,
                     handle: Some(handle),
                 });
             let confirmed = receiver
                 .await
-                .map_err(|_| confirmation_failure("reader stopped".into()))??;
+                .map_err(|_| confirmation_failure("reader stopped"))??;
             self.shutdown().await;
             if !confirmed {
                 return Ok(ReadyResult::default());
@@ -164,16 +164,16 @@ fn confirm(
     progress
         .output
         .check_health()
-        .map_err(|error| confirmation_failure(format!("terminal failed: {error}")))?;
+        .map_err(confirmation_failure)?;
     confirmation::confirm(question, execution, stop)
 }
 
 /// A failed confirmation decides nothing: the saved material stays as published,
 /// so the operator can confirm on resume instead.
-fn confirmation_failure(detail: String) -> IssueError {
+fn confirmation_failure(cause: impl std::fmt::Display) -> IssueError {
     IssueError::Interaction {
         purpose: aster_acme::issuance::InteractionPurpose::ValidationConfirmation,
-        detail,
+        detail: cause.to_string(),
     }
 }
 

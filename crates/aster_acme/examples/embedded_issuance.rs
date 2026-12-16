@@ -85,13 +85,6 @@ struct EmbeddedAccountStore {
     record: Mutex<Option<AccountRecord>>,
 }
 
-fn webroot_error(error: &std::io::Error) -> IssueError {
-    PublicationError::Webroot {
-        detail: error.to_string(),
-    }
-    .into()
-}
-
 fn account_store_error(message: &'static str) -> AccountStoreError {
     AccountStoreError {
         message: message.to_owned(),
@@ -640,10 +633,14 @@ impl ChallengeSolver for EmbeddedWebroot {
             })?;
             tokio::fs::create_dir_all(directory)
                 .await
-                .map_err(|error| webroot_error(&error))?;
+                .map_err(|error| PublicationError::Webroot {
+                    detail: format!("{}: {error}", directory.display()),
+                })?;
             tokio::fs::write(&target, content.as_bytes())
                 .await
-                .map_err(|error| webroot_error(&error))?;
+                .map_err(|error| PublicationError::Webroot {
+                    detail: format!("{}: {error}", target.display()),
+                })?;
             println!("published challenge file: {}", target.display());
             newly.push((target, content));
         }
@@ -681,7 +678,10 @@ impl ChallengeSolver for EmbeddedWebroot {
             match tokio::fs::read(&target).await {
                 Ok(bytes) if bytes == content.as_bytes() => {
                     if let Err(error) = tokio::fs::remove_file(&target).await {
-                        return Err(webroot_error(&error));
+                        return Err(PublicationError::Webroot {
+                            detail: format!("{}: {error}", target.display()),
+                        }
+                        .into());
                     }
                     println!("removed owned challenge file: {}", target.display());
                 }

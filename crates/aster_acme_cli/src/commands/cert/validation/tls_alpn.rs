@@ -7,11 +7,11 @@
 //! IN-ADDR.ARPA/IP6.ARPA reverse name, the SNI form [RFC 8738 §6](https://datatracker.ietf.org/doc/html/rfc8738#section-6) mandates.
 use crate::commands::cert::validation::{
     Arc, ChallengeKind, ChallengeSolver, IssueError, Progress,
-    listener::{self, Listener},
+    listener::Listener,
 };
 use crate::common::output::MessageKind;
 use aster_acme::{
-    issuance::{ListenerFailure, ListenerKind, ValidationRequirement},
+    issuance::{ListenerFailure, ListenerKind, PublicationError, ValidationRequirement},
     solver::{ChallengePublication, CleanupResult, ExecutionContext, ReadyResult, RestoreResult},
 };
 use async_trait::async_trait;
@@ -58,11 +58,12 @@ impl TlsAlpn {
         }
         if let Some(active) = listener.as_ref() {
             if active.is_finished() {
-                return Err(listener::failure(
-                    ListenerKind::TlsAlpn,
-                    self.address,
-                    ListenerFailure::Stopped,
-                ));
+                return Err(PublicationError::Listener {
+                    kind: ListenerKind::TlsAlpn,
+                    address: self.address,
+                    failure: ListenerFailure::Stopped,
+                }
+                .into());
             }
             return Ok(());
         }
@@ -199,13 +200,14 @@ impl SniResolver {
         address: SocketAddr,
     ) -> Result<(), IssueError> {
         let desired = validated_requirements(requirements)?;
-        let mut entries = self.certificates.write().map_err(|_| {
-            listener::failure(
-                ListenerKind::TlsAlpn,
-                address,
-                ListenerFailure::ChallengeTable,
-            )
-        })?;
+        let mut entries =
+            self.certificates
+                .write()
+                .map_err(|_| PublicationError::Listener {
+                    kind: ListenerKind::TlsAlpn,
+                    address,
+                    failure: ListenerFailure::ChallengeTable,
+                })?;
         let provider = rustls::crypto::aws_lc_rs::default_provider();
         let mut additions = BTreeMap::new();
         for (sni, (digest, identifier)) in desired {

@@ -2,12 +2,12 @@
 //! Hyper owns HTTP parsing; the shared listener owns bounded connection lifetimes.
 use crate::commands::cert::validation::{
     Arc, ChallengeKind, ChallengeSolver, IssueError, Progress,
-    listener::{self, Listener},
+    listener::Listener,
 };
 use crate::common::output::MessageKind;
 use aster_acme::{
     challenge::ChallengeToken,
-    issuance::{ListenerFailure, ListenerKind, ValidationRequirement},
+    issuance::{ListenerFailure, ListenerKind, PublicationError, ValidationRequirement},
     solver::{ChallengePublication, CleanupResult, ExecutionContext, ReadyResult, RestoreResult},
 };
 use async_trait::async_trait;
@@ -60,11 +60,12 @@ impl Standalone {
         drop(table);
         if let Some(active) = listener.as_ref() {
             if active.is_finished() {
-                return Err(listener::failure(
-                    ListenerKind::Standalone,
-                    self.address,
-                    ListenerFailure::Stopped,
-                ));
+                return Err(PublicationError::Listener {
+                    kind: ListenerKind::Standalone,
+                    address: self.address,
+                    failure: ListenerFailure::Stopped,
+                }
+                .into());
             }
             return Ok(());
         }
