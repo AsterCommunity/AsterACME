@@ -123,7 +123,7 @@ fn headers_have_exclusive_identity_and_eab_has_no_nonce() {
     }
     assert_eq!(
         serde_json::to_string(&EabHeader {
-            alg: "HS256",
+            alg: crate::jws::MacAlgorithm::Hs256,
             kid: "external",
             url: "https://ca.example/new"
         })
