@@ -1,7 +1,7 @@
 //! CLI confirmation and offline failed cleanup exercise actual storage effects.
 use crate::commands::cert::{
     args::{CertificateNameArgs, SavedTargetArgs},
-    removal::{RemovalFilter, execute},
+    removal::execute,
     report::CertificateReport,
 };
 use crate::common::{args::LocalArgs, context::CommandContext};
@@ -13,6 +13,7 @@ use aster_acme::{
         query::IssueQuery,
     },
 };
+use aster_acme_cli_storage::issuance::removal::RemovalScope;
 use aster_acme_cli_storage::{account::CliAccountStore, issuance::CliIssueStore};
 use aster_acme_protocol::url::AcmeUrl;
 
@@ -77,7 +78,7 @@ async fn failed_cli_requires_confirmation_then_deletes_only_evidenced_failure_of
     assert!(
         execute(
             target(),
-            RemovalFilter::Failed,
+            Some(RemovalScope::Failed),
             false,
             local(),
             &CommandContext::new(true)
@@ -88,7 +89,7 @@ async fn failed_cli_requires_confirmation_then_deletes_only_evidenced_failure_of
     assert_eq!(store.query(IssueQuery::default()).await.unwrap().len(), 1);
     let report = execute(
         target(),
-        RemovalFilter::Failed,
+        Some(RemovalScope::Failed),
         true,
         local(),
         &CommandContext::new(true),

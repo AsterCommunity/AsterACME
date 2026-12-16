@@ -81,20 +81,20 @@ pub(crate) async fn execute(
             yes,
             local,
         } => {
-            use crate::commands::cert::removal::RemovalFilter;
-            let filter = match (all, history, revoked, failed) {
-                (false, false, false, false) => RemovalFilter::Request,
-                (true, false, false, false) => RemovalFilter::All,
-                (false, true, false, false) => RemovalFilter::History,
-                (false, false, true, false) => RemovalFilter::Revoked,
-                (false, false, false, true) => RemovalFilter::Failed,
+            use aster_acme_cli_storage::issuance::removal::RemovalScope;
+            let scope = match (all, history, revoked, failed) {
+                (false, false, false, false) => None,
+                (true, false, false, false) => Some(RemovalScope::All),
+                (false, true, false, false) => Some(RemovalScope::History),
+                (false, false, true, false) => Some(RemovalScope::Revoked),
+                (false, false, false, true) => Some(RemovalScope::Failed),
                 _ => {
                     return Err(
                         "--all, --history, --revoked and --failed are mutually exclusive.".into(),
                     );
                 }
             };
-            crate::commands::cert::removal::execute(target, filter, yes, local, cli).await
+            crate::commands::cert::removal::execute(target, scope, yes, local, cli).await
         }
         CertCommand::List {
             name,

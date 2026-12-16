@@ -313,3 +313,76 @@ async fn non_provider_cleanup_checkpoint_does_not_block_removal() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn preview_query_selects_exactly_what_prepared_removal_deletes() {
+    let f = fixture().await;
+    let history = completed_generation(&f).await;
+    let current = completed_generation(&f).await;
+    let session = f.store.renew(&current.name, &f.account).await.unwrap();
+    let mut failed = session.record().await.unwrap();
+    failed.creation_failure = Some(rejection(400));
+    failed.new_order_intent_saved = true;
+    session.save(&failed).await.unwrap();
+    drop(session);
+    for (scope, expected) in [
+        (RemovalScope::History, vec![history.operation_id.clone()]),
+        (RemovalScope::Failed, vec![failed.operation_id.clone()]),
+        (
+            RemovalScope::Operation(current.operation_id.clone()),
+            vec![current.operation_id.clone()],
+        ),
+        (RemovalScope::Revoked, Vec::new()),
+    ] {
+        let mut previewed = f
+            .store
+            .query(scope.preview_query(Some(current.name.clone())))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|record| record.operation_id)
+            .collect::<Vec<_>>();
+        let removal = f
+            .store
+            .prepare_removal(&current.name, scope.clone())
+            .await
+            .unwrap();
+        let mut removed = removal
+            .records()
+            .iter()
+            .map(|record| record.operation_id.clone())
+            .collect::<Vec<_>>();
+        drop(removal);
+        previewed.sort();
+        removed.sort();
+        let mut expected = expected;
+        expected.sort();
+        assert_eq!(previewed, expected, "{scope:?} preview");
+        assert_eq!(removed, expected, "{scope:?} removal");
+    }
+}
+
+#[tokio::test]
+async fn removing_the_in_use_generation_clears_the_selection_and_keeps_the_definition() {
+    let f = fixture().await;
+    let history = completed_generation(&f).await;
+    let current = completed_generation(&f).await;
+    let removal = f
+        .store
+        .prepare_removal(
+            &current.name,
+            RemovalScope::Operation(current.operation_id.clone()),
+        )
+        .await
+        .unwrap();
+    assert!(removal.removes_in_use());
+    removal.remove().await.unwrap();
+    let slot = f.store.slot(&current.name);
+    assert_eq!(selection(&slot).unwrap().cert.in_use, None);
+    assert!(
+        slot.join(history.generation_name())
+            .join("private-key.pk8")
+            .exists()
+    );
+    assert!(!slot.join(current.generation_name()).exists());
+}

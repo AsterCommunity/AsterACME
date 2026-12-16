@@ -11,19 +11,11 @@ use aster_acme_cli_storage::issuance::{
     removal::{CertificateRemoval, RemovalScope},
 };
 
-/// CLI selection mode; an exact request is resolved before acquiring its deletion lease.
-#[derive(Clone, Copy)]
-pub(super) enum RemovalFilter {
-    Request,
-    History,
-    Revoked,
-    All,
-    Failed,
-}
-
+/// Remove `scope`, or with `None` one request the operator selects by name
+/// or `--operation`; it is resolved before the deletion lease is taken.
 pub(super) async fn execute(
     target: SavedTargetArgs,
-    filter: RemovalFilter,
+    scope: Option<RemovalScope>,
     yes: bool,
     local: LocalArgs,
     cli: &crate::common::context::CommandContext,
@@ -35,57 +27,33 @@ pub(super) async fn execute(
     })
     .await?;
     let store = CliIssueStore::new(settings.data_dir);
-    let records = store
-        .query(IssueQuery {
-            name: target
-                .identity
-                .name
-                .as_deref()
-                .or(target.identity.named_name.as_deref())
-                .map(aster_acme::issuance::CertificateName::new)
-                .transpose()?,
+    let explicit = target
+        .identity
+        .name
+        .as_deref()
+        .or(target.identity.named_name.as_deref());
+    let explicit_name = explicit
+        .map(aster_acme::issuance::CertificateName::new)
+        .transpose()?;
+    let query = match &scope {
+        Some(scope) => scope.preview_query(explicit_name),
+        None => IssueQuery {
+            name: explicit_name,
             operation_id: target.operation.clone(),
-            failed_at: matches!(filter, RemovalFilter::Failed).then(time::OffsetDateTime::now_utc),
-            view: if matches!(filter, RemovalFilter::All) {
-                aster_acme::storage::query::IssueView::Managed
-            } else {
-                aster_acme::storage::query::IssueView::All
-            },
-            in_use: if matches!(filter, RemovalFilter::History | RemovalFilter::Failed) {
-                Some(false)
-            } else {
-                None
-            },
-            unfinished: if matches!(filter, RemovalFilter::History) {
-                Some(false)
-            } else {
-                None
-            },
-            revocation: if matches!(filter, RemovalFilter::Revoked) {
-                Some(aster_acme_core::revocation::RevocationState::Confirmed)
-            } else {
-                None
-            },
             ..IssueQuery::default()
-        })
-        .await?;
+        },
+    };
+    let records = store.query(query).await?;
     let name = selection::certificate_name(
         &records,
-        target
-            .identity
-            .name
-            .as_deref()
-            .or(target.identity.named_name.as_deref()),
+        explicit,
         target.operation.as_deref(),
         selection::CertificateLabel::Standard,
         &cli.output,
     )?;
-    let scope = match filter {
-        RemovalFilter::All => RemovalScope::All,
-        RemovalFilter::Failed => RemovalScope::Failed,
-        RemovalFilter::History => RemovalScope::History,
-        RemovalFilter::Revoked => RemovalScope::Revoked,
-        RemovalFilter::Request => RemovalScope::Operation(
+    let scope = match scope {
+        Some(scope) => scope,
+        None => RemovalScope::Operation(
             selection::choose(records, &name, target.operation.as_deref(), &cli.output)?
                 .operation_id,
         ),

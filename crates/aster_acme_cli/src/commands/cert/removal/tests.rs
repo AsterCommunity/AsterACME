@@ -71,7 +71,7 @@ async fn local_removal_requires_confirmation_preserves_cancelled_files_and_needs
     };
     let error = execute(
         target(),
-        RemovalFilter::Request,
+        None,
         false,
         local(),
         &crate::common::context::CommandContext::new(true),
@@ -84,7 +84,7 @@ async fn local_removal_requires_confirmation_preserves_cancelled_files_and_needs
     assert_eq!(store.query(IssueQuery::default()).await.unwrap().len(), 1);
     execute(
         target(),
-        RemovalFilter::Request,
+        None,
         true,
         local(),
         &crate::common::context::CommandContext::new(true),
@@ -96,7 +96,7 @@ async fn local_removal_requires_confirmation_preserves_cancelled_files_and_needs
     assert!(
         execute(
             target(),
-            RemovalFilter::Request,
+            None,
             true,
             local(),
             &crate::common::context::CommandContext::new(true)
