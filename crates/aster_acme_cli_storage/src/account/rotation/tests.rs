@@ -60,7 +60,7 @@ async fn setup(timeout: Duration) -> Fixture {
     let directory = url("/directory");
     let temp = tempfile::tempdir().unwrap();
     let store =
-        Arc::new(CliAccountStore::open(temp.path(), "work", Duration::from_secs(1)).unwrap());
+        Arc::new(CliAccountStore::open(temp.path(), "work").unwrap());
     let key = store
         .signer(&directory, "work", KeyAccess::Create(None))
         .await
@@ -139,7 +139,7 @@ async fn empty_success_commits_both_keys_preserving_account_identity_and_status_
     assert!(result.times.last_used_at > fixture.before.times.last_used_at);
     assert_eq!(result.key_rotation, None);
     let restarted =
-        CliAccountStore::open(fixture.temp.path(), "work", Duration::from_secs(1)).unwrap();
+        CliAccountStore::open(fixture.temp.path(), "work").unwrap();
     let signer = restarted
         .signer(&result.directory_url, "work", KeyAccess::Existing)
         .await
@@ -673,7 +673,7 @@ async fn staged_algorithm_survives_restart_and_conflicting_choices_are_rejected(
     session.save(&pending).await.unwrap();
     drop(session);
     let restarted =
-        CliAccountStore::open(fixture.temp.path(), "work", Duration::from_secs(1)).unwrap();
+        CliAccountStore::open(fixture.temp.path(), "work").unwrap();
     let session = restarted
         .rotation(&fixture.before.directory_url)
         .await
@@ -871,7 +871,7 @@ async fn cancellation_while_fetching_nonce_leaves_prepared_rotation_retryable_wi
     // deadline is classified. Windows CI runs this workspace test beside other
     // CPU-heavy tests, so let the ordinary lock wait span that scheduler delay.
     let retry_store = Arc::new(
-        CliAccountStore::open(fixture.temp.path(), "work", Duration::from_secs(10)).unwrap(),
+        CliAccountStore::open(fixture.temp.path(), "work").unwrap(),
     );
     let retry = retry_store.rotation(&saved.directory_url).await.unwrap();
     assert_eq!(

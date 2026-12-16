@@ -7,7 +7,7 @@ async fn composed_workflow_discovers_resumes_and_commits_the_original_material()
     let f = fixture().await;
     let stage = mount_flow(&f).await;
     let accounts =
-        crate::account::CliAccountStore::open(f.temp.path(), "default", Duration::from_secs(1))
+        crate::account::CliAccountStore::open(f.temp.path(), "default")
             .unwrap();
     let signer = accounts
         .signer(&f.account.directory_url, "default", KeyAccess::Existing)

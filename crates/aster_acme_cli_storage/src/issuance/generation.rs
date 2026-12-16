@@ -20,7 +20,7 @@ impl CliIssueStore {
     ) -> Result<RenewalPreparation, IssueError> {
         validate_initialization(&input, account)?;
         let provider_registry =
-            crate::provider::ProviderProfileStore::new(self.root.clone(), self.timeout)
+            crate::provider::ProviderProfileStore::new(self.root.clone())
                 .lease()
                 .await?;
         let name = match &input {

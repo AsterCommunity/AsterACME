@@ -6,12 +6,13 @@ use aster_acme::crypto::key_algorithm::KeyAlgorithm;
 use aster_acme::storage::account::{AccountStoreErrorKind, KeyAccess};
 use aster_acme::storage::query::AccountQuery;
 use aster_acme_core::account::AccountRecordState;
+use std::time::Duration;
 use tokio::time::sleep;
 
 #[tokio::test]
 async fn account_file_initialization_uses_library_owned_stable_identity() {
     let temp = tempfile::tempdir().unwrap();
-    let store = CliAccountStore::open(temp.path(), "work", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "work").unwrap();
     let directory = AcmeUrl::new("https://ca.example/directory").unwrap();
     let signer = store
         .signer(&directory, "work", KeyAccess::Create(None))
@@ -30,7 +31,7 @@ async fn account_file_initialization_uses_library_owned_stable_identity() {
 #[tokio::test]
 async fn timestamp_metadata_roundtrips_without_inventing_unknown_values() {
     let temp = tempfile::tempdir().unwrap();
-    let store = CliAccountStore::open(temp.path(), "work", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "work").unwrap();
     let directory = AcmeUrl::new("https://ca.example/directory").unwrap();
     let mut record = fixture(&directory, &"t".repeat(43));
     let at = time::OffsetDateTime::from_unix_timestamp(123).unwrap();
@@ -71,8 +72,8 @@ async fn timestamp_metadata_roundtrips_without_inventing_unknown_values() {
 async fn local_removal_is_scoped_and_does_not_require_a_valid_key() {
     let temp = tempfile::tempdir().unwrap();
     let ca = AcmeUrl::new("https://ca.example/directory").unwrap();
-    let store = CliAccountStore::open(temp.path(), "personal", Duration::from_secs(1)).unwrap();
-    let other = CliAccountStore::open(temp.path(), "work", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "personal").unwrap();
+    let other = CliAccountStore::open(temp.path(), "work").unwrap();
     store
         .signer(&ca, "personal", KeyAccess::Create(None))
         .await
@@ -105,7 +106,7 @@ async fn local_removal_is_scoped_and_does_not_require_a_valid_key() {
 async fn removal_lock_timeout_and_cleanup_collision_preserve_account() {
     let temp = tempfile::tempdir().unwrap();
     let ca = AcmeUrl::new("https://ca.example/directory").unwrap();
-    let store = CliAccountStore::open(temp.path(), "personal", Duration::from_millis(30)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "personal").unwrap();
     let thumb = store
         .signer(&ca, "personal", KeyAccess::Create(None))
         .await
@@ -139,7 +140,7 @@ async fn removal_lock_timeout_and_cleanup_collision_preserve_account() {
 async fn removal_rejects_key_links_without_touching_the_target() {
     use std::os::unix::fs::symlink;
     let temp = tempfile::tempdir().unwrap();
-    let store = CliAccountStore::open(temp.path(), "personal", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "personal").unwrap();
     let ca = AcmeUrl::new("https://ca.example/directory").unwrap();
     store
         .signer(&ca, "personal", KeyAccess::Create(None))
@@ -194,7 +195,7 @@ async fn listing_is_offline_sorted_filters_uninitialized_and_rejects_corrupt_ent
     assert!(!temp.path().join("accounts").exists());
     let ca = AcmeUrl::new("https://ca.example/directory").unwrap();
     for name in ["zebra", "alpha"] {
-        let store = CliAccountStore::open(temp.path(), name, Duration::from_secs(1)).unwrap();
+        let store = CliAccountStore::open(temp.path(), name).unwrap();
         let thumb = store
             .signer(&ca, name, KeyAccess::Create(None))
             .await
@@ -247,7 +248,7 @@ async fn listing_ignores_unmanaged_symlink_but_explicit_account_open_rejects_it(
             .len(),
         0
     );
-    let store = CliAccountStore::open(temp.path(), "alias", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "alias").unwrap();
     assert!(
         store
             .signer(
@@ -263,7 +264,7 @@ async fn listing_ignores_unmanaged_symlink_but_explicit_account_open_rejects_it(
 #[tokio::test]
 async fn named_account_is_one_directory_and_missing_identity_or_key_is_an_error() {
     let temp = tempfile::tempdir().unwrap();
-    let store = CliAccountStore::open(temp.path(), "personal", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "personal").unwrap();
     let ca = AcmeUrl::new("https://ca.example/directory").unwrap();
     let key = store
         .signer(&ca, "personal", KeyAccess::Create(None))
@@ -327,7 +328,7 @@ async fn named_account_is_one_directory_and_missing_identity_or_key_is_an_error(
 async fn key_is_durable_and_ca_and_name_scoped_and_recover_never_creates() {
     let temp = tempfile::tempdir().unwrap();
     let directory = AcmeUrl::new("https://staging.example/directory").unwrap();
-    let store = CliAccountStore::open(temp.path().join("state"), "default", Duration::from_secs(1))
+    let store = CliAccountStore::open(temp.path().join("state"), "default")
         .unwrap();
     assert!(
         store
@@ -341,7 +342,7 @@ async fn key_is_durable_and_ca_and_name_scoped_and_recover_never_creates() {
         .unwrap();
     let jwk = key.jwk().unwrap();
     let reopened =
-        CliAccountStore::open(temp.path().join("state"), "default", Duration::from_secs(1))
+        CliAccountStore::open(temp.path().join("state"), "default")
             .unwrap();
     assert_eq!(
         reopened
@@ -360,7 +361,7 @@ async fn key_is_durable_and_ca_and_name_scoped_and_recover_never_creates() {
             .is_err()
     );
     let other =
-        CliAccountStore::open(temp.path().join("state"), "other", Duration::from_secs(1)).unwrap();
+        CliAccountStore::open(temp.path().join("state"), "other").unwrap();
     assert_ne!(
         other
             .signer(&other_ca, "other", KeyAccess::Create(None))
@@ -372,23 +373,19 @@ async fn key_is_durable_and_ca_and_name_scoped_and_recover_never_creates() {
     );
     for name in ["", "../escape", "a/b", "space name", "名字"] {
         assert!(
-            CliAccountStore::open(temp.path().join("state"), name, Duration::from_secs(1)).is_err()
+            CliAccountStore::open(temp.path().join("state"), name).is_err()
         );
     }
     assert!(
         CliAccountStore::open(
             temp.path().join("state"),
-            &"x".repeat(65),
-            Duration::from_secs(1)
-        )
+            &"x".repeat(65))
         .is_err()
     );
     assert!(
         CliAccountStore::open(
             temp.path().join("state"),
-            &"x".repeat(64),
-            Duration::from_secs(1)
-        )
+            &"x".repeat(64))
         .is_ok()
     );
 }
@@ -396,7 +393,7 @@ async fn key_is_durable_and_ca_and_name_scoped_and_recover_never_creates() {
 #[tokio::test]
 async fn concurrent_first_key_initialization_reuses_one_identity() {
     let temp = tempfile::tempdir().unwrap();
-    let store = CliAccountStore::open(temp.path(), "default", Duration::from_secs(5)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "default").unwrap();
     let directory = AcmeUrl::new("https://ca.example/directory").unwrap();
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..16 {
@@ -420,7 +417,7 @@ async fn concurrent_first_key_initialization_reuses_one_identity() {
 #[tokio::test]
 async fn metadata_roundtrips_atomically_and_rejects_corrupt_unknown_and_oversized_data() {
     let temp = tempfile::tempdir().unwrap();
-    let store = CliAccountStore::open(temp.path(), "default", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "default").unwrap();
     let directory = AcmeUrl::new("https://ca.example/directory").unwrap();
     let thumb = "t".repeat(43);
     assert!(store.load(&directory, &thumb).await.unwrap().is_none());
@@ -465,7 +462,7 @@ async fn metadata_roundtrips_atomically_and_rejects_corrupt_unknown_and_oversize
         .into_bytes(),
         vec![
             0;
-            aster_forge_utils::numbers::u64_to_usize(MAX_ACCOUNT_FILE, "account limit").unwrap()
+            MAX_ACCOUNT_FILE
                 + 1
         ],
     ] {
@@ -479,7 +476,7 @@ async fn metadata_roundtrips_atomically_and_rejects_corrupt_unknown_and_oversize
 #[tokio::test]
 async fn locks_timeout_release_and_allow_waiting_contenders() {
     let temp = tempfile::tempdir().unwrap();
-    let store = CliAccountStore::open(temp.path(), "default", Duration::from_millis(60)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "default").unwrap();
     let directory = AcmeUrl::new("https://ca.example/directory").unwrap();
     let thumb = "t".repeat(43);
     let held = store.lock_account(&directory, &thumb).await.unwrap();
@@ -490,7 +487,7 @@ async fn locks_timeout_release_and_allow_waiting_contenders() {
         .err()
         .expect("held lock must time out");
     assert_eq!(error.kind, AccountStoreErrorKind::LockUnavailable);
-    assert!(start.elapsed() >= Duration::from_millis(60));
+    assert!(start.elapsed() >= crate::toml_file::LOCK_TIMEOUT);
     let signer_error = store
         .signer(&directory, "default", KeyAccess::Existing)
         .await
@@ -500,7 +497,7 @@ async fn locks_timeout_release_and_allow_waiting_contenders() {
     drop(held);
     let held = store.lock_account(&directory, &thumb).await.unwrap();
     drop(held);
-    let long_store = CliAccountStore::open(temp.path(), "default", Duration::from_secs(1)).unwrap();
+    let long_store = CliAccountStore::open(temp.path(), "default").unwrap();
     let held = long_store.lock_account(&directory, &thumb).await.unwrap();
     let handle = tokio::spawn({
         let s = long_store.clone();
@@ -517,7 +514,7 @@ async fn locks_timeout_release_and_allow_waiting_contenders() {
 #[tokio::test]
 async fn malformed_or_lost_private_keys_are_not_silently_replaced() {
     let temp = tempfile::tempdir().unwrap();
-    let store = CliAccountStore::open(temp.path(), "default", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "default").unwrap();
     let directory = AcmeUrl::new("https://ca.example/directory").unwrap();
     store
         .signer(&directory, "default", KeyAccess::Create(None))
@@ -540,7 +537,7 @@ async fn malformed_or_lost_private_keys_are_not_silently_replaced() {
     );
     atomic_write(
         &path,
-        &vec![0; aster_forge_utils::numbers::u64_to_usize(MAX_KEY_FILE, "key limit").unwrap() + 1],
+        &vec![0; MAX_KEY_FILE + 1],
     )
     .unwrap();
     assert!(
@@ -557,7 +554,7 @@ async fn private_permissions_and_symlink_boundaries_are_enforced() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("state");
-    let store = CliAccountStore::open(&root, "default", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(&root, "default").unwrap();
     let directory = AcmeUrl::new("https://ca.example/directory").unwrap();
     let key = store
         .signer(&directory, "default", KeyAccess::Create(None))
@@ -592,16 +589,8 @@ async fn private_permissions_and_symlink_boundaries_are_enforced() {
     assert_eq!(fs::read(&target).unwrap(), b"private target");
     let alias = temp.path().join("alias");
     symlink(&root, &alias).unwrap();
-    assert!(CliAccountStore::open(alias, "default", Duration::from_secs(1)).is_err());
+    assert!(CliAccountStore::open(alias, "default").is_err());
     assert_eq!(key.jwk().unwrap().thumbprint().unwrap().len(), 43);
-}
-
-#[test]
-fn lock_timeout_options_are_bounded() {
-    let temp = tempfile::tempdir().unwrap();
-    for timeout in [Duration::ZERO, Duration::from_secs(301)] {
-        assert!(CliAccountStore::open(temp.path(), "default", timeout).is_err());
-    }
 }
 
 #[cfg(unix)]
@@ -611,29 +600,24 @@ fn state_reads_reject_hardlinks_and_enforce_exact_limit() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("private");
     atomic_write(&path, b"1234").unwrap();
-    assert_eq!(read_private(&path, 4).unwrap(), b"1234");
-    assert!(matches!(
-        read_private(&path, 3),
-        Err(StorageError::TooLarge)
-    ));
+    let read = crate::state_file::read_private;
+    assert_eq!(read(&path, 4).unwrap(), b"1234");
+    assert_eq!(read(&path, 3), Err(FileError::TooLarge));
     let alias = temp.path().join("alias");
     fs::hard_link(&path, &alias).unwrap();
-    assert!(matches!(
-        read_private(&path, 4),
-        Err(StorageError::InsecurePath)
-    ));
+    assert_eq!(read(&path, 4), Err(FileError::Unsafe));
     assert!(crate::account::toml_file::open_lock(&path).is_err());
     let unsafe_dir = temp.path().join("unsafe");
     fs::create_dir(&unsafe_dir).unwrap();
     fs::set_permissions(&unsafe_dir, fs::Permissions::from_mode(0o777)).unwrap();
-    assert!(CliAccountStore::open(&unsafe_dir, "default", Duration::from_secs(1)).is_err());
+    assert!(CliAccountStore::open(&unsafe_dir, "default").is_err());
 }
 
 #[tokio::test]
 async fn removal_only_deletes_managed_files_and_retains_user_contents_and_lock() {
     let temp = tempfile::tempdir().unwrap();
     let directory = AcmeUrl::new("https://ca.example/directory").unwrap();
-    let store = CliAccountStore::open(temp.path(), "work", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "work").unwrap();
     store
         .signer(&directory, "work", KeyAccess::Create(None))
         .await
@@ -672,7 +656,7 @@ async fn account_removal_leaves_no_empty_object_directory_and_reuses_external_lo
  {
     use crate::state_file::tests::file_identity;
     let temp = tempfile::tempdir().unwrap();
-    let store = CliAccountStore::open(temp.path(), "clean", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "clean").unwrap();
     let ca = AcmeUrl::new("https://ca.example/directory").unwrap();
     store
         .signer(&ca, "clean", KeyAccess::Create(None))
@@ -701,7 +685,7 @@ async fn account_algorithms_survive_restart_and_mismatched_requests_never_replac
     let directory = AcmeUrl::new("https://ca.example/directory").unwrap();
     for algorithm in KeyAlgorithm::ALL {
         let name = algorithm.name();
-        let store = CliAccountStore::open(temp.path(), name, Duration::from_secs(1)).unwrap();
+        let store = CliAccountStore::open(temp.path(), name).unwrap();
         let key = store
             .signer(&directory, name, KeyAccess::Create(Some(algorithm)))
             .await
@@ -721,7 +705,7 @@ async fn account_algorithms_survive_restart_and_mismatched_requests_never_replac
                 .key_algorithm,
             algorithm
         );
-        let restarted = CliAccountStore::open(temp.path(), name, Duration::from_secs(1)).unwrap();
+        let restarted = CliAccountStore::open(temp.path(), name).unwrap();
         for access in [
             KeyAccess::Existing,
             KeyAccess::Create(None),
@@ -769,7 +753,7 @@ async fn account_algorithms_survive_restart_and_mismatched_requests_never_replac
 #[tokio::test]
 async fn stale_removal_confirmation_cannot_delete_replaced_identity() {
     let temp = tempfile::tempdir().unwrap();
-    let store = CliAccountStore::open(temp.path(), "work", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "work").unwrap();
     let ca = AcmeUrl::new("https://ca.example/directory").unwrap();
     store
         .signer(&ca, "work", KeyAccess::Create(None))
@@ -805,7 +789,7 @@ fn cancelled_save_retains_the_operation_lease_until_queued_write_finishes() {
     runtime.block_on(async {
         let temp = tempfile::tempdir().unwrap();
         let directory = AcmeUrl::new("https://ca.example/directory").unwrap();
-        let store = CliAccountStore::open(temp.path(), "work", Duration::from_secs(1)).unwrap();
+        let store = CliAccountStore::open(temp.path(), "work").unwrap();
         store
             .signer(&directory, "work", KeyAccess::Create(None))
             .await
@@ -850,7 +834,7 @@ fn cancelled_save_retains_the_operation_lease_until_queued_write_finishes() {
 async fn protocol_save_cannot_recreate_a_removed_initialized_identity() {
     let temp = tempfile::tempdir().unwrap();
     let ca = AcmeUrl::new("https://ca.example/directory").unwrap();
-    let store = CliAccountStore::open(temp.path(), "work", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "work").unwrap();
     store
         .signer(&ca, "work", KeyAccess::Create(None))
         .await

@@ -216,7 +216,7 @@ fn password_sources_fail_closed_without_disclosing_values() {
     assert!(resolve_password(Some("BOTH"), Some(&path)).is_err());
     assert!(resolve_password(None, Some(&path)).is_err());
     for value in [b"".as_slice(), b"\n", b"\xff", b"a\0b", &[42; 4097]] {
-        crate::toml_file::atomic_write(&path, value).unwrap();
+        crate::state_file::atomic_write(&path, value).unwrap();
         assert!(resolve_password(None, Some(&path)).is_err());
     }
     for (contents, expected) in [
@@ -227,7 +227,7 @@ fn password_sources_fail_closed_without_disclosing_values() {
         ("\r", "\r"),
         ("secret\r\r\nignored", "secret\r"),
     ] {
-        crate::toml_file::atomic_write(&path, contents.as_bytes()).unwrap();
+        crate::state_file::atomic_write(&path, contents.as_bytes()).unwrap();
         assert_eq!(
             resolve_password(None, Some(&path)).unwrap().as_str(),
             expected

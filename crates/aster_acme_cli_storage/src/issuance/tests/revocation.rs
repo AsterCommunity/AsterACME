@@ -116,7 +116,6 @@ async fn revocation_service(
     let accounts = crate::account::CliAccountStore::open(
         fixture.temp.path(),
         "default",
-        Duration::from_secs(1),
     )
     .unwrap();
     let signer = accounts
@@ -197,7 +196,6 @@ async fn revocation_child(
 async fn cross_process_revocation_child() {
     let store = CliIssueStore::new(
         PathBuf::from(std::env::var_os("ASTER_REVOCATION_TEST_ROOT").unwrap()),
-        Duration::from_millis(100),
     );
     let name = CertificateName::new(&std::env::var("ASTER_REVOCATION_TEST_NAME").unwrap()).unwrap();
     let operation = std::env::var("ASTER_REVOCATION_TEST_OPERATION").unwrap();

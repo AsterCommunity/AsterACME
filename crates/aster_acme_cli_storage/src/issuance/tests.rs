@@ -18,6 +18,7 @@ mod revocation;
 mod rfc_errors;
 mod workflow;
 use crate::issuance::*;
+use std::time::Duration;
 use aster_acme::crypto::key_algorithm::KeyAlgorithm;
 use aster_acme::identifier::{DnsIdentifier, Identifier};
 use aster_acme::issuance::service::IssueService;
@@ -65,7 +66,7 @@ async fn fixture() -> Fixture {
         .await;
     let temp = tempfile::tempdir().unwrap();
     let accounts =
-        crate::account::CliAccountStore::open(temp.path(), "default", Duration::from_secs(1))
+        crate::account::CliAccountStore::open(temp.path(), "default")
             .unwrap();
     let directory = AcmeUrl::new(&format!("{}/directory", server.uri())).unwrap();
     let signer = accounts
@@ -88,7 +89,7 @@ async fn fixture() -> Fixture {
         )
         .await
         .unwrap();
-    let store = CliIssueStore::new(temp.path().into(), Duration::from_millis(100));
+    let store = CliIssueStore::new(temp.path().into());
     let service = Arc::new(
         IssueService::new(
             Arc::new(client),

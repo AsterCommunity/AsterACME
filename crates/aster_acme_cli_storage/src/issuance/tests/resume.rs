@@ -169,7 +169,7 @@ async fn manual_dns_yields_then_resumes_to_validated_certificate_without_recreat
         .mount(&fixture.server)
         .await;
     drop(session);
-    let restarted = CliIssueStore::new(fixture.temp.path().into(), Duration::from_secs(1));
+    let restarted = CliIssueStore::new(fixture.temp.path().into());
     let mut session = restarted
         .open(&record.name, &record.operation_id)
         .await

@@ -23,7 +23,7 @@ async fn show_reads_all_local_stages_without_connecting_or_changing_metadata() {
     ))
     .unwrap();
     let temp = tempfile::tempdir().unwrap();
-    let store = CliAccountStore::open(temp.path(), "work", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "work").unwrap();
     let signer = store
         .signer(&directory, "work", KeyAccess::Create(None))
         .await
@@ -148,7 +148,7 @@ async fn show_verify_attempts_network_and_retains_local_data_on_failure() {
     ))
     .unwrap();
     let temp = tempfile::tempdir().unwrap();
-    let store = CliAccountStore::open(temp.path(), "default", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "default").unwrap();
     let jwk = store
         .signer(&directory, "default", KeyAccess::Create(None))
         .await

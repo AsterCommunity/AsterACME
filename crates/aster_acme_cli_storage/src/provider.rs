@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 const PROFILE_VERSION: u32 = 1;
@@ -169,14 +168,13 @@ impl ProviderProfile {
 #[derive(Debug, Clone)]
 pub struct ProviderProfileStore {
     root: PathBuf,
-    lock_timeout: Duration,
 }
 
 impl ProviderProfileStore {
     /// Construct a provider profile store below the common data directory.
     #[must_use]
-    pub const fn new(root: PathBuf, lock_timeout: Duration) -> Self {
-        Self { root, lock_timeout }
+    pub const fn new(root: PathBuf) -> Self {
+        Self { root }
     }
 
     /// Acquire a shared registry lease before creating or executing certificate references.
@@ -186,17 +184,16 @@ impl ProviderProfileStore {
     /// unsafe lock files and I/O failures remain storage errors.
     pub async fn lease(&self) -> Result<ProviderLease, IssueError> {
         let root = self.root.clone();
-        let timeout = self.lock_timeout;
         tokio::task::spawn_blocking(move || {
             let path = registry_lock_path(&root).map_err(|_| CertStoreError::Io {
                 file: StoreFile::Lock,
                 detail: "cannot prepare the provider registry lock",
             })?;
-            crate::toml_file::lock(&path, timeout, LockMode::Shared)
+            crate::toml_file::lock(&path, LockMode::Shared)
                 .map(|lease| ProviderLease { _lease: lease })
                 .map_err(|error| match error {
                     LockError::Busy => IssueError::LeaseUnavailable(LeaseKind::ProviderRegistry),
-                    LockError::Io | LockError::InvalidTimeout => CertStoreError::Io {
+                    LockError::Io => CertStoreError::Io {
                         file: StoreFile::Lock,
                         detail: "cannot lock the provider registry",
                     }
@@ -217,10 +214,9 @@ impl ProviderProfileStore {
     ) -> io::Result<ProviderProfile> {
         validate_name(&name)?;
         let root = self.root.clone();
-        let timeout = self.lock_timeout;
         tokio::task::spawn_blocking(move || {
-            let _catalog = catalog_lock(&root, timeout)?;
-            let _lease = profile_lock(&root, &name, timeout)?;
+            let _catalog = catalog_lock(&root)?;
+            let _lease = profile_lock(&root, &name)?;
             let path = profile_path(&root, &name)?;
             let mut profile = read_profile(&path)?;
             edit(&mut profile)?;
@@ -238,11 +234,10 @@ impl ProviderProfileStore {
         validate_name(&name)?;
         profile.validate()?;
         let root = self.root.clone();
-        let timeout = self.lock_timeout;
         tokio::task::spawn_blocking(move || {
-            let _catalog = catalog_lock(&root, timeout)?;
+            let _catalog = catalog_lock(&root)?;
             let path = profile_path(&root, &name)?;
-            let _lease = profile_lock(&root, &name, timeout)?;
+            let _lease = profile_lock(&root, &name)?;
             ensure_profile_directory(&root)?;
             match read_profile(&path) {
                 Ok(_) => {
@@ -266,9 +261,8 @@ impl ProviderProfileStore {
     pub async fn get(&self, name: String) -> io::Result<ProviderProfile> {
         validate_name(&name)?;
         let root = self.root.clone();
-        let timeout = self.lock_timeout;
         tokio::task::spawn_blocking(move || {
-            let _lease = profile_lock(&root, &name, timeout)?;
+            let _lease = profile_lock(&root, &name)?;
             let path = profile_path(&root, &name)?;
             read_profile(&path)
         })
@@ -300,10 +294,9 @@ impl ProviderProfileStore {
         validate_name(&name)?;
         profile.validate()?;
         let root = self.root.clone();
-        let timeout = self.lock_timeout;
         tokio::task::spawn_blocking(move || {
-            let _catalog = catalog_lock(&root, timeout)?;
-            let _lease = profile_lock(&root, &name, timeout)?;
+            let _catalog = catalog_lock(&root)?;
+            let _lease = profile_lock(&root, &name)?;
             let path = profile_path(&root, &name)?;
             read_profile(&path)?;
             write_profile(&path, &profile)
@@ -318,10 +311,9 @@ impl ProviderProfileStore {
     pub async fn remove(&self, name: String) -> io::Result<()> {
         validate_name(&name)?;
         let root = self.root.clone();
-        let timeout = self.lock_timeout;
         tokio::task::spawn_blocking(move || {
-            let _catalog = catalog_lock(&root, timeout)?;
-            let _lease = profile_lock(&root, &name, timeout)?;
+            let _catalog = catalog_lock(&root)?;
+            let _lease = profile_lock(&root, &name)?;
             let path = profile_path(&root, &name)?;
             read_profile(&path)?;
             if crate::issuance::provider_referenced(&root, &name)? {
@@ -342,9 +334,9 @@ fn registry_lock_path(root: &Path) -> Result<PathBuf, crate::state_file::FileErr
     crate::toml_file::object_lock(root, crate::toml_file::ObjectKind::Provider, ".registry")
 }
 
-fn catalog_lock(root: &Path, timeout: Duration) -> io::Result<crate::toml_file::FileLease> {
+fn catalog_lock(root: &Path) -> io::Result<crate::toml_file::FileLease> {
     let path = registry_lock_path(root)?;
-    Ok(crate::toml_file::lock(&path, timeout, LockMode::Exclusive)?)
+    Ok(crate::toml_file::lock(&path, LockMode::Exclusive)?)
 }
 
 fn validate_name(name: &str) -> io::Result<()> {
@@ -369,13 +361,9 @@ fn profile_path(root: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(root.join("providers").join(format!("{name}.toml")))
 }
 
-fn profile_lock(
-    root: &Path,
-    name: &str,
-    timeout: Duration,
-) -> io::Result<crate::toml_file::FileLease> {
+fn profile_lock(root: &Path, name: &str) -> io::Result<crate::toml_file::FileLease> {
     let path = crate::toml_file::object_lock(root, crate::toml_file::ObjectKind::Provider, name)?;
-    Ok(crate::toml_file::lock(&path, timeout, LockMode::Exclusive)?)
+    Ok(crate::toml_file::lock(&path, LockMode::Exclusive)?)
 }
 
 fn ensure_profile_directory(root: &Path) -> io::Result<()> {

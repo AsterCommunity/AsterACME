@@ -12,7 +12,6 @@ use aster_acme::issuance::{CertificateName, IssueRecord, IssueRequest};
 use aster_acme::storage::issuance::IssueStore;
 use aster_acme::storage::query::{IssueQuery, IssueView};
 use aster_acme_cli_storage::issuance::CliIssueStore;
-use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 pub(super) fn options(local: &LocalArgs, http: &HttpArgs, account: Option<String>) -> AccountArgs {
@@ -108,7 +107,7 @@ pub(crate) async fn execute(
                 ..AccountArgs::default()
             };
             let settings = CliSettings::load(&options).await?;
-            let store = CliIssueStore::new(settings.data_dir, Duration::from_secs(5));
+            let store = CliIssueStore::new(settings.data_dir);
             let filter = name.as_deref().map(CertificateName::new).transpose()?;
             let records = store
                 .query(IssueQuery {

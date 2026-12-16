@@ -255,7 +255,6 @@ async fn saved_definition_allows_token_rotation_but_rejects_backend_or_zone_chan
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
     let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
         fixture.temp.path().into(),
-        Duration::from_secs(1),
     );
     let profile = aster_acme_cli_storage::provider::ProviderProfile::builtin(
         BACKEND_ID.into(),
@@ -359,7 +358,6 @@ async fn provider_binding_validation_preserves_domain_targets_and_rejects_identi
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
     let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
         fixture.temp.path().into(),
-        Duration::from_secs(1),
     );
     store
         .add(
@@ -432,7 +430,6 @@ async fn provider_binding_validation_rejects_malformed_and_missing_profiles() {
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
     let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
         fixture.temp.path().into(),
-        Duration::from_secs(1),
     );
     store
         .add(
@@ -492,7 +489,6 @@ async fn provider_adapter_rejects_mapping_profile_and_saved_backend_boundaries()
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
     let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
         fixture.temp.path().into(),
-        Duration::from_secs(1),
     );
     store
         .add(
@@ -624,7 +620,6 @@ async fn provider_adapter_rejects_unknown_profiles_and_invalid_saved_profile_lim
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
     let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
         fixture.temp.path().into(),
-        Duration::from_secs(1),
     );
     let profile = aster_acme_cli_storage::provider::ProviderProfile::builtin(
         BACKEND_ID.into(),
@@ -674,7 +669,6 @@ async fn new_request_provider_binding_rejects_profile_drift_and_accepts_pinned_t
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
     let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
         fixture.temp.path().into(),
-        Duration::from_secs(1),
     );
     store
         .add(

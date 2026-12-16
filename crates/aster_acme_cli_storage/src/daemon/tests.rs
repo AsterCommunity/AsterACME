@@ -1,21 +1,20 @@
 use crate::daemon::DaemonLease;
-use std::time::Duration;
 
 #[tokio::test]
 async fn daemon_lease_is_exclusive_and_released_on_drop() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().to_path_buf();
-    let lease = DaemonLease::acquire(root.clone(), Duration::from_millis(30))
+    let lease = DaemonLease::acquire(root.clone())
         .await
         .unwrap();
     assert!(
-        DaemonLease::acquire(root.clone(), Duration::from_millis(30))
+        DaemonLease::acquire(root.clone())
             .await
             .is_err()
     );
     drop(lease);
     assert!(
-        DaemonLease::acquire(root, Duration::from_secs(1))
+        DaemonLease::acquire(root)
             .await
             .is_ok()
     );
@@ -26,7 +25,7 @@ async fn a_second_process_cannot_start_a_resident_daemon_for_the_same_root() {
     const ROOT: &str = "ASTER_ACME_DAEMON_LOCK_TEST_ROOT";
     if let Some(root) = std::env::var_os(ROOT) {
         assert!(
-            DaemonLease::acquire(root.into(), Duration::from_millis(50))
+            DaemonLease::acquire(root.into())
                 .await
                 .is_err()
         );
@@ -34,7 +33,7 @@ async fn a_second_process_cannot_start_a_resident_daemon_for_the_same_root() {
     }
 
     let temp = tempfile::tempdir().unwrap();
-    let lease = DaemonLease::acquire(temp.path().to_path_buf(), Duration::from_secs(1))
+    let lease = DaemonLease::acquire(temp.path().to_path_buf())
         .await
         .unwrap();
     let status = std::process::Command::new(std::env::current_exe().unwrap())

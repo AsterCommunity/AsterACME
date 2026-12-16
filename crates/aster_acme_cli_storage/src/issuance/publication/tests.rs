@@ -1,7 +1,7 @@
 //! Exercise Windows-style complete-copy publication on every test host.
 use crate::issuance::publication::*;
 use crate::issuance::write_journal;
-use crate::toml_file::atomic_write;
+use crate::state_file::{atomic_write, prepare_directory};
 
 fn generation(slot: &Path, letter: char) -> IssueRecord {
     let record: IssueRecord = serde_json::from_value(serde_json::json!({
@@ -12,7 +12,7 @@ fn generation(slot: &Path, letter: char) -> IssueRecord {
     })).unwrap();
     let path = slot.join(record.generation_name());
     fs::create_dir(&path).unwrap();
-    private_dir(&path).unwrap();
+    prepare_directory(&path).unwrap();
     write_journal(&path.join("operation.toml"), &record).unwrap();
     for name in FILES {
         atomic_write(&path.join(name), format!("{letter}:{name}").as_bytes()).unwrap();
@@ -29,17 +29,17 @@ fn empty_unmarked_copy_staging_and_backup_are_recoverable_but_user_content_is_re
     let record = generation(temp.path(), 'a');
     let stage = temp.path().join(format!(".in_use-{}", record.operation_id));
     fs::create_dir(&stage).unwrap();
-    private_dir(&stage).unwrap();
+    prepare_directory(&stage).unwrap();
     publication.publish(temp.path(), &record).unwrap();
     let backup = temp.path().join(PREVIOUS);
     fs::create_dir(&backup).unwrap();
-    private_dir(&backup).unwrap();
+    prepare_directory(&backup).unwrap();
     publication
         .recover(temp.path(), Some(&record.generation_name()))
         .unwrap();
     assert!(!backup.exists());
     fs::create_dir(&backup).unwrap();
-    private_dir(&backup).unwrap();
+    prepare_directory(&backup).unwrap();
     fs::write(backup.join("user"), b"retain").unwrap();
     assert!(
         publication
@@ -182,7 +182,7 @@ fn copy_stage_partial_fixed_files_recover_without_accepting_unknown_entries() {
         let record = generation(temp.path(), 'a');
         let stage = temp.path().join(format!(".in_use-{}", record.operation_id));
         fs::create_dir(&stage).unwrap();
-        private_dir(&stage).unwrap();
+        prepare_directory(&stage).unwrap();
         let name = record.generation_name();
         atomic_write(
             &stage.join(MARKER),

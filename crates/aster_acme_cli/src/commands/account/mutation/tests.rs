@@ -5,7 +5,6 @@ use crate::common::context::CommandContext;
 use aster_acme::storage::account::KeyAccess;
 use aster_acme_cli_storage::account::CliAccountStore;
 use aster_acme_protocol::url::AcmeUrl;
-use std::time::Duration;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -55,7 +54,7 @@ pub(crate) async fn account_fixture(
 ) {
     let temp = tempfile::tempdir().unwrap();
     let store =
-        Arc::new(CliAccountStore::open(temp.path(), "work", Duration::from_secs(1)).unwrap());
+        Arc::new(CliAccountStore::open(temp.path(), "work").unwrap());
     let directory = AcmeUrl::new(&format!("{}/directory", server.uri())).unwrap();
     let signer = store
         .signer(&directory, "work", KeyAccess::Create(None))

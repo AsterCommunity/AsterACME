@@ -9,7 +9,6 @@ use aster_acme::issuance::{IssueError, IssueRecord, LeaseKind};
 use aster_acme::storage::issuance::IssueStore as _;
 use aster_acme::storage::query::IssueQuery;
 use std::path::Path;
-use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 /// Hold the registry exclusively, as `provider add/edit/remove` does, for the
@@ -19,7 +18,6 @@ async fn hold_registry(data_dir: &Path) -> std::fs::File {
     drop(
         aster_acme_cli_storage::provider::ProviderProfileStore::new(
             data_dir.to_path_buf(),
-            Duration::from_secs(1),
         )
         .lease()
         .await

@@ -59,7 +59,7 @@ impl Fixture {
         let server = MockServer::start().await;
         let directory = AcmeUrl::new(&format!("{}/directory", server.uri())).unwrap();
         let accounts =
-            CliAccountStore::open(temp.path(), "issuer", Duration::from_secs(1)).unwrap();
+            CliAccountStore::open(temp.path(), "issuer").unwrap();
         let signer = accounts
             .signer(&directory, "issuer", KeyAccess::Create(None))
             .await
@@ -73,7 +73,7 @@ impl Fixture {
         account.last_status = Some(AccountStatus::Valid);
         account.account_url = Some(AcmeUrl::new(&format!("{}/account/1", server.uri())).unwrap());
         accounts.save(&account).await.unwrap();
-        let store = CliIssueStore::new(temp.path().into(), Duration::from_millis(40));
+        let store = CliIssueStore::new(temp.path().into());
         let request = IssueRequest {
             chain_selection: None,
             challenge: aster_acme::challenge::ChallengeKind::Http01,

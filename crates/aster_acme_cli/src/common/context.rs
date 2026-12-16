@@ -73,7 +73,6 @@ impl CliSettings {
         let store = Arc::new(CliAccountStore::open(
             data_dir,
             &name,
-            Duration::from_secs(5),
         )?);
         let saved = store.metadata().await?;
         let account_user_agent = saved.as_ref().and_then(|record| record.user_agent.clone());

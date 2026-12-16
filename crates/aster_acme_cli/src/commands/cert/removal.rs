@@ -10,7 +10,6 @@ use aster_acme_cli_storage::issuance::{
     CliIssueStore,
     removal::{CertificateRemoval, RemovalScope},
 };
-use std::time::Duration;
 
 /// CLI selection mode; an exact request is resolved before acquiring its deletion lease.
 #[derive(Clone, Copy)]
@@ -35,7 +34,7 @@ pub(super) async fn execute(
         ..AccountArgs::default()
     })
     .await?;
-    let store = CliIssueStore::new(settings.data_dir, Duration::from_secs(5));
+    let store = CliIssueStore::new(settings.data_dir);
     let records = store
         .query(IssueQuery {
             name: target

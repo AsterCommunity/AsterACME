@@ -107,9 +107,6 @@ pub(crate) enum LockError {
     /// The lock file or its directory could not be opened safely, or locking failed.
     #[error("cannot open or lock the state lock file")]
     Io,
-    /// The caller's timeout is zero or longer than five minutes.
-    #[error("invalid state lock timeout")]
-    InvalidTimeout,
 }
 
 // Configuration and provider-profile edits keep an `io::Result` surface for the CLI;
@@ -119,7 +116,6 @@ impl From<LockError> for io::Error {
         let kind = match error {
             LockError::Busy => io::ErrorKind::TimedOut,
             LockError::Io => io::ErrorKind::Other,
-            LockError::InvalidTimeout => io::ErrorKind::InvalidInput,
         };
         Self::new(kind, error)
     }
@@ -130,21 +126,22 @@ pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
     directory.open_lock(name)
 }
 
+/// How long every storage lock waits for a competing holder. Production has
+/// exactly one value, so callers no longer pass it.
+pub(crate) const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// The one bounded process lock used by accounts, certificates, providers, the
-/// daemon and configuration edits. Polls until `timeout` elapses.
+/// daemon and configuration edits. Polls until [`LOCK_TIMEOUT`] elapses.
 ///
 /// # Errors
-/// [`LockError::Busy`] after the timeout, [`LockError::InvalidTimeout`] for a zero or
-/// over-five-minute deadline, and [`LockError::Io`] for unsafe or unopenable lock files.
-pub(crate) fn lock(path: &Path, timeout: Duration, mode: LockMode) -> Result<FileLease, LockError> {
-    if timeout.is_zero() || timeout > Duration::from_secs(300) {
-        return Err(LockError::InvalidTimeout);
-    }
+/// [`LockError::Busy`] after the timeout and [`LockError::Io`] for unsafe or
+/// unopenable lock files.
+pub(crate) fn lock(path: &Path, mode: LockMode) -> Result<FileLease, LockError> {
     let parent = path.parent().ok_or(LockError::Io)?;
     std::fs::create_dir_all(parent).map_err(|_| LockError::Io)?;
     crate::state_file::prepare_directory(parent).map_err(|_| LockError::Io)?;
     let file = open_lock(path).map_err(|_| LockError::Io)?;
-    let deadline = std::time::Instant::now() + timeout;
+    let deadline = std::time::Instant::now() + LOCK_TIMEOUT;
     loop {
         let attempt = match mode {
             LockMode::Shared => file.try_lock_shared(),
@@ -167,13 +164,13 @@ pub(crate) fn lock(path: &Path, timeout: Duration, mode: LockMode) -> Result<Fil
 ///
 /// # Errors
 /// Reports missing/unsafe files, callback failure, 64 KiB limits, lock timeout or I/O errors.
-pub async fn update<F>(path: PathBuf, timeout: Duration, edit: F) -> io::Result<()>
+pub async fn update<F>(path: PathBuf, edit: F) -> io::Result<()>
 where
     F: FnOnce(&str) -> io::Result<String> + Send + 'static,
 {
     tokio::task::spawn_blocking(move || {
         let path = absolute(path)?;
-        let _lease = lock(&sidecar(&path)?, timeout, LockMode::Exclusive)?;
+        let _lease = lock(&sidecar(&path)?, LockMode::Exclusive)?;
         let bytes = read_text(&path, 65536)?;
         let text = edit(std::str::from_utf8(&bytes).map_err(io::Error::other)?)?;
         Ok(write_text(&path, &text, 65536)?)
@@ -185,16 +182,12 @@ where
 /// Read an existing document byte for byte or initialize it under the same sidecar lock.
 ///
 /// # Errors
-/// Rejects unsafe files, invalid deadlines, files/templates over 64 KiB or I/O failures.
-pub async fn load_or_create(
-    path: PathBuf,
-    template: String,
-    timeout: Duration,
-) -> io::Result<Vec<u8>> {
-    if timeout.is_zero() || timeout > Duration::from_secs(300) || template.len() > 65536 {
+/// Rejects unsafe files, files/templates over 64 KiB, lock timeout or I/O failures.
+pub async fn load_or_create(path: PathBuf, template: String) -> io::Result<Vec<u8>> {
+    if template.len() > 65536 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "invalid TOML file limits",
+            "TOML template exceeds its size limit",
         ));
     }
     tokio::task::spawn_blocking(move || {
@@ -204,7 +197,7 @@ pub async fn load_or_create(
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let _lease = lock(&sidecar(&path)?, timeout, LockMode::Exclusive)?;
+        let _lease = lock(&sidecar(&path)?, LockMode::Exclusive)?;
         match read_text(&path, 65536) {
             Ok(bytes) => Ok(bytes),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {

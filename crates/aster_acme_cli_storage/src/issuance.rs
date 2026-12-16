@@ -20,7 +20,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
 mod deployment;
@@ -65,14 +64,13 @@ impl ProviderSolverId {
 #[derive(Clone)]
 pub struct CliIssueStore {
     root: PathBuf,
-    timeout: Duration,
 }
 
 impl CliIssueStore {
     /// Open a catalog without writing files; execution creates private directories under lease.
     #[must_use]
-    pub fn new(root: PathBuf, timeout: Duration) -> Self {
-        Self { root, timeout }
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
     }
 
     fn slot(&self, name: &CertificateName) -> PathBuf {
@@ -86,13 +84,12 @@ impl CliIssueStore {
             name.as_str(),
         )
         .map_err(file_error(StoreFile::Lock))?;
-        let timeout = self.timeout;
         let slot = self.slot(name);
         let lease = tokio::task::spawn_blocking(move || {
-            let lease = toml_file::lock(&path, timeout, LockMode::Exclusive).map_err(|error| {
+            let lease = toml_file::lock(&path, LockMode::Exclusive).map_err(|error| {
                 match error {
                     LockError::Busy => IssueError::LeaseUnavailable(LeaseKind::Certificate),
-                    LockError::Io | LockError::InvalidTimeout => {
+                    LockError::Io => {
                         io_error(StoreFile::Lock, "cannot lock the certificate")
                     }
                 }

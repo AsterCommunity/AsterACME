@@ -9,7 +9,7 @@ async fn cross_process_renewal_retry_child() {
     let root = std::path::PathBuf::from(root);
     let account: aster_acme::account::AccountRecord =
         serde_json::from_slice(&fs::read(root.join("account.json")).unwrap()).unwrap();
-    let store = CliIssueStore::new(root.clone(), Duration::from_secs(5));
+    let store = CliIssueStore::new(root.clone());
     let name = CertificateName::new("retry-race").unwrap();
     let in_use = std::env::var("ASTER_ACME_RETRY_IN_USE").unwrap();
     match std::env::var("ASTER_ACME_RETRY_ROLE").as_deref() {

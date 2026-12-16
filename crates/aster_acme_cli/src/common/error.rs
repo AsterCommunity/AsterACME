@@ -6,11 +6,11 @@ use aster_acme::{
     account::AccountError,
     transport::{RetryAfter, TransportError},
 };
-use aster_acme_cli_storage::account::StorageError;
 use std::fmt::Write as _;
 
 pub(crate) mod problem;
 mod publication;
+mod store;
 
 pub(crate) type CliResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -144,7 +144,7 @@ pub(crate) fn diagnostic(error: &(dyn std::error::Error + 'static)) -> (String, 
                 "The CA returned an incomplete or unexpected account response.".into(),
                 Some("Retry account recover with the same data directory and account name.".into()),
             ),
-            AccountError::Store(store) => storage_message(&store.message),
+            AccountError::Store(store) => store::account(store),
             AccountError::Crypto(_) => (
                 "The account signing key could not be read or used.".into(),
                 Some("Keep the original key and check its format and storage permissions.".into()),
@@ -155,10 +155,7 @@ pub(crate) fn diagnostic(error: &(dyn std::error::Error + 'static)) -> (String, 
         return transport_diagnostic(transport);
     }
     if let Some(storage) = error.downcast_ref::<aster_acme::storage::account::AccountStoreError>() {
-        return storage_message(&storage.message);
-    }
-    if let Some(storage) = error.downcast_ref::<StorageError>() {
-        return (storage.to_string(),Some("Check the account name, selected CA and data directory. Switching requires an already registered account.".into()));
+        return store::account(storage);
     }
     (error.to_string(), None)
 }
@@ -218,7 +215,8 @@ fn issue_diagnostic(issue: &aster_acme::issuance::IssueError) -> (String, Option
         IssueError::RevocationInterrupted=>(issue.to_string(),Some("Inspect cert show <NAME>. Retry cert revoke explicitly with the same certificate and reason, selecting --sign-with certificate-key when applicable; local files are retained.".into())),
         IssueError::RevocationUncertain(error)=>(format!("Certificate revocation outcome is unconfirmed. {}", transport_diagnostic(error).0),Some("Inspect cert show <NAME>. Rerun cert revoke <NAME> --yes with the same reason; select --sign-with certificate-key when applicable. Local files are retained.".into())),
         IssueError::Transport(error)=>transport_diagnostic(error),
-        IssueError::Store(error)=>(format!("Could not access certificate storage: {}", error.message),Some("Check --data-dir, managed files and permissions. Retain any .removing marker and remaining files for inspection.".into())),
+        IssueError::Store(error) => (issue.to_string(), Some(store::certificate_hint(error).into())),
+        IssueError::AccountStore(error) => store::account(error),
         IssueError::InvalidProfile(_) => (issue.to_string(), Some("Run account show --profiles to list the profiles this CA advertises, then pass the exact name with cert issue --profile or account update --profile. Let's Encrypt IP identifiers require the shortlived profile. No order was created.".into())),
         IssueError::ChainUnavailable { requested, .. } => (format!("No unique certificate chain matches {requested:?}. The CA issued the certificate, and it is awaiting publication."), Some("Run cert issue --resume <CERTIFICATE> --chain <CHAIN> to choose one available validated chain by its displayed DN or common name.".into())),
         IssueError::PollLimit { .. } => (issue.to_string(), Some("Resume the saved request, or increase --max-polls. Retry-After and the overall --operation-timeout still apply; no new order is created.".into())),
@@ -255,14 +253,6 @@ fn safe_provider_code(code: &str) -> bool {
         && code
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-}
-
-fn storage_message(message: &str) -> (String, Option<String>) {
-    if message == "account key not found" {
-        ("No local key exists for the selected account and CA.".into(),Some("Check --name / --ca-directory / --data-dir, or create an account with account register --accept-terms.".into()))
-    } else {
-        (format!("Could not access account storage: {message}"),Some("Check the data directory and permissions; do not delete or replace the saved account key.".into()))
-    }
 }
 
 fn missing_account() -> (String, Option<String>) {

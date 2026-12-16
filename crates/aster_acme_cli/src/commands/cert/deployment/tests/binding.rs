@@ -469,7 +469,7 @@ async fn remove_returns_only_the_removed_identity_for_last_or_remaining_bindings
 #[tokio::test]
 async fn generated_names_are_persisted_unique_under_concurrency_and_bounded_by_inventory_limit() {
     let fixture = Fixture::new().await;
-    let store = CliIssueStore::new(fixture.temp.path().into(), Duration::from_secs(2));
+    let store = CliIssueStore::new(fixture.temp.path().into());
     let first_target = fixture.temp.path().join("auto-first");
     let second_target = fixture.temp.path().join("auto-second");
     std::fs::create_dir(&first_target).unwrap();
@@ -495,7 +495,7 @@ async fn generated_names_are_persisted_unique_under_concurrency_and_bounded_by_i
     assert_ne!(first.id, second.id);
     assert!(first.id.starts_with("deploy-"));
     assert!(second.id.starts_with("deploy-"));
-    let reopened = CliIssueStore::new(fixture.temp.path().into(), Duration::from_secs(2));
+    let reopened = CliIssueStore::new(fixture.temp.path().into());
     let reopened = reopened.deployments(&fixture.name).await.unwrap();
     assert_eq!(reopened.len(), 2);
     assert!(reopened.contains(&first));

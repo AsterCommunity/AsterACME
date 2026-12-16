@@ -70,7 +70,6 @@ pub(in crate::commands::cert) async fn transact(
         .ok_or("No registered account exists.")?;
     let _providers = aster_acme_cli_storage::provider::ProviderProfileStore::new(
         data_dir.clone(),
-        Duration::from_secs(5),
     )
     .lease()
     .await?;

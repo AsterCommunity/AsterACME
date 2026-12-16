@@ -18,7 +18,6 @@ pub(crate) async fn execute(
     let settings = CliSettings::load(&local.into()).await?;
     let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
         settings.data_dir.clone(),
-        Duration::from_secs(5),
     );
     match command {
         ProviderCommand::Backends(_) => Ok(ProviderReport {
@@ -267,7 +266,6 @@ async fn cleanup_profile(
     let _lease = store.lease().await?;
     let issues = aster_acme_cli_storage::issuance::CliIssueStore::new(
         root.to_path_buf(),
-        Duration::from_secs(5),
     );
     let records = issues
         .query(aster_acme::storage::query::IssueQuery::default())
@@ -355,7 +353,6 @@ pub(crate) async fn select(
 ) -> CliResult<String> {
     let names = aster_acme_cli_storage::provider::ProviderProfileStore::new(
         root.to_path_buf(),
-        Duration::from_secs(5),
     )
     .names()
     .await?;

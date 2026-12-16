@@ -28,7 +28,7 @@ pub(super) async fn show(
 ) -> CliResult<crate::commands::cert::report::CertificateReport> {
     let options = options(&local, &http, None);
     let settings = CliSettings::load(&options).await?;
-    let store = CliIssueStore::new(settings.data_dir.clone(), Duration::from_secs(5));
+    let store = CliIssueStore::new(settings.data_dir.clone());
     let mut record = selected_record(
         &store,
         &target,

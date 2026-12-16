@@ -20,15 +20,14 @@ impl CliIssueStore {
         &self,
     ) -> Result<Arc<FileLease>, IssueError> {
         let path = self.root.join(".locks/deployment-config.lock");
-        let timeout = self.timeout;
         let lease = tokio::task::spawn_blocking(move || {
-            toml_file::lock(&path, timeout, LockMode::Exclusive)
+            toml_file::lock(&path, LockMode::Exclusive)
         })
         .await
         .map_err(|_| IssueError::from(CertStoreError::Worker))?
         .map_err(|error| match error {
             LockError::Busy => IssueError::LeaseUnavailable(LeaseKind::DeploymentConfiguration),
-            LockError::Io | LockError::InvalidTimeout => {
+            LockError::Io => {
                 io_error(StoreFile::Lock, "cannot lock deployment ownership")
             }
         })?;

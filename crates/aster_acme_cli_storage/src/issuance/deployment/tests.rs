@@ -319,7 +319,7 @@ fn automatic_names_retry_collisions_with_a_bound_and_explicit_names_never_change
         ))
         .is_err()
     );
-    assert!(allocate_name(None, &existing, || Err(failure("randomness unavailable"))).is_err());
+    assert!(allocate_name(None, &existing, || Err(aster_acme::issuance::IssueError::from(aster_acme::storage::issuance::CertStoreError::Worker))).is_err());
 }
 
 #[test]

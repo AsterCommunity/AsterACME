@@ -71,7 +71,6 @@ impl Fixture {
         let accounts = aster_acme_cli_storage::account::CliAccountStore::open(
             temp.path(),
             "default",
-            Duration::from_secs(1),
         )
         .unwrap();
         let signer = accounts
@@ -85,7 +84,7 @@ impl Fixture {
         account.account_url =
             Some(aster_acme_protocol::url::AcmeUrl::new("https://ca.example/account/1").unwrap());
         accounts.save(&account).await.unwrap();
-        let store = CliIssueStore::new(temp.path().into(), Duration::from_millis(100));
+        let store = CliIssueStore::new(temp.path().into());
         let fixture = Self {
             temp,
             store,

@@ -15,13 +15,12 @@ use aster_acme::{
 };
 use aster_acme_cli_storage::{account::CliAccountStore, issuance::CliIssueStore};
 use aster_acme_protocol::url::AcmeUrl;
-use std::time::Duration;
 
 #[tokio::test]
 async fn failed_cli_requires_confirmation_then_deletes_only_evidenced_failure_offline() {
     let temp = tempfile::tempdir().unwrap();
     let directory = AcmeUrl::new("https://127.0.0.1:1/directory").unwrap();
-    let accounts = CliAccountStore::open(temp.path(), "default", Duration::from_secs(1)).unwrap();
+    let accounts = CliAccountStore::open(temp.path(), "default").unwrap();
     accounts
         .signer(&directory, "default", KeyAccess::Create(None))
         .await
@@ -30,7 +29,7 @@ async fn failed_cli_requires_confirmation_then_deletes_only_evidenced_failure_of
     account.state = aster_acme_core::account::AccountRecordState::Registered;
     account.last_status = Some(aster_acme_core::protocol::AccountStatus::Valid);
     account.account_url = Some(AcmeUrl::new("https://127.0.0.1:1/account/1").unwrap());
-    let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+    let store = CliIssueStore::new(temp.path().into());
     let session = store
         .create(
             &IssueRequest {

@@ -1,6 +1,4 @@
 //! Platforms without descriptor-relative replacement require trusted parents.
-use crate::issuance::io_error;
-use aster_acme::storage::issuance::StoreFile;
 use crate::issuance::{IssueError, io_error};
 use crate::issuance::deployment::publication::{
     ExpectedFile, inspect_destination, parent, path_error, verify_contents,

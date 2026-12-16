@@ -1,6 +1,7 @@
 //! Batch outcomes and cancellation are independent of transport timing and terminal state.
 
 use crate::commands::cert::render;
+use std::time::Duration;
 use crate::commands::cert::renewal::*;
 use crate::commands::cert::validation::ValidationMethod;
 use aster_acme::issuance::{IssueOutcome, ValidationRequirement};
@@ -196,7 +197,6 @@ impl LocalFixture {
         let accounts = aster_acme_cli_storage::account::CliAccountStore::open(
             temp.path(),
             "default",
-            Duration::from_secs(1),
         )
         .unwrap();
         let signer = accounts
@@ -227,7 +227,7 @@ impl LocalFixture {
         };
         let options = crate::commands::cert::execute::options(&run.local, &run.http, None);
         let settings = CliSettings::load(&options).await.unwrap();
-        let store = CliIssueStore::new(temp.path().into(), Duration::from_millis(100));
+        let store = CliIssueStore::new(temp.path().into());
         Self {
             _temp: temp,
             settings,
@@ -372,7 +372,6 @@ async fn real_transactions_keep_not_due_material_unchanged_skip_unissued_and_con
     let accounts = aster_acme_cli_storage::account::CliAccountStore::open(
         &fixture.settings.data_dir,
         "default",
-        Duration::from_secs(1),
     )
     .unwrap();
     assert!(
@@ -811,7 +810,6 @@ impl LocalFixture {
         let config = if method == ValidationMethod::DnsProvider {
             aster_acme_cli_storage::provider::ProviderProfileStore::new(
                 self.settings.data_dir.clone(),
-                Duration::from_secs(2),
             )
             .add(
                 "test-provider".into(),

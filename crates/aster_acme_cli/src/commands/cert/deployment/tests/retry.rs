@@ -135,7 +135,7 @@ async fn deployment_retry_child() {
     let snapshot: DeploymentBinding =
         serde_json::from_slice(&fs::read(root.join("snapshot.json")).unwrap()).unwrap();
     let generation = snapshot.generation.clone().unwrap();
-    let store = CliIssueStore::new(root.clone(), Duration::from_secs(10));
+    let store = CliIssueStore::new(root.clone());
     let name = aster_acme::issuance::CertificateName::new("web").unwrap();
     let role = std::env::var("ASTER_DEPLOY_RETRY_ROLE").unwrap();
     fs::write(root.join(format!("ready-{role}")), b"ready").unwrap();

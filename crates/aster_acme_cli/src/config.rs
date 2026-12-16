@@ -2,7 +2,7 @@
 
 use crate::common::error::CliResult;
 use serde::Deserialize;
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
 use toml_edit::{DocumentMut, Item, Table, value};
 
 /// Build an editable TOML document without persisting secrets or blanket terms consent.
@@ -79,7 +79,6 @@ pub(crate) async fn load(root: &std::path::Path) -> CliResult<Config> {
     let bytes = aster_acme_cli_storage::toml_file::load_or_create(
         path.clone(),
         template().to_string(),
-        Duration::from_secs(5),
     )
     .await
     .map_err(|error| {
@@ -180,7 +179,7 @@ async fn edit(
     path: PathBuf,
     change: impl FnOnce(&Config, &mut Table) + Send + 'static,
 ) -> CliResult<()> {
-    aster_acme_cli_storage::toml_file::update(path, Duration::from_secs(5), move |text| {
+    aster_acme_cli_storage::toml_file::update(path, move |text| {
         let config = parse(text).map_err(|error| std::io::Error::other(error.to_string()))?;
         let mut document: DocumentMut = text.parse().map_err(std::io::Error::other)?;
         let table = document

@@ -12,7 +12,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -31,24 +30,19 @@ const MAX_KEY_FILE: usize = 64 * 1024;
 pub struct CliAccountStore {
     root: Arc<PathBuf>,
     name: Arc<str>,
-    lock_timeout: Duration,
 }
 
 impl CliAccountStore {
     /// Open or create the store. Unix directories are forced to mode `0700`.
     ///
     /// # Errors
-    /// Rejects symlinks, non-directories, zero/oversized lock timeouts and I/O failures.
+    /// Rejects invalid names, symlinks, non-directories and I/O failures.
     pub fn open(
         root: impl Into<PathBuf>,
         name: &str,
-        lock_timeout: Duration,
     ) -> Result<Self, AccountStoreError> {
         if !valid_account_name(name) {
             return Err(store_error("invalid account name"));
-        }
-        if lock_timeout.is_zero() || lock_timeout > Duration::from_secs(300) {
-            return Err(store_error("invalid lock timeout"));
         }
         let root = root.into();
         toml_file::durable_private_dir(&root).map_err(file_error("cannot prepare data directory"))?;
@@ -57,7 +51,6 @@ impl CliAccountStore {
         Ok(Self {
             root: Arc::new(root),
             name: Arc::from(name),
-            lock_timeout,
         })
     }
 
@@ -88,13 +81,16 @@ impl CliAccountStore {
         self.root.join("accounts").join(self.name.as_ref())
     }
 
+    fn lock_path(&self) -> Result<PathBuf, AccountStoreError> {
+        toml_file::object_lock(&self.root, toml_file::ObjectKind::Account, &self.name)
+            .map_err(file_error("cannot prepare account lock"))
+    }
+
     /// Acquire the account lease; contention through the timeout is
     /// [`AccountStoreErrorKind::LockUnavailable`].
     async fn acquire(&self) -> Result<FileLease, AccountStoreError> {
-        let path = toml_file::object_lock(&self.root, toml_file::ObjectKind::Account, &self.name)
-            .map_err(file_error("cannot prepare account lock"))?;
-        let timeout = self.lock_timeout;
-        tokio::task::spawn_blocking(move || toml_file::lock(&path, timeout, LockMode::Exclusive))
+        let path = self.lock_path()?;
+        tokio::task::spawn_blocking(move || toml_file::lock(&path, LockMode::Exclusive))
             .await
             .map_err(|_| store_error("account lock worker failed"))?
             .map_err(|error| match error {
@@ -102,7 +98,7 @@ impl CliAccountStore {
                     AccountStoreErrorKind::LockUnavailable,
                     "account storage lock timed out",
                 ),
-                LockError::Io | LockError::InvalidTimeout => store_error(&error.to_string()),
+                LockError::Io => store_error(&error.to_string()),
             })
     }
 }

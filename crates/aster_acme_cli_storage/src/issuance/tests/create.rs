@@ -391,7 +391,6 @@ async fn concurrent_new_issue_claims_exactly_one_managed_name_under_the_certific
     let fixture = fixture().await;
     let store = Arc::new(CliIssueStore::new(
         fixture.temp.path().into(),
-        Duration::from_secs(3),
     ));
     let mut handles = Vec::new();
     for _ in 0..2 {

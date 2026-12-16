@@ -670,7 +670,7 @@ async fn concurrent_target_claims_allow_only_one_binding_and_failed_claim_keeps_
         timeout_seconds: 30,
         max_retries: 0,
     };
-    let store = CliIssueStore::new(fixture.temp.path().into(), Duration::from_secs(2));
+    let store = CliIssueStore::new(fixture.temp.path().into());
     let (left, right) = tokio::join!(
         store.add_deployment(&fixture.name, definition.clone()),
         store.add_deployment(&fixture.name, definition)

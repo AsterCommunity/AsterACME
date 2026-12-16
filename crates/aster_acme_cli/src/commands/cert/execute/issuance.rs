@@ -12,7 +12,6 @@ use aster_acme::{
     issuance::{CertificateName, IssueError, IssueRecord, IssueRequest},
 };
 use aster_acme_cli_storage::issuance::CliIssueStore;
-use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 pub(super) async fn issue(
@@ -28,7 +27,7 @@ pub(super) async fn issue(
     .await?;
     let mut options = options(&args.run.local, &args.run.http, args.account.clone());
     let settings = CliSettings::load(&options).await?;
-    let store = CliIssueStore::new(settings.data_dir.clone(), Duration::from_secs(5));
+    let store = CliIssueStore::new(settings.data_dir.clone());
     let mut proposed = if args.resume.is_none() {
         let context = settings.clone().account(&options).await?;
         context.require_account().await?;

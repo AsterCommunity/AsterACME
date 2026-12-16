@@ -82,7 +82,6 @@ pub(in crate::commands) async fn bound_provider_configuration(
             .map_err(|_| IssueError::InvalidInput("invalid DNS provider reference"))?;
     let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
         root.into(),
-        std::time::Duration::from_secs(5),
     );
     let profile = store
         .get(config.provider_instance_id.clone())
@@ -152,7 +151,6 @@ pub(in crate::commands::cert) async fn provider_adapter(
     }
     let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
         root.to_path_buf(),
-        std::time::Duration::from_secs(5),
     );
     let profile = store
         .get(config.provider_instance_id.clone())
