@@ -249,7 +249,14 @@ fn read_journal(path: &Path) -> Result<IssueRecord, IssueError> {
         );
     }
     if let Some(encoded) = stored.authorizations_json {
-        stored.operation.authorizations = serde_json::from_str(&encoded)
+        let snapshot: serde_json::Value = serde_json::from_str(&encoded)
+            .map_err(|_| failure("issuance journal authorization snapshot is corrupt"))?;
+        if has_null_plan_ttl(&snapshot) {
+            return Err(failure(
+                "certs/<name>/<generation>/operation.toml: authorizations_json[].publication_plan.ttl_seconds is null; set it to an integer TTL in seconds (0 = DNS service default). Releases never write null",
+            ));
+        }
+        stored.operation.authorizations = serde_json::from_value(snapshot)
             .map_err(|_| failure("issuance journal authorization snapshot is corrupt"))?;
     }
     if stored.version != JOURNAL_VERSION
@@ -261,6 +268,19 @@ fn read_journal(path: &Path) -> Result<IssueRecord, IssueError> {
         return Err(failure("unsupported or invalid issuance journal"));
     }
     Ok(stored.operation)
+}
+
+// A requested TTL is an integer where 0 is the DNS service default; a null plan TTL was
+// never written by a release, so name the field instead of reporting generic corruption.
+fn has_null_plan_ttl(authorizations: &serde_json::Value) -> bool {
+    authorizations.as_array().is_some_and(|authorizations| {
+        authorizations.iter().any(|authorization| {
+            authorization
+                .get("publication_plan")
+                .and_then(|plan| plan.get("ttl_seconds"))
+                .is_some_and(serde_json::Value::is_null)
+        })
+    })
 }
 
 fn write_journal(path: &Path, record: &IssueRecord) -> Result<(), IssueError> {

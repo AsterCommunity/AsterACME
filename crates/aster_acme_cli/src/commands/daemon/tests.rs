@@ -122,7 +122,7 @@ fn cli_overrides_config_and_missing_config_uses_defaults() {
 fn daemon_report(report: Report) -> DaemonReport {
     DaemonReport {
         ari: report,
-        renewals: crate::commands::cert::report::RenewalBatch::empty(),
+        renewals: crate::commands::cert::report::tests::empty_batch(),
         deployment_retries: Vec::new(),
         deployment_cancelled: false,
         data_dir: ".".into(),

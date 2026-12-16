@@ -12,7 +12,10 @@ fn portable_readback_accepts_the_published_file_and_rejects_each_later_change() 
         let mut temporary = Temporary::create(&path).unwrap();
         temporary.as_file_mut().write_all(contents).unwrap();
         temporary.as_file().sync_all().unwrap();
-        assert_eq!(temporary.path().parent(), Some(root.path()));
+        crate::issuance::deployment::publication::tests::staged_path(
+            root.path(),
+            temporary.as_file(),
+        );
         temporary.inspect(&path).unwrap();
         let published = temporary.persist(&path).unwrap();
         match fault {

@@ -11,7 +11,7 @@ fn record() -> DnsRecord {
         cname_chain: vec!["_acme-challenge.example.com.".into()],
         name: "_acme-challenge.example.com.".into(),
         value: "value".into(),
-        ttl_seconds: Some(120),
+        ttl_seconds: 120.into(),
     }
 }
 fn scope() -> ProviderExecution {

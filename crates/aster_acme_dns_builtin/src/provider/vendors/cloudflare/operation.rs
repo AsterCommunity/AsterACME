@@ -134,7 +134,8 @@ struct CreateTxtBody<'a> {
     kind: &'static str,
     name: &'a str,
     content: &'a str,
-    ttl: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ttl: Option<u32>,
     comment: String,
 }
 
@@ -507,10 +508,17 @@ impl Operation {
             kind: "TXT",
             name: self.record().name.trim_end_matches('.'),
             content: &self.record().value,
-            // Cloudflare accepts TTL 60..=86400 (1 means "automatic", which
-            // this backend never sends); values outside the range are clamped.
+            // `ttl` is optional and defaults to 1 ("automatic", 300 seconds for
+            // DNS-only records), so the DNS service's default omits it. Requested
+            // values are clamped to the accepted 60..=86400; this backend
+            // never sends 1 itself.
             // <https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/>
-            ttl: self.record().ttl_seconds.unwrap_or(120).clamp(60, 86400),
+            // <https://developers.cloudflare.com/dns/manage-dns-records/reference/ttl/>
+            ttl: self
+                .record()
+                .ttl_seconds
+                .seconds()
+                .map(|ttl| ttl.clamp(60, 86400)),
             comment: self.tag(),
         })
         .map_err(|_| configuration_error("cannot encode Cloudflare request"))?;

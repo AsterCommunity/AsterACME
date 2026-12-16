@@ -43,7 +43,7 @@ class ScriptEncodings(unittest.TestCase):
             return output.getvalue()
 
     def test_repository_checks_accept_utf8_even_when_default_encoding_is_cp1252(self):
-        for name in ["check-rust-imports.py", "check-workspace-deps.py", "check-tls-backend.py"]:
+        for name in ["check-rust-imports.py", "check-test-cfg.py", "check-workspace-deps.py", "check-tls-backend.py"]:
             with self.subTest(script=name):
                 self.assertTrue(self.run_policy(name).strip())
 

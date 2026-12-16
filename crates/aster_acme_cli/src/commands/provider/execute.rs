@@ -115,7 +115,7 @@ async fn add_profile(
         )?
     };
     if let Some(ttl) = args.ttl_seconds {
-        profile.ttl_seconds = ttl;
+        profile.ttl_seconds = ttl.into();
     }
     profile.backend_id = backend_id;
     profile.backend_config_version = descriptor.config_version;
@@ -167,7 +167,7 @@ async fn update_profile(
         store
             .edit(name.clone(), move |profile| {
                 if let Some(ttl) = args.ttl_seconds {
-                    profile.ttl_seconds = ttl;
+                    profile.ttl_seconds = ttl.into();
                 }
                 if let Some(executable) = args.exec {
                     profile.executable = executable;

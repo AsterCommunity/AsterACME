@@ -6,4 +6,4 @@ Requests contain method, URL, headers, already encoded body bytes and an explici
 
 Provider code interprets status, headers and body. HTTP success alone does not prove publication ownership or CA acceptance. No file storage or credential loading is bundled: the independent `CredentialReader` port is supplied by CLI/embedding hosts under their private-file policy.
 
-Tests use loopback only under `cfg(test)` to verify exact bytes, no retries/redirects, invalid inputs, size limits, deadlines and cancellation. Production does not expose an insecure-HTTP switch.
+URL and size validation is a pure function with its own tests; the exchange tests call the private `send` against a local plaintext server on the production client to verify exact bytes, no retries/redirects, invalid headers, response limits, deadlines and cancellation. There is no insecure-HTTP switch, not even in tests.

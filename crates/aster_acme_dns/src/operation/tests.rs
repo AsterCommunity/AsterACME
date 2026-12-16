@@ -374,7 +374,7 @@ fn record(id: &str) -> DnsRecord {
         cname_chain: vec!["_acme-challenge.example.com.".into()],
         name: "_acme-challenge.example.com.".into(),
         value: "value".into(),
-        ttl_seconds: None,
+        ttl_seconds: crate::RequestedTtl::ServiceDefault,
     }
 }
 fn scope() -> ProviderExecution {

@@ -55,6 +55,15 @@ fn fixture(mode: &str) {
             .write_all(&vec![b's'; 1024 * 1024])
             .unwrap();
     }
+    if mode == "ttl" {
+        for record in request["records"].as_array().unwrap() {
+            if record["publication_id"] == "service-default-ttl" {
+                assert!(record["record"].get("ttl_seconds").is_none());
+            } else {
+                assert_eq!(record["record"]["ttl_seconds"], 120);
+            }
+        }
+    }
     if mode == "explicit-target" {
         for record in request["records"].as_array().unwrap() {
             assert_eq!(record["record"]["name"], "delegated.validation.net.");
@@ -84,7 +93,7 @@ fn record(id: &str) -> DnsRecord {
         cname_chain: vec!["_acme-challenge.example.com.".into()],
         name: "_acme-challenge.example.com.".into(),
         value: "test-value".into(),
-        ttl_seconds: Some(120),
+        ttl_seconds: 120.into(),
     }
 }
 fn provider(mode: &str) -> AdppProvider {
@@ -136,6 +145,7 @@ async fn test_process_contract() {
                 .is_ok()
         );
     }
+    check_requested_ttl(&context).await;
     let mut explicit = record("explicit");
     explicit.name = "delegated.validation.net.".into();
     explicit.cname_chain.clear();
@@ -192,6 +202,22 @@ async fn test_process_contract() {
         );
     }
     check_deadlines_and_cancellation(&context, &records).await;
+}
+
+/// The DNS service's default omits `ttl_seconds` on the wire; the fixture exits nonzero
+/// if it sees the field, and a requested TTL is sent unchanged.
+async fn check_requested_ttl(context: &ProviderContext) {
+    let mut default_ttl = record("service-default-ttl");
+    default_ttl.ttl_seconds = aster_acme_dns::RequestedTtl::ServiceDefault;
+    let results = provider("ttl")
+        .present(
+            context,
+            &[default_ttl, record("requested-ttl")],
+            &execution(),
+        )
+        .await
+        .unwrap();
+    assert!(results.iter().all(|result| result.result.is_ok()));
 }
 
 /// Verify deadlines and pre/post-start cancellation without wall-clock guesses.
