@@ -13,6 +13,7 @@ use crate::provider::common::{
         validate_keys,
     },
 };
+use aster_acme_dns::PublicationId;
 use aster_acme_dns::operation::HttpMethod;
 use aster_acme_dns::{
     CleanupStatus, DnsRecord, ProviderError, ProviderErrorCode,
@@ -294,23 +295,19 @@ impl Pagination {
 impl IndividualApi for Keys {
     const MARKING: RecordMarking = RecordMarking::AfterCreate;
 
-    fn marker(&self, publication_id: &str) -> String {
+    fn marker(&self, publication_id: &PublicationId) -> String {
         // Alibaba Cloud limits record remarks to 50 characters.
         format!("acme-{publication_id}")
     }
 
-    fn owns_marker(&self, marker: &str, publication_id: &str) -> bool {
+    fn owns_marker(&self, marker: &str, publication_id: &PublicationId) -> bool {
         marker == self.marker(publication_id)
     }
 
     fn is_publication_marker(&self, marker: &str) -> bool {
-        marker.strip_prefix("acme-").is_some_and(|id| {
-            !id.is_empty()
-                && id.len() <= 90
-                && id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        })
+        marker
+            .strip_prefix("acme-")
+            .is_some_and(|id| id.parse::<PublicationId>().is_ok())
     }
 
     fn validate_marker(&self, marker: &str) -> Result<(), ProviderError> {

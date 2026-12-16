@@ -686,7 +686,7 @@ pub(crate) fn publications(
                 identifier: aster_acme::identifier::Identifier::Dns(
                     aster_acme::identifier::DnsIdentifier::new("example.com").unwrap(),
                 ),
-                publication_id: format!("test-publication-{index}"),
+                publication_id: format!("test-publication-{index}").parse().unwrap(),
                 requirement: requirement.clone(),
                 receipt: None,
                 plan: None,

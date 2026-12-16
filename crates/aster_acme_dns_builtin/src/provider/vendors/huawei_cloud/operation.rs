@@ -220,18 +220,9 @@ impl OperationFactory for Factory {
             ProviderAction::Cleanup(request) => &request.record,
         };
         absolute_name(&record.name).map_err(|_| configuration_error("invalid Huawei DNS owner"))?;
-        if record.publication_id.is_empty()
-            || record.publication_id.len() > 90
-            || !record
-                .publication_id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-            || record.value.is_empty()
-            || record.value.len() > 255
-        {
-            return Err(configuration_error(
-                "invalid Huawei DNS publication identity or value",
-            ));
+        // The marker's own limit is the RRset description cap, checked where it is written.
+        if record.value.is_empty() || record.value.len() > 255 {
+            return Err(configuration_error("invalid Huawei DNS TXT value"));
         }
         let saved = saved
             .map(|state| {

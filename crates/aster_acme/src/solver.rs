@@ -15,7 +15,7 @@ pub struct ChallengePublication {
     /// Canonical certificate identifier, including any DNS wildcard prefix.
     pub identifier: crate::identifier::Identifier,
     /// Stable ID persisted before invoking any external provider.
-    pub publication_id: String,
+    pub publication_id: aster_acme_dns::PublicationId,
     /// Exact ACME-derived public validation material.
     pub requirement: crate::issuance::ValidationRequirement,
     /// Provider receipt saved from an earlier successful present operation.
@@ -28,7 +28,7 @@ pub struct ChallengePublication {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicationPlanUpdate {
     /// Publication identity supplied by the caller.
-    pub publication_id: String,
+    pub publication_id: aster_acme_dns::PublicationId,
     /// Exact route and record persisted before provider invocation.
     pub plan: aster_acme_dns::DnsRecord,
 }
@@ -37,7 +37,7 @@ pub struct PublicationPlanUpdate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicationReceiptUpdate {
     /// Publication ID from the invocation.
-    pub publication_id: String,
+    pub publication_id: aster_acme_dns::PublicationId,
     /// Exact provider record identity and ownership.
     pub receipt: aster_acme_dns::PublicationReceipt,
 }
@@ -70,7 +70,7 @@ pub struct ReadyResult {
 #[derive(Debug, Default)]
 pub struct CleanupResult {
     /// Publication IDs whose cleanup is complete, including preexisting values retained.
-    pub completed: Vec<String>,
+    pub completed: Vec<aster_acme_dns::PublicationId>,
     /// Sanitized failure while other cleanup work may have completed.
     pub failure: Option<crate::issuance::IssueError>,
     /// Earliest permitted retry after a provider rate limit.

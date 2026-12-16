@@ -114,7 +114,7 @@ impl DnsProvider for Dns {
                 continue;
             }
             let (_, receipt) = remote
-                .entry(record.publication_id.clone())
+                .entry(record.publication_id.to_string())
                 .or_insert_with(|| {
                     self.writes.fetch_add(1, Ordering::SeqCst);
                     (
@@ -185,7 +185,7 @@ impl DnsProvider for Dns {
                         }),
                     };
                 }
-                let saved = remote.remove(&record.publication_id);
+                let saved = remote.remove(record.publication_id.as_str());
                 assert!(
                     saved
                         .as_ref()

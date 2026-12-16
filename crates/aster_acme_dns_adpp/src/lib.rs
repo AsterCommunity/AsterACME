@@ -461,7 +461,7 @@ fn validate_request(request: &Request) -> Result<(), ProviderFailure> {
     }
     let mut ids = std::collections::BTreeSet::new();
     for record in &request.records {
-        if !valid_id(&record.publication_id) || !ids.insert(&record.publication_id) {
+        if !ids.insert(&record.publication_id) {
             return Err(invalid());
         }
         let data = record.record.as_ref().ok_or_else(invalid)?;

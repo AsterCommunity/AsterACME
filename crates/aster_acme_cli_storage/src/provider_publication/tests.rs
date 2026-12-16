@@ -6,7 +6,7 @@ use aster_acme_dns::{
 use std::time::{Duration, Instant};
 fn record() -> DnsRecord {
     DnsRecord {
-        publication_id: "publication-1".into(),
+        publication_id: "publication-1".parse().unwrap(),
         challenge_name: "_acme-challenge.example.com.".into(),
         cname_chain: vec!["_acme-challenge.example.com.".into()],
         name: "_acme-challenge.example.com.".into(),
@@ -69,7 +69,7 @@ async fn rrset_lease_coordinates_different_publications_and_honors_cancellation(
         .await
         .unwrap();
     let mut next = record();
-    next.publication_id = "publication-2".into();
+    next.publication_id = "publication-2".parse().unwrap();
     next.value = "other".into();
     let short = ProviderExecution {
         deadline: Instant::now() + Duration::from_millis(60),
@@ -132,7 +132,7 @@ fn lease_child() {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let store = ProviderPublicationStore::new(root.into());
         let mut second = record();
-        second.publication_id = "another-process".into();
+        second.publication_id = "another-process".parse().unwrap();
         let execution = ProviderExecution {
             deadline: Instant::now() + Duration::from_millis(80),
             ..scope()

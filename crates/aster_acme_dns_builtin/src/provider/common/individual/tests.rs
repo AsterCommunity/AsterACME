@@ -151,7 +151,7 @@ impl IndividualApi for FakeApi {
 
 fn record() -> DnsRecord {
     DnsRecord {
-        publication_id: "publication-test".into(),
+        publication_id: "publication-test".parse().unwrap(),
         challenge_name: "_acme-challenge.example.test.".into(),
         cname_chain: vec!["_acme-challenge.example.test.".into(), ZONE.into()],
         name: "_acme-challenge.child.example.test.".into(),
@@ -396,11 +396,6 @@ fn invalid_recovery_and_receipts_are_rejected_before_effects() {
                 .start(ProviderAction::Present(record()), Some(saved))
                 .is_err()
         );
-    }
-    for bad in ["", "bad id"] {
-        let mut input = record();
-        input.publication_id = bad.into();
-        assert!(factory.start(ProviderAction::Present(input), None).is_err());
     }
     let mut op = factory
         .start(ProviderAction::Present(record()), None)
