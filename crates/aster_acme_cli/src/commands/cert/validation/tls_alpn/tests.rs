@@ -134,7 +134,13 @@ async fn occupied_socket_cancelled_or_expired_runs_leave_no_listener_or_challeng
                 &execution()
             )
             .await,
-        Err(IssueError::Publication(_))
+        Err(IssueError::Publication(
+            aster_acme::issuance::PublicationError::Listener {
+                kind: aster_acme::issuance::ListenerKind::TlsAlpn,
+                failure: aster_acme::issuance::ListenerFailure::Bind { .. },
+                ..
+            }
+        ))
     ));
     assert!(solver.listener.lock().await.is_none());
     assert!(solver.resolver.certificates.read().unwrap().is_empty());
@@ -609,4 +615,99 @@ impl rustls::client::danger::ServerCertVerifier for ChallengeVerifier {
             .signature_verification_algorithms
             .supported_schemes()
     }
+}
+
+#[tokio::test]
+async fn listener_stopped_while_challenges_are_outstanding_reports_its_own_failure() {
+    let requirement = |digest| ValidationRequirement::TlsAlpn01 {
+        identifier: "example.com".into(),
+        digest: [digest; 32],
+    };
+    let solver = TlsAlpn::new(([127, 0, 0, 1], 0).into(), progress());
+    let first = execution();
+    solver
+        .ready(&publications(&[requirement(1)]), &first)
+        .await
+        .unwrap();
+    // Ending the first invocation's context stops the listener task it started.
+    first.cancellation.cancel();
+    while !solver.listener.lock().await.as_ref().unwrap().is_finished() {
+        tokio::task::yield_now().await;
+    }
+    let error = solver
+        .ready(&publications(&[requirement(1)]), &execution())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        IssueError::Publication(aster_acme::issuance::PublicationError::Listener {
+            kind: aster_acme::issuance::ListenerKind::TlsAlpn,
+            failure: aster_acme::issuance::ListenerFailure::Stopped,
+            ..
+        })
+    ));
+    solver.shutdown().await;
+}
+
+#[test]
+fn poisoned_challenge_table_still_publishes_and_clears_consistently() {
+    let resolver = Arc::new(SniResolver::default());
+    let first = ValidationRequirement::TlsAlpn01 {
+        identifier: "example.com".into(),
+        digest: [1; 32],
+    };
+    resolver.publish(std::slice::from_ref(&first)).unwrap();
+    // A writer that panics while holding the lock poisons it; the table itself
+    // keeps the last completed write.
+    let poisoner = resolver.clone();
+    assert!(
+        std::thread::spawn(move || {
+            let _entries = poisoner.certificates.write().unwrap();
+            panic!("injected panic while holding the challenge table");
+        })
+        .join()
+        .is_err()
+    );
+    assert!(resolver.certificates.is_poisoned());
+    let second = ValidationRequirement::TlsAlpn01 {
+        identifier: "other.example".into(),
+        digest: [2; 32],
+    };
+    resolver.publish(&[first, second]).unwrap();
+    let names = resolver
+        .certificates
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["example.com", "other.example"]);
+    // Whatever happens inside one publish, the table holds all of its new
+    // entries or none of them.
+    let batch = ["a.example", "b.example", "c.example"].map(|identifier| {
+        ValidationRequirement::TlsAlpn01 {
+            identifier: identifier.into(),
+            digest: [3; 32],
+        }
+    });
+    let attempt =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| resolver.publish(&batch)));
+    let names = resolver
+        .certificates
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .len();
+    assert!(
+        names == 2 || names == 5,
+        "a publish left a partial challenge table with {names} entries"
+    );
+    assert!(matches!(attempt, Ok(Ok(()))));
+    resolver.clear();
+    assert!(
+        resolver
+            .certificates
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    );
 }

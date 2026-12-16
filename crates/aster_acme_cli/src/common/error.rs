@@ -10,6 +10,7 @@ use aster_acme_cli_storage::account::StorageError;
 use std::fmt::Write as _;
 
 pub(crate) mod problem;
+mod publication;
 
 pub(crate) type CliResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -210,8 +211,8 @@ fn issue_diagnostic(issue: &aster_acme::issuance::IssueError) -> (String, Option
         IssueError::AuthorizationFailed { status, problem } => self::problem::authorization_failed(status, problem.as_deref()),
         IssueError::DnsProvider(failure) => dns_provider_diagnostic(issue, failure),
         IssueError::DnsRouting(_) | IssueError::DnsPropagation(_) | IssueError::DnsRetryAt(_) => (issue.to_string(), Some("Inspect provider show <PROFILE> and its private TOML configuration, allowed DNS zones, resolver diagnostic and provider error code. Retain the saved request and publication receipts; resume the same request after correcting the cause or waiting for the saved retry time. For a terminal request use provider cleanup <PROFILE>.".into())),
-        IssueError::Publication(_) if issue.to_string().contains("webroot") || issue.to_string().contains("HTTP") || issue.to_string().contains("isolated") => (issue.to_string(), Some("Inspect the webroot file state and the exact path reported in the error. Retain any isolated cleanup entry until ownership can be verified, then correct the webroot state and retry/resume.".into())),
-        IssueError::Publication(_) => (issue.to_string(), Some("Check the selected validation implementation and its saved configuration. For DNS use provider show <PROFILE> and inspect private profile permissions; for HTTP/TLS listeners check the address, port forwarding and bind permissions. Retain saved publication material before retrying.".into())),
+        IssueError::Publication(error) => (issue.to_string(), Some(publication::publication_hint(error))),
+        IssueError::Interaction { purpose, .. } => (issue.to_string(), Some(publication::interaction_hint(*purpose).into())),
         IssueError::NameAlreadyExists(name)=>(issue.to_string(),Some(format!("Choose another --name, or inspect cert show '{}'. To continue its unfinished request use cert issue --resume '{}'.",name.as_str(),name.as_str()))),
         IssueError::RevocationInput(_)=>(issue.to_string(),Some("Inspect cert show <NAME>, the target certificate and explicit --sign-with selection. Certificate-key mode requires its matching private key, but no ACME account or CSR.".into())),
         IssueError::RevocationInterrupted=>(issue.to_string(),Some("Inspect cert show <NAME>. Retry cert revoke explicitly with the same certificate and reason, selecting --sign-with certificate-key when applicable; local files are retained.".into())),

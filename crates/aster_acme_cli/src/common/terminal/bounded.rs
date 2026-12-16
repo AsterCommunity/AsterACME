@@ -1,7 +1,10 @@
 //! Bound inquire's blocking input by owning a killable, reaped prompt process.
 //! Only display labels cross this local boundary; no keys or account state do.
 use crate::common::{session::OutputSession, terminal};
-use aster_acme::{issuance::IssueError, solver::ExecutionContext};
+use aster_acme::{
+    issuance::{InteractionPurpose, IssueError},
+    solver::ExecutionContext,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     io,
@@ -91,8 +94,11 @@ impl Drop for TerminalGuard {
     }
 }
 
-fn error(error: &io::Error) -> IssueError {
-    IssueError::Publication(format!("bounded terminal prompt failed: {error}"))
+fn error(purpose: InteractionPurpose, error: &io::Error) -> IssueError {
+    IssueError::Interaction {
+        purpose,
+        detail: format!("terminal failed: {error}"),
+    }
 }
 
 /// Arguments that make a child process run the prompt worker for `payload`.
@@ -107,6 +113,7 @@ pub(crate) fn launch_worker(command: &mut Command, payload: &str) {
 /// Return the stable option index, or 0/1 for a boolean question.
 pub(crate) fn prompt(
     launch: Launch,
+    purpose: InteractionPurpose,
     prompt: &Prompt,
     output: &OutputSession,
     execution: &ExecutionContext,
@@ -120,22 +127,25 @@ pub(crate) fn prompt(
         ));
     }
     output.interaction_started();
-    let restore_raw = !crossterm::terminal::is_raw_mode_enabled().map_err(|cause| error(&cause))?;
+    let restore_raw =
+        !crossterm::terminal::is_raw_mode_enabled().map_err(|cause| error(purpose, &cause))?;
     if restore_raw {
-        crossterm::terminal::enable_raw_mode().map_err(|cause| error(&cause))?;
+        crossterm::terminal::enable_raw_mode().map_err(|cause| error(purpose, &cause))?;
     }
     let mut terminal = TerminalGuard(restore_raw);
-    let result = run_child(launch, &payload, execution);
-    terminal.restore().map_err(|cause| error(&cause))?;
+    let result = run_child(launch, purpose, &payload, execution);
+    terminal.restore().map_err(|cause| error(purpose, &cause))?;
     result
 }
 
 fn run_child(
     launch: Launch,
+    purpose: InteractionPurpose,
     payload: &str,
     execution: &ExecutionContext,
 ) -> Result<usize, IssueError> {
-    let mut command = Command::new(std::env::current_exe().map_err(|cause| error(&cause))?);
+    let mut command =
+        Command::new(std::env::current_exe().map_err(|cause| error(purpose, &cause))?);
     launch(&mut command, payload);
     let mut child = PromptChild(
         command
@@ -143,29 +153,39 @@ fn run_child(
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .spawn()
-            .map_err(|cause| error(&cause))?,
+            .map_err(|cause| error(purpose, &cause))?,
     );
-    let result = wait_for_prompt(&mut child.0, execution);
+    let result = wait_for_prompt(purpose, &mut child.0, execution);
     // Reap before the caller restores terminal state, including error paths.
-    if child.0.try_wait().map_err(|cause| error(&cause))?.is_none() {
-        child.0.kill().map_err(|cause| error(&cause))?;
-        child.0.wait().map_err(|cause| error(&cause))?;
+    if child
+        .0
+        .try_wait()
+        .map_err(|cause| error(purpose, &cause))?
+        .is_none()
+    {
+        child.0.kill().map_err(|cause| error(purpose, &cause))?;
+        child.0.wait().map_err(|cause| error(purpose, &cause))?;
     }
     result
 }
 
-fn wait_for_prompt(child: &mut Child, execution: &ExecutionContext) -> Result<usize, IssueError> {
+fn wait_for_prompt(
+    purpose: InteractionPurpose,
+    child: &mut Child,
+    execution: &ExecutionContext,
+) -> Result<usize, IssueError> {
     loop {
         execution.check()?;
-        if let Some(status) = child.try_wait().map_err(|cause| error(&cause))? {
+        if let Some(status) = child.try_wait().map_err(|cause| error(purpose, &cause))? {
             execution.check()?;
             return match status.code() {
                 Some(2) => Err(IssueError::Cancelled),
                 Some(code @ 10..=249) => usize::try_from(code - 10)
                     .map_err(|_| IssueError::InvalidInput("invalid terminal selection")),
-                _ => Err(IssueError::Publication(
-                    "terminal prompt process failed".into(),
-                )),
+                _ => Err(IssueError::Interaction {
+                    purpose,
+                    detail: "prompt process failed".into(),
+                }),
             };
         }
         std::thread::sleep(
