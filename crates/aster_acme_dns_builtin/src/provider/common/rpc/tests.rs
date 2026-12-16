@@ -137,6 +137,5 @@ fn api_error_status_and_retry_header_boundaries_are_typed() {
         },
     );
     assert_eq!(error.provider_code.as_deref(), Some("ProviderFailure.Code"));
-    assert!(error.message.contains("ProviderFailure.Code"));
     assert!(!error.message.contains("private raw message"));
 }

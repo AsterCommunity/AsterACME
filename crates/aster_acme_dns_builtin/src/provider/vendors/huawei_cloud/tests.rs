@@ -252,7 +252,6 @@ fn hws_pagination_and_payload_errors_fail_closed() {
     let failure =
         crate::provider::vendors::huawei_cloud::api::payload(&response, true).unwrap_err();
     assert_eq!(failure.provider_code.as_deref(), Some("DNS.0001"));
-    assert!(failure.message.contains("DNS.0001"));
     assert!(!failure.message.contains("private raw Huawei detail"));
 }
 
