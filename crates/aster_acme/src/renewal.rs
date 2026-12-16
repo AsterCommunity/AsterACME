@@ -341,18 +341,13 @@ impl RenewalService {
         execution: &ExecutionContext,
     ) -> Result<crate::transport::AcmeResponse, IssueError> {
         for attempt in 0..3u32 {
-            let response = tokio::select! {
-                () = execution.cancellation.cancelled() => return Err(IssueError::Cancelled),
-                result = tokio::time::timeout_at(execution.deadline.into(), self.client.get(url)) => result.map_err(|_| IssueError::TimedOut)?,
-            };
+            let response = execution.run(self.client.get(url)).await?;
             match response {
                 Ok(response) => return Ok(response),
                 Err(error) if attempt < 2 && temporary(&error) => {
-                    tokio::select! {
-                        () = execution.cancellation.cancelled() => return Err(IssueError::Cancelled),
-                        () = tokio::time::sleep_until(execution.deadline.into()) => return Err(IssueError::TimedOut),
-                        () = tokio::time::sleep(Duration::from_secs(1 << attempt)) => {}
-                    }
+                    execution
+                        .run(tokio::time::sleep(Duration::from_secs(1 << attempt)))
+                        .await?;
                 }
                 Err(error) => return Err(error.into()),
             }

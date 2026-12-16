@@ -171,7 +171,13 @@ impl IssueService {
         let leaf = chain::leaf_der(&default.pem)?;
         let mut candidates = vec![default];
         for url in alternates {
-            match execution.context.run(self.post(url, b"")).await.map_err(IssueError::from).flatten() {
+            match execution
+                .context
+                .run(self.post(url, b""))
+                .await
+                .map_err(IssueError::from)
+                .flatten()
+            {
                 Ok(response) if Self::is_chain_response(&response) => {
                     let validated = crate::issuance::certificate::validate(
                         &response.body,

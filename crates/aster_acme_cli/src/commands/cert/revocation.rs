@@ -15,7 +15,7 @@ use crate::{
 };
 use aster_acme::{
     issuance::{IssueError, IssueRecord},
-    solver::ExecutionContext,
+    solver::{ExecutionContext, SolverError},
     storage::revocation::RevocationSession,
 };
 use aster_acme_cli_storage::issuance::CliIssueStore;
@@ -79,10 +79,16 @@ async fn run(
         preparation::Prepared::Confirmed(record) => return Ok(CertificateReport::Revoked(record)),
         preparation::Prepared::Submit(prepared) => prepared,
     };
-    let client = tokio::select! {
-        biased;
-        ()=execution.cancellation.cancelled()=>return Err(Box::new(terminal::Canceled)),
-        result=tokio::time::timeout_at(execution.deadline.into(),cli.http.discover(prepared.directory.clone(),prepared.transport.clone()))=>Arc::new(result.map_err(|_|IssueError::RevocationInterrupted)??),
+    let discovered = execution
+        .run(
+            cli.http
+                .discover(prepared.directory.clone(), prepared.transport.clone()),
+        )
+        .await;
+    let client = match discovered {
+        Ok(client) => Arc::new(client?),
+        Err(SolverError::Cancelled) => return Err(Box::new(terminal::Canceled)),
+        Err(SolverError::DeadlineExceeded) => return Err(IssueError::RevocationInterrupted.into()),
     };
     Ok(CertificateReport::Revoked(Box::new(
         prepared.submit(client, execution).await?,

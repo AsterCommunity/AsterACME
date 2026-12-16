@@ -144,16 +144,12 @@ pub(super) async fn inspect_remote(
         request_timeout: http.request_timeout,
         ..AccountArgs::default()
     })?;
-    execution
-        .check()
-        .map_err(aster_acme::issuance::IssueError::from)?;
-    let client = tokio::select! {
-        biased;
-        () = execution.cancellation.cancelled() => return Err(aster_acme::issuance::IssueError::Cancelled.into()),
-        result = tokio::time::timeout_at(execution.deadline.into(), cli.http.discover(context.directory, transport)) => {
-            Arc::new(result.map_err(|_| aster_acme::issuance::IssueError::TimedOut)??)
-        }
-    };
+    let client = Arc::new(
+        execution
+            .run(cli.http.discover(context.directory, transport))
+            .await
+            .map_err(aster_acme::issuance::IssueError::from)??,
+    );
     let identity = IssueIdentity { account, signer };
     Ok(IssueService::new(client, identity)?
         .inspect(session.as_mut(), &execution)

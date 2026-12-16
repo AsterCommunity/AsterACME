@@ -324,13 +324,10 @@ async fn bounded(
     future: impl std::future::Future<Output = Result<AcmeResponse, TransportError>>,
 ) -> Result<AcmeResponse, IssueError> {
     execution
-        .check()
-        .map_err(|_| IssueError::RevocationInterrupted)?;
-    tokio::select! {
-        biased;
-        ()=execution.cancellation.cancelled()=>Err(IssueError::RevocationInterrupted),
-        result=tokio::time::timeout_at(execution.deadline.into(),future)=>result.map_err(|_|IssueError::RevocationInterrupted)?.map_err(IssueError::Transport),
-    }
+        .run(future)
+        .await
+        .map_err(|_| IssueError::RevocationInterrupted)?
+        .map_err(IssueError::Transport)
 }
 
 #[cfg(test)]

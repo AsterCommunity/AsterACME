@@ -2,9 +2,7 @@
 
 use crate::issuance::chain::ChainSelector;
 use crate::issuance::progress::{IssueEvent, IssueObserver};
-use crate::issuance::service::{
-    response::{parse_order, schedule},
-};
+use crate::issuance::service::response::{parse_order, schedule};
 use crate::issuance::{IssueError, IssueExecution, IssueIdentity, IssueOutcome, IssueRecord};
 use crate::solver::ChallengeSolver;
 use crate::storage::issuance::IssueSession;
@@ -105,7 +103,9 @@ impl IssueService {
             .authorizations
             .clone();
         for url in urls {
-            execution.run(self.authorization(&mut record, &url)).await??;
+            execution
+                .run(self.authorization(&mut record, &url))
+                .await??;
         }
         session.save(&record).await?;
         self.plan_renewal(session, execution).await

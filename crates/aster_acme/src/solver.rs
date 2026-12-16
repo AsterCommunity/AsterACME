@@ -197,3 +197,6 @@ pub trait ChallengeSolver: Send + Sync {
         Ok(CleanupResult::default())
     }
 }
+
+#[cfg(test)]
+mod tests;

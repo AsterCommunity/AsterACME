@@ -72,7 +72,13 @@ impl IssueService {
             .ok_or(IssueError::InvalidInput("missing invalid order"))?;
         if order.error.is_none() {
             for url in &order.authorizations {
-                if let Err(error) = execution.context.run(self.authorization(record, url)).await.map_err(IssueError::from).flatten() {
+                if let Err(error) = execution
+                    .context
+                    .run(self.authorization(record, url))
+                    .await
+                    .map_err(IssueError::from)
+                    .flatten()
+                {
                     tracing::debug!("Could not enrich invalid order authorization details");
                     if matches!(error, IssueError::Cancelled | IssueError::TimedOut) {
                         break;

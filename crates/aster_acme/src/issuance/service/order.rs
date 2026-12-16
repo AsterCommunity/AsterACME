@@ -57,7 +57,13 @@ impl IssueService {
             solver_id: record.solver_id.clone(),
         });
         let started = std::time::Instant::now();
-        let response = match execution.context.run(self.post(endpoint, &body)).await.map_err(IssueError::from).flatten() {
+        let response = match execution
+            .context
+            .run(self.post(endpoint, &body))
+            .await
+            .map_err(IssueError::from)
+            .flatten()
+        {
             Ok(response) => response,
             Err(error) => {
                 if let Some(failure) = crate::issuance::RequestFailure::from_error(&error) {
@@ -112,7 +118,8 @@ impl IssueService {
             return Err(IssueError::Expired);
         }
         self.observe(&IssueEvent::Finalizing);
-        let response = match execution.context.run(self.post(&url, &body)).await.map_err(IssueError::from).flatten() {
+        // Cancellation and the deadline end the attempt before any response classification.
+        let response = match execution.context.run(self.post(&url, &body)).await? {
             Err(error) => {
                 if let IssueError::Transport(crate::transport::TransportError::Problem {
                     status,

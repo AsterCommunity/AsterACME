@@ -118,7 +118,10 @@ impl IssueService {
             }) {
                 continue;
             }
-            execution.context.run(self.authorization(record, &url)).await??;
+            execution
+                .context
+                .run(self.authorization(record, &url))
+                .await??;
         }
         // Retain expiry/failure observations even when preparation cannot continue.
         session.save(record).await?;
@@ -136,7 +139,10 @@ impl IssueService {
         if !outstanding.is_empty() {
             match record.challenge.publication_account_proof() {
                 PublicationAccountProof::ActiveAccount => {
-                    execution.context.run(self.verify_account_control(record)).await??;
+                    execution
+                        .context
+                        .run(self.verify_account_control(record))
+                        .await??;
                 }
                 PublicationAccountProof::NotRequired => {}
             }
@@ -245,13 +251,8 @@ impl IssueService {
                     {
                         return Err(IssueError::Expired);
                     }
-                    let response = match execution
-                        .context
-                        .run(self.post(&url, &json_payload(&AcknowledgeRequest {})?))
-                        .await
-                        .map_err(IssueError::from)
-                        .flatten()
-                    {
+                    let payload = json_payload(&AcknowledgeRequest {})?;
+                    let response = match execution.context.run(self.post(&url, &payload)).await? {
                         Ok(response) => response,
                         Err(
                             error @ IssueError::Transport(
