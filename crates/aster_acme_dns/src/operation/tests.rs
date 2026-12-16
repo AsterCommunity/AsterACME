@@ -437,7 +437,7 @@ async fn writes_follow_durable_binding_and_checkpoint_and_partial_success_is_pre
     assert_eq!(error.message, "provider operation failed");
     assert_eq!(
         error.to_string(),
-        "invalid_request: provider operation failed (API request POST /second; HTTP 403)"
+        "invalid_request: provider operation failed (API request: POST /second; HTTP 403)"
     );
     assert_eq!(
         *host.trace.lock().unwrap(),

@@ -685,7 +685,7 @@ fn provider_error_renders_its_context_once_in_a_fixed_order() {
     error.api_operation = Some("DescribeDomains".into());
     assert_eq!(
         error.to_string(),
-        "rate_limited: DNS API rejected or did not confirm the request (API request DescribeDomains; HTTP 429; provider code Throttling; request ID req-1)"
+        "rate_limited: DNS API rejected or did not confirm the request (API request: DescribeDomains; HTTP 429; provider code: Throttling; request ID: req-1)"
     );
 }
 

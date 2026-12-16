@@ -32,7 +32,8 @@ pub const BACKEND_ID: &str = "com.astercosm.acme.dns.tencent-cloud";
 const HOST: &str = "dnspod.tencentcloudapi.com";
 const SERVICE: &str = "dnspod";
 const VERSION: &str = "2021-03-23";
-// DNSPod assigns the line ID "0" to the default resolution line.
+// The default resolution line is named "默认" with line ID "0".
+// <https://cloud.tencent.com/document/api/1427/56167>
 const DEFAULT_LINE: &str = "0";
 
 const PAGE_SIZE: u32 = 100;
@@ -354,6 +355,8 @@ impl IndividualApi for Keys {
                 record_type: "TXT",
                 offset: (page - 1) * PAGE_SIZE,
                 limit: PAGE_SIZE,
+                // An empty listing is a normal answer, not ResourceNotFound.NoDataOfRecord.
+                // <https://cloud.tencent.com/document/api/1427/56166>
                 error_on_empty: "no",
             },
             RequestKind::Read,
@@ -460,6 +463,7 @@ impl IndividualApi for Keys {
                 ttl: record
                     .ttl_seconds
                     .seconds()
+                    // Every plan accepts 600..=604800; see PLAN_SAFE_TTL for the sources.
                     .map_or(PLAN_SAFE_TTL, |ttl| ttl.clamp(PLAN_SAFE_TTL, MAX_TTL)),
                 status: "ENABLE",
                 remark: marker,
@@ -505,6 +509,11 @@ fn number(id: &str) -> Result<u64, ProviderError> {
         .ok_or_else(|| invalid(RequestKind::Read))
 }
 
+/// `ResourceNotFound.NoDataOfRecord` ("记录列表为空") means the record is gone. API 3.0
+/// reports errors in a 200 response; 400 and 404 are accepted because a gateway in front of
+/// the API may answer with them, and only the documented code decides.
+/// <https://cloud.tencent.com/document/api/1427/56192>
+/// <https://cloud.tencent.com/document/api/1427/56191>
 fn missing(response: &HttpResponse) -> bool {
     matches!(response.status, 200 | 400 | 404)
         && serde_json::from_slice::<Value>(&response.body).is_ok_and(|body| {
@@ -575,6 +584,13 @@ struct ErrorBody {
     code: Option<String>,
 }
 
+/// Documented error codes that prove the request was refused. Common codes
+/// (`AuthFailure.*`, `RequestLimitExceeded.*`) are on the DNSPod error-code page, the
+/// DNSPod-specific ones in the SDK's error list. `InvalidParameter.RecordExist`,
+/// `InvalidParameterValue.RecordExist` and `InvalidParameterValue.TTLTooSmall` appear in
+/// neither as of 2026-12-17 and are kept from the original live observations.
+/// <https://cloud.tencent.com/document/api/1427/56192>
+/// <https://github.com/TencentCloud/tencentcloud-sdk-go/blob/55961e807203dd21d5f76bf6fb88b4404288daff/tencentcloud/dnspod/v20210323/errors.go>
 fn classify(code: Option<&str>) -> Option<(ProviderErrorCode, &'static str)> {
     use ProviderErrorCode::{
         AuthenticationFailed, AuthorizationDenied, InvalidRequest, RateLimited, RecordConflict,

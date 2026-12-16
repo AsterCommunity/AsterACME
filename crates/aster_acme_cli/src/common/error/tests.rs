@@ -196,7 +196,7 @@ fn dns_provider_diagnostics_keep_safe_provider_codes_and_hide_raw_messages() {
     let (message, hint) = diagnostic(&error);
     // The context is rendered once, by the provider error itself.
     assert_eq!(message.matches("InvalidParameterValue.DomainId").count(), 1);
-    assert!(message.contains("API request DescribeRecordList"));
+    assert!(message.contains("API request: DescribeRecordList"));
     assert!(hint.unwrap().contains("API request"));
     assert!(!message.contains("secret"));
     let mut provider = aster_acme_dns::ProviderError::new(

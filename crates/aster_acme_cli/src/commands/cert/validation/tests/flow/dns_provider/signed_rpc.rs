@@ -46,6 +46,16 @@ enum Vendor {
 }
 
 impl Vendor {
+    /// Huawei writes whole `RRsets`; the others write individual records.
+    const fn rrset(self) -> bool {
+        match self {
+            #[cfg(feature = "dns-huawei-cloud")]
+            Self::Huawei => true,
+            #[cfg(any(feature = "dns-aliyun", feature = "dns-tencent-cloud"))]
+            _ => false,
+        }
+    }
+
     const fn id(self) -> &'static str {
         match self {
             #[cfg(feature = "dns-aliyun")]
@@ -125,9 +135,9 @@ impl Cloud {
         assert_eq!(cp["record"]["name"], OWNER);
         assert_eq!(cp["record"]["ttl_seconds"], 120);
         let phase = &cp["state"]["data"]["phase"];
-        if phase.is_string() {
+        if self.vendor.rrset() {
             assert_eq!(
-                phase,
+                phase["state"],
                 if creating {
                     "present_intent"
                 } else {
@@ -374,7 +384,8 @@ impl Cloud {
                 assert!(remote.is_none());
                 let mut body: Value = serde_json::from_slice(&request.body).unwrap();
                 assert_eq!(body["name"], OWNER);
-                assert_eq!(body["ttl"], 300);
+                // The profile's 120 seconds is inside Huawei's documented 1..=2147483647.
+                assert_eq!(body["ttl"], 120);
                 let value: String =
                     serde_json::from_str(body["records"][0].as_str().unwrap()).unwrap();
                 body["Value"] = json!(value);
@@ -732,11 +743,11 @@ async fn huawei_lost_create_reconciles_files_and_validates_then_cleans_exact_rrs
     assert_eq!(fixture.count("/dns-challenge").await, 0);
     assert_eq!(cloud.iam_queries.load(Ordering::SeqCst), 1);
     assert_eq!(
-        cloud.checkpoint()["state"]["data"]["resolved_project_id"],
+        cloud.checkpoint()["state"]["data"]["project_id"],
         "0123456789abcdef0123456789abcdef"
     );
     assert_eq!(
-        cloud.checkpoint()["state"]["data"]["phase"],
+        cloud.checkpoint()["state"]["data"]["phase"]["state"],
         "present_intent"
     );
     fixture.reopen().await;
@@ -752,7 +763,7 @@ async fn huawei_lost_create_reconciles_files_and_validates_then_cleans_exact_rrs
             .as_ref()
             .unwrap()
             .effective_ttl_seconds,
-        Some(300)
+        Some(120)
     );
     assert_eq!(cloud.writes.load(Ordering::SeqCst), 1);
     assert_eq!(cloud.iam_queries.load(Ordering::SeqCst), 1);
@@ -775,7 +786,7 @@ async fn huawei_cancel_after_remote_write_keeps_durable_id_and_resumes_without_r
     );
     assert_eq!(fixture.count("/dns-challenge").await, 0);
     assert_eq!(
-        cloud.checkpoint()["state"]["data"]["recordset_id"],
+        cloud.checkpoint()["state"]["data"]["phase"]["recordset_id"],
         "huawei-recordset-id"
     );
     cloud.cancel_after_write.store(false, Ordering::SeqCst);
