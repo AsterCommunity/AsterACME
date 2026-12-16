@@ -296,14 +296,9 @@ pub enum IssueError {
     /// A managed certificate already owns this name; only automatic names may be retried.
     #[error("a managed certificate named '{0}' already exists")]
     NameAlreadyExists(CertificateName),
-    /// Invalid revocation material, authority or checkpoint; has no issuance recovery action.
-    #[error("{0}")]
-    RevocationInput(&'static str),
-    /// Revocation cancellation/deadline; its checkpoint determines whether submission was uncertain.
-    #[error(
-        "revocation interrupted; inspect its saved state before explicitly retrying the same certificate and reason"
-    )]
-    RevocationInterrupted,
+    /// Certificate revocation failure; has no issuance recovery action.
+    #[error(transparent)]
+    Revocation(#[from] crate::revocation::RevocationError),
     /// Remote order creation may already have happened; never create another automatically.
     #[error(
         "order creation outcome is uncertain; no saved Location URL is available; inspect this operation before creating a new request"
@@ -314,9 +309,6 @@ pub enum IssueError {
         "{0}; query again later or consult the CA; this operation will not be replayed automatically"
     )]
     MutationUncertain(&'static str),
-    /// A revocation request may have taken effect; explicit retry retains certificate/reason.
-    #[error("certificate revocation outcome is unconfirmed: {0}")]
-    RevocationUncertain(#[source] crate::transport::TransportError),
     /// Order/authorization expiry prevents further validation/finalization.
     #[error("the order or required authorization has expired; start a new issuance explicitly")]
     Expired,

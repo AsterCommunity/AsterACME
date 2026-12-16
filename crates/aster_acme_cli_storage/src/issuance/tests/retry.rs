@@ -27,7 +27,8 @@ async fn child_submission_evidence_blocks_new_orders_even_without_parent_retry_c
             .unwrap();
         match status {
             None => assert!(matches!(error, IssueError::CreationUncertain)),
-            Some(429) => assert!(matches!(error, IssueError::Transport(_))),
+            // 408 and 429 are deferred alike: their CA deadline applies.
+            Some(408 | 429) => assert!(matches!(error, IssueError::Transport(_))),
             Some(_) => assert!(matches!(error, IssueError::MutationUncertain(_))),
         }
         assert_eq!(
@@ -50,7 +51,12 @@ async fn definitive_creation_rejection_keeps_history_and_allows_a_fresh_renewal(
     rejected.new_order_intent_saved = true;
     rejected.creation_failure = Some(aster_acme::issuance::RequestFailure {
         status: 400,
-        problem: None,
+        problem: Some(
+            serde_json::from_value(
+                serde_json::json!({"type": "urn:ietf:params:acme:error:malformed"}),
+            )
+            .unwrap(),
+        ),
         retry_at: None,
     });
     child.save(&rejected).await.unwrap();

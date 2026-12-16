@@ -4,7 +4,7 @@ use crate::account::{AccountError, AccountRecord, AccountService};
 use crate::storage::account::{AccountRotation, AccountRotationStore};
 use crate::{
     crypto::JwsSigner,
-    transport::{TransportError, json_payload},
+    transport::{NotSent, SubmissionOutcome, json_payload},
 };
 use aster_acme_core::account::{AccountAction, AccountOperation, KeyRotation, KeyRotationPhase};
 use aster_acme_protocol::account::AccountObject;
@@ -217,51 +217,41 @@ impl AccountService {
         });
         session.save(record).await?;
         let payload = json_payload(&inner)?;
-        let submitted = std::sync::atomic::AtomicBool::new(false);
-        let response = self
+        let prepared = |record: &mut AccountRecord| {
+            record.key_rotation = Some(KeyRotation {
+                new_thumbprint: new_thumbprint.clone(),
+                phase: KeyRotationPhase::Prepared,
+            });
+        };
+        let outcome = self
             .client
-            .signed_observed(
-                endpoint,
-                old,
-                Some(&account_url),
-                &payload,
-                &submitted,
-                || async {
-                    if cancelled.is_cancelled() {
-                        return Err("key rotation cancelled before submission".into());
-                    }
-                    record.key_rotation = Some(KeyRotation {
-                        new_thumbprint: new_thumbprint.clone(),
-                        phase: KeyRotationPhase::Pending,
-                    });
-                    session
-                        .save(record)
-                        .await
-                        .map_err(|error| error.to_string())
-                },
-            )
+            .submit(endpoint, old, Some(&account_url), &payload, || async {
+                if cancelled.is_cancelled() {
+                    return Err(AccountError::Interrupted);
+                }
+                record.key_rotation = Some(KeyRotation {
+                    new_thumbprint: new_thumbprint.clone(),
+                    phase: KeyRotationPhase::Pending,
+                });
+                session.save(record).await.map_err(AccountError::from)
+            })
             .await;
-        let response = match response {
-            Ok(response) => response,
-            Err(
-                error @ TransportError::Problem {
-                    status: 400 | 409, ..
-                },
-            ) => {
+        let response = match outcome {
+            SubmissionOutcome::Accepted(response) => response,
+            SubmissionOutcome::NotSent(NotSent::Preparation(error)) => return Err(error.into()),
+            SubmissionOutcome::NotSent(NotSent::Intent(error)) => {
+                prepared(record);
+                session.save(record).await?;
+                return Err(error);
+            }
+            SubmissionOutcome::Rejected(error) => {
                 // A definitive protocol rejection is distinct from an unknown
                 // timeout/5xx result. A later explicit invocation may start over.
                 record.key_rotation = None;
                 session.save(record).await?;
                 return Err(error.into());
             }
-            Err(error) => {
-                if !submitted.load(std::sync::atomic::Ordering::SeqCst) {
-                    record.key_rotation = Some(KeyRotation {
-                        new_thumbprint: new_thumbprint.clone(),
-                        phase: KeyRotationPhase::Prepared,
-                    });
-                    session.save(record).await?;
-                }
+            SubmissionOutcome::Deferred(error) | SubmissionOutcome::Unknown(error) => {
                 return Err(error.into());
             }
         };

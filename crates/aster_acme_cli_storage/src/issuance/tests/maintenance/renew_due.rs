@@ -137,7 +137,7 @@ async fn renewal_due_inventory_query_prunes_history_revocation_and_time_boundari
         save(&f, &due).await;
     }
     let mut revoked = read(&f, &second).await;
-    revoked.revocation.state = RevocationState::Pending;
+    revoked.revocation = crate::issuance::tests::revocation_in(RevocationState::Pending);
     save(&f, &revoked).await;
     let due = f
         .store

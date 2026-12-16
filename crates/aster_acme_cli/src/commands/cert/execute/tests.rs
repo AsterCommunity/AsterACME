@@ -173,7 +173,12 @@ async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_cou
         let deadline = |minutes| observed_at + time::Duration::minutes(minutes);
         let rejection = |minutes| aster_acme::issuance::RequestFailure {
             status: 400,
-            problem: None,
+            problem: Some(
+                serde_json::from_value(
+                    serde_json::json!({"type": "urn:ietf:params:acme:error:malformed"}),
+                )
+                .unwrap(),
+            ),
             retry_at: Some(deadline(minutes)),
         };
         record.creation_failure = creation_minutes.map(rejection);

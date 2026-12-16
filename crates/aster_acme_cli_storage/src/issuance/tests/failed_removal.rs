@@ -1,30 +1,44 @@
 //! Failed cleanup is conservative, revalidated under lease and local-only.
 use crate::issuance::removal::RemovalScope;
 use crate::issuance::tests::*;
+// Only a CA problem document makes a 4xx a definitive rejection.
 fn rejection(status: u16) -> aster_acme::issuance::RequestFailure {
     aster_acme::issuance::RequestFailure {
         status,
-        problem: None,
+        problem: Some(
+            serde_json::from_value(
+                serde_json::json!({"type": "urn:ietf:params:acme:error:malformed"}),
+            )
+            .unwrap(),
+        ),
         retry_at: None,
+    }
+}
+
+fn bare(status: u16) -> aster_acme::issuance::RequestFailure {
+    aster_acme::issuance::RequestFailure {
+        problem: None,
+        ..rejection(status)
     }
 }
 
 #[tokio::test]
 async fn failed_scope_selects_definitive_failures_but_preserves_unknown_outcomes_and_success() {
-    for (status, removes) in [
-        (400, true),
-        (403, true),
-        (408, false),
-        (429, false),
-        (500, false),
-        (503, false),
+    for (failure, removes) in [
+        (rejection(400), true),
+        (rejection(403), true),
+        (bare(403), false),
+        (rejection(408), false),
+        (rejection(429), false),
+        (rejection(500), false),
+        (rejection(503), false),
     ] {
         let f = fixture().await;
         let current = completed_generation(&f).await;
         let session = f.store.renew(&current.name, &f.account).await.unwrap();
         let mut record = session.record().await.unwrap();
         record.new_order_intent_saved = true;
-        record.creation_failure = Some(rejection(status));
+        record.creation_failure = Some(failure);
         session.save(&record).await.unwrap();
         drop(session);
         let records = f

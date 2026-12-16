@@ -16,9 +16,11 @@ readme = "README.md"
 aster_forge_macros.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+time.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

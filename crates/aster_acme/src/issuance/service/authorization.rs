@@ -15,8 +15,9 @@ use crate::issuance::{
 use crate::solver::ChallengeSolver;
 use crate::storage::issuance::IssueSession;
 use crate::{
-    challenge::PublicationAccountProof, identifier::authorization_identifier,
-    transport::json_payload,
+    challenge::PublicationAccountProof,
+    identifier::authorization_identifier,
+    transport::{NotSent, SubmissionOutcome, json_payload},
 };
 use aster_acme_core::{
     machine::{ChallengeAction, challenge_action},
@@ -250,8 +251,6 @@ impl IssueService {
             match challenge_action(&challenge.status, auth.acknowledgement)? {
                 ChallengeAction::PrepareAndAcknowledge => {
                     let expected = challenge.clone();
-                    record.authorizations[index].acknowledgement = SubmissionState::Submitted;
-                    session.save(record).await?;
                     // Manual publication may have waited past the CA's expiry.
                     let now = time::OffsetDateTime::now_utc();
                     if record.expired(now)
@@ -262,42 +261,44 @@ impl IssueService {
                     {
                         return Err(IssueError::Expired);
                     }
-                    let response = match bounded(
+                    let payload = json_payload(&AcknowledgeRequest {})?;
+                    let outcome = bounded(
                         execution,
-                        self.post(&url, &json_payload(&AcknowledgeRequest {})?),
+                        self.submit(&url, &payload, || async {
+                            record.authorizations[index].acknowledgement =
+                                SubmissionState::Submitted;
+                            session.save(record).await
+                        }),
                     )
-                    .await
-                    {
-                        Ok(response) => response,
-                        Err(
-                            error @ IssueError::Transport(
-                                crate::transport::TransportError::Problem {
-                                    status: 400..=499, ..
-                                },
-                            ),
-                        ) => {
-                            let retry_after = match &error {
-                                IssueError::Transport(
-                                    crate::transport::TransportError::Problem {
-                                        retry_after, ..
-                                    },
-                                ) => retry_after.clone(),
-                                _ => None,
-                            };
-                            if matches!(&error, IssueError::Transport(error) if error.is_definitive_rejection())
-                            {
-                                record.authorizations[index].acknowledgement =
-                                    SubmissionState::NotSubmitted;
-                            }
-                            // RFC 8555 §6.6 and RFC 9110 §10.2.3: a rejected
-                            // response still carries a server wait deadline.
-                            // 408/429 retain submission uncertainty; the deadline
-                            // also applies before querying the remote resource.
-                            schedule_retry(record, retry_after.as_ref(), execution.poll_interval);
+                    .await?;
+                    let response = match outcome {
+                        SubmissionOutcome::Accepted(response) => response,
+                        SubmissionOutcome::NotSent(NotSent::Preparation(error)) => {
+                            return Err(error.into());
+                        }
+                        SubmissionOutcome::NotSent(NotSent::Intent(error)) => {
+                            record.authorizations[index].acknowledgement =
+                                SubmissionState::NotSubmitted;
                             session.save(record).await?;
                             return Err(error);
                         }
-                        Err(error) => return Err(error),
+                        SubmissionOutcome::Unknown(error) => return Err(error.into()),
+                        // RFC 8555 §6.6 and RFC 9110 §10.2.3: a refused response
+                        // still carries a server wait deadline, which also applies
+                        // before querying the remote resource. Only an explicit
+                        // rejection permits another acknowledgement.
+                        SubmissionOutcome::Rejected(error) => {
+                            record.authorizations[index].acknowledgement =
+                                SubmissionState::NotSubmitted;
+                            schedule_retry(record, error.retry_after(), execution.poll_interval);
+                            session.save(record).await?;
+                            return Err(error.into());
+                        }
+                        SubmissionOutcome::Deferred(error) => {
+                            schedule_retry(record, error.retry_after(), execution.poll_interval);
+                            session.save(record).await?;
+                            return Err(error.into());
+                        }
                     };
                     require_status(&response, reqwest::StatusCode::OK, ViolationKind::Challenge)?;
                     let observed: ChallengeObject = serde_json::from_slice(&response.body)

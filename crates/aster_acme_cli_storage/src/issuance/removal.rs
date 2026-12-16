@@ -248,7 +248,7 @@ fn select_records(
             .iter()
             .filter(|record| {
                 matches!(
-                    record.revocation.state,
+                    record.revocation.state(),
                     aster_acme_core::revocation::RevocationState::Confirmed
                 )
             })

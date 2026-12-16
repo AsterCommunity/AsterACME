@@ -70,12 +70,12 @@ aster-acme cert revoke --operation <FULL-ID> --yes --json
 - `--reason` 覆盖 RFC 5280 全部已分配代码：unspecified (0)、key-compromise (1)、ca-compromise (2)、affiliation-changed (3)、superseded (4)、cessation-of-operation (5)、certificate-hold (6)、remove-from-crl (8)、privilege-withdrawn (9)、aa-compromise (10)。7 未定义，解析时拒绝。缺省省略 reason；CA 可用 badRevocationReason 拒绝，不设客户端 CA 政策白名单。remove-from-crl 是增量 CRL 的移除条目，不代表 ACME 支持恢复证书；本客户端无论提交何种原因都不会将 confirmed revoked 改回有效。
 - nonce和签名准备完成后、真正发送前保存pending，固定精确叶子DER的SHA-256、directory、原因、实际签名方式及公钥指纹；会话从确认前固定目标并在每次写入时复核，证书文件变化不得更换吊销目标。只有 HTTP 200 或 HTTP 400 的 alreadyRevoked problem 确认成功，空成功 body 合法。网络、408/429、5xx、未知响应或确认写入失败保留未确认状态；只有首次尝试的明确 ACME 拒绝才能清除 intent，已有 Pending 永不被后来一次拒绝清除。
 - 不自动重放超时或 5xx；transport 仅对 badNonce 有限重签。操作员显式再次执行 revoke 时，可使用同一证书和原原因重新请求，以 200/alreadyRevoked 确认。pending 不允许换原因；省略时沿用原原因。
-- 首次请求的明确 4xx problem 拒绝可恢复为未请求；之后的拒绝不能抹除更早 pending 的不确定性。已确认重复调用校验保存的目标绑定后返回本地结果，不读取签名器或发现CA。
+- 首次请求的明确 4xx problem 拒绝可恢复为未请求；之后的拒绝不能抹除更早 pending 的不确定性。迁移只在 core 的纯函数`revocation::next`里（状态表见其文档），库里的`RevocationService::revoke`只执行它返回的效果；落盘的`Revocation`按`state`区分三种状态，pending/confirmed 必带目标绑定与请求时间。已确认重复调用校验保存的目标绑定后返回本地结果，不读取签名器或发现CA。
 - 文件和 in_use 链接保留，不会重新生成密钥、删除证书、撤回已部署副本或重载服务。吊销状态与 order.status=valid、签发 phase=completed 独立。pending/confirmed 不再作为续期候选或继续 issue --resume。
 
 `RevocationService`拥有单一提交/响应分类，`revocation::authority::RevocationAuthority`只拥有认证策略；core保存显式重试/已确认/原因冲突的决策，protocol拥有请求与端点。`storage::revocation::RevocationSession`只有target、revocation和save_revocation三个操作，不依赖IssueSession或CSR。CLI storage的`open_revocation`持有证书租约，阻塞读写保留IO许可和租约；账户模式沿用账户→证书锁顺序，证书密钥模式只取证书锁。
 
-`--operation-timeout`包含确认、发现与提交，总预算默认沿用config.operation_timeout或600秒。取消与超时在未发送时保留原检查点，发送后保留pending；`RevocationInput`/`RevocationInterrupted`提供吊销专用诊断，不误导用户issue --resume。先前pending不会被后次签名身份切换或拒绝抹除；显式重试可切换account/certificate-key，仍固定同一DER、CA及原因。远端成功但本地确认保存失败继续保留pending，下次显式请求由200/alreadyRevoked确认。
+`--operation-timeout`包含确认、发现与提交，总预算默认沿用config.operation_timeout或600秒。取消与超时在未发送时保留原检查点，发送后保留pending；`IssueError::Revocation(RevocationError)`按构造点给出吊销专用诊断，不误导用户issue --resume。先前pending不会被后次签名身份切换或拒绝抹除；显式重试可切换account/certificate-key，仍固定同一DER、CA及原因。远端成功但本地确认保存失败继续保留pending，下次显式请求由200/alreadyRevoked确认。
 
 预发布journal版本仍为1，但已有pending/confirmed记录缺少新的目标/身份字段会拒绝执行，不迁移、不从旧状态猜测证明。
 
@@ -162,7 +162,7 @@ renew 只接受托管名称（位置 NAME / -n 互斥），缺省在终端选择
 
 批量显示收敛为一次结果表，不再展示重复本地计划表和逐项Checking renewal日志。仅有实际续期/恢复工作时先简报数量，执行时保持原进度；全部未到期时用“certificates checked; none due for renewal.”总结，混合结果只列非零计数，JSON仍完整。库存和执行结果按托管名称统一排序。
 
-失败申请清理：`cert remove NAME --failed`只选择未签发、非in_use且存在不可恢复失败证据的generation。不能用“非resume候选”直接授权删除：newOrder响应丢失、408/429/5xx仍保留，已valid但尚未下载的订单也保留。storage在删除租约内用同一规则重新筛选，并沿用未知用户文件保护。
+失败申请清理：`cert remove NAME --failed`只选择未签发、非in_use且存在不可恢复失败证据的generation。不能用“非resume候选”直接授权删除：newOrder响应丢失、无problem的4xx、408/429/5xx仍保留，已valid但尚未下载的订单也保留。storage在删除租约内用同一规则重新筛选，并沿用未知用户文件保护。
 
 
 ### 自动续期准入

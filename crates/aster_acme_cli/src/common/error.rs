@@ -4,6 +4,8 @@ use crate::common::output::Style;
 use crate::common::output::{safe, styled};
 use aster_acme::{
     account::AccountError,
+    issuance::IssueError,
+    revocation::RevocationError,
     transport::{RetryAfter, TransportError},
 };
 use std::fmt::Write as _;
@@ -101,6 +103,10 @@ pub(crate) fn diagnostic(error: &(dyn std::error::Error + 'static)) -> (String, 
 
     if let Some(account) = error.downcast_ref::<AccountError>() {
         return match account {
+            AccountError::Interrupted => (
+                "The account operation was interrupted before its request was sent.".into(),
+                Some("Nothing reached the CA; rerun the command.".into()),
+            ),
             AccountError::KeyRotationUncertain => (
                 "Account key rotation has an unfinished or uncertain result.".into(),
                 Some("Retain both keys and rerun account rotate-key to reconcile the saved rotation.".into()),
@@ -222,9 +228,7 @@ fn issue_diagnostic(issue: &aster_acme::issuance::IssueError) -> (String, Option
         IssueError::Publication(error) => (issue.to_string(), Some(publication::publication_hint(error))),
         IssueError::Interaction { purpose, .. } => (issue.to_string(), Some(publication::interaction_hint(*purpose).into())),
         IssueError::NameAlreadyExists(name)=>(issue.to_string(),Some(format!("Choose another --name, or inspect cert show '{}'. To continue its unfinished request use cert issue --resume '{}'.",name.as_str(),name.as_str()))),
-        IssueError::RevocationInput(_)=>(issue.to_string(),Some("Inspect cert show <NAME>, the target certificate and explicit --sign-with selection. Certificate-key mode requires its matching private key, but no ACME account or CSR.".into())),
-        IssueError::RevocationInterrupted=>(issue.to_string(),Some("Inspect cert show <NAME>. Retry cert revoke explicitly with the same certificate and reason, selecting --sign-with certificate-key when applicable; local files are retained.".into())),
-        IssueError::RevocationUncertain(error)=>(format!("Certificate revocation outcome is unconfirmed. {}", transport_diagnostic(error).0),Some("Inspect cert show <NAME>. Rerun cert revoke <NAME> --yes with the same reason; select --sign-with certificate-key when applicable. Local files are retained.".into())),
+        IssueError::Revocation(error) => revocation_diagnostic(issue, error),
         IssueError::Transport(error)=>transport_diagnostic(error),
         IssueError::Store(error) => (issue.to_string(), Some(store::certificate_hint(error).into())),
         IssueError::AccountStore(error) => store::account(error),
@@ -240,6 +244,23 @@ fn issue_diagnostic(issue: &aster_acme::issuance::IssueError) -> (String, Option
         IssueError::Cancelled | IssueError::TimedOut | IssueError::MutationUncertain(_)=>(issue.to_string(),Some("Use cert issue --resume <CERTIFICATE>; for several requests add --operation <ID>. Saved validation files and records remain under your control.".into())),
         IssueError::RenewalAdmission(aster_acme::renewal::admission::AdmissionError::CaBackoff) => (issue.to_string(), Some("Wait until the CA's Retry-After time shown by cert show <CERTIFICATE>; cert renew --now cannot bypass it.".into())),
         IssueError::RenewalAdmission(_) | IssueError::InvalidInput(_) | IssueError::Identifier(_) | IssueError::State(_) | IssueError::Challenge(_) | IssueError::Crypto(_)=>(issue.to_string(),Some("Inspect cert show <CERTIFICATE> for saved status and saved validation requirements. Retain the certificate key and CSR.".into())),
+    }
+}
+
+fn revocation_diagnostic(issue: &IssueError, error: &RevocationError) -> (String, Option<String>) {
+    match error {
+        RevocationError::Interrupted => (issue.to_string(), Some("Inspect cert show <NAME>. Retry cert revoke explicitly with the same certificate and reason, selecting --sign-with certificate-key when applicable; local files are retained.".into())),
+        RevocationError::Uncertain(error) => (format!("Certificate revocation outcome is unconfirmed. {}", transport_diagnostic(error).0), Some("Inspect cert show <NAME>. Rerun cert revoke <NAME> --yes with the same reason; select --sign-with certificate-key when applicable. Local files are retained.".into())),
+        RevocationError::CertificateTooLarge
+        | RevocationError::InvalidCertificate
+        | RevocationError::TrailingCertificateData
+        | RevocationError::DirectoryChanged
+        | RevocationError::EndpointUnavailable
+        | RevocationError::CheckpointMismatch
+        | RevocationError::AccountWithoutUrl
+        | RevocationError::AccountMismatch
+        | RevocationError::KeyMismatch
+        | RevocationError::Transition(_) => (issue.to_string(), Some("Inspect cert show <NAME>, the target certificate and explicit --sign-with selection. Certificate-key mode requires its matching private key, but no ACME account or CSR.".into())),
     }
 }
 

@@ -512,12 +512,71 @@ async fn bad_nonce_retries_only_the_outer_signature_with_the_same_durable_new_ke
 }
 
 #[tokio::test]
-async fn definitive_conflict_problem_preserves_old_identity_and_allows_later_operations() {
+async fn explicit_problem_refusals_preserve_old_identity_and_allow_a_later_rotation() {
+    // Any CA problem refusal (not only 400/409) proves the rollover did not happen.
+    for status in [403, 404, 409] {
+        let fixture = setup(Duration::from_secs(30)).await;
+        Mock::given(method("POST")).and(path("/vendor/rollover"))
+            .respond_with(ResponseTemplate::new(status).insert_header("Location",format!("{}/other-account",fixture.server.uri()))
+                .set_body_json(serde_json::json!({"type":"urn:ietf:params:acme:error:unauthorized","detail":"refused"})))
+            .expect(2).mount(&fixture.server).await;
+        // A refused rollover starts over: the second call sends keyChange again
+        // instead of reconciling an uncertain one.
+        for _ in 0..2 {
+            assert!(matches!(
+                fixture
+                    .service
+                    .rotate_key(fixture.store.as_ref(), None, None)
+                    .await,
+                Err(aster_acme::account::AccountError::Transport(_))
+            ));
+        }
+        assert_eq!(
+            post_count(
+                &fixture.server.received_requests().await.unwrap(),
+                "/vendor/rollover"
+            ),
+            2,
+            "{status}"
+        );
+        let record = fixture
+            .store
+            .load(
+                &fixture.before.directory_url,
+                &fixture.before.key_thumbprint,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(record, fixture.before, "{status}");
+        let key = fixture
+            .store
+            .signer(&fixture.before.directory_url, "work", KeyAccess::Existing)
+            .await
+            .unwrap();
+        assert_eq!(
+            thumbprint(key.as_ref()).unwrap(),
+            fixture.before.key_thumbprint
+        );
+        assert!(
+            !fixture
+                .store
+                .account_slot()
+                .join("account-key.next.pk8")
+                .exists()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_bare_forbidden_response_keeps_the_rollover_pending() {
     let fixture = setup(Duration::from_secs(30)).await;
-    Mock::given(method("POST")).and(path("/vendor/rollover"))
-        .respond_with(ResponseTemplate::new(409).insert_header("Location",format!("{}/other-account",fixture.server.uri()))
-            .set_body_json(serde_json::json!({"type":"urn:ietf:params:acme:error:malformed","detail":"key already in use"})))
-        .expect(1).mount(&fixture.server).await;
+    Mock::given(method("POST"))
+        .and(path("/vendor/rollover"))
+        .respond_with(ResponseTemplate::new(403).set_body_string("proxy refusal"))
+        .expect(1)
+        .mount(&fixture.server)
+        .await;
     assert!(
         fixture
             .service
@@ -534,22 +593,9 @@ async fn definitive_conflict_problem_preserves_old_identity_and_allows_later_ope
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(record, fixture.before);
-    let key = fixture
-        .store
-        .signer(&fixture.before.directory_url, "work", KeyAccess::Existing)
-        .await
-        .unwrap();
     assert_eq!(
-        thumbprint(key.as_ref()).unwrap(),
-        fixture.before.key_thumbprint
-    );
-    assert!(
-        !fixture
-            .store
-            .account_slot()
-            .join("account-key.next.pk8")
-            .exists()
+        record.key_rotation.map(|rotation| rotation.phase),
+        Some(aster_acme_core::account::KeyRotationPhase::Pending)
     );
 }
 

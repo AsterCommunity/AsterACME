@@ -15,6 +15,7 @@ use crate::{
 };
 use aster_acme::{
     issuance::{IssueError, IssueRecord},
+    revocation::RevocationError,
     solver::ExecutionContext,
     storage::revocation::RevocationSession,
 };
@@ -34,15 +35,16 @@ pub(super) async fn execute(
     let store = CliIssueStore::new(settings.data_dir.clone());
     let selected = selected_record(&store, &args.target, cli, RequestSelection::Completed).await?;
     // Preserve the existing local-only idempotent path, validating its exact leaf binding.
-    if selected.revocation.state == RevocationState::Confirmed {
+    if selected.revocation.state() == RevocationState::Confirmed {
         let session = store
             .open_revocation(&selected.name, &selected.operation_id)
             .await?;
         let record = session.certificate_record().await?;
-        record
-            .revocation
-            .check_request(&session.target().await?, args.reason)?;
-        if record.revocation.state != RevocationState::Confirmed {
+        session
+            .target()
+            .await?
+            .check_request(&record.revocation, args.reason)?;
+        if record.revocation.state() != RevocationState::Confirmed {
             return Err("Revocation state changed during selection.".into());
         }
         return Ok(CertificateReport::Revoked(Box::new(record)));
@@ -82,7 +84,7 @@ async fn run(
     let client = tokio::select! {
         biased;
         ()=execution.cancellation.cancelled()=>return Err(Box::new(terminal::Canceled)),
-        result=tokio::time::timeout_at(execution.deadline.into(),cli.http.discover(prepared.directory.clone(),prepared.transport.clone()))=>Arc::new(result.map_err(|_|IssueError::RevocationInterrupted)??),
+        result=tokio::time::timeout_at(execution.deadline.into(),cli.http.discover(prepared.directory.clone(),prepared.transport.clone()))=>Arc::new(result.map_err(|_|IssueError::from(RevocationError::Interrupted))??),
     };
     Ok(CertificateReport::Revoked(Box::new(
         prepared.submit(client, execution).await?,

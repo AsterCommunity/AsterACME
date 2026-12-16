@@ -14,7 +14,7 @@ HttpPool复用Forge/reqwest客户端和连接，AcmeClient分别拥有nonce、di
 
 ACME签名请求禁跳转，HTTP-01建议性检查可有限跟随HTTP/HTTPS。CA资源URL保留合法精确字符串，拒绝会被HTTP层重新编码、导致签名目标不一致的输入。RFC 3986 §2.2/§3.4允许查询中的单引号，但当前WHATWG URL传输层会把HTTP(S)查询里的裸单引号编码为%27；按RFC 8555 §6.4不能改写CA提供的签名URL，因此只拒绝查询里的裸单引号，路径单引号及已编码%27仍可使用。请求/响应正文、nonce和签名不进入debug，诊断只记录阶段、状态、计时和Retry-After元数据。
 
-换钥通过transport发送观察区分“确定尚未发送POST”和“请求已开始、结果可能未知”。前者可撤销本次Pending；后者保留双钥对账。badNonce仅在明确拒绝后有限重签，成功响应不因缺nonce丢失Location。
+所有变更类POST只走`AcmeClient::submit`，结果是一个`SubmissionOutcome`：`NotSent`（nonce/签名/HTTP客户端准备失败，含`TransportError::ClientConfiguration`，或`persist_intent`自身失败，均未发送）、`Accepted`（任意2xx，端点再核对精确状态码）、`Rejected`（带ACME problem的4xx，408/429除外）、`Deferred`（408/429，有无problem均同）、`Unknown`（无problem的4xx、1xx/3xx、5xx、发送后的网络或读体失败）。`persist_intent`在签名准备完成后、首次发送前只运行一次，准备失败不留下意图。同一张表`ResponseClass::of`也用于已保存的`RequestFailure::outcome()`，续期准入与`cert remove --failed`据此判断。badNonce仅在明确拒绝后有限重签，重签准备失败仍按那次拒绝归为`Rejected`；成功响应不因缺nonce丢失Location。
 
 ## Reload进程
 

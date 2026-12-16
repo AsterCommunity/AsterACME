@@ -575,7 +575,7 @@ async fn revoked_cleanup_matches_only_confirmed_versions_and_can_clear_revoked_i
             .await
             .unwrap();
         let mut saved = session.record().await.unwrap();
-        saved.revocation.state = state;
+        saved.revocation = crate::issuance::tests::revocation_in(state);
         session.save(&saved).await.unwrap();
     }
     let slot = fixture.store.slot(&revoked.name);
@@ -622,7 +622,7 @@ async fn revoked_cleanup_preserves_unrevoked_in_use_and_incomplete_requests() {
         .await
         .unwrap();
     let mut saved = session.record().await.unwrap();
-    saved.revocation.state = RevocationState::Confirmed;
+    saved.revocation = crate::issuance::tests::revocation_in(RevocationState::Confirmed);
     session.save(&saved).await.unwrap();
     drop(session);
     let in_use = completed_generation(&fixture).await;

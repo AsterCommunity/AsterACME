@@ -633,3 +633,31 @@ fn account_store_contention_is_a_lease_wait_and_other_failures_keep_their_kind()
         ));
     }
 }
+
+/// A saved revocation in `state`, bound to a placeholder certificate.
+pub(crate) fn revocation_in(
+    state: aster_acme_core::revocation::RevocationState,
+) -> crate::revocation::RevocationRecord {
+    use aster_acme_core::revocation::{Revocation, RevocationState};
+    let binding = crate::revocation::RevocationBinding {
+        reason: None,
+        certificate_sha256: "placeholder".into(),
+        directory: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/directory").unwrap(),
+        signer: crate::revocation::RevocationSigner::CertificateKey {
+            key_thumbprint: "placeholder".into(),
+        },
+    };
+    let at = time::OffsetDateTime::UNIX_EPOCH;
+    match state {
+        RevocationState::NotRequested => Revocation::NotRequested,
+        RevocationState::Pending => Revocation::Pending {
+            binding,
+            requested_at: at,
+        },
+        RevocationState::Confirmed => Revocation::Confirmed {
+            binding,
+            requested_at: at,
+            confirmed_at: at,
+        },
+    }
+}
