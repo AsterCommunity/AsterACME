@@ -14,8 +14,9 @@ Scope of the guard:
 - `cfg!(test)` is rejected anywhere in production sources.
 - `cfg_attr(test, ...)` and `cfg_attr(not(test), ...)` only toggle attributes
   such as lints and are out of scope.
-- Inline `mod tests { ... }` blocks are accepted here; moving them into
-  `tests.rs` files is tracked separately (#92).
+- Inline `mod tests { ... }` blocks are accepted here. File length is guarded
+  by `check-file-length.py`, and the large inline test modules were moved out
+  in #92.
 - Only single-line `#[cfg(...)]` attributes are recognised; a predicate split
   across lines is not checked.
 """

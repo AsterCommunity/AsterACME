@@ -303,7 +303,7 @@ pub(in crate::commands::cert::render) fn authorization_lines(
             | AuthorizationStatus::Invalid
             | AuthorizationStatus::Unknown(_) => Style::Red,
         };
-        let status = output::safe(&String::from(authorization.resource.status.clone()));
+        let status = output::safe(authorization.resource.status.as_str());
         lines.push(field(
             "Authorization:",
             &format!(

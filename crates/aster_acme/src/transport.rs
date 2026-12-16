@@ -124,6 +124,9 @@ pub enum TransportError {
     /// Invalid custom HTTP User-Agent.
     #[error("invalid User-Agent; use 1 to 512 printable characters")]
     InvalidUserAgent,
+    /// The HTTP client refused its configuration; no request was sent.
+    #[error("the ACME HTTP client could not be configured; no request was sent")]
+    ClientConfiguration,
     /// Underlying network failure; mutations may already have happened remotely.
     #[error("ACME network request failed: {0}")]
     Network(#[from] reqwest::Error),

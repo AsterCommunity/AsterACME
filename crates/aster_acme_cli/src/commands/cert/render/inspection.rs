@@ -87,10 +87,10 @@ pub(in crate::commands::cert) fn list(
             record.key_algorithm.name().into(),
             timestamp(Some(record.created_at)),
             request_status(record, now).into(),
-            record.order.as_ref().map_or_else(
-                || "not observed".into(),
-                |order| String::from(order.status.clone()),
-            ),
+            record
+                .order
+                .as_ref()
+                .map_or_else(|| "not observed".into(), |order| order.status.to_string()),
             timestamp(record.certificate_not_after()),
             timestamp(
                 record
@@ -226,7 +226,7 @@ pub(in crate::commands::cert::render) fn show_text(
         || ("not observed".into(), Style::Yellow),
         |order| {
             let style = order_status_style(Some(&order.status));
-            (String::from(order.status.clone()), style)
+            (order.status.to_string(), style)
         },
     );
     lines.push(field(

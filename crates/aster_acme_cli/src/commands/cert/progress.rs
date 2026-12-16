@@ -100,10 +100,7 @@ impl IssueObserver for Progress {
                 } else {
                     MessageKind::Info
                 },
-                format!(
-                    "Authorization {identifier}: {}",
-                    String::from(status.clone())
-                ),
+format!("Authorization {identifier}: {status}"),
             ),
             IssueEvent::PublicationRequired { count, method } => (
                 MessageKind::Info,

@@ -42,10 +42,10 @@ fn contact_updates_report_nonvalid_ca_status_and_escape_untrusted_text() {
         if status == AccountStatus::Valid {
             assert!(!text.contains("Status:"));
         } else {
-            assert!(text.contains(&format!("Status: {}.", safe(&String::from(status.clone())))));
+            assert!(text.contains(&format!("Status: {}.", safe(status.as_str()))));
         }
         let json = json_value(&report);
-        assert_eq!(json["contacts"]["status"], String::from(status));
+        assert_eq!(json["contacts"]["status"], status.as_str());
         assert_eq!(json["contacts"]["verified"], true);
         assert_eq!(json["contacts"]["source"], "remote");
     }
