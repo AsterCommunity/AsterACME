@@ -142,10 +142,14 @@ struct CertificateSelection {
 }
 
 impl CertificateSelection {
+    /// Check a generation against the managed definition. `key_algorithm` is
+    /// the default for new generations (the first request's choice, then the
+    /// last promoted generation's), so it is deliberately not part of this
+    /// identity: an unfinished generation from an explicit algorithm change
+    /// keeps its own choice until it is promoted.
     fn matches_record(&self, record: &IssueRecord) -> bool {
         self.name == record.name
             && self.identifiers == record.identifiers
-            && self.key_algorithm == record.key_algorithm
             && self.profile == record.profile
             && self.account_name == record.account_name
             && self.account_id == record.account_id
@@ -402,13 +406,24 @@ impl CliIssueStore {
     /// Prepare or resume a renewal under its certificate lease, applying the `in_use`
     /// version and due-time checks before creating keys or any remote side effects.
     ///
+    /// `key_algorithm` is an explicit algorithm for the new generation; `None` keeps
+    /// the managed definition's. An algorithm that differs from `in_use` is an early
+    /// request like `immediate`. The definition adopts the new algorithm only when
+    /// that generation is promoted to `in_use`; until then (and if the CA rejects
+    /// it) later renewals keep the definition's algorithm, while an unfinished
+    /// generation always resumes with its own recorded algorithm.
+    ///
     /// # Errors
-    /// Returns `RenewalPreparation::NotDue` without artifact writes; rejects stale `in_use` or uncertain revocation.
+    /// Returns `RenewalPreparation::NotDue` without artifact writes; rejects stale
+    /// `in_use`, the admission barriers (uncertain revocation, CA Retry-After,
+    /// uncertain prior result) and an unfinished renewal generated with another
+    /// algorithm than the one explicitly requested.
     pub async fn prepare_renewal(
         &self,
         name: &CertificateName,
         expected_in_use: &str,
         immediate: bool,
+        key_algorithm: Option<aster_acme::crypto::key_algorithm::KeyAlgorithm>,
         account: &AccountRecord,
     ) -> Result<RenewalPreparation, IssueError> {
         self.initialize(
@@ -416,6 +431,7 @@ impl CliIssueStore {
                 name: name.clone(),
                 expected_in_use: expected_in_use.into(),
                 immediate,
+                key_algorithm,
             },
             account,
         )

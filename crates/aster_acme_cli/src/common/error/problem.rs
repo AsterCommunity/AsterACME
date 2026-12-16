@@ -118,7 +118,7 @@ fn guidance(kind: &ProblemKind, instance: Option<&str>, retry: Option<&RetryAfte
         ProblemKind::UnknownDelegation => "The CA rejected the order's delegation configuration. Check the delegation names and the CA's RFC 9115 configuration.".into(),
         ProblemKind::OnionCaaRequired => "The CA requires in-band CAA data for this onion identifier. This client does not implement the RFC 9799 onion CSR extension.".into(),
         ProblemKind::AccountDoesNotExist=>"Recover or register the same account key before continuing.".into(),
-        ProblemKind::BadCsr=>"This fixed CSR was rejected. Start a new cert issue with a CA-supported --key-type; resume does not replace the saved CSR or key.".into(),
+        ProblemKind::BadCsr=>"This fixed CSR was rejected; resume does not replace the saved CSR or key. Choose a CA-supported --key-type: cert issue for a new certificate, cert renew NAME for a managed one.".into(),
         ProblemKind::BadNonce=>"The bounded nonce retry budget was exhausted or a usable replacement nonce was missing. Keep the saved operation; do not assume the mutation succeeded.".into(),
         ProblemKind::BadPublicKey|ProblemKind::BadSignatureAlgorithm=>"Check the CA's supported account signing algorithms and key requirements; retain the saved account identity.".into(),
         ProblemKind::BadRevocationReason=>"Choose a revocation --reason accepted by this CA, or omit it for a new request. An unconfirmed prior revocation must retain its original reason.".into(),

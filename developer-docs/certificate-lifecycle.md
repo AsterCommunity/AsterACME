@@ -110,7 +110,7 @@ RFC 8555 §7.4 没有封闭的证书公钥算法列表；CSR 表达公钥及自�
 
 ECDSA CSR 分别用 SHA-256/384/512，RSA CSR 用 PKCS#1 SHA-256，Ed25519 用原算法。全部由现有 AWS-LC/rcgen 后端生成，无 OpenSSL 或新密码学依赖；RSA 8192 通过 AWS-LC 标准 PKCS#8 接入 rcgen，耗时可能较长。账户与证书的选择相互独立，共用 crypto::key_algorithm::KeyAlgorithm。
 
-key_algorithm 同时保存于稳定 cert.toml 和各 operation.toml；创建后不可变。恢复使用原密钥和固定 CSR，不能同时指定 --resume 与 --key-type；后续续期存储入口继承相同选择。读取时校验实际曲线或 RSA modulus 位数与保存选择一致，不以 digest 正确替代算法校验；返回证书继续验证公钥/SAN/有效期和链。issue 创建前输出 Certificate key type，恢复输出保存值，list/show/JSON 显示同一字段。未发布格式直接演进，不做缺字段兼容或迁移。
+key_algorithm 同时保存于稳定 cert.toml（首次请求、之后为最近一次晋升世代的算法，是不带 -k 新建世代的默认算法）和各 operation.toml（该世代自己的实际算法，创建后不变）。恢复使用原密钥和固定 CSR，不能同时指定 --resume 与 --key-type；普通续期沿用 cert.toml 选择。`cert renew -k/--key-type` 显式改变目标算法时等同 --now，忽略到期时间和本地退避立即创建新世代（吊销未确认、CA Retry-After、结果未知仍拒绝；指定当前算法按普通到期判断，带 --now 时提前）：新世代按新算法生成 key/CSR，旧世代记录和产物不变；`cert.toml` 不在生成前改写，只在该世代完整校验并晋升时与 in_use 同一次写入新算法。未完成世代始终按自己记录的算法和固定材料恢复，因此中断后不带 -k 的 renew（失败尝试的本地退避期内需 --now）和到期后的 daemon 仍恢复新算法世代；订单先过期则该世代不再是候选，这次更换作废，续期回到原算法；CA 以 badCSR 拒绝该 CSR 时世代记录 finalize_rejection、不再被恢复，cert.toml 仍是原算法，之后到期的自动续期无需干预即按原算法新建世代。其他明确 4xx 的 finalize 拒绝按 RFC 8555 §7.4 有界重试同一订单，订单失效或过期后同样回到原算法。存在未完成续期且算法不同时以 KeyAlgorithmConflict 拒绝该请求，不计为续期失败；同算法未完成续期则恢复。批量 `--all` 和 daemon 不可更换算法。定义一致性校验不再要求历史世代与 `cert.toml` 的算法相等，每个世代始终按自己的记录校验材料。读取时校验实际曲线或 RSA modulus 位数与保存选择一致，不以 digest 正确替代算法校验；返回证书继续验证公钥/SAN/有效期和链。issue 创建前输出 Certificate key type，恢复输出保存值，list/show/JSON 显示同一字段。未发布格式直接演进，不做缺字段兼容或迁移。
 
 ## 固定 CSR 被 CA 拒绝后的恢复
 
@@ -130,11 +130,11 @@ aster-acme cert renew web --now
 aster-acme cert renew web --yes --json
 ```
 
-renew 只接受托管名称（位置 NAME / -n 互斥），缺省在终端选择。不能覆盖域名、账户、算法、验证实现或指定历史版本；使用稳定 cert.toml。默认只到期执行，未到期返回成功的 status=not_due，不创建版本、密钥、订单或发 CA 请求。--now仅提前续期；--yes确认操作，不补填输入或条款。DNS预检建议性且有界，CA仍决定授权，取消/总期限不变，无DNS跳过或force参数。
+renew 只接受托管名称（位置 NAME / -n 互斥），缺省在终端选择。不能覆盖域名、账户、验证实现或指定历史版本；`-k/--key-type` 是唯一显式定义变更（更换目标算法并立即签发新世代，见下文密钥算法小节，与 `--all` 互斥）；其余沿用稳定 cert.toml。默认只到期执行，未到期返回成功的 status=not_due，不创建版本、密钥、订单或发 CA 请求。--now仅提前续期；--yes确认操作，不补填输入或条款。DNS预检建议性且有界，CA仍决定授权，取消/总期限不变，无DNS跳过或force参数。
 
 名称选择后按账户→证书锁序取得租约，锁内再次验证 expected_in_use 和计划；已变更 in_use 拒绝，pending 吊销不能绕过，confirmed revoked 仅显式 --now 才允许替换。已存在同一 predecessor 的未完成续期时恢复它，不重复生成 CSR/密钥或新订单。首次续期若需要人工发布新材料会先返回 TXT 待办；`dns_external` 自动发布，`dns_persist` 复用已确认的长期记录，只有记录材料变化时才需重新确认。后续 cert renew NAME 或精确 issue --resume NAME --operation ID 继续；多个未完成候选不猜测。
 
-每次新续期固定新密钥和 CSR，沿用域名/账户/算法，保存 renewal_of.operation_id/certificate_id。CA 公布 renewalInfo 且旧证书有 ARI 标识时发送 replaces；否则走纯 RFC8555 newOrder，不发 replaces。实际提交值保存为 submitted_replaces，恢复不因目录变动改变含义；要求 CA 后续订单回显一致，否则保存 Location 并拒绝继续，不悄悄降级重下单。成功完整校验和落盘后才切 in_use，新计划属于新 in_use，旧版本保留。旧续期结果不允许覆盖后来改变的 in_use。
+每次新续期固定新密钥和 CSR，沿用域名/账户/目标算法（`cert renew -k` 显式更换除外），保存 renewal_of.operation_id/certificate_id。CA 公布 renewalInfo 且旧证书有 ARI 标识时发送 replaces；否则走纯 RFC8555 newOrder，不发 replaces。实际提交值保存为 submitted_replaces，恢复不因目录变动改变含义；要求 CA 后续订单回显一致，否则保存 Location 并拒绝继续，不悄悄降级重下单。成功完整校验和落盘后才切 in_use，新计划属于新 in_use，旧版本保留。旧续期结果不允许覆盖后来改变的 in_use。
 
 进度分别展示 CA capabilities (advertised) 的 RFC8555 账户/订单/keyChange/revokeCert 端点与 RFC9773 ARI；再显示本次 RFC8555 基础流程或 RFC9773 replaces，以及 ARI/2⁄3 时间回退策略。它是 directory 广告和本次执行决策，不宣称完整 RFC 合规。JSON 静默。最终 ActionRequired/Completed/NotDue 是带标签枚举，完成产物与待操作指令不能同时出现。
 

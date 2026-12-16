@@ -252,6 +252,11 @@ fn promote_generation(
     publication::NATIVE.publish(slot, record)?;
     let mut config = selection(slot)?;
     config.cert.in_use = Some(record.operation_id.clone());
+    // The definition follows the promoted generation's own key choice in the
+    // same write: an explicit key change only becomes the default once its
+    // certificate is validated, so a CA-rejected algorithm never redirects
+    // later automatic renewals.
+    config.cert.key_algorithm = record.key_algorithm;
     if let Some(selection @ aster_acme::issuance::ChainSelection::Named { remember: true, .. }) =
         record.chain_selection.as_ref()
     {

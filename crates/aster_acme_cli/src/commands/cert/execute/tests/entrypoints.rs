@@ -262,3 +262,175 @@ async fn automatic_issue_names_and_similar_recovery_do_not_allocate_duplicate_ge
         .is_err()
     );
 }
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "End-to-end rekey, resume and conflict flow against an unreachable CA"
+)]
+#[tokio::test]
+async fn renew_with_a_different_key_type_issues_immediately_and_keeps_its_own_key_on_resume() {
+    use aster_acme::crypto::key_algorithm::KeyAlgorithm;
+    use aster_acme::issuance::IssueRequest;
+    use aster_acme_core::workflow::IssuancePhase;
+    let temp = tempfile::tempdir().unwrap();
+    seed_account(temp.path()).await;
+    let cli = CommandContext::new(true);
+    let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+    let account = {
+        let ca = aster_acme_protocol::url::AcmeUrl::new("http://127.0.0.1:1/directory").unwrap();
+        let accounts =
+            CliAccountStore::open(temp.path(), "default", Duration::from_secs(1)).unwrap();
+        let signer = accounts
+            .signer(&ca, "default", KeyAccess::Existing)
+            .await
+            .unwrap();
+        let thumbprint = signer.jwk().unwrap().thumbprint().unwrap();
+        accounts.load(&ca, &thumbprint).await.unwrap().unwrap()
+    };
+    // Seed one completed P-256 generation whose saved renewal is in the future.
+    let request = IssueRequest {
+        chain_selection: None,
+        challenge: aster_acme::challenge::ChallengeKind::Http01,
+        solver_id: "manual_http".into(),
+        solver_config: serde_json::Value::Object(serde_json::Map::default()),
+        name: aster_acme::issuance::CertificateName::new("web").unwrap(),
+        identifiers: vec![aster_acme::identifier::Identifier::Dns(
+            aster_acme::identifier::DnsIdentifier::new("example.com").unwrap(),
+        )],
+        profile: None,
+        key_algorithm: KeyAlgorithm::EcdsaP256,
+        account_name: "default".into(),
+    };
+    let session = store.create(&request, &account).await.unwrap();
+    let mut record = session.record().await.unwrap();
+    let generation = temp.path().join("certs/web").join(record.generation_name());
+    let old_key = std::fs::read(generation.join("private-key.pk8")).unwrap();
+    let key = rcgen::KeyPair::try_from(old_key.as_slice()).unwrap();
+    let chain = rcgen::CertificateParams::new(vec!["example.com".to_owned()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap()
+        .pem();
+    record.phase = IssuancePhase::Completed;
+    session.complete(&record, chain.as_bytes()).await.unwrap();
+    drop(session);
+    // Plain renew is NotDue and creates nothing.
+    let report = execute::execute(command(temp.path(), &["renew", "web"]), &cli)
+        .await
+        .unwrap();
+    assert!(matches!(
+        report,
+        CertificateReport::Result {
+            result: crate::commands::cert::report::CertificateResult::NotDue(_),
+            ..
+        }
+    ));
+    assert_eq!(store.query(IssueQuery::default()).await.unwrap().len(), 1);
+    // The CA is unreachable, so issuance fails while the new generation is retained.
+    assert!(
+        execute::execute(
+            command(temp.path(), &["renew", "web", "-k", "ecdsa-p384"]),
+            &cli
+        )
+        .await
+        .is_err()
+    );
+    let records = store.query(IssueQuery::default()).await.unwrap();
+    assert_eq!(records.len(), 2);
+    let rekeyed = records
+        .iter()
+        .find(|candidate| candidate.operation_id != record.operation_id)
+        .expect("new generation");
+    assert_eq!(rekeyed.key_algorithm, KeyAlgorithm::EcdsaP384);
+    assert_eq!(
+        rekeyed.renewal_of.as_ref().unwrap().operation_id,
+        record.operation_id
+    );
+    let next_generation = temp
+        .path()
+        .join("certs/web")
+        .join(rekeyed.generation_name());
+    let next_key = std::fs::read(next_generation.join("private-key.pk8")).unwrap();
+    KeyAlgorithm::EcdsaP384.validate_key(&next_key).unwrap();
+    // Repeating the same request (without CA) resumes that generation, creating no third one.
+    assert!(
+        execute::execute(
+            command(temp.path(), &["renew", "web", "-k", "ecdsa-p384"]),
+            &cli
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(store.query(IssueQuery::default()).await.unwrap().len(), 2);
+    // A plain renew without -k also resumes the P-384 generation with its own
+    // key (--now only because the failed attempts put in_use in local backoff).
+    let error = execute::execute(command(temp.path(), &["renew", "web", "--now"]), &cli)
+        .await
+        .err()
+        .expect("the unreachable CA fails the resumed generation");
+    assert!(
+        !matches!(
+            error.downcast_ref::<aster_acme::issuance::IssueError>(),
+            Some(aster_acme::issuance::IssueError::RenewalAdmission(_))
+        ),
+        "{error}"
+    );
+    let resumed = store.query(IssueQuery::default()).await.unwrap();
+    assert_eq!(resumed.len(), 2);
+    assert!(resumed.iter().any(|candidate| {
+        candidate.operation_id == rekeyed.operation_id
+            && candidate.key_algorithm == KeyAlgorithm::EcdsaP384
+    }));
+    assert_eq!(
+        std::fs::read(next_generation.join("private-key.pk8")).unwrap(),
+        next_key
+    );
+    let in_use = || async {
+        store
+            .query(IssueQuery {
+                name: Some(aster_acme::issuance::CertificateName::new("web").unwrap()),
+                in_use: Some(true),
+                ..IssueQuery::default()
+            })
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+    };
+    let retry_before = in_use().await.renewal_retry;
+    // A different algorithm is refused while the P-384 renewal is unfinished.
+    // `--now` would make any counted failure write a retry checkpoint, so this
+    // also shows the conflict is not accounted as a failed renewal attempt.
+    let error = execute::execute(
+        command(temp.path(), &["renew", "web", "-k", "ecdsa-p521", "--now"]),
+        &cli,
+    )
+    .await
+    .err()
+    .expect("unfinished renewal must block another key type");
+    assert!(
+        matches!(
+            error.downcast_ref::<aster_acme::issuance::IssueError>(),
+            Some(aster_acme::issuance::IssueError::RenewalAdmission(
+                aster_acme::renewal::admission::AdmissionError::KeyAlgorithmConflict {
+                    pending: KeyAlgorithm::EcdsaP384,
+                    requested: KeyAlgorithm::EcdsaP521,
+                }
+            ))
+        ),
+        "{error}"
+    );
+    assert_eq!(store.query(IssueQuery::default()).await.unwrap().len(), 2);
+    // The refused key change leaves the old in_use generation's schedule,
+    // retry checkpoint and material intact.
+    let current = in_use().await;
+    assert_eq!(current.renewal_retry, retry_before);
+    assert_eq!(current.operation_id, record.operation_id);
+    assert_eq!(current.key_algorithm, KeyAlgorithm::EcdsaP256);
+    assert!(current.renewal.is_some());
+    // The old generation's material is unchanged.
+    assert_eq!(
+        std::fs::read(generation.join("private-key.pk8")).unwrap(),
+        old_key
+    );
+}

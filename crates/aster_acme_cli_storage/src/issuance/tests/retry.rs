@@ -21,7 +21,7 @@ async fn child_submission_evidence_blocks_new_orders_even_without_parent_retry_c
         drop(child);
         let error = f
             .store
-            .prepare_renewal(&current.name, &current.operation_id, true, &f.account)
+            .prepare_renewal(&current.name, &current.operation_id, true, None, &f.account)
             .await
             .err()
             .unwrap();
@@ -232,7 +232,13 @@ async fn expired_early_renewal_does_not_override_future_renewal_schedule() {
     drop(child);
     let result = f
         .store
-        .prepare_renewal(&current.name, &current.operation_id, false, &f.account)
+        .prepare_renewal(
+            &current.name,
+            &current.operation_id,
+            false,
+            None,
+            &f.account,
+        )
         .await
         .unwrap();
     assert!(matches!(
@@ -264,7 +270,7 @@ async fn finalize_rejection_retry_after_blocks_new_generation_even_with_now() {
     drop(child);
     assert!(matches!(
         f.store
-            .prepare_renewal(&current.name, &current.operation_id, true, &f.account)
+            .prepare_renewal(&current.name, &current.operation_id, true, None, &f.account)
             .await,
         Err(aster_acme::issuance::IssueError::Transport(_))
     ));

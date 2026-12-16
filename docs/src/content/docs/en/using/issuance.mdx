@@ -27,7 +27,7 @@ aster-acme cert issue -n example-cert -a default \
 JSON results retain fallback evidence in `operation.chain_fallback` (`requested` and `reason`: `unavailable` or `ambiguous`), alongside the actual chain in `operation.selected_chain`. No extra progress document is emitted; the fallback field is omitted when no fallback occurred.
 
 
-Each generation gets fixed keys and a fixed CSR: recovery never generates replacement material, and renewal reuses the same identifiers, account, and algorithm. Keys and CSRs are generated before any CA request, so cancelling the interactive flow leaves no half-initialized identity.
+Each generation gets fixed keys and a fixed CSR: recovery never generates replacement material, and renewal reuses the same identifiers, account, and algorithm (use `cert renew NAME -k` to switch the algorithm explicitly and re-issue immediately). Keys and CSRs are generated before any CA request, so cancelling the interactive flow leaves no half-initialized identity.
 
 **Similar-order protection**: when a new request has no explicit name and an unfinished candidate with a fully matching definition exists, the terminal offers to resume or create fresh; scripts fail with the exact resume command instead of silently duplicating the order.
 

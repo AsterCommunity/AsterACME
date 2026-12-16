@@ -45,13 +45,16 @@ pub(super) enum IssueInput {
     },
 }
 
+pub(super) struct RenewStart {
+    pub name: CertificateName,
+    pub expected_in_use: String,
+    pub now: bool,
+    pub key_algorithm: Option<aster_acme::crypto::key_algorithm::KeyAlgorithm>,
+}
+
 pub(super) enum Start {
     Issue(IssueInput),
-    Renew {
-        name: CertificateName,
-        expected_in_use: String,
-        now: bool,
-    },
+    Renew(RenewStart),
 }
 
 pub(super) enum RunMode {

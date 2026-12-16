@@ -220,7 +220,7 @@ async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_cou
             assert_eq!(retry.ca_retry_at, expected_minutes.map(deadline));
             if expected_minutes.is_some() {
                 let error = store
-                    .prepare_renewal(&current.name, &current.operation_id, true, &account)
+                    .prepare_renewal(&current.name, &current.operation_id, true, None, &account)
                     .await
                     .err()
                     .expect("--now must preserve the CA deadline");
@@ -231,6 +231,79 @@ async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_cou
             }
         }
     }
+}
+
+// A rejected fixed CSR is guided by context: a first issuance starts a new
+// request, a renewal names the explicit key change for that managed certificate.
+#[tokio::test]
+async fn rejected_csr_guidance_names_cert_renew_only_for_renewals() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+    let account = allocation_account();
+    let current = renewal_failure_predecessor(&store, temp.path(), &account).await;
+    let rejection = aster_acme::issuance::RequestFailure {
+        status: 400,
+        problem: None,
+        retry_at: None,
+    };
+    let execution = ExecutionContext {
+        cancellation: CancellationToken::new(),
+        deadline: Instant::now(),
+    };
+    let mut renewal = store.renew(&current.name, &account).await.unwrap();
+    let mut renewal_record = renewal.record().await.unwrap();
+    renewal_record.finalize_rejection = Some(rejection.clone());
+    renewal.save(&renewal_record).await.unwrap();
+    let (output, _, stderr) = crate::common::session::tests::session(false);
+    report_issue_failure(
+        renewal.as_mut(),
+        &renewal_record,
+        &Progress::new(output),
+        &execution,
+        Box::new(IssueError::Cancelled),
+    )
+    .await
+    .err()
+    .expect("the original error is returned");
+    drop(renewal);
+    let text = stderr.text();
+    assert!(
+        text.contains("run aster-acme cert renew 'deadline' -k <supported key type>"),
+        "{text}"
+    );
+    assert!(!text.contains("Start a new cert issue"), "{text}");
+    let request = IssueRequest {
+        chain_selection: None,
+        name: CertificateName::new("first").unwrap(),
+        identifiers: vec![Identifier::Dns(DnsIdentifier::new("example.com").unwrap())],
+        profile: None,
+        account_name: "default".into(),
+        key_algorithm: aster_acme::crypto::key_algorithm::KeyAlgorithm::EcdsaP256,
+        challenge: aster_acme::challenge::ChallengeKind::Dns01,
+        solver_id: "manual_dns".into(),
+        solver_config: serde_json::json!({}),
+    };
+    let mut first = store.create(&request, &account).await.unwrap();
+    let mut first_record = first.record().await.unwrap();
+    first_record.finalize_rejection = Some(rejection);
+    first.save(&first_record).await.unwrap();
+    let (output, _, stderr) = crate::common::session::tests::session(false);
+    report_issue_failure(
+        first.as_mut(),
+        &first_record,
+        &Progress::new(output),
+        &execution,
+        Box::new(IssueError::Cancelled),
+    )
+    .await
+    .err()
+    .expect("the original error is returned");
+    let text = stderr.text();
+    assert!(
+        text.contains("Start a new cert issue with a supported --key-type"),
+        "{text}"
+    );
+    assert!(!text.contains("cert renew"), "{text}");
 }
 
 async fn renewal_failure_predecessor(
@@ -322,7 +395,7 @@ async fn renewal_material_logs_name_before_ca_for_each_batch_item() {
                 operation_id: "p".repeat(43),
                 certificate_id: None,
             });
-            report_material(&context, &record, &progress).unwrap();
+            report_material(&context, &record, None, &progress).unwrap();
             progress.observe(&IssueEvent::CertificateSaved { name: record.name });
         }
         assert_eq!(stdout.text(), "");
@@ -346,6 +419,127 @@ async fn renewal_material_logs_name_before_ca_for_each_batch_item() {
             );
         }
     }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Single scenario covers both unchanged and changed renewal log labels"
+)]
+#[tokio::test]
+async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_changed() {
+    use aster_acme::crypto::key_algorithm::KeyAlgorithm;
+    use aster_acme_cli_storage::issuance::RenewalPreparation;
+    let temp = tempfile::tempdir().unwrap();
+    let options = AccountArgs {
+        data_dir: Some(temp.path().into()),
+        ca_directory: Some("https://ca.example/directory".into()),
+        ..AccountArgs::default()
+    };
+    let context = CliSettings::load(&options)
+        .await
+        .unwrap()
+        .account(&options)
+        .await
+        .unwrap();
+    let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+    let account = allocation_account();
+    let request = IssueRequest {
+        chain_selection: None,
+        challenge: aster_acme::challenge::ChallengeKind::Dns01,
+        solver_id: "manual_dns".into(),
+        solver_config: serde_json::json!({}),
+        key_algorithm: KeyAlgorithm::EcdsaP256,
+        name: CertificateName::new("web").unwrap(),
+        identifiers: vec![Identifier::Dns(DnsIdentifier::new("example.com").unwrap())],
+        profile: None,
+        account_name: "default".into(),
+    };
+    let initial = store.create(&request, &account).await.unwrap();
+    let mut record = initial.record().await.unwrap();
+    let generation = temp.path().join("certs/web").join(record.generation_name());
+    let key = rcgen::KeyPair::try_from(
+        std::fs::read(generation.join("private-key.pk8"))
+            .unwrap()
+            .as_slice(),
+    )
+    .unwrap();
+    let chain = rcgen::CertificateParams::new(vec!["example.com".into()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap()
+        .pem();
+    record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    initial.complete(&record, chain.as_bytes()).await.unwrap();
+    drop(initial);
+    // Same algorithm: the label keeps the plain form with no previous suffix.
+    let RenewalPreparation::Ready(same) = store
+        .prepare_renewal(&record.name, &record.operation_id, true, None, &account)
+        .await
+        .unwrap()
+    else {
+        panic!("renewal session expected")
+    };
+    let mut same_record = same.record().await.unwrap();
+    let same_generation = temp
+        .path()
+        .join("certs/web")
+        .join(same_record.generation_name());
+    let same_key = rcgen::KeyPair::try_from(
+        std::fs::read(same_generation.join("private-key.pk8"))
+            .unwrap()
+            .as_slice(),
+    )
+    .unwrap();
+    let same_chain = rcgen::CertificateParams::new(vec!["example.com".into()])
+        .unwrap()
+        .self_signed(&same_key)
+        .unwrap()
+        .pem();
+    same_record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    same.complete(&same_record, same_chain.as_bytes())
+        .await
+        .unwrap();
+    drop(same);
+    let (output, _, stderr) = crate::common::session::tests::session(false);
+    report_material(
+        &context,
+        &same_record,
+        Some(record.key_algorithm),
+        &Progress::new(output),
+    )
+    .unwrap();
+    let text = stderr.text();
+    assert!(text.contains("Renewing web with ecdsa-p256"), "{text}");
+    assert!(!text.contains("previous"), "{text}");
+    // A different algorithm shows both the new and the previous choice.
+    let RenewalPreparation::Ready(rekeyed) = store
+        .prepare_renewal(
+            &record.name,
+            &same_record.operation_id,
+            false,
+            Some(KeyAlgorithm::EcdsaP384),
+            &account,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("rekey session expected")
+    };
+    let rekeyed_record = rekeyed.record().await.unwrap();
+    drop(rekeyed);
+    let (output, _, stderr) = crate::common::session::tests::session(false);
+    report_material(
+        &context,
+        &rekeyed_record,
+        Some(same_record.key_algorithm),
+        &Progress::new(output),
+    )
+    .unwrap();
+    let text = stderr.text();
+    assert!(
+        text.contains("Renewing web with ecdsa-p384 (previous: ecdsa-p256)"),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -478,6 +672,7 @@ async fn renew_not_due_uses_saved_definition_and_never_contacts_ca_or_creates_a_
         },
         now: false,
         all: false,
+        key_algorithm: None,
         run: crate::commands::cert::args::RunArgs {
             max_polls: Some(30),
             poll_interval: None,

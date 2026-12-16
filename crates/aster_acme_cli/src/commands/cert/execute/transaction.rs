@@ -13,11 +13,12 @@ use crate::{
     },
 };
 use aster_acme::storage::account::{AccountKeyStore, AccountStore};
+use aster_acme::storage::issuance::IssueStore as _;
 use aster_acme::{
     issuance::{IssueError, IssueIdentity, IssueOutcome, IssueRecord},
     solver::ExecutionContext,
 };
-use aster_acme_cli_storage::issuance::CliIssueStore;
+use aster_acme_cli_storage::issuance::{CliIssueStore, RenewalPreparation};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -87,27 +88,27 @@ pub(in crate::commands::cert) async fn transact(
     let allow_chain_prompt = matches!(start, Start::Issue(_)) && matches!(mode, RunMode::Single(_));
     let mut session = match start {
         Start::Issue(input) => prepare_session(store, input, &account, &progress).await?,
-        Start::Renew {
-            name,
-            expected_in_use,
-            now,
-        } => {
-            match store
-                .prepare_renewal(&name, &expected_in_use, now, &account)
-                .await
-            {
-                Ok(aster_acme_cli_storage::issuance::RenewalPreparation::Ready(session)) => session,
-                Ok(aster_acme_cli_storage::issuance::RenewalPreparation::NotDue(record)) => {
-                    return Ok(crate::commands::cert::report::CertificateResult::NotDue(
-                        record,
-                    ));
-                }
-                Err(error) => return Err(error.into()),
+        Start::Renew(start) => match store
+            .prepare_renewal(
+                &start.name,
+                &start.expected_in_use,
+                start.now,
+                start.key_algorithm,
+                &account,
+            )
+            .await?
+        {
+            RenewalPreparation::Ready(session) => session,
+            RenewalPreparation::NotDue(record) => {
+                return Ok(crate::commands::cert::report::CertificateResult::NotDue(
+                    record,
+                ));
             }
-        }
+        },
     };
     let record = session.record().await?;
-    report_material(&context, &record, &progress)?;
+    let previous_algorithm = predecessor_algorithm(store, &record).await;
+    report_material(&context, &record, previous_algorithm, &progress)?;
     let foreground = Foreground {
         context: &context,
         options: &options,
@@ -183,18 +184,49 @@ pub(super) async fn attach_deployment_results(
     }
 }
 
+// A renewal's informational log names both the new and the previous key
+// algorithm. The predecessor is read through the ordinary inventory query; a
+// missing or unreadable generation only omits the hint and never blocks issuance.
+async fn predecessor_algorithm(
+    store: &CliIssueStore,
+    record: &IssueRecord,
+) -> Option<aster_acme::crypto::key_algorithm::KeyAlgorithm> {
+    use aster_acme::storage::query::{IssueQuery, IssueView};
+    let previous = record.renewal_of.as_ref()?;
+    store
+        .query(IssueQuery {
+            name: Some(record.name.clone()),
+            operation_id: Some(previous.operation_id.clone()),
+            view: IssueView::All,
+            ..IssueQuery::default()
+        })
+        .await
+        .ok()?
+        .into_iter()
+        .find(|saved| saved.operation_id == previous.operation_id)
+        .map(|saved| saved.key_algorithm)
+}
+
 pub(super) fn report_material(
     context: &CliContext,
     record: &IssueRecord,
+    previous_algorithm: Option<aster_acme::crypto::key_algorithm::KeyAlgorithm>,
     progress: &Progress,
 ) -> CliResult<()> {
     if record.renewal_of.is_some() {
+        let change = match previous_algorithm {
+            Some(previous) if previous != record.key_algorithm => {
+                format!(" (previous: {})", previous.name())
+            }
+            _ => String::new(),
+        };
         progress.output.progress(
             MessageKind::Info,
             &format!(
-                "Renewing {} with {}",
+                "Renewing {} with {}{}",
                 record.name.as_str(),
-                record.key_algorithm.name()
+                record.key_algorithm.name(),
+                change
             ),
         );
     }

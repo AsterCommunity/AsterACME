@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **续期更换证书密钥算法（#72）** — `cert renew NAME -k/--key-type` 显式更换托管证书的密钥算法。算法不同时像 `--now` 一样立即签发新世代；指定当前算法时仍按已保存续期时间判断，除非同时给出 `--now`。未确认的吊销、CA Retry-After 和结果未知的上次尝试仍会拒绝请求。新世代按所选算法生成，旧 `in_use` 世代保留各自记录的算法、key/CSR 与产物。`cert.toml` 只在新证书完整校验并晋升为 `in_use` 时（同一次写入）采用新算法；中断的换算法续期即使不带 `-k` 也按其自身算法恢复（失败尝试的本地退避期内需加 `--now`；daemon 在证书到期后恢复）；若其订单先过期，这次更换作废，续期继续沿用原算法。续期启动日志显示新算法，算法变化时同时显示上一代算法。存在不同算法的未完成续期时拒绝换算法请求（同算法则恢复该未完成续期），该拒绝不计为续期失败；`--all`、daemon 和普通到期续期仍沿用已保存定义。`badCSR` 拒绝按原样保留在该世代上且不再恢复；由于 `cert.toml` 从未改变，之后的自动续期无需干预即沿用原算法。其他明确 4xx 的 finalize 拒绝会在同一订单上重试，直到订单失效或过期，之后同样回到原算法。续期 CSR 被拒时提示改为 `cert renew NAME -k`，首次签发仍提示新建 `cert issue`。库 API 变更：`renewal::admission::request` 与 `renewal::admission::existing` 增加显式算法参数（`Option<KeyAlgorithm>`），由库统一判定“换算法视为提前请求”和 `AdmissionError::KeyAlgorithmConflict`。
+
 ## [0.1.0-alpha.4] - 2026-11-29
 
 ### 新增

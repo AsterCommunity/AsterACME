@@ -278,11 +278,16 @@ pub(crate) struct RenewArgs {
     #[command(flatten)]
     pub target: CertificateNameArgs,
     /// Check every managed certificate sequentially; report each outcome without prompts.
-    #[arg(long, conflicts_with_all = ["name", "named_name"])]
+    #[arg(long, conflicts_with_all = ["name", "named_name", "key_algorithm"])]
     pub all: bool,
     /// Renew before the saved renewal time; does not bypass validation or confirmation.
     #[arg(long)]
     pub now: bool,
+    /// Replace the managed certificate's key algorithm. A different algorithm issues a
+    /// new generation immediately, like --now; the current one follows the saved
+    /// renewal time unless --now is given. Omit to keep the saved choice.
+    #[arg(short = 'k', long = "key-type", value_parser = key_algorithm_parser())]
+    pub key_algorithm: Option<KeyAlgorithm>,
     #[command(flatten)]
     pub run: RunArgs,
 }

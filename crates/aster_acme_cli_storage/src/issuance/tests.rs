@@ -1,6 +1,7 @@
 //! Loopback CA exercises real journals, fixed CSR and restartable foreground execution.
 mod deployment_checkpoint;
 mod failed_removal;
+mod key_algorithm;
 mod maintenance;
 mod query;
 mod retry;
@@ -1527,7 +1528,13 @@ async fn scheduled_renewal_recovers_committed_downloads_before_admission_and_rej
         }
         let result = fixture
             .store
-            .prepare_renewal(&record.name, &record.operation_id, false, &fixture.account)
+            .prepare_renewal(
+                &record.name,
+                &record.operation_id,
+                false,
+                None,
+                &fixture.account,
+            )
             .await;
         if corrupt {
             assert!(result.is_err());
@@ -1633,7 +1640,13 @@ async fn expired_committed_downloads_recover_for_renewal_but_corrupt_artifacts_f
         drop(session);
         let result = fixture
             .store
-            .prepare_renewal(&record.name, &record.operation_id, false, &fixture.account)
+            .prepare_renewal(
+                &record.name,
+                &record.operation_id,
+                false,
+                None,
+                &fixture.account,
+            )
             .await;
         if corrupt {
             assert!(result.is_err());
@@ -2772,6 +2785,8 @@ async fn recovery_refuses_key_algorithm_mismatch_even_when_material_digest_is_un
     drop(session);
     record.key_algorithm = KeyAlgorithm::Rsa2048;
     write_journal(&path, &record).unwrap();
+    // Recovery of the tampered generation fails closed on the material check:
+    // the recorded choice must agree with the actual PKCS#8 key and CSR.
     assert!(
         fixture
             .store
@@ -2779,13 +2794,16 @@ async fn recovery_refuses_key_algorithm_mismatch_even_when_material_digest_is_un
             .await
             .is_err()
     );
-    assert!(
-        fixture
-            .store
-            .renew(&record.name, &fixture.account)
-            .await
-            .is_err()
-    );
+    // A tampered unfinished record is not resumed as renewal material; a new
+    // generation is created using the definition's saved key choice.
+    let renewed = fixture
+        .store
+        .renew(&record.name, &fixture.account)
+        .await
+        .unwrap();
+    let next = renewed.record().await.unwrap();
+    assert_ne!(next.operation_id, record.operation_id);
+    assert_eq!(next.key_algorithm, KeyAlgorithm::EcdsaP256);
 }
 
 #[tokio::test]
@@ -3079,13 +3097,14 @@ async fn scheduled_renewal_keeps_name_definition_and_promotes_new_key_with_and_w
     for ari in [false, true] {
         let fixture = fixture().await;
         let in_use = completed_generation(&fixture).await;
-        let slot = fixture.store.slot(&in_use.name);
+        let (name, id) = (&in_use.name, in_use.operation_id.as_str());
+        let slot = fixture.store.slot(name);
         let old_key =
             fs::read(slot.join(in_use.generation_name()).join("private-key.pk8")).unwrap();
         assert!(matches!(
             fixture
                 .store
-                .prepare_renewal(&in_use.name, &in_use.operation_id, false, &fixture.account)
+                .prepare_renewal(name, id, false, None, &fixture.account)
                 .await,
             Ok(RenewalPreparation::NotDue(_))
         ));
@@ -3100,7 +3119,7 @@ async fn scheduled_renewal_keeps_name_definition_and_promotes_new_key_with_and_w
         );
         let RenewalPreparation::Ready(session) = fixture
             .store
-            .prepare_renewal(&in_use.name, &in_use.operation_id, true, &fixture.account)
+            .prepare_renewal(name, id, true, None, &fixture.account)
             .await
             .unwrap()
         else {
@@ -3125,7 +3144,7 @@ async fn scheduled_renewal_keeps_name_definition_and_promotes_new_key_with_and_w
         // A subsequent command, even without --now, resumes the same durable operation.
         let RenewalPreparation::Ready(mut resumed) = fixture
             .store
-            .prepare_renewal(&in_use.name, &in_use.operation_id, false, &fixture.account)
+            .prepare_renewal(name, id, false, None, &fixture.account)
             .await
             .unwrap()
         else {
@@ -3185,7 +3204,7 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
     assert!(
         fixture
             .store
-            .prepare_renewal(&in_use.name, "stale", true, &fixture.account)
+            .prepare_renewal(&in_use.name, "stale", true, None, &fixture.account)
             .await
             .is_err()
     );
@@ -3201,7 +3220,13 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
     assert!(
         fixture
             .store
-            .prepare_renewal(&in_use.name, &in_use.operation_id, true, &fixture.account)
+            .prepare_renewal(
+                &in_use.name,
+                &in_use.operation_id,
+                true,
+                None,
+                &fixture.account
+            )
             .await
             .is_err()
     );
@@ -3218,7 +3243,13 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
     drop(session);
     let RenewalPreparation::Ready(renewal) = fixture
         .store
-        .prepare_renewal(&in_use.name, &in_use.operation_id, false, &fixture.account)
+        .prepare_renewal(
+            &in_use.name,
+            &in_use.operation_id,
+            false,
+            None,
+            &fixture.account,
+        )
         .await
         .unwrap()
     else {
@@ -3322,7 +3353,13 @@ async fn interrupted_manual_renewal_retains_old_in_use_and_resumes_the_same_orde
     let stage = mount_flow(&fixture).await;
     let RenewalPreparation::Ready(mut session) = fixture
         .store
-        .prepare_renewal(&in_use.name, &in_use.operation_id, true, &fixture.account)
+        .prepare_renewal(
+            &in_use.name,
+            &in_use.operation_id,
+            true,
+            None,
+            &fixture.account,
+        )
         .await
         .unwrap()
     else {
@@ -3342,7 +3379,13 @@ async fn interrupted_manual_renewal_retains_old_in_use_and_resumes_the_same_orde
     drop(session);
     let RenewalPreparation::Ready(mut restored) = fixture
         .store
-        .prepare_renewal(&in_use.name, &in_use.operation_id, false, &fixture.account)
+        .prepare_renewal(
+            &in_use.name,
+            &in_use.operation_id,
+            false,
+            None,
+            &fixture.account,
+        )
         .await
         .unwrap()
     else {
@@ -3396,7 +3439,13 @@ async fn renewal_rejects_missing_or_changed_replaces_echo_without_redoing_new_or
         let in_use = completed_generation(&fixture).await;
         let RenewalPreparation::Ready(mut session) = fixture
             .store
-            .prepare_renewal(&in_use.name, &in_use.operation_id, true, &fixture.account)
+            .prepare_renewal(
+                &in_use.name,
+                &in_use.operation_id,
+                true,
+                None,
+                &fixture.account,
+            )
             .await
             .unwrap()
         else {
@@ -3432,7 +3481,13 @@ async fn renewal_rejects_missing_or_changed_replaces_echo_without_redoing_new_or
         drop(session);
         let RenewalPreparation::Ready(mut session) = fixture
             .store
-            .prepare_renewal(&in_use.name, &in_use.operation_id, false, &fixture.account)
+            .prepare_renewal(
+                &in_use.name,
+                &in_use.operation_id,
+                false,
+                None,
+                &fixture.account,
+            )
             .await
             .unwrap()
         else {
@@ -3461,7 +3516,13 @@ async fn failed_renewal_cannot_promote_an_old_result_after_in_use_changes() {
     let first = completed_generation(&fixture).await;
     let RenewalPreparation::Ready(session) = fixture
         .store
-        .prepare_renewal(&first.name, &first.operation_id, true, &fixture.account)
+        .prepare_renewal(
+            &first.name,
+            &first.operation_id,
+            true,
+            None,
+            &fixture.account,
+        )
         .await
         .unwrap()
     else {

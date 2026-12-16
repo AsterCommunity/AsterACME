@@ -60,6 +60,7 @@ pub(super) async fn execute(
                 run: &args.run,
                 immediate: args.now,
                 automatic: false,
+                key_algorithm: None,
                 cancellation: Some(&cancellation),
                 cli,
             };
@@ -98,6 +99,7 @@ pub(super) async fn execute(
                 run: &args.run,
                 immediate: args.now,
                 automatic: false,
+                key_algorithm: args.key_algorithm,
                 cancellation: None,
                 cli,
             };
@@ -126,6 +128,7 @@ pub(crate) async fn execute_automatic(
         run,
         immediate: false,
         automatic: true,
+        key_algorithm: None,
         cancellation: Some(cancellation),
         cli,
     };
@@ -146,6 +149,7 @@ pub(crate) struct Transaction<'a> {
     run: &'a RunArgs,
     immediate: bool,
     automatic: bool,
+    key_algorithm: Option<aster_acme::crypto::key_algorithm::KeyAlgorithm>,
     cancellation: Option<&'a CancellationToken>,
     cli: &'a crate::common::context::CommandContext,
 }
@@ -167,11 +171,12 @@ impl RenewalExecutor for Transaction<'_> {
             self.settings.clone(),
             options,
             self.store,
-            Start::Renew {
+            Start::Renew(crate::commands::cert::execute::RenewStart {
                 name: record.name.clone(),
                 expected_in_use: record.operation_id.clone(),
                 now: self.immediate,
-            },
+                key_algorithm: self.key_algorithm,
+            }),
             self.run,
             mode,
             self.cli,
@@ -180,9 +185,17 @@ impl RenewalExecutor for Transaction<'_> {
         if let Err(error) = &result
             && !cancellation.is_cancelled()
             && !error.is::<crate::common::terminal::Canceled>()
+            // Neither a busy lease nor a key-type conflict is a failed attempt:
+            // both are refused before any material or CA request, and the caller
+            // corrects them, so they never delay the certificate's renewal.
             && !matches!(
                 error.downcast_ref::<aster_acme::issuance::IssueError>(),
-                Some(aster_acme::issuance::IssueError::LeaseUnavailable(..))
+                Some(
+                    aster_acme::issuance::IssueError::LeaseUnavailable(..)
+                        | aster_acme::issuance::IssueError::RenewalAdmission(
+                            aster_acme::renewal::admission::AdmissionError::KeyAlgorithmConflict { .. }
+                        )
+                )
             )
         {
             // The generation path already checkpoints protocol failures while

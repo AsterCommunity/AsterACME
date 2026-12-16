@@ -21,7 +21,8 @@ aster-acme cert renew example-cert --json
 ```
 
 - **Due-only by default**: an undue certificate returns `not_due` — no new generation, no CA request. `--now` renews early
-- The renewal definition is fixed: saved domains, account, key algorithm, and validation method; overrides are not accepted
+- The renewal definition is fixed: saved domains, account, and validation method; overrides are not accepted
+- `-k/--key-type` changes the managed certificate's key algorithm. An algorithm different from the current in-use certificate's issues a new generation immediately, like `--now`: e.g. `cert renew example-cert -k ecdsa-p384` generates a new fixed key/CSR with the new algorithm and runs the full issuance flow; old generations keep their own recorded algorithm and material. `cert.toml` switches to the new algorithm only when the new certificate is validated and becomes in-use: an interrupted change resumes with its own algorithm even without `-k` (add `--now` during the local backoff after a failed attempt; the daemon resumes it once the certificate is due), and if its order expires first, the change is dropped. If the CA rejects the CSR with `badCSR`, automatic renewals keep the previous algorithm; other explicit finalize refusals retry the same order until it is invalid or expired, then fall back the same way. Requesting the current algorithm is not a change: it follows the saved renewal time (`not_due` when undue) unless `--now` is given. Like `--now`, it never bypasses an unconfirmed revocation, a CA Retry-After or an uncertain earlier attempt. Mutually exclusive with `--all`
 - Each renewal generation fixes new keys and a CSR; the new certificate switches to in-use only after full validation and persistence, and the old generation is kept
 - When the CA supports ARI, `replaces` is sent; failures schedule retries from the CA's Retry-After and local backoff
 
