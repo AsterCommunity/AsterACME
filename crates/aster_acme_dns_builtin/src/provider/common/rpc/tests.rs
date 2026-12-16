@@ -29,7 +29,6 @@ fn provider_api_errors_format_only_prevalidated_details() {
         Some("ExampleProvider.ValidationError")
     );
     assert_eq!(error.side_effect, SideEffect::None);
-    assert!(error.message.contains("HTTP 400"));
     assert!(error.message.contains("ExampleProvider.ValidationError"));
     assert!(error.message.contains("req-1234567890123456"));
     assert!(!error.message.contains("provider-specific raw message"));

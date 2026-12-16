@@ -440,11 +440,8 @@ fn annotate_provider_error(
     response_status: Option<u16>,
 ) -> ProviderError {
     if let Some(context) = request_context {
-        let status = if error.message.contains("HTTP ") {
-            String::new()
-        } else {
-            response_status.map_or_else(String::new, |status| format!("; HTTP {status}"))
-        };
+        // Provider messages never carry the status themselves; it is added here once.
+        let status = response_status.map_or_else(String::new, |status| format!("; HTTP {status}"));
         error.message = format!("{} (API request: {context}{status})", error.message);
     }
     error

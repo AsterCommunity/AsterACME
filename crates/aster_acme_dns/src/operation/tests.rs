@@ -49,7 +49,7 @@ fn request_diagnostics_keep_safe_actions_and_status_but_never_url_queries() {
         Some(action),
         Some(403),
     );
-    assert!(error.message.contains("HTTP 403"));
+    assert_eq!(error.message.matches("HTTP 403").count(), 1);
     assert!(!error.message.contains("secret-sentinel"));
 }
 

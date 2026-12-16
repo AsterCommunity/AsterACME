@@ -696,7 +696,6 @@ fn decode_response<T: serde::de::DeserializeOwned>(
         let provider_code = cloudflare_provider_code(&response.body);
         let request_id = cloudflare_request_id(&response.headers);
         failure.message = cloudflare_message(
-            response.status,
             provider_code.as_deref(),
             request_id.as_deref(),
         );
@@ -735,7 +734,6 @@ fn decode_response<T: serde::de::DeserializeOwned>(
         let provider_code = cloudflare_provider_code(&response.body);
         let request_id = cloudflare_request_id(&response.headers);
         failure.message = cloudflare_message(
-            response.status,
             provider_code.as_deref(),
             request_id.as_deref(),
         );
@@ -745,17 +743,17 @@ fn decode_response<T: serde::de::DeserializeOwned>(
     Ok(decoded)
 }
 
+// The HTTP status is appended once by the provider operation runner.
 fn cloudflare_message(
-    status: u16,
     provider_code: Option<&str>,
     request_id: Option<&str>,
 ) -> String {
     let mut message = match provider_code {
         Some(provider_code) => format!(
-            "Cloudflare API rejected or did not confirm the operation (HTTP {status}, provider code {provider_code})"
+            "Cloudflare API rejected or did not confirm the operation (provider code {provider_code})"
         ),
         None => format!(
-            "Cloudflare API rejected or did not confirm the operation (HTTP {status}; provider code unavailable)"
+            "Cloudflare API rejected or did not confirm the operation (provider code unavailable)"
         ),
     };
     if let Some(request_id) = request_id {

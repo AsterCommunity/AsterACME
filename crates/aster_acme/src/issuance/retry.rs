@@ -99,7 +99,7 @@ pub struct RenewalRetryState {
     /// Earliest automatic retry; absent when the remote outcome needs inspection.
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub retry_at: Option<time::OffsetDateTime>,
-    /// CA-provided minimum deadline; administrators cannot bypass this with `--now`.
+    /// CA-provided minimum deadline; an immediate renewal request cannot bypass it.
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub ca_retry_at: Option<time::OffsetDateTime>,
     /// A mutation outcome that cannot safely be replayed automatically.

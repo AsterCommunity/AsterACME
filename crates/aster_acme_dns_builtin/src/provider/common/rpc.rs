@@ -135,7 +135,6 @@ pub(in crate::provider) fn api_error(
     let mut failure = ProviderError {
         code,
         message: api_message(
-            response.status,
             provider_code.as_deref(),
             details.request_id.as_deref(),
         ),
@@ -169,13 +168,14 @@ pub(in crate::provider) fn api_error(
     failure
 }
 
-fn api_message(status: u16, provider_code: Option<&str>, request_id: Option<&str>) -> String {
+// The HTTP status is appended once by the provider operation runner.
+fn api_message(provider_code: Option<&str>, request_id: Option<&str>) -> String {
     let mut message = match provider_code {
         Some(provider_code) => format!(
-            "DNS API rejected or did not confirm the request (HTTP {status}, provider code {provider_code})"
+            "DNS API rejected or did not confirm the request (provider code {provider_code})"
         ),
         None => format!(
-            "DNS API rejected or did not confirm the request (HTTP {status}; provider code unavailable)"
+            "DNS API rejected or did not confirm the request (provider code unavailable)"
         ),
     };
     if let Some(request_id) = request_id {
