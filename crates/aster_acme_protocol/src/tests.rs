@@ -26,8 +26,8 @@ fn public_provider_names_serde_and_directories_have_one_registry() {
             "https://dv.acme-v02.api.pki.goog/directory",
         ),
     ] {
-        assert_eq!(provider.name(), name);
-        assert_eq!(Provider::from_name(name), Some(provider));
+        assert_eq!(provider.as_str(), name);
+        assert_eq!(name.parse::<Provider>().ok(), Some(provider));
         assert_eq!(provider.directory(), url);
         assert!(AcmeUrl::new(url).is_ok());
         let encoded = serde_json::to_string(&provider).unwrap();
@@ -38,7 +38,7 @@ fn public_provider_names_serde_and_directories_have_one_registry() {
         );
     }
     assert_eq!(Provider::ALL.len(), 3);
-    assert_eq!(Provider::from_name("unknown"), None);
+    assert_eq!("unknown".parse::<Provider>().ok(), None);
     assert!(serde_json::from_str::<Provider>(r#""unknown""#).is_err());
 }
 
@@ -123,7 +123,7 @@ fn headers_have_exclusive_identity_and_eab_has_no_nonce() {
     }
     assert_eq!(
         serde_json::to_string(&EabHeader {
-            alg: "HS256",
+            alg: crate::jws::MacAlgorithm::Hs256,
             kid: "external",
             url: "https://ca.example/new"
         })

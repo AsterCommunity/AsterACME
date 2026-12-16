@@ -5,7 +5,7 @@ use aster_acme_protocol::{
     order::{ChallengeObject, WireChallengeKind},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use serde::{Deserialize, Serialize};
+
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
@@ -16,22 +16,19 @@ pub mod dns_persist;
 pub mod http01;
 pub mod tls_alpn01;
 
-/// Known executable challenge methods; a solver must also be registered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ChallengeKind {
-    /// HTTP-01 response.
-    #[serde(rename = "http-01")]
-    Http01,
-    /// DNS-01 TXT response.
-    #[serde(rename = "dns-01")]
-    Dns01,
-    /// Persistent DNS TXT response ([draft-ietf-acme-dns-persist-02](https://datatracker.ietf.org/doc/html/draft-ietf-acme-dns-persist-02)).
-    #[serde(rename = "dns-persist-01")]
-    DnsPersist01,
-    /// TLS-ALPN-01 response (contract only until a solver is supplied).
-    #[serde(rename = "tls-alpn-01")]
-    TlsAlpn01,
+aster_forge_macros::str_enum! {
+    /// Known executable challenge methods; a solver must also be registered.
+    /// The value is the ACME challenge type, saved in definitions and journals.
+    pub enum ChallengeKind {
+        /// HTTP-01 response.
+        Http01 => "http-01",
+        /// DNS-01 TXT response.
+        Dns01 => "dns-01",
+        /// Persistent DNS TXT response ([draft-ietf-acme-dns-persist-02](https://datatracker.ietf.org/doc/html/draft-ietf-acme-dns-persist-02)).
+        DnsPersist01 => "dns-persist-01",
+        /// TLS-ALPN-01 response (contract only until a solver is supplied).
+        TlsAlpn01 => "tls-alpn-01",
+    }
 }
 
 impl ChallengeKind {

@@ -6,7 +6,6 @@ use crate::{
     config::DEFAULT_CA_DIRECTORY,
 };
 use aster_acme::storage::query::AccountQuery;
-use aster_acme_cli_storage::account::valid_account_name;
 use aster_acme_cli_storage::inventory::LocalAccount;
 
 #[derive(Clone, Copy)]
@@ -24,7 +23,8 @@ pub(super) async fn complete(
     mode: Mode,
     cli: &crate::common::context::CommandContext,
 ) -> CliResult<()> {
-    if crate::common::terminal::interactive(options.json) && options.name.is_none() {
+    if crate::common::terminal::interactive(options.local.json) && options.selection.name.is_none()
+    {
         let accounts = aster_acme_cli_storage::inventory::query_accounts(
             settings.data_dir.clone(),
             match mode {
@@ -36,6 +36,7 @@ pub(super) async fn complete(
                         None
                     },
                     directory: options
+                        .selection
                         .ca_directory
                         .as_deref()
                         .map(aster_acme_protocol::url::AcmeUrl::new)
@@ -108,7 +109,7 @@ pub(super) fn resolve(
     interactive: bool,
     prompts: &mut impl SelectionPrompts,
 ) -> CliResult<()> {
-    if options.name.is_some() || !interactive {
+    if options.selection.name.is_some() || !interactive {
         return Ok(());
     }
     let query = AccountQuery {
@@ -118,6 +119,7 @@ pub(super) fn resolve(
             None
         },
         directory: options
+            .selection
             .ca_directory
             .as_deref()
             .map(aster_acme_protocol::url::AcmeUrl::new)
@@ -188,7 +190,7 @@ pub(super) fn resolve(
     let account = candidates
         .get(selected)
         .ok_or("Invalid account selection.")?;
-    options.name = Some(account.name.clone());
+    options.selection.name = Some(account.name.clone());
     Ok(())
 }
 
@@ -212,7 +214,10 @@ fn create(
     // Retry validation in place, rather than turning a typo into a failed command.
     loop {
         let name = prompts.text("New account name (letters, digits, - or _):", suggested)?;
-        if !valid_account_name(&name) {
+        if name
+            .parse::<aster_acme_core::local_name::AccountName>()
+            .is_err()
+        {
             prompts.invalid("Use 1–64 letters, digits, hyphens or underscores.");
             continue;
         }
@@ -220,17 +225,17 @@ fn create(
             prompts.invalid("That name is already used. Choose another name, or cancel and select the existing account.");
             continue;
         }
-        options.name = Some(name);
+        options.selection.name = Some(name);
         break;
     }
-    if options.ca_directory.is_none() {
+    if options.selection.ca_directory.is_none() {
         loop {
             let ca = prompts.text(
                 "CA (letsencrypt / zerossl / google, or full ACME directory URL):",
                 default_ca.unwrap_or(DEFAULT_CA_DIRECTORY),
             )?;
             if let Ok(directory) = crate::ca::input(&ca) {
-                options.ca_directory = Some(directory);
+                options.selection.ca_directory = Some(directory);
                 break;
             }
             prompts

@@ -63,7 +63,7 @@ fn execution() -> ProviderExecution {
 }
 fn record() -> DnsRecord {
     DnsRecord {
-        publication_id: "pub-1".into(),
+        publication_id: "pub-1".parse().unwrap(),
         challenge_name: "_acme-challenge.example.com.".into(),
         cname_chain: vec!["_acme-challenge.example.com.".into()],
         name: "_acme-challenge.example.com.".into(),
@@ -288,7 +288,7 @@ async fn propagation_requires_each_exact_value_and_only_missing_values_wait_agai
     assert_eq!(lookup.reads.load(Ordering::SeqCst), 1);
     let mut second = record();
     second.value = "expected2".into();
-    second.publication_id = "pub-2".into();
+    second.publication_id = "pub-2".parse().unwrap();
     let started = Instant::now();
     assert!(
         !policy
@@ -519,7 +519,7 @@ async fn propagation_uses_one_dns_answer_for_all_values_at_the_same_owner() {
     let mut first = record();
     first.value = "first".into();
     let mut second = first.clone();
-    second.publication_id = "pub-2".into();
+    second.publication_id = "pub-2".parse().unwrap();
     second.value = "second".into();
     let lookup = AlternatingLookup(AtomicUsize::new(0));
     assert!(
@@ -606,4 +606,36 @@ fn requested_ttl_reads_zero_as_service_default_and_keeps_the_integer_shape() {
     plan["ttl_seconds"] = serde_json::json!(0);
     let decoded: DnsRecord = serde_json::from_value(plan).unwrap();
     assert_eq!(decoded.ttl_seconds, crate::RequestedTtl::ServiceDefault);
+}
+
+#[test]
+fn publication_ids_follow_the_rfc_0001_bounds() {
+    use crate::PublicationId;
+    for valid in ["a".to_owned(), "A-z_09".to_owned(), "x".repeat(128)] {
+        let id: PublicationId = valid.parse().unwrap();
+        assert_eq!(id.as_str(), valid);
+    }
+    for invalid in [
+        String::new(),
+        "x".repeat(129),
+        "bad id".into(),
+        "dot.id".into(),
+        "slash/id".into(),
+        "\u{e9}".into(),
+    ] {
+        assert!(invalid.parse::<PublicationId>().is_err(), "{invalid:?}");
+        assert!(serde_json::from_value::<PublicationId>(serde_json::json!(invalid)).is_err());
+    }
+}
+
+#[test]
+fn publication_ids_keep_their_saved_bytes() {
+    // An ID written by an earlier release: base64url(SHA-256), 43 characters.
+    let saved = r#"{"publication_id":"Qx9yFq3m2u0lZ7bS_P-4cJ1aH8kXoR6vT5nW2dE0gYs","challenge_name":"_acme-challenge.example.com.","cname_chain":[],"name":"_acme-challenge.example.com.","value":"token","ttl_seconds":0}"#;
+    let record: DnsRecord = serde_json::from_str(saved).unwrap();
+    assert_eq!(
+        record.publication_id.as_str(),
+        "Qx9yFq3m2u0lZ7bS_P-4cJ1aH8kXoR6vT5nW2dE0gYs"
+    );
+    assert_eq!(serde_json::to_string(&record).unwrap(), saved);
 }

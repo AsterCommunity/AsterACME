@@ -179,12 +179,12 @@ impl CertificateRemoval {
 }
 
 fn has_pending_dns_cleanup(record: &IssueRecord) -> bool {
-    match crate::issuance::ProviderSolverId::from_saved_id(&record.solver_id) {
-        crate::issuance::ProviderSolverId::Current => record
+    match crate::issuance::SavedSolver::of(&record.solver_id, &record.solver_config) {
+        crate::issuance::SavedSolver::DnsProvider(_) => record
             .authorizations
             .iter()
             .any(|auth| auth.cleanup_pending && auth.publication_plan.is_some()),
-        crate::issuance::ProviderSolverId::Other => false,
+        crate::issuance::SavedSolver::Other => false,
     }
 }
 

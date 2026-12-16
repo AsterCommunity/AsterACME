@@ -450,3 +450,14 @@ fn pkcs12_publication_requires_preparation_and_uses_key_permissions() {
         );
     }
 }
+
+#[test]
+fn deployment_ids_follow_the_shared_local_id_rule() {
+    for valid in ["nginx", "web-1_a", "COM10"] {
+        validate_id(valid).unwrap();
+    }
+    // Device names cannot become per-deployment state paths on Windows.
+    for invalid in ["", "CON", "nul", "LPT1", "bad/id", "dot.id"] {
+        assert!(validate_id(invalid).is_err(), "{invalid:?}");
+    }
+}

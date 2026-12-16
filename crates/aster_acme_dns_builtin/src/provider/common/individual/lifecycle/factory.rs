@@ -27,18 +27,8 @@ impl<A: IndividualApi + 'static> OperationFactory for IndividualFactory<A> {
         };
         let owner =
             absolute_name(&record.name).map_err(|_| configuration_error("invalid DNS owner"))?;
-        if record.publication_id.is_empty()
-            || record.publication_id.len() > 90
-            || !record
-                .publication_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            || record.value.is_empty()
-            || record.value.len() > 255
-        {
-            return Err(configuration_error(
-                "invalid publication identity or TXT value",
-            ));
+        if record.value.is_empty() || record.value.len() > 255 {
+            return Err(configuration_error("invalid TXT value"));
         }
         let saved = saved
             .map(|state| {

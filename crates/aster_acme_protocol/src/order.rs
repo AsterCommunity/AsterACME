@@ -18,12 +18,23 @@ wire_enum! {
     }
 }
 
+wire_enum! {
+    /// [IANA ACME identifier type](https://www.iana.org/assignments/acme/acme.xhtml#acme-identifier-types);
+    /// the registry is open, so an unknown type is kept and written back verbatim.
+    pub enum IdentifierType {
+        /// Fully qualified domain name ([RFC 8555 §9.7.7](https://datatracker.ietf.org/doc/html/rfc8555#section-9.7.7)).
+        Dns => "dns",
+        /// IP address ([RFC 8738](https://datatracker.ietf.org/doc/html/rfc8738)).
+        Ip => "ip",
+    }
+}
+
 /// Identifier as transmitted by the CA; execution validation belongs to the client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireIdentifier {
     /// Registry identifier type.
     #[serde(rename = "type")]
-    pub kind: String,
+    pub kind: IdentifierType,
     /// Exact identifier value.
     pub value: String,
     /// Fields introduced by identifier extensions unknown to this client.

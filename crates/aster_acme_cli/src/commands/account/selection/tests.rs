@@ -80,8 +80,8 @@ fn shared_modes_filter_choices_and_select_defaults_without_changing_ca() {
             &mut prompts,
         )
         .unwrap();
-        assert_eq!(options.name.as_deref(), Some("work"));
-        assert_eq!(options.ca_directory, None);
+        assert_eq!(options.selection.name.as_deref(), Some("work"));
+        assert_eq!(options.selection.ca_directory, None);
         assert_eq!(prompts.default, 1);
         assert!(prompts.shown[1].contains("work"));
         assert!(!prompts.shown[1].contains("https://"));
@@ -106,10 +106,13 @@ fn shared_modes_filter_choices_and_select_defaults_without_changing_ca() {
         &mut prompts,
     )
     .unwrap();
-    assert_eq!(options.name.as_deref(), Some("work"));
+    assert_eq!(options.selection.name.as_deref(), Some("work"));
     assert_eq!(prompts.shown.len(), 1);
     let mut options = AccountArgs {
-        ca_directory: Some("https://first.example/directory".into()),
+        selection: crate::common::context::AccountSelection {
+            ca_directory: Some("https://first.example/directory".into()),
+            ..Default::default()
+        },
         ..AccountArgs::default()
     };
     assert!(
@@ -152,15 +155,18 @@ fn create_retries_bad_duplicate_names_and_bad_urls_without_overwriting_identity(
         &mut prompts,
     )
     .unwrap();
-    assert_eq!(options.name.as_deref(), Some("new"));
+    assert_eq!(options.selection.name.as_deref(), Some("new"));
     assert_eq!(
-        options.ca_directory.as_deref(),
+        options.selection.ca_directory.as_deref(),
         Some("https://new.example/directory")
     );
     assert_eq!(prompts.errors, 3);
     assert_eq!(prompts.messages, ["Register an account:"]);
     let mut options = AccountArgs {
-        ca_directory: Some("https://explicit.example/directory".into()),
+        selection: crate::common::context::AccountSelection {
+            ca_directory: Some("https://explicit.example/directory".into()),
+            ..Default::default()
+        },
         ..AccountArgs::default()
     };
     let mut prompts = Prompts {
@@ -178,7 +184,7 @@ fn create_retries_bad_duplicate_names_and_bad_urls_without_overwriting_identity(
     )
     .unwrap();
     assert_eq!(
-        options.ca_directory.as_deref(),
+        options.selection.ca_directory.as_deref(),
         Some("https://explicit.example/directory")
     );
 }
@@ -197,9 +203,12 @@ fn explicit_automation_empty_lists_and_cancellation_have_no_surprise_prompts() {
             &mut Prompts::default(),
         )
         .unwrap();
-        assert_eq!(options.name, None);
+        assert_eq!(options.selection.name, None);
         let mut explicit = AccountArgs {
-            name: Some("explicit".into()),
+            selection: crate::common::context::AccountSelection {
+                name: Some("explicit".into()),
+                ..Default::default()
+            },
             ..AccountArgs::default()
         };
         resolve(
@@ -212,7 +221,7 @@ fn explicit_automation_empty_lists_and_cancellation_have_no_surprise_prompts() {
             &mut Prompts::default(),
         )
         .unwrap();
-        assert_eq!(explicit.name.as_deref(), Some("explicit"));
+        assert_eq!(explicit.selection.name.as_deref(), Some("explicit"));
     }
     for mode in [Mode::Existing, Mode::Registered] {
         assert!(

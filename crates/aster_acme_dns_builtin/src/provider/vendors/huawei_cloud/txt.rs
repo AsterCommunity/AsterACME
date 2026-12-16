@@ -1,5 +1,4 @@
 //! Huawei TXT presentation and value-bound publication markers.
-use crate::provider::common::marker::is_publication_marker;
 use aster_acme_dns::{ProviderError, backend::configuration_error};
 pub(super) fn has_marker(description: &str, marker: &str) -> bool {
     description
@@ -22,7 +21,7 @@ fn matches_publication_marker(actual: &str, expected: &str) -> bool {
 }
 
 fn valid_huawei_marker(id: &str, hash: &str) -> bool {
-    is_publication_marker(&format!("asteracme-{id}"))
+    id.parse::<aster_acme_dns::PublicationId>().is_ok()
         && hash.len() == 64
         && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }

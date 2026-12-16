@@ -1,11 +1,11 @@
 //! Account registration operations.
 
 use crate::account::{
-    AccountError, AccountRecord, AccountService, AccountTimes, AcmeAccount, RegistrationOptions,
+    AccountError, AccountRecord, AccountService, AcmeAccount, RegistrationOptions,
     validate_contacts,
 };
 use crate::storage::account::AccountLease;
-use crate::{crypto::JwsSigner, transport::json_payload};
+use crate::{crypto::JwsSigner, transport::TransportError};
 use aster_acme_core::account::{AccountAction, AccountOperation, AccountRecordState};
 use aster_acme_protocol::url::AcmeUrl;
 use aster_acme_protocol::{
@@ -96,7 +96,7 @@ impl AccountService {
             }
             Err(error) => return Err(error),
         };
-        let account_url = self.client.account_location(&response)?;
+        let account_url = self.client.location(&response)?;
         if !matches!(
             response.status,
             reqwest::StatusCode::OK | reqwest::StatusCode::CREATED
@@ -130,23 +130,8 @@ impl AccountService {
         let thumbprint = signer.jwk()?.thumbprint()?;
         let lease = self.store.lock_account(&directory, &thumbprint).await?;
         let previous = self.store.load(&directory, &thumbprint).await?;
-        let mut record = previous.unwrap_or_else(|| AccountRecord {
-            key_algorithm: signer.algorithm(),
-            user_agent: None,
-            times: AccountTimes::default(),
-            account_id: AccountRecord::stable_id(&directory, &thumbprint),
-            directory_url: directory.clone(),
-            key_thumbprint: thumbprint.clone(),
-            account_url: None,
-            contacts: Vec::new(),
-            server_contacts: None,
-            last_status: None,
-            deactivation: crate::account::DeactivationState::NotRequested,
-            key_rotation: None,
-            accepted_terms_url: None,
-            preferred_profile: None,
-            auto_accept_terms_updates: false,
-            state: AccountRecordState::RegistrationPending,
+        let mut record = previous.unwrap_or_else(|| {
+            AccountRecord::pending(directory.clone(), signer.algorithm(), thumbprint.clone())
         });
         record
             .action(AccountOperation::Inspect)
@@ -163,7 +148,7 @@ impl AccountService {
         if response.status != reqwest::StatusCode::OK {
             return Err(AccountError::InvalidResponse);
         }
-        let account_url = self.client.account_location(&response)?;
+        let account_url = self.client.location(&response)?;
         let account: AccountObject =
             serde_json::from_slice(&response.body).map_err(|_| AccountError::InvalidResponse)?;
         record.account_url = Some(account_url.clone());
@@ -246,22 +231,10 @@ impl AccountService {
             return Err(AccountError::ExternalAccountRequired);
         }
         let record = AccountRecord {
-            key_algorithm,
-            user_agent: None,
-            times: AccountTimes::default(),
-            account_id: AccountRecord::stable_id(directory, thumbprint),
-            directory_url: directory.clone(),
-            key_thumbprint: thumbprint.to_owned(),
-            account_url: None,
             contacts: options.contacts.clone(),
-            server_contacts: None,
-            last_status: None,
-            deactivation: crate::account::DeactivationState::NotRequested,
-            key_rotation: None,
             accepted_terms_url: self.client.directory().meta.terms_of_service.clone(),
-            preferred_profile: None,
             auto_accept_terms_updates: options.auto_accept_terms_updates,
-            state: AccountRecordState::RegistrationPending,
+            ..AccountRecord::pending(directory.clone(), key_algorithm, thumbprint.to_owned())
         };
         self.store.save(&record, lease).await?;
         Ok(record)
@@ -296,15 +269,17 @@ impl AccountService {
             (Some(_), true) | (None, _) => None,
         };
         let body = if only_return_existing {
-            json_payload(&FindAccountRequest {
+            serde_json::to_vec(&FindAccountRequest {
                 only_return_existing: true,
-            })?
+            })
+            .map_err(TransportError::Json)?
         } else {
-            json_payload(&NewAccountRequest {
+            serde_json::to_vec(&NewAccountRequest {
                 contact: (!record.contacts.is_empty()).then_some(record.contacts.as_slice()),
                 terms_of_service_agreed: record.accepted_terms_url.as_ref().map(|_| true),
                 external_account_binding: binding.as_ref(),
-            })?
+            })
+            .map_err(TransportError::Json)?
         };
         let response = self
             .client

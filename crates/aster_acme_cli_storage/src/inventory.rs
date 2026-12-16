@@ -1,6 +1,6 @@
 //! Local account catalog queries: metadata snapshots only, without private keys.
 use crate::{
-    account::{read_record, store_error, valid_account_name},
+    account::{read_record, store_error},
     toml_file::ensure_real_dir,
 };
 use aster_acme::storage::{account::AccountStoreError, query::AccountQuery};
@@ -70,7 +70,10 @@ pub async fn query_accounts(
                 .file_name()
                 .and_then(|n| n.to_str())
                 .ok_or_else(|| store_error("invalid account name"))?;
-            if !valid_account_name(name) {
+            if name
+                .parse::<aster_acme_core::local_name::AccountName>()
+                .is_err()
+            {
                 continue;
             }
             if !path

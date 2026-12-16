@@ -10,6 +10,24 @@
 
 ### 变更
 
+- **共享 helper、类型化标识符与 CLI 参数载体（#93、#97、#98、#108）** — 内部去重，可见影响如下：
+  - 部署 ID 与账户名、provider profile 名使用同一规则，DOS 设备名（`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`，不分大小写）不再能作为部署 ID。
+  - `daemon run-once` 与 `daemon run` 与其他命令一样解析 HTTP 设置：非法 `--user-agent` 在启动时按同样的错误拒绝，不再被 ARI 查询直接使用。
+  - `--ca` 填写非法值时改为 clap 标准报错并列出可选值（与 `--key-type`、`--sign-with` 一致），不再是 `Unknown CA; choose letsencrypt, zerossl or google.`。
+  - 保存的密钥算法、challenge 类型、证书链回退原因、续期时间来源或 CA 预设不是已知值时，报错由 serde 的 `unknown variant` 改为 `<Type> must be one of: …`。所有已保存的值字节不变。
+  - 内置 DNS provider 不再把 publication ID 限制在 90 个字符。Cloudflare 按记录 comment 的 100 字符上限检查整个标记；阿里云仍限制备注 50 字符，华为云仍限制描述 255 字节。
+  - provider 命令的 JSON 输出、`cert.toml`、journal 与 ADPP 消息不变。
+
+  库 API 破坏性变更：
+  - 新增 `aster_acme_dns::PublicationId`（及 `InvalidPublicationId`），RFC 0001 publication ID 只在构造时校验一次；`aster_acme_dns` 的 `DnsRecord`、`CleanupRequest`、`CleanupResult`、`PresentResult`，ADPP 的 `RequestRecord`、`RecordResult`，`aster_acme::solver::{ChallengePublication, PublicationPlanUpdate, PublicationReceiptUpdate}` 与 `AuthorizationRecord::publication_id` 改用该类型，`solver::CleanupResult::completed` 改为 `Vec<PublicationId>`。
+  - `aster_acme::solver::ExecutionContext::run` 成为唯一的取消/期限竞速入口。
+  - `IssueRecord::initial`、`IssueRecord::definition_identity`/`generation_identity`（`DefinitionIdentity`、`GenerationIdentity`）与 `AccountRecord::pending` 负责构造与比较记录，存储不再逐字段手写。
+  - 新增 `aster_acme_core::local_name::{LocalId, AccountName, ProviderName, DeploymentId, InvalidLocalId, LocalIdKind}`；删除 `aster_acme_cli_storage::account::valid_account_name`。
+  - `aster_acme_core::renewal::{renewal_action, renewal_decision, retry_admission}` 改收 `AriEndpoint`、`PendingRenewal`、`RetryEvidence`，不再收布尔值。
+  - `KeyAlgorithm`、`RevocationSigningMethod`、`directory::Provider`、`ChallengeKind`、`SignatureAlgorithm`、`ChainFallbackReason`、`RenewalSource` 改为 `str_enum!` 类型：`name()`（展示名 `ChallengeKind::name()` 除外）与 `from_name()` 由 `as_str()` 与 `FromStr` 取代，`ALL` 改为 `&'static [Self]`。`WireIdentifier::kind` 改为保留未知类型的 `wire_enum!` 类型 `IdentifierType`。`EabHeader::alg` 改为新类型 `MacAlgorithm`。
+  - 续期时间取随机数失败报 `CryptoError::Randomness`；续期证书元数据改由签发的叶证书解析器读取，`issuance::certificate::leaf_der` 拒绝重复扩展。
+  - `aster_acme_cli_storage::issuance::ProviderSolverId` 由携带所引用 provider profile 的 `SavedSolver` 取代。
+
 - **AsterForge 改为锁定 git revision（#68、#69、#70）** — 全部共享 Forge crate（`aster_forge_http`、`aster_forge_utils`、`aster_forge_panic`、`aster_forge_macros`、`aster_forge_process`）改为来自同一个 AsterForge git revision，不再使用已发布的 alpha 版本；AsterForge 0.1.0-beta.1 发布到 crates.io 后改回精确版本。HTTP 客户端不再在运行时选择 TLS 后端：rustls 与 AWS-LC provider 由 workspace 中 `aster_forge_http` 的 feature 在编译期选定，依赖图中只保留一个 rustls crypto provider。reload 输出流读取失败时报告 I/O 错误类别（例如 `[output read failed: broken pipe]`），不再输出错误全文。代码中不再直接读取 `std::time::SystemTime::now`：CA 轮询调度用同一次墙钟读数计算 `Retry-After` 日期的等待时间，DNS provider 的 `Retry-After` 日期按 `time` 时钟计算。`chrono` 经由 `aster_forge_utils` 重新进入依赖树；AsterACME 自身代码仍只使用 `time`。库 API 破坏性变更：HTTP 客户端配置被拒绝时报 `TransportError::ClientConfiguration`，不再是 `TransportError::Network`；`wire_enum!` 协议枚举（`ProblemKind`、`AccountStatus`、`OrderStatus`、`AuthorizationStatus`、`ChallengeStatus`、`WireChallengeKind`）不再能转换为 `String`，改为提供借用的 `as_str()` 与 `Display`。
 
 - **所有变更类请求统一一种结果分类（#82）** — 换钥、吊销、联系人更新、停用账户、newOrder、挑战确认和 finalize 现在用同一张表判断 CA 的答复：任意 2xx 为接受；带 ACME problem 文档的 4xx(408/429 除外)为明确拒绝；408 和 429 表示"稍后再试";不带 problem 的 4xx、3xx、5xx 以及发送后连接中断为结果未知；什么都没发出去的失败不改变任何状态。行为变化：

@@ -3,7 +3,7 @@
 use crate::challenge::PublicationLifetime;
 use crate::issuance::progress::IssueEvent;
 use crate::issuance::publication::{checkpoint, cleanup_saved, publication};
-use crate::issuance::service::{IssueService, execution::bounded};
+use crate::issuance::service::IssueService;
 use crate::issuance::{IssueError, IssueExecution, IssueOutcome, IssueRecord};
 use crate::solver::ChallengeSolver;
 use crate::storage::issuance::IssueSession;
@@ -72,7 +72,13 @@ impl IssueService {
             .ok_or(IssueError::InvalidInput("missing invalid order"))?;
         if order.error.is_none() {
             for url in &order.authorizations {
-                if let Err(error) = bounded(execution, self.authorization(record, url)).await {
+                if let Err(error) = execution
+                    .context
+                    .run(self.authorization(record, url))
+                    .await
+                    .map_err(IssueError::from)
+                    .flatten()
+                {
                     tracing::debug!("Could not enrich invalid order authorization details");
                     if matches!(error, IssueError::Cancelled | IssueError::TimedOut) {
                         break;

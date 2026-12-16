@@ -135,7 +135,7 @@ async fn multiple_owners_use_explicit_mapping_or_independent_dns_resolution() {
             })
             .unwrap(),
         ),
-        publication_id: id.into(),
+        publication_id: id.parse().unwrap(),
         requirement: ValidationRequirement::Dns01 {
             name: name.into(),
             value: format!("value-{id}"),

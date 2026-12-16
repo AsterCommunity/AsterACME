@@ -31,15 +31,15 @@ fn factory() -> IndividualFactory<Keys> {
 
 #[test]
 fn aliyun_marker_override_stays_within_the_fifty_character_limit() {
-    let marker = keys().marker(&"a".repeat(43));
+    let marker = keys().marker(&"a".repeat(43).parse().unwrap());
     assert_eq!(marker, format!("acme-{}", "a".repeat(43)));
     assert_eq!(marker.len(), 48);
     let factory = factory();
     let mut max_id = record();
-    max_id.publication_id = "a".repeat(45);
+    max_id.publication_id = "a".repeat(45).parse().unwrap();
     assert!(factory.start(ProviderAction::Present(max_id), None).is_ok());
     let mut too_long_id = record();
-    too_long_id.publication_id = "a".repeat(46);
+    too_long_id.publication_id = "a".repeat(46).parse().unwrap();
     assert!(
         factory
             .start(ProviderAction::Present(too_long_id), None)
@@ -50,9 +50,6 @@ fn aliyun_marker_override_stays_within_the_fifty_character_limit() {
 #[test]
 fn individual_checkpoint_and_response_boundaries_fail_closed() {
     let factory = factory();
-    let mut bad = record();
-    bad.publication_id = "bad id".into();
-    assert!(factory.start(ProviderAction::Present(bad), None).is_err());
     let invalid = RecoveryState {
         version: 2,
         data: json!({}),

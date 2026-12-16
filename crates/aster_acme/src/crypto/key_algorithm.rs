@@ -1,72 +1,34 @@
 //! Shared account/certificate key choices, generation and PKCS#8 validation.
 use crate::crypto::CryptoError;
 use rcgen::{KeyPair, PublicKeyData as _};
-use serde::{Deserialize, Serialize};
 use x509_parser::prelude::FromDer as _;
 
-/// Algorithms this client can generate. Each CA decides which account JWS and CSR keys it accepts.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum KeyAlgorithm {
-    /// ECDSA P-256 with SHA-256 CSR signatures.
-    #[default]
-    EcdsaP256,
-    /// ECDSA P-384 with SHA-384 CSR signatures.
-    EcdsaP384,
-    /// ECDSA P-521 with SHA-512 CSR signatures.
-    EcdsaP521,
-    /// Ed25519 certificate key and CSR signature.
-    Ed25519,
-    /// RSA 2048 with PKCS#1 SHA-256 CSR signatures.
-    #[serde(rename = "rsa-2048")]
-    Rsa2048,
-    /// RSA 3072 with PKCS#1 SHA-256 CSR signatures.
-    #[serde(rename = "rsa-3072")]
-    Rsa3072,
-    /// RSA 4096 with PKCS#1 SHA-256 CSR signatures.
-    #[serde(rename = "rsa-4096")]
-    Rsa4096,
-    /// RSA 8192; generation can be expensive and CA acceptance varies.
-    #[serde(rename = "rsa-8192")]
-    Rsa8192,
+aster_forge_macros::str_enum! {
+    /// Algorithms this client can generate. Each CA decides which account JWS and CSR keys it accepts.
+    /// The value is the stable configuration and CLI spelling.
+    #[derive(Default)]
+    pub enum KeyAlgorithm {
+        /// ECDSA P-256 with SHA-256 CSR signatures.
+        #[default]
+        EcdsaP256 => "ecdsa-p256",
+        /// ECDSA P-384 with SHA-384 CSR signatures.
+        EcdsaP384 => "ecdsa-p384",
+        /// ECDSA P-521 with SHA-512 CSR signatures.
+        EcdsaP521 => "ecdsa-p521",
+        /// Ed25519 certificate key and CSR signature.
+        Ed25519 => "ed25519",
+        /// RSA 2048 with PKCS#1 SHA-256 CSR signatures.
+        Rsa2048 => "rsa-2048",
+        /// RSA 3072 with PKCS#1 SHA-256 CSR signatures.
+        Rsa3072 => "rsa-3072",
+        /// RSA 4096 with PKCS#1 SHA-256 CSR signatures.
+        Rsa4096 => "rsa-4096",
+        /// RSA 8192; generation can be expensive and CA acceptance varies.
+        Rsa8192 => "rsa-8192",
+    }
 }
 
 impl KeyAlgorithm {
-    /// Supported generation choices; not an assertion about a particular CA.
-    pub const ALL: [Self; 8] = [
-        Self::EcdsaP256,
-        Self::EcdsaP384,
-        Self::EcdsaP521,
-        Self::Ed25519,
-        Self::Rsa2048,
-        Self::Rsa3072,
-        Self::Rsa4096,
-        Self::Rsa8192,
-    ];
-
-    /// Stable configuration and CLI spelling.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::EcdsaP256 => "ecdsa-p256",
-            Self::EcdsaP384 => "ecdsa-p384",
-            Self::EcdsaP521 => "ecdsa-p521",
-            Self::Ed25519 => "ed25519",
-            Self::Rsa2048 => "rsa-2048",
-            Self::Rsa3072 => "rsa-3072",
-            Self::Rsa4096 => "rsa-4096",
-            Self::Rsa8192 => "rsa-8192",
-        }
-    }
-
-    /// Parse an exact supported configuration name.
-    #[must_use]
-    pub fn from_name(value: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|algorithm| algorithm.name() == value)
-    }
-
     pub(crate) fn generate(self) -> Result<KeyPair, CryptoError> {
         use aws_lc_rs::{
             encoding::AsDer as _,

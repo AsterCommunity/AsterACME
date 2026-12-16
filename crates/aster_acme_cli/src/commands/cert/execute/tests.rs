@@ -364,14 +364,20 @@ async fn renewal_material_logs_name_before_ca_for_each_batch_item() {
     use aster_acme::issuance::progress::{IssueEvent, IssueObserver};
     let temp = tempfile::tempdir().unwrap();
     let options = AccountArgs {
-        data_dir: Some(temp.path().into()),
-        ca_directory: Some("https://ca.example/directory".into()),
+        local: crate::common::args::LocalArgs {
+            data_dir: Some(temp.path().into()),
+            ..Default::default()
+        },
+        selection: crate::common::context::AccountSelection {
+            ca_directory: Some("https://ca.example/directory".into()),
+            ..Default::default()
+        },
         ..AccountArgs::default()
     };
-    let context = CliSettings::load(&options)
+    let context = CliSettings::load(options.local.data_dir.as_deref())
         .await
         .unwrap()
-        .account(&options)
+        .account(&options.selection)
         .await
         .unwrap();
     let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
@@ -436,14 +442,20 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
     use aster_acme_cli_storage::issuance::RenewalPreparation;
     let temp = tempfile::tempdir().unwrap();
     let options = AccountArgs {
-        data_dir: Some(temp.path().into()),
-        ca_directory: Some("https://ca.example/directory".into()),
+        local: crate::common::args::LocalArgs {
+            data_dir: Some(temp.path().into()),
+            ..Default::default()
+        },
+        selection: crate::common::context::AccountSelection {
+            ca_directory: Some("https://ca.example/directory".into()),
+            ..Default::default()
+        },
         ..AccountArgs::default()
     };
-    let context = CliSettings::load(&options)
+    let context = CliSettings::load(options.local.data_dir.as_deref())
         .await
         .unwrap()
-        .account(&options)
+        .account(&options.selection)
         .await
         .unwrap();
     let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));

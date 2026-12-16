@@ -30,20 +30,32 @@ pub(crate) struct HttpArgs {
 
 /// Account names are local storage identifiers, shared by account targets and cert -a.
 pub(crate) fn parse_account_name(value: &str) -> Result<String, String> {
-    if aster_acme_cli_storage::account::valid_account_name(value) {
-        Ok(value.to_owned())
-    } else {
-        Err("Use 1–64 ASCII letters, digits, hyphens or underscores for the account name.".into())
-    }
+    value
+        .parse::<aster_acme_core::local_name::AccountName>()
+        .map(String::from)
+        .map_err(|_| {
+            "Use 1–64 ASCII letters, digits, hyphens or underscores for the account name.".into()
+        })
+}
+
+/// The one parser for a closed `str_enum!` value: clap lists the values and
+/// the type's own `FromStr` builds it, so there is no second spelling table.
+pub(crate) fn closed_value_parser<T>(
+    values: &'static [T],
+    name: fn(T) -> &'static str,
+) -> impl clap::builder::TypedValueParser<Value = T>
+where
+    T: std::str::FromStr + Copy + Clone + Send + Sync + 'static,
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    clap::builder::TypedValueParser::try_map(
+        clap::builder::PossibleValuesParser::new(values.iter().map(|value| name(*value))),
+        |value: String| value.parse::<T>(),
+    )
 }
 
 pub(crate) fn key_algorithm_parser() -> impl clap::builder::TypedValueParser<Value = KeyAlgorithm> {
-    clap::builder::TypedValueParser::try_map(
-        clap::builder::PossibleValuesParser::new(KeyAlgorithm::ALL.map(KeyAlgorithm::name)),
-        |value: String| {
-            KeyAlgorithm::from_name(&value).ok_or_else(|| "unknown key algorithm".to_owned())
-        },
-    )
+    closed_value_parser(KeyAlgorithm::ALL, KeyAlgorithm::as_str)
 }
 
 #[cfg(test)]

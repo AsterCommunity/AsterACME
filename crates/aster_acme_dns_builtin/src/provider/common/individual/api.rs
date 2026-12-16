@@ -66,13 +66,13 @@ pub(in crate::provider) enum RecordMarking {
 
 pub(in crate::provider) trait IndividualApi: Send + Sync {
     const MARKING: RecordMarking;
-    fn marker(&self, publication_id: &str) -> String {
+    fn marker(&self, publication_id: &aster_acme_dns::PublicationId) -> String {
         publication(publication_id)
     }
     fn validate_marker(&self, _marker: &str) -> Result<(), ProviderError> {
         Ok(())
     }
-    fn owns_marker(&self, marker: &str, publication_id: &str) -> bool {
+    fn owns_marker(&self, marker: &str, publication_id: &aster_acme_dns::PublicationId) -> bool {
         matches_publication(marker, publication_id)
     }
     fn is_publication_marker(&self, marker: &str) -> bool {

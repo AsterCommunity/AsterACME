@@ -1,7 +1,6 @@
 //! Reload attempts, durable outcomes and retry scheduling.
 
 use crate::commands::cert::deployment::execution::Execution;
-use crate::commands::cert::deployment::publication::uncertain;
 use crate::commands::cert::deployment::reload;
 use crate::commands::cert::deployment::{MAX_BACKOFF, record_event};
 use crate::commands::cert::{progress::Progress, report::DeploymentEvent};
@@ -111,7 +110,8 @@ pub(super) async fn settle_reload_attempt(
     execution: Option<&Execution>,
 ) -> CliResult<bool> {
     if !result.started
-        && (uncertain(previous) || execution.is_some_and(|execution| execution.check().is_err()))
+        && (previous.phase.reload_uncertain()
+            || execution.is_some_and(|execution| execution.check().is_err()))
     {
         session.restore_checkpoint(previous).await?;
         return Err(
