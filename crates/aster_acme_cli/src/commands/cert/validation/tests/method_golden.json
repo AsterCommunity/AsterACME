@@ -1,0 +1,51 @@
+[
+  {
+    "cli": "dns_provider",
+    "id": "dns_provider",
+    "json": "\"dns_provider\"",
+    "toml": "value = \"dns_provider\"\n",
+    "variant": "DnsProvider"
+  },
+  {
+    "cli": "manual_dns",
+    "id": "manual_dns",
+    "json": "\"manual_dns\"",
+    "toml": "value = \"manual_dns\"\n",
+    "variant": "ManualDns"
+  },
+  {
+    "cli": "dns_persist",
+    "id": "dns_persist",
+    "json": "\"dns_persist\"",
+    "toml": "value = \"dns_persist\"\n",
+    "variant": "DnsPersist"
+  },
+  {
+    "cli": "manual_http",
+    "id": "manual_http",
+    "json": "\"manual_http\"",
+    "toml": "value = \"manual_http\"\n",
+    "variant": "ManualHttp"
+  },
+  {
+    "cli": "webroot",
+    "id": "webroot",
+    "json": "\"webroot\"",
+    "toml": "value = \"webroot\"\n",
+    "variant": "Webroot"
+  },
+  {
+    "cli": "standalone",
+    "id": "standalone",
+    "json": "\"standalone\"",
+    "toml": "value = \"standalone\"\n",
+    "variant": "Standalone"
+  },
+  {
+    "cli": "tls_alpn",
+    "id": "tls_alpn",
+    "json": "\"tls_alpn\"",
+    "toml": "value = \"tls_alpn\"\n",
+    "variant": "TlsAlpn"
+  }
+]

@@ -1,7 +1,7 @@
 //! Renewal eligibility and recovery from saved observations; no clocks, locks or files.
 use crate::crypto::key_algorithm::KeyAlgorithm;
 use crate::issuance::{IssueError, IssueRecord, RenewalPredecessor, RenewalRetryState};
-use aster_acme_core::renewal::{RenewalDecision, RetryAdmission, renewal_decision};
+use aster_acme_core::renewal::{PendingRenewal, RenewalDecision, RetryAdmission, renewal_decision};
 use time::OffsetDateTime;
 
 /// Failure evidence the execution host asks the storage session to checkpoint.
@@ -90,8 +90,8 @@ pub enum AdmissionError {
     /// the caller resumes the unfinished renewal with its own algorithm or removes it.
     #[error(
         "an unfinished renewal uses {}; resume it with that key type or remove it before requesting {}",
-        pending.name(),
-        requested.name()
+        pending.as_str(),
+        requested.as_str()
     )]
     KeyAlgorithmConflict {
         /// Algorithm of the unfinished renewal's fixed key and CSR.
@@ -145,14 +145,18 @@ pub fn request(
             RetryAdmission::Ready => {}
         }
     }
-    let pending = generations.iter().any(|record| {
+    let pending = if generations.iter().any(|record| {
         record.resume_candidate()
             && !record.expired(now)
             && record
                 .renewal_of
                 .as_ref()
                 .is_some_and(|previous| previous.operation_id == current.operation_id)
-    });
+    }) {
+        PendingRenewal::Exists
+    } else {
+        PendingRenewal::Absent
+    };
     let due = current
         .renewal
         .as_ref()

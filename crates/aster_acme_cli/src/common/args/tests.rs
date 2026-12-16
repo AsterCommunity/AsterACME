@@ -153,10 +153,10 @@ fn json_and_yes_do_not_imply_terms_force_or_other_confirmation() {
 fn account_key_choices_share_certificate_spellings_and_only_apply_to_registration_or_rotation() {
     use crate::commands::account::args::AccountCommand;
     use aster_acme::crypto::key_algorithm::KeyAlgorithm;
-    for algorithm in KeyAlgorithm::ALL {
+    for algorithm in KeyAlgorithm::ALL.iter().copied() {
         for command in ["register", "rotate-key"] {
             let args =
-                Args::try_parse_from(["aster-acme", "account", command, "-k", algorithm.name()])
+                Args::try_parse_from(["aster-acme", "account", command, "-k", algorithm.as_str()])
                     .unwrap();
             let Command::Account { command } = args.command else {
                 panic!("expected account");

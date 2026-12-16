@@ -9,7 +9,6 @@ use reqwest::{
     Method, StatusCode,
     header::{HeaderMap, LOCATION, RETRY_AFTER},
 };
-use serde::Serialize;
 use thiserror::Error;
 use tokio::sync::Mutex;
 
@@ -624,26 +623,18 @@ async fn send(
     Ok(response)
 }
 
-pub(crate) fn response_location(
-    response: &AcmeResponse,
-    options: &TransportOptions,
-) -> Result<AcmeUrl, TransportError> {
-    let value = response
-        .headers
-        .get(LOCATION)
-        .and_then(|v| v.to_str().ok())
-        .ok_or(TransportError::MissingLocation)?;
-    let url = AcmeUrl::new(value).map_err(|_| TransportError::MissingLocation)?;
-    check_transport(&url, options)?;
-    Ok(url)
-}
-
 impl AcmeClient {
-    pub(crate) fn account_location(
-        &self,
-        response: &AcmeResponse,
-    ) -> Result<AcmeUrl, TransportError> {
-        response_location(response, &self.options)
+    /// The created resource's `Location` (account or order), held to the same
+    /// transport policy as every other ACME URL.
+    pub(crate) fn location(&self, response: &AcmeResponse) -> Result<AcmeUrl, TransportError> {
+        let value = response
+            .headers
+            .get(LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or(TransportError::MissingLocation)?;
+        let url = AcmeUrl::new(value).map_err(|_| TransportError::MissingLocation)?;
+        check_transport(&url, &self.options)?;
+        Ok(url)
     }
 }
 
@@ -737,10 +728,6 @@ fn response_error(response: &AcmeResponse) -> TransportError {
 }
 
 /// Encode public payloads for account requests.
-pub(crate) fn json_payload(value: &impl Serialize) -> Result<Vec<u8>, TransportError> {
-    Ok(serde_json::to_vec(value)?)
-}
-
 /// Parse the CA scheduling hint once for both errors and successful resource responses.
 pub(crate) fn retry_after(headers: &HeaderMap) -> Option<RetryAfter> {
     headers

@@ -2,7 +2,7 @@
 use crate::commands::provider::{
     args::{AddArgs, ProviderCommand, UpdateArgs},
     interaction,
-    report::{CleanupView, ProviderReport, view},
+    report::{CleanupStatus, CleanupView, ProviderReport, view},
     runtime,
 };
 use crate::common::{context::CliSettings, error::CliResult, output::safe, terminal};
@@ -15,19 +15,13 @@ pub(crate) async fn execute(
 ) -> CliResult<ProviderReport> {
     let local = command.local().clone();
     let interactive = terminal::interactive(local.json);
-    let settings = CliSettings::load(&local.into()).await?;
+    let settings = CliSettings::load(local.data_dir.as_deref()).await?;
     let store =
         aster_acme_cli_storage::provider::ProviderProfileStore::new(settings.data_dir.clone());
     match command {
-        ProviderCommand::Backends(_) => Ok(ProviderReport {
-            backends: runtime::registry()?.descriptors(),
-            operation: "backends",
-            profiles: Vec::new(),
-            removed: None,
-            cleanup: Vec::new(),
-            cancelled: false,
-            incomplete: false,
-        }),
+        ProviderCommand::Backends(_) => {
+            Ok(ProviderReport::Backends(runtime::registry()?.descriptors()))
+        }
         ProviderCommand::Add(args) => add_profile(args, &store, interactive, cli).await,
         ProviderCommand::List(_) => {
             let names = store.names().await?;
@@ -39,31 +33,15 @@ pub(crate) async fn execute(
                     store.get(name).await?,
                 ));
             }
-            Ok(ProviderReport {
-                backends: Vec::new(),
-                operation: "listed",
-                profiles,
-                removed: None,
-                cleanup: Vec::new(),
-                cancelled: false,
-                incomplete: false,
-            })
+            Ok(ProviderReport::Listed(profiles))
         }
         ProviderCommand::Show(args) => {
             let name = target(args.name, &store, &cli.output, "show", interactive).await?;
-            Ok(ProviderReport {
-                backends: Vec::new(),
-                operation: "shown",
-                profiles: vec![view(
-                    name.clone(),
-                    store.path(&name)?,
-                    store.get(name).await?,
-                )],
-                removed: None,
-                cleanup: Vec::new(),
-                cancelled: false,
-                incomplete: false,
-            })
+            Ok(ProviderReport::Shown(Box::new(view(
+                name.clone(),
+                store.path(&name)?,
+                store.get(name).await?,
+            ))))
         }
         ProviderCommand::Update(args) => update_profile(args, &store, interactive, cli).await,
         ProviderCommand::Cleanup(args) => {
@@ -125,15 +103,11 @@ async fn add_profile(
         .require(&profile.backend_id)?
         .validate(&(&profile).into())?;
     store.add(name.clone(), profile.clone()).await?;
-    Ok(ProviderReport {
-        backends: Vec::new(),
-        operation: "added",
-        profiles: vec![view(name.clone(), store.path(&name)?, profile)],
-        removed: None,
-        cleanup: Vec::new(),
-        cancelled: false,
-        incomplete: false,
-    })
+    Ok(ProviderReport::Added(Box::new(view(
+        name.clone(),
+        store.path(&name)?,
+        profile,
+    ))))
 }
 
 async fn update_profile(
@@ -201,15 +175,11 @@ async fn update_profile(
         )?;
         save_interactive_edit(store, name.clone(), expected, edited).await?
     };
-    Ok(ProviderReport {
-        backends: Vec::new(),
-        operation: "updated",
-        profiles: vec![view(name.clone(), store.path(&name)?, profile)],
-        removed: None,
-        cleanup: Vec::new(),
-        cancelled: false,
-        incomplete: false,
-    })
+    Ok(ProviderReport::Updated(Box::new(view(
+        name.clone(),
+        store.path(&name)?,
+        profile,
+    ))))
 }
 
 pub(super) async fn save_interactive_edit(
@@ -245,15 +215,7 @@ async fn remove_profile(
         &cli.output,
     )?;
     store.remove(name.clone()).await?;
-    Ok(ProviderReport {
-        backends: Vec::new(),
-        operation: "removed",
-        profiles: Vec::new(),
-        removed: Some(name),
-        cleanup: Vec::new(),
-        cancelled: false,
-        incomplete: false,
-    })
+    Ok(ProviderReport::Removed(name))
 }
 
 async fn cleanup_profile(
@@ -274,16 +236,10 @@ async fn cleanup_profile(
         deadline: std::time::Instant::now() + Duration::from_secs(300),
     };
     let mut cleanup = Vec::new();
-    let mut interrupted = false;
     let mut incomplete = false;
     for record in records.into_iter().filter(|record| {
-        aster_acme_cli_storage::issuance::ProviderSolverId::from_saved_id(&record.solver_id)
-            == aster_acme_cli_storage::issuance::ProviderSolverId::Current
-            && record
-                .solver_config
-                .get("provider_instance_id")
-                .and_then(serde_json::Value::as_str)
-                == Some(name)
+        aster_acme_cli_storage::issuance::SavedSolver::of(&record.solver_id, &record.solver_config)
+            .uses_profile(name)
             && record
                 .authorizations
                 .iter()
@@ -291,7 +247,6 @@ async fn cleanup_profile(
             && record.publication_cleanup_eligible(time::OffsetDateTime::now_utc())
     }) {
         if execution.check().is_err() {
-            interrupted = true;
             incomplete = true;
             break;
         }
@@ -330,16 +285,16 @@ async fn cleanup_profile(
             error: result.err().map(|error| error.to_string()),
         });
     }
-    Ok(ProviderReport {
-        backends: Vec::new(),
-        operation: "cleanup",
-        profiles: Vec::new(),
-        removed: None,
-        cleanup,
-        cancelled: interrupted
-            || execution.cancellation.is_cancelled()
-            || execution.deadline <= std::time::Instant::now(),
-        incomplete,
+    let status = if incomplete {
+        CleanupStatus::Incomplete
+    } else if execution.check().is_err() {
+        CleanupStatus::Cancelled
+    } else {
+        CleanupStatus::Complete
+    };
+    Ok(ProviderReport::Cleanup {
+        entries: cleanup,
+        status,
     })
 }
 

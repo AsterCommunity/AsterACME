@@ -1,6 +1,6 @@
 //! Validated DNS names, IP addresses and ACME identifier representations.
 
-use aster_acme_protocol::order::WireIdentifier;
+use aster_acme_protocol::order::{IdentifierType, WireIdentifier};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr as _;
@@ -366,10 +366,10 @@ impl From<Identifier> for String {
 impl TryFrom<WireIdentifier> for Identifier {
     type Error = IdentifierError;
     fn try_from(value: WireIdentifier) -> Result<Self, Self::Error> {
-        match value.kind.as_str() {
-            "dns" => Ok(Self::Dns(DnsIdentifier::new(&value.value)?)),
-            "ip" => Ok(Self::Ip(IpIdentifier::new(&value.value)?)),
-            _ => Err(IdentifierError::UnsupportedType(value.kind)),
+        match value.kind {
+            IdentifierType::Dns => Ok(Self::Dns(DnsIdentifier::new(&value.value)?)),
+            IdentifierType::Ip => Ok(Self::Ip(IpIdentifier::new(&value.value)?)),
+            IdentifierType::Unknown(kind) => Err(IdentifierError::UnsupportedType(kind)),
         }
     }
 }
@@ -378,12 +378,12 @@ impl From<&Identifier> for WireIdentifier {
     fn from(value: &Identifier) -> Self {
         match value {
             Identifier::Dns(dns) => Self {
-                kind: "dns".into(),
+                kind: IdentifierType::Dns,
                 value: dns.value(),
                 extensions: std::collections::BTreeMap::new(),
             },
             Identifier::Ip(ip) => Self {
-                kind: "ip".into(),
+                kind: IdentifierType::Ip,
                 value: ip.value(),
                 extensions: std::collections::BTreeMap::new(),
             },

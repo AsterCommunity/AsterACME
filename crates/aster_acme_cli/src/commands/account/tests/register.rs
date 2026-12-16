@@ -26,11 +26,19 @@ async fn existing_registration_requires_confirmation_before_any_mutation_or_http
     let key_path = temp.path().join("accounts/default/account-key.pk8");
     let before = [&config_path, &record_path, &key_path].map(|path| std::fs::read(path).unwrap());
     let options = || AccountArgs {
-        data_dir: Some(temp.path().into()),
-        contact: vec!["change@example.com".into()],
-        accept_terms: true,
-        json: true,
-        request_timeout: Some(1),
+        local: crate::common::args::LocalArgs {
+            data_dir: Some(temp.path().into()),
+            json: true,
+        },
+        register: crate::commands::account::args::RegisterInput {
+            contact: vec!["change@example.com".into()],
+            accept_terms: true,
+            ..Default::default()
+        },
+        http: crate::common::args::HttpArgs {
+            request_timeout: Some(1),
+            ..Default::default()
+        },
         ..AccountArgs::default()
     };
     let error = execute::execute(
@@ -97,11 +105,23 @@ async fn registration_saves_explicit_contact_before_discovery_failure() {
         execute::execute(
             AccountCommand::Register(
                 AccountArgs {
-                    data_dir: Some(temp.path().into()),
-                    ca_directory: Some(directory.as_str().into()),
-                    contact: vec!["you@example.com".into()],
-                    accept_terms: true,
-                    request_timeout: Some(1),
+                    local: crate::common::args::LocalArgs {
+                        data_dir: Some(temp.path().into()),
+                        ..Default::default()
+                    },
+                    selection: crate::common::context::AccountSelection {
+                        ca_directory: Some(directory.as_str().into()),
+                        ..Default::default()
+                    },
+                    register: crate::commands::account::args::RegisterInput {
+                        contact: vec!["you@example.com".into()],
+                        accept_terms: true,
+                        ..Default::default()
+                    },
+                    http: crate::common::args::HttpArgs {
+                        request_timeout: Some(1),
+                        ..Default::default()
+                    },
                     ..AccountArgs::default()
                 }
                 .into()
@@ -148,7 +168,10 @@ fn registration_normalizes_cli_and_config_contacts_with_cli_precedence() {
     assert_eq!(options.contacts, ["mailto:config@example.com"]);
     let options = registration_options(
         AccountArgs {
-            contact: vec!["cli@example.com".into(), "mailto:second@example.com".into()],
+            register: crate::commands::account::args::RegisterInput {
+                contact: vec!["cli@example.com".into(), "mailto:second@example.com".into()],
+                ..Default::default()
+            },
             ..AccountArgs::default()
         },
         configured,
@@ -160,7 +183,10 @@ fn registration_normalizes_cli_and_config_contacts_with_cli_precedence() {
     );
     let options = registration_options(
         AccountArgs {
-            auto_accept_new_terms: true,
+            register: crate::commands::account::args::RegisterInput {
+                auto_accept_new_terms: true,
+                ..Default::default()
+            },
             ..AccountArgs::default()
         },
         Vec::new(),

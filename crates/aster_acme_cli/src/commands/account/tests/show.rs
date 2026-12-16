@@ -75,11 +75,18 @@ async fn show_reads_all_local_stages_without_connecting_or_changing_metadata() {
                 verify: false,
                 profiles: false,
                 options: AccountArgs {
-                    ca_directory: Some(directory.as_str().into()),
-                    data_dir: Some(temp.path().into()),
-                    name: Some("work".into()),
-                    // Invalid HTTP-only settings must not interfere with local inspection.
-                    user_agent: Some("bad\nheader".into()),
+                    selection: crate::common::context::AccountSelection {
+                        ca_directory: Some(directory.as_str().into()),
+                        name: Some("work".into()),
+                    },
+                    local: crate::common::args::LocalArgs {
+                        data_dir: Some(temp.path().into()),
+                        ..Default::default()
+                    }, // Invalid HTTP-only settings must not interfere with local inspection.
+                    http: crate::common::args::HttpArgs {
+                        user_agent: Some("bad\nheader".into()),
+                        ..Default::default()
+                    },
                     ..AccountArgs::default()
                 }
                 .into(),
@@ -169,9 +176,18 @@ async fn show_verify_attempts_network_and_retains_local_data_on_failure() {
                 verify: true,
                 profiles: false,
                 options: AccountArgs {
-                    ca_directory: Some(directory.as_str().into()),
-                    data_dir: Some(temp.path().into()),
-                    request_timeout: Some(1),
+                    selection: crate::common::context::AccountSelection {
+                        ca_directory: Some(directory.as_str().into()),
+                        ..Default::default()
+                    },
+                    local: crate::common::args::LocalArgs {
+                        data_dir: Some(temp.path().into()),
+                        ..Default::default()
+                    },
+                    http: crate::common::args::HttpArgs {
+                        request_timeout: Some(1),
+                        ..Default::default()
+                    },
                     ..AccountArgs::default()
                 }
                 .into()

@@ -79,7 +79,7 @@ impl BeforeOrder for OrderCaa<'_> {
             Request {
                 issuers: &directory.meta.caa_identities,
                 account_uri: Some(record.account_url.as_str()),
-                method: record.challenge.name(),
+                method: record.challenge.as_str(),
             },
         );
         let dns_report = self.runner.run(&checker, &names, execution).await?;

@@ -5,12 +5,9 @@ use crate::commands::cert::execute::issuance::prepare_session;
 use crate::commands::cert::execute::{IssueInput, RunMode, Start};
 use crate::commands::cert::progress::Progress;
 use crate::common::output::MessageKind;
-use crate::{
-    commands::account::args::AccountArgs,
-    common::{
-        context::{CliContext, CliSettings},
-        error::CliResult,
-    },
+use crate::common::{
+    context::{AccountSelection, CliContext, CliSettings},
+    error::CliResult,
 };
 use aster_acme::storage::account::{AccountKeyStore, AccountStore};
 use aster_acme::storage::issuance::IssueStore as _;
@@ -19,24 +16,21 @@ use aster_acme::{
     solver::ExecutionContext,
 };
 use aster_acme_cli_storage::issuance::{CliIssueStore, RenewalPreparation};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Instant};
 
 pub(in crate::commands::cert) async fn transact(
     settings: CliSettings,
-    options: AccountArgs,
+    account: AccountSelection,
     store: &CliIssueStore,
     start: Start,
-    run: &crate::commands::cert::args::RunArgs,
+    run: &crate::commands::cert::execute::RunInput,
     mode: RunMode,
     cli: &crate::common::context::CommandContext,
 ) -> CliResult<crate::commands::cert::report::CertificateResult> {
     let progress = Arc::new(Progress::new(cli.output.clone()));
     let data_dir = settings.data_dir.clone();
-    let context = settings.account(&options).await?;
-    let (operation_timeout, _, _) = run.limits(&context.config);
+    let context = settings.account(&account).await?;
+    let limits = context.config.limits(&run.limits);
     let cancellation = match &mode {
         RunMode::Single(token) | RunMode::Batch(token) => token.clone(),
     };
@@ -44,7 +38,7 @@ pub(in crate::commands::cert) async fn transact(
         .then(|| crate::common::signal::InterruptGuard::new(cancellation.clone()));
     let execution = ExecutionContext {
         cancellation,
-        deadline: Instant::now() + Duration::from_secs(operation_timeout),
+        deadline: Instant::now() + limits.operation_timeout,
     };
     let signer = context
         .store
@@ -98,8 +92,8 @@ pub(in crate::commands::cert) async fn transact(
     report_material(&context, &record, previous_algorithm, &progress)?;
     let foreground = Foreground {
         context: &context,
-        options: &options,
-        args: run,
+        run,
+        limits,
         mode,
         allow_chain_prompt,
         cli,
@@ -127,7 +121,8 @@ pub(in crate::commands::cert) async fn validate_new_provider_binding(
     let Start::Issue(IssueInput::New { request, .. }) = start else {
         return Ok(());
     };
-    let method = crate::commands::cert::validation::ValidationMethod::from_id(&request.solver_id)?;
+    let method =
+        crate::commands::cert::validation::ValidationMethod::from_saved(&request.solver_id)?;
     if method == crate::commands::cert::validation::ValidationMethod::DnsProvider {
         crate::commands::cert::validation::provider::validate_provider_binding(
             &request.solver_config,
@@ -203,7 +198,7 @@ pub(super) fn report_material(
     if record.renewal_of.is_some() {
         let change = match previous_algorithm {
             Some(previous) if previous != record.key_algorithm => {
-                format!(" (previous: {})", previous.name())
+                format!(" (previous: {})", previous.as_str())
             }
             _ => String::new(),
         };
@@ -212,7 +207,7 @@ pub(super) fn report_material(
             &format!(
                 "Renewing {} with {}{}",
                 record.name.as_str(),
-                record.key_algorithm.name(),
+                record.key_algorithm.as_str(),
                 change
             ),
         );

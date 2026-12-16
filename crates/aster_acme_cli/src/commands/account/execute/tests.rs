@@ -1,7 +1,7 @@
 //! Real account orchestration with explicit loopback transport and durable files.
 use crate::commands::account::args::{AccountArgs, AccountCommand};
 use crate::commands::account::execute::{Operation, remote};
-use crate::commands::account::mutation::update_with_transport;
+use crate::commands::account::mutation::update;
 use crate::commands::account::render;
 use crate::commands::account::report::AccountReport;
 use crate::common::context::{CliSettings, CommandContext};
@@ -80,10 +80,14 @@ impl Fixture {
 
     fn options(&self) -> AccountArgs {
         AccountArgs {
-            name: Some("work".into()),
-            data_dir: Some(self.temp.path().into()),
-            ca_directory: Some(format!("{}/directory", self.server.uri())),
-            json: true,
+            selection: crate::common::context::AccountSelection {
+                name: Some("work".into()),
+                ca_directory: Some(format!("{}/directory", self.server.uri())),
+            },
+            local: crate::common::args::LocalArgs {
+                data_dir: Some(self.temp.path().into()),
+                json: true,
+            },
             yes: true,
             ..AccountArgs::default()
         }
@@ -94,7 +98,10 @@ impl Fixture {
         options: AccountArgs,
         operation: Operation,
     ) -> crate::common::error::CliResult<AccountReport> {
-        let context = CliSettings::load(&options).await?.account(&options).await?;
+        let context = CliSettings::load(options.local.data_dir.as_deref())
+            .await?
+            .account(&options.selection)
+            .await?;
         let reused = context.store.metadata().await?.is_some();
         let signer = context
             .store
@@ -123,10 +130,10 @@ impl Fixture {
 
     async fn context(&self) -> crate::common::context::CliContext {
         let options = self.options();
-        CliSettings::load(&options)
+        CliSettings::load(options.local.data_dir.as_deref())
             .await
             .unwrap()
-            .account(&options)
+            .account(&options.selection)
             .await
             .unwrap()
     }
@@ -187,8 +194,8 @@ async fn first_acceptance_is_not_an_update_and_delegation_survives_restart_and_c
         .mount(Some("https://ca.example/terms/one"), false)
         .await;
     let mut options = fixture.options();
-    options.auto_accept_new_terms = true;
-    options.contact = vec!["admin@example.com".into()];
+    options.register.auto_accept_new_terms = true;
+    options.register.contact = vec!["admin@example.com".into()];
     let first = fixture.run(options, Operation::Register).await.unwrap();
     assert_eq!(
         render::tests::json_value(&first)["auto_accepted_terms"],
@@ -278,7 +285,7 @@ async fn unapproved_updates_fail_without_posts_or_metadata_changes_then_explicit
         .mount(Some("https://ca.example/terms/one"), false)
         .await;
     let mut options = fixture.options();
-    options.accept_terms = true;
+    options.register.accept_terms = true;
     fixture.run(options, Operation::Register).await.unwrap();
     assert!(!fixture.record().await.auto_accept_terms_updates);
     fixture
@@ -297,7 +304,7 @@ async fn unapproved_updates_fail_without_posts_or_metadata_changes_then_explicit
         before
     );
     let mut options = fixture.options();
-    options.auto_accept_new_terms = true;
+    options.register.auto_accept_new_terms = true;
     let report = fixture.run(options, Operation::Register).await.unwrap();
     assert_eq!(
         render::tests::json_value(&report)["auto_accepted_terms"],
@@ -312,7 +319,7 @@ async fn no_terms_and_recovery_do_not_invent_an_update_or_grant_consent() {
         let fixture = Fixture::new().await;
         fixture.mount(None, false).await;
         let mut options = fixture.options();
-        options.auto_accept_new_terms = opt_in;
+        options.register.auto_accept_new_terms = opt_in;
         let report = fixture.run(options, Operation::Register).await.unwrap();
         assert_eq!(
             render::tests::json_value(&report)["auto_accepted_terms"],
@@ -342,7 +349,7 @@ async fn authorized_account_reports_first_terms_url_when_ca_adds_terms_later() {
     let fixture = Fixture::new().await;
     fixture.mount(None, false).await;
     let mut options = fixture.options();
-    options.auto_accept_new_terms = true;
+    options.register.auto_accept_new_terms = true;
     let first = fixture.run(options, Operation::Register).await.unwrap();
     assert_eq!(
         render::tests::json_value(&first)["auto_accepted_terms"],
@@ -383,10 +390,10 @@ async fn terminal_terms_consent_child() {
         .mount(Some("https://ca.example/terms/one"), false)
         .await;
     let mut options = fixture.options();
-    options.json = false;
-    options.contact = vec!["admin@example.com".into()];
+    options.local.json = false;
+    options.register.contact = vec!["admin@example.com".into()];
     options.yes = mode == "yes";
-    options.accept_terms = mode == "yes";
+    options.register.accept_terms = mode == "yes";
     let result = fixture.run(options, Operation::Register).await;
     if mode == "cancel" {
         assert!(
@@ -419,16 +426,16 @@ async fn contact_updates_preserve_terms_delegation_without_reporting_automatic_a
         .mount(Some("https://ca.example/terms/one"), false)
         .await;
     let mut options = fixture.options();
-    options.auto_accept_new_terms = true;
+    options.register.auto_accept_new_terms = true;
     fixture.run(options, Operation::Register).await.unwrap();
     fixture
         .mount(Some("https://ca.example/terms/two"), true)
         .await;
     let options = fixture.options();
-    let context = CliSettings::load(&options)
+    let context = CliSettings::load(options.local.data_dir.as_deref())
         .await
         .unwrap()
-        .account(&options)
+        .account(&options.selection)
         .await
         .unwrap();
     let signer = context
@@ -481,14 +488,14 @@ async fn enabled_delegation_unblocks_ensure_after_a_terms_change() {
         .mount(Some("https://ca.example/terms/one"), false)
         .await;
     let mut options = fixture.options();
-    options.contact = vec!["admin@example.com".into()];
-    options.accept_terms = true;
+    options.register.contact = vec!["admin@example.com".into()];
+    options.register.accept_terms = true;
     fixture.run(options, Operation::Register).await.unwrap();
     assert!(!fixture.record().await.auto_accept_terms_updates);
 
     let context = fixture.context().await;
     let before = fixture.posts().await;
-    let report = update_with_transport(
+    let report = update(
         fixture.update_args(true, false),
         &context,
         TransportOptions {
@@ -563,14 +570,14 @@ async fn disabled_delegation_blocks_ensure_until_explicit_consent() {
         .mount(Some("https://ca.example/terms/one"), false)
         .await;
     let mut options = fixture.options();
-    options.accept_terms = true;
+    options.register.accept_terms = true;
     fixture.run(options, Operation::Register).await.unwrap();
     let context = fixture.context().await;
     let transport = TransportOptions {
         allow_loopback_http: true,
         ..TransportOptions::default()
     };
-    update_with_transport(
+    update(
         fixture.update_args(true, false),
         &context,
         transport.clone(),
@@ -578,7 +585,7 @@ async fn disabled_delegation_blocks_ensure_until_explicit_consent() {
     )
     .await
     .unwrap();
-    update_with_transport(
+    update(
         fixture.update_args(false, true),
         &context,
         transport,

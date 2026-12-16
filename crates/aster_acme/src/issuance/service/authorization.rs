@@ -6,7 +6,6 @@ use crate::issuance::publication::{checkpoint, outstanding_publications};
 use crate::issuance::service::response::require_status;
 use crate::issuance::service::{
     IssueService,
-    execution::{bounded, check},
     response::{schedule, schedule_retry},
 };
 use crate::issuance::{
@@ -17,7 +16,7 @@ use crate::storage::issuance::IssueSession;
 use crate::{
     challenge::PublicationAccountProof,
     identifier::authorization_identifier,
-    transport::{NotSent, SubmissionOutcome, json_payload},
+    transport::{NotSent, SubmissionOutcome, TransportError},
 };
 use aster_acme_core::{
     machine::{ChallengeAction, challenge_action},
@@ -132,7 +131,10 @@ impl IssueService {
             }) {
                 continue;
             }
-            bounded(execution, self.authorization(record, &url)).await?;
+            execution
+                .context
+                .run(self.authorization(record, &url))
+                .await??;
         }
         // Retain expiry/failure observations even when preparation cannot continue.
         session.save(record).await?;
@@ -150,7 +152,10 @@ impl IssueService {
         if !outstanding.is_empty() {
             match record.challenge.publication_account_proof() {
                 PublicationAccountProof::ActiveAccount => {
-                    bounded(execution, self.verify_account_control(record)).await?;
+                    execution
+                        .context
+                        .run(self.verify_account_control(record))
+                        .await??;
                 }
                 PublicationAccountProof::NotRequired => {}
             }
@@ -233,7 +238,7 @@ impl IssueService {
         execution: &IssueExecution,
     ) -> Result<(), IssueError> {
         for index in 0..record.authorizations.len() {
-            check(execution)?;
+            execution.context.check()?;
             let auth = &record.authorizations[index];
             if !matches!(auth.resource.status, AuthorizationStatus::Pending) {
                 continue;
@@ -261,16 +266,16 @@ impl IssueService {
                     {
                         return Err(IssueError::Expired);
                     }
-                    let payload = json_payload(&AcknowledgeRequest {})?;
-                    let outcome = bounded(
-                        execution,
-                        self.submit(&url, &payload, || async {
+                    let payload =
+                        serde_json::to_vec(&AcknowledgeRequest {}).map_err(TransportError::Json)?;
+                    let outcome = execution
+                        .context
+                        .run(self.submit(&url, &payload, || async {
                             record.authorizations[index].acknowledgement =
                                 SubmissionState::Submitted;
                             session.save(record).await
-                        }),
-                    )
-                    .await?;
+                        }))
+                        .await??;
                     let response = match outcome {
                         SubmissionOutcome::Accepted(response) => response,
                         SubmissionOutcome::NotSent(NotSent::Preparation(error)) => {

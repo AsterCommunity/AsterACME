@@ -317,9 +317,8 @@ pub(super) fn recover_committed_download(
         return Ok(());
     }
     let mut committed = read_journal(&generation.join("operation.toml"))?;
-    if committed.operation_id != record.operation_id
-        || committed.name != record.name
-        || !config.cert.matches_record(&committed)
+    if committed.generation_identity() != record.generation_identity()
+        || config.cert.identity() != committed.definition_identity()
     {
         return Err(corrupt(
             StoreFile::Journal,

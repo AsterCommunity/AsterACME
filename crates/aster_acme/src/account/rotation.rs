@@ -4,7 +4,7 @@ use crate::account::{AccountError, AccountRecord, AccountService};
 use crate::storage::account::{AccountRotation, AccountRotationStore};
 use crate::{
     crypto::JwsSigner,
-    transport::{NotSent, SubmissionOutcome, json_payload},
+    transport::{NotSent, SubmissionOutcome, TransportError},
 };
 use aster_acme_core::account::{AccountAction, AccountOperation, KeyRotation, KeyRotationPhase};
 use aster_acme_protocol::account::AccountObject;
@@ -216,7 +216,7 @@ impl AccountService {
             phase: KeyRotationPhase::Prepared,
         });
         session.save(record).await?;
-        let payload = json_payload(&inner)?;
+        let payload = serde_json::to_vec(&inner).map_err(TransportError::Json)?;
         let prepared = |record: &mut AccountRecord| {
             record.key_rotation = Some(KeyRotation {
                 new_thumbprint: new_thumbprint.clone(),

@@ -224,21 +224,35 @@ fn execution_limit_precedence_is_cli_then_config_then_builtin() {
         };
         args.run
     }
+    fn limits(
+        run: &crate::commands::cert::args::RunArgs,
+        config: &crate::config::Config,
+    ) -> (u64, u32, u64) {
+        let limits = config.limits(&run.input().limits);
+        (
+            limits.operation_timeout.as_secs(),
+            limits.max_polls,
+            limits.poll_interval.as_secs(),
+        )
+    }
     let defaults = crate::config::Config::default();
-    assert_eq!(args(&[]).limits(&defaults), (600, 30, 5));
+    assert_eq!(limits(&args(&[]), &defaults), (600, 30, 5));
     let config = crate::config::Config {
         operation_timeout: Some(120),
         max_polls: Some(12),
         ..defaults
     };
-    assert_eq!(args(&[]).limits(&config), (120, 12, 5));
+    assert_eq!(limits(&args(&[]), &config), (120, 12, 5));
     assert_eq!(
-        args(&["--operation-timeout", "90"]).limits(&config),
+        limits(&args(&["--operation-timeout", "90"]), &config),
         (90, 12, 5)
     );
-    assert_eq!(args(&["--max-polls", "10"]).limits(&config), (120, 10, 5));
+    assert_eq!(limits(&args(&["--max-polls", "10"]), &config), (120, 10, 5));
     assert_eq!(
-        args(&["--operation-timeout", "90", "--max-polls", "10"]).limits(&config),
+        limits(
+            &args(&["--operation-timeout", "90", "--max-polls", "10"]),
+            &config
+        ),
         (90, 10, 5)
     );
     for flag in ["--timeout", "--wait-timeout"] {
@@ -270,13 +284,24 @@ fn poll_interval_cli_overrides_config_and_does_not_leak_into_read_only_commands(
         };
         options.run
     }
+    fn limits(
+        run: &crate::commands::cert::args::RunArgs,
+        config: &crate::config::Config,
+    ) -> (u64, u32, u64) {
+        let limits = config.limits(&run.input().limits);
+        (
+            limits.operation_timeout.as_secs(),
+            limits.max_polls,
+            limits.poll_interval.as_secs(),
+        )
+    }
     let config = crate::config::Config {
         poll_interval: Some(8),
         ..crate::config::Config::default()
     };
-    assert_eq!(run(&[]).limits(&crate::config::Config::default()).2, 5);
-    assert_eq!(run(&[]).limits(&config).2, 8);
-    assert_eq!(run(&["--poll-interval", "12"]).limits(&config).2, 12);
+    assert_eq!(limits(&run(&[]), &crate::config::Config::default()).2, 5);
+    assert_eq!(limits(&run(&[]), &config).2, 8);
+    assert_eq!(limits(&run(&["--poll-interval", "12"]), &config).2, 12);
     for value in ["0", "301", "-1", "slow"] {
         assert!(
             crate::app::Args::try_parse_from([
@@ -578,7 +603,7 @@ fn only_saved_noninteractive_validation_methods_are_eligible_for_automatic_renew
         (ValidationMethod::ManualDns, false),
         (ValidationMethod::ManualHttp, false),
     ] {
-        assert_eq!(method.automatic(), eligible, "{}", method.id());
+        assert_eq!(method.automatic(), eligible, "{}", method.as_str());
     }
     let mut record: aster_acme::issuance::IssueRecord = serde_json::from_value(serde_json::json!({
         "key_algorithm":"ecdsa-p256","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"example.com",
@@ -593,7 +618,7 @@ fn only_saved_noninteractive_validation_methods_are_eligible_for_automatic_renew
         ValidationMethod::DnsPersist,
         ValidationMethod::ManualHttp,
     ] {
-        record.solver_id = method.id().into();
+        record.solver_id = method.as_str().into();
         record.challenge = method.kind();
         assert_eq!(
             ValidationMethod::from_record(&record).unwrap().automatic(),
@@ -686,7 +711,7 @@ pub(crate) fn publications(
                 identifier: aster_acme::identifier::Identifier::Dns(
                     aster_acme::identifier::DnsIdentifier::new("example.com").unwrap(),
                 ),
-                publication_id: format!("test-publication-{index}"),
+                publication_id: format!("test-publication-{index}").parse().unwrap(),
                 requirement: requirement.clone(),
                 receipt: None,
                 plan: None,
@@ -694,12 +719,13 @@ pub(crate) fn publications(
         )
         .collect()
 }
+mod method_golden;
 
 #[test]
 fn an_unknown_saved_implementation_is_an_unusable_validation_configuration() {
     use aster_acme::issuance::{IssueError, PublicationError};
     assert!(matches!(
-        ValidationMethod::from_id("retired_solver"),
+        ValidationMethod::from_saved("retired_solver"),
         Err(IssueError::Publication(
             PublicationError::Configuration { .. }
         ))

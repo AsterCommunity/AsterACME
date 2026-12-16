@@ -3,26 +3,24 @@
 use crate::commands::cert::args::CertCommand;
 use crate::commands::cert::execute::inspection::show;
 use crate::commands::cert::execute::issuance::issue;
-use crate::common::args::{HttpArgs, LocalArgs};
-use crate::{
-    commands::account::args::AccountArgs,
-    common::{context::CliSettings, error::CliResult},
-};
+use crate::common::args::HttpArgs;
+use crate::common::{context::CliSettings, error::CliResult};
+use crate::config::LimitOverrides;
 use aster_acme::issuance::{CertificateName, IssueRecord, IssueRequest};
 use aster_acme::storage::issuance::IssueStore;
 use aster_acme::storage::query::{IssueQuery, IssueView};
 use aster_acme_cli_storage::issuance::CliIssueStore;
 use tokio_util::sync::CancellationToken;
 
-pub(super) fn options(local: &LocalArgs, http: &HttpArgs, account: Option<String>) -> AccountArgs {
-    AccountArgs {
-        data_dir: local.data_dir.clone(),
-        json: local.json,
-        name: account,
-        user_agent: http.user_agent.clone(),
-        request_timeout: http.request_timeout,
-        ..AccountArgs::default()
-    }
+/// Resolved command-line input of one certificate transaction: `cert issue`
+/// and `cert renew` take it from their arguments, the daemon from its own.
+pub(crate) struct RunInput {
+    pub(crate) http: HttpArgs,
+    pub(crate) limits: LimitOverrides,
+    /// Machine output; never prompt.
+    pub(crate) json: bool,
+    /// Accept operation confirmations without prompting.
+    pub(crate) yes: bool,
 }
 
 pub(crate) mod chain_selector;
@@ -101,12 +99,7 @@ pub(crate) async fn execute(
             history,
             local,
         } => {
-            let options = AccountArgs {
-                data_dir: local.data_dir.clone(),
-                json: local.json,
-                ..AccountArgs::default()
-            };
-            let settings = CliSettings::load(&options).await?;
+            let settings = CliSettings::load(local.data_dir.as_deref()).await?;
             let store = CliIssueStore::new(settings.data_dir);
             let filter = name.as_deref().map(CertificateName::new).transpose()?;
             let records = store

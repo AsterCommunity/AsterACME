@@ -88,7 +88,7 @@ fn fixture(mode: &str) {
 }
 fn record(id: &str) -> DnsRecord {
     DnsRecord {
-        publication_id: id.into(),
+        publication_id: id.parse().unwrap(),
         challenge_name: "_acme-challenge.example.com.".into(),
         cname_chain: vec!["_acme-challenge.example.com.".into()],
         name: "_acme-challenge.example.com.".into(),
@@ -132,7 +132,7 @@ async fn test_process_contract() {
             }
         );
         let cleanup = CleanupRequest {
-            publication_id: "one".into(),
+            publication_id: "one".parse().unwrap(),
             receipt,
             record: records[0].clone(),
         };
@@ -157,7 +157,7 @@ async fn test_process_contract() {
         .clone()
         .unwrap();
     let cleanup = CleanupRequest {
-        publication_id: "explicit".into(),
+        publication_id: "explicit".parse().unwrap(),
         receipt,
         record: explicit,
     };

@@ -17,7 +17,7 @@ async fn enabling_terms_delegation_accepts_current_terms_without_a_ca_write() {
         yes: true,
         ..update_args(&context)
     };
-    let report = update_with_transport(
+    let report = update(
         args,
         &context,
         transport.clone(),
@@ -60,7 +60,7 @@ async fn enabling_terms_delegation_accepts_current_terms_without_a_ca_write() {
         "enabling only reads the directory; no CA account request"
     );
 
-    let report = update_with_transport(
+    let report = update(
         crate::commands::account::args::UpdateArgs {
             auto_accept_new_terms: true,
             yes: true,
@@ -85,7 +85,7 @@ async fn enabling_records_the_updated_terms_url() {
     let mut saved = stored(&context, &signer).await;
     saved.accepted_terms_url = Some("https://ca.example/terms/v1".to_owned());
     context.store.save(&saved).await.unwrap();
-    let report = update_with_transport(
+    let report = update(
         crate::commands::account::args::UpdateArgs {
             auto_accept_new_terms: true,
             yes: true,
@@ -111,7 +111,7 @@ async fn enabling_records_the_updated_terms_url() {
 #[tokio::test]
 async fn enabling_without_advertised_terms_reports_no_url_accepted() {
     let (server, context, signer, transport, _directory, _handles) = harness_with_terms(None).await;
-    let report = update_with_transport(
+    let report = update(
         crate::commands::account::args::UpdateArgs {
             auto_accept_new_terms: true,
             yes: true,
@@ -152,7 +152,7 @@ async fn enabling_without_terms_retains_the_previously_accepted_url() {
     let mut saved = stored(&context, &signer).await;
     saved.accepted_terms_url = Some("https://ca.example/terms/old".to_owned());
     context.store.save(&saved).await.unwrap();
-    let report = update_with_transport(
+    let report = update(
         crate::commands::account::args::UpdateArgs {
             auto_accept_new_terms: true,
             yes: true,
@@ -190,7 +190,7 @@ async fn enabling_fails_closed_when_the_directory_cannot_confirm_terms() {
         let server = MockServer::start().await;
         let (context, signer, transport, _handles) = account_fixture(&server).await;
         let before = stored(&context, &signer).await;
-        let error = update_with_transport(
+        let error = update(
             crate::commands::account::args::UpdateArgs {
                 clear_contacts: combined,
                 profile: combined.then(|| "shortlived".into()),
@@ -231,7 +231,7 @@ async fn disabling_terms_delegation_is_local_and_retains_the_accepted_url() {
     saved.accepted_terms_url = Some("https://ca.example/terms/v1".to_owned());
     context.store.save(&saved).await.unwrap();
     let before = server.received_requests().await.unwrap().len();
-    let report = update_with_transport(
+    let report = update(
         crate::commands::account::args::UpdateArgs {
             clear_auto_accept_new_terms: true,
             yes: true,
@@ -269,7 +269,7 @@ async fn disabling_terms_delegation_is_local_and_retains_the_accepted_url() {
         "{text}"
     );
 
-    let report = update_with_transport(
+    let report = update(
         crate::commands::account::args::UpdateArgs {
             clear_auto_accept_new_terms: true,
             yes: true,
@@ -289,7 +289,7 @@ async fn terms_delegation_requires_confirmation_in_automation() {
     let (_server, context, signer, transport, _directory, _handles) =
         harness_with_terms(Some("https://ca.example/terms/v1")).await;
     let before = stored(&context, &signer).await;
-    let error = update_with_transport(
+    let error = update(
         crate::commands::account::args::UpdateArgs {
             auto_accept_new_terms: true,
             yes: false,
@@ -354,7 +354,7 @@ async fn terms_preflight_preserves_rate_limit_diagnostics_before_any_mutation() 
             .mount(&server)
             .await;
         let before = stored(&context, &signer).await;
-        let error = update_with_transport(
+        let error = update(
             crate::commands::account::args::UpdateArgs {
                 clear_contacts: combined,
                 profile: combined.then(|| "shortlived".into()),
@@ -493,7 +493,7 @@ async fn update_rejects_terms_delegation_for_an_unregistered_account_before_http
         yes: true,
         ..Default::default()
     };
-    let error = update_with_transport(args, &context, transport, &CommandContext::new(true))
+    let error = update(args, &context, transport, &CommandContext::new(true))
         .await
         .err()
         .unwrap()

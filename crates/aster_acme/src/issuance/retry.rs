@@ -1,5 +1,6 @@
 //! Issuance retry contracts.
 use crate::issuance::{IssueError, ValidationRequirement};
+use aster_acme_core::renewal::RetryEvidence;
 use serde::{Deserialize, Serialize};
 
 /// Immutable predecessor linking a renewal generation to its original `in_use` certificate.
@@ -121,7 +122,11 @@ impl RenewalRetryState {
         immediate: bool,
     ) -> aster_acme_core::renewal::RetryAdmission {
         aster_acme_core::renewal::retry_admission(
-            self.blocked_reason.is_some(),
+            if self.blocked_reason.is_some() {
+                RetryEvidence::Uncertain
+            } else {
+                RetryEvidence::Clear
+            },
             self.retry_at,
             self.ca_retry_at,
             now,

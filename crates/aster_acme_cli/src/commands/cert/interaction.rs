@@ -48,7 +48,7 @@ impl Prompts for TerminalPrompts<'_> {
                     .to_possible_value()
                     .and_then(|value| value.get_help().map(ToString::to_string))
                     .unwrap_or_default();
-                format!("{} — {description}", method.id())
+                format!("{} — {description}", method.as_str())
             })
             .collect::<Vec<_>>();
         let index = terminal::select_index("Validation method:", &labels, 0, self.0)?;

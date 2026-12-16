@@ -194,22 +194,19 @@ pub struct DeploymentSession {
     lease: Arc<FileLease>,
 }
 
-/// Validate a deployment component shared by storage and CLI.
+/// Check a deployment ID read from storage or a command, as a storage error.
 ///
 /// # Errors
-/// Rejects names outside 1–64 ASCII letters, digits, hyphens and underscores.
+/// Refuses anything [`DeploymentId`](aster_acme_core::local_name::DeploymentId) refuses,
+/// including reserved device names such as `CON`.
 pub fn validate_id(id: &str) -> Result<(), IssueError> {
-    if id.is_empty()
-        || id.len() > 64
-        || !id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
-        return Err(IssueError::from(CertStoreError::InvalidDeployment(
-            "invalid deployment ID".into(),
-        )));
-    }
-    Ok(())
+    id.parse::<aster_acme_core::local_name::DeploymentId>()
+        .map(drop)
+        .map_err(|_| {
+            IssueError::from(CertStoreError::InvalidDeployment(
+                "invalid deployment ID".into(),
+            ))
+        })
 }
 
 #[cfg(test)]

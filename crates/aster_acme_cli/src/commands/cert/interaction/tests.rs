@@ -147,7 +147,7 @@ async fn explicit_input_skips_every_prompt_and_resume_never_asks() {
         .iter()
         .filter(|method| **method != ValidationMethod::DnsProvider)
     {
-        let mut words = vec!["-c", method.id(), "-d", "example.com"];
+        let mut words = vec!["-c", method.as_str(), "-d", "example.com"];
         if *method == ValidationMethod::Webroot {
             words.extend(["-w", root.path().to_str().unwrap()]);
         }

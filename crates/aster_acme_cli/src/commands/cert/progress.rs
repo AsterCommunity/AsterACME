@@ -65,7 +65,7 @@ impl IssueObserver for Progress {
             return;
         }
         let (level, message) = match event {
-            IssueEvent::CreatingOrder { method, solver_id } => (MessageKind::Info, format!("Creating ACME order using {solver_id} ({})", method.name().to_ascii_uppercase())),
+            IssueEvent::CreatingOrder { method, solver_id } => (MessageKind::Info, format!("Creating ACME order using {solver_id} ({})", method.as_str().to_ascii_uppercase())),
             IssueEvent::OrderCreated { url } => (
                 MessageKind::Success,
                 format!("Order created: {}", url.as_str()),
@@ -108,7 +108,7 @@ format!("Authorization {identifier}: {status}"),
             ),
             IssueEvent::PublicationReady { method } => (
                 MessageKind::Info,
-                format!("{} publication ready; the CA will verify domain control", method.name().to_ascii_uppercase()),
+                format!("{} publication ready; the CA will verify domain control", method.as_str().to_ascii_uppercase()),
             ),
             IssueEvent::CleanupPending => (MessageKind::Warning, "Validation cleanup remains pending. The saved CA outcome is retained; inspect the publication files.".into()),
             IssueEvent::ValidationSubmitted { identifier } => (

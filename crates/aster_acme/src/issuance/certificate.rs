@@ -4,7 +4,9 @@ use crate::issuance::IssueError;
 use crate::issuance::ViolationKind;
 use rcgen::{CertificateParams, DistinguishedName, KeyPair, PublicKeyData as _, SanType};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use x509_parser::{pem::parse_x509_pem, prelude::FromDer as _, x509::X509Version};
+use x509_parser::{
+    certificate::X509Certificate, pem::parse_x509_pem, prelude::FromDer as _, x509::X509Version,
+};
 use zeroize::Zeroizing;
 
 /// Decode an [RFC 5280](https://datatracker.ietf.org/doc/html/rfc5280) `iPAddress` SAN: four bytes for IPv4, sixteen for IPv6.
@@ -279,12 +281,25 @@ pub fn leaf_der(chain: &[u8]) -> Result<Vec<u8>, IssueError> {
     if pem.label != "CERTIFICATE" {
         return Err(IssueError::InvalidInput("invalid leaf PEM label"));
     }
-    let (rest, _) = x509_parser::certificate::X509Certificate::from_der(&pem.contents)
-        .map_err(|_| IssueError::InvalidInput("invalid leaf DER"))?;
+    parse_leaf(&pem.contents)?;
+    Ok(pem.contents)
+}
+
+/// Parse leaf DER exactly once per use: no trailing data, and an extension map
+/// without duplicates (RFC 5280 §4.2), which ARI and renewal metadata rely on.
+///
+/// # Errors
+/// Rejects malformed DER, trailing bytes and duplicate extensions.
+pub(crate) fn parse_leaf(der: &[u8]) -> Result<X509Certificate<'_>, IssueError> {
+    let (rest, certificate) =
+        X509Certificate::from_der(der).map_err(|_| IssueError::InvalidInput("invalid leaf DER"))?;
     if !rest.is_empty() {
         return Err(IssueError::InvalidInput("trailing leaf DER data"));
     }
-    Ok(pem.contents)
+    certificate
+        .extensions_map()
+        .map_err(|_| IssueError::InvalidInput("invalid leaf certificate extensions"))?;
+    Ok(certificate)
 }
 
 #[cfg(test)]

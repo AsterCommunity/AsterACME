@@ -11,9 +11,11 @@ use aster_acme::storage::issuance::{IssueSession, IssueStore};
 use aster_acme::storage::query::IssueQuery;
 use aster_acme::{
     account::AccountRecord,
-    issuance::{CertificateName, IssueError, IssueRecord, IssueRequest, certificate},
+    issuance::{
+        CertificateName, DefinitionIdentity, IssueError, IssueRecord, IssueRequest, certificate,
+    },
 };
-use aster_acme_core::workflow::{IssuancePhase, SubmissionState};
+use aster_acme_core::{local_name::ProviderName, workflow::IssuancePhase};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -40,23 +42,40 @@ pub mod removal;
 const MAX_JOURNAL: usize = 1024 * 1024;
 const JOURNAL_VERSION: u32 = 1;
 
-/// Solver classification recorded with saved challenge publications.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderSolverId {
-    /// Current built-in DNS provider solver (`dns_provider`).
-    Current,
-    /// Any other or unrecognized saved solver ID.
+/// What storage needs to know about a saved solver: whether it publishes
+/// through a DNS provider profile, and which one. The CLI owns every other
+/// solver ID; unknown or malformed values stay readable as [`SavedSolver::Other`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SavedSolver {
+    /// The `dns_provider` solver. `None` when the saved configuration names no
+    /// valid profile; such a record references no profile.
+    DnsProvider(Option<ProviderName>),
+    /// Any other solver.
     Other,
 }
 
-impl ProviderSolverId {
-    /// Classify a persisted solver ID; unknown values stay readable instead of failing.
+impl SavedSolver {
+    /// The saved solver ID of the DNS provider solver.
+    pub const DNS_PROVIDER_ID: &'static str = "dns_provider";
+
+    /// Classify a saved `solver_id` and `solver_config` pair.
     #[must_use]
-    pub fn from_saved_id(id: &str) -> Self {
-        match id {
-            "dns_provider" => Self::Current,
-            _ => Self::Other,
+    pub fn of(solver_id: &str, solver_config: &serde_json::Value) -> Self {
+        if solver_id != Self::DNS_PROVIDER_ID {
+            return Self::Other;
         }
+        Self::DnsProvider(
+            solver_config
+                .get("provider_instance_id")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|name| name.parse().ok()),
+        )
+    }
+
+    /// Whether this solver publishes through the named provider profile.
+    #[must_use]
+    pub fn uses_profile(&self, profile: &str) -> bool {
+        matches!(self, Self::DnsProvider(Some(name)) if name.as_str() == profile)
     }
 }
 
@@ -139,21 +158,20 @@ struct CertificateSelection {
 }
 
 impl CertificateSelection {
-    /// Check a generation against the managed definition. `key_algorithm` is
-    /// the default for new generations (the first request's choice, then the
-    /// last promoted generation's), so it is deliberately not part of this
-    /// identity: an unfinished generation from an explicit algorithm change
-    /// keeps its own choice until it is promoted.
-    fn matches_record(&self, record: &IssueRecord) -> bool {
-        self.name == record.name
-            && self.identifiers == record.identifiers
-            && self.profile == record.profile
-            && self.account_name == record.account_name
-            && self.account_id == record.account_id
-            && self.directory == record.directory
-            && self.challenge == record.challenge
-            && self.solver_id == record.solver_id
-            && self.solver_config == record.solver_config
+    /// The managed definition every generation must match. `key_algorithm` is
+    /// the default for new generations, so it is not part of this identity.
+    fn identity(&self) -> DefinitionIdentity<'_> {
+        DefinitionIdentity {
+            name: &self.name,
+            identifiers: &self.identifiers,
+            profile: self.profile.as_deref(),
+            account_name: &self.account_name,
+            account_id: &self.account_id,
+            directory: &self.directory,
+            challenge: self.challenge,
+            solver_id: &self.solver_id,
+            solver_config: &self.solver_config,
+        }
     }
 }
 
@@ -183,22 +201,7 @@ impl Session {
     }
 
     fn verify_identity(&self, record: &IssueRecord) -> Result<(), IssueError> {
-        if record.operation_id != self.initial.operation_id
-            || record.name != self.initial.name
-            || record.account_name != self.initial.account_name
-            || record.account_id != self.initial.account_id
-            || record.created_at != self.initial.created_at
-            || record.directory != self.initial.directory
-            || record.account_url != self.initial.account_url
-            || record.account_thumbprint != self.initial.account_thumbprint
-            || record.challenge != self.initial.challenge
-            || record.solver_config != self.initial.solver_config
-            || record.solver_id != self.initial.solver_id
-            || record.renewal_of != self.initial.renewal_of
-            || record.identifiers != self.initial.identifiers
-            || record.profile != self.initial.profile
-            || record.key_algorithm != self.initial.key_algorithm
-        {
+        if record.generation_identity() != self.initial.generation_identity() {
             return Err(corrupt(
                 StoreFile::Journal,
                 "the saved issuance identity changed",
@@ -624,7 +627,7 @@ impl CliIssueStore {
                 .map_err(file_error(StoreFile::Generation))?;
             if record.name != name
                 || record.operation_id != operation_id
-                || !selection(&slot)?.cert.matches_record(&record)
+                || selection(&slot)?.cert.identity() != record.definition_identity()
             {
                 return Err(corrupt(
                     StoreFile::Journal,
@@ -681,13 +684,8 @@ pub fn provider_referenced(root: &Path, provider: &str) -> std::io::Result<bool>
         }
         let config = selection(&slot)
             .map_err(|_| std::io::Error::other("cannot verify certificate provider references"))?;
-        if ProviderSolverId::from_saved_id(&config.cert.solver_id) == ProviderSolverId::Current
-            && config
-                .cert
-                .solver_config
-                .get("provider_instance_id")
-                .and_then(serde_json::Value::as_str)
-                == Some(provider)
+        if SavedSolver::of(&config.cert.solver_id, &config.cert.solver_config)
+            .uses_profile(provider)
         {
             return Ok(true);
         }

@@ -132,7 +132,7 @@ fn incomplete_cleanup_overrides_success_cancellation_and_deadline() {
 }
 fn record() -> DnsRecord {
     DnsRecord {
-        publication_id: "pub-1".into(),
+        publication_id: "pub-1".parse().unwrap(),
         challenge_name: "_acme-challenge.example.com.".into(),
         cname_chain: vec!["_acme-challenge.example.com.".into()],
         name: "_acme-challenge.example.com.".into(),
@@ -142,7 +142,7 @@ fn record() -> DnsRecord {
 }
 fn result() -> RecordResult {
     RecordResult {
-        publication_id: "pub-1".into(),
+        publication_id: "pub-1".parse().unwrap(),
         status: "present".into(),
         record_id: Some("id-1".into()),
         ownership: Some(RecordOwnership::Created),
@@ -200,7 +200,7 @@ fn maximum_record_batch_and_dns01_value_are_accepted_exactly() {
     let records = (0..MAX_RECORDS)
         .map(|index| {
             let mut record = record();
-            record.publication_id = format!("pub-{index}");
+            record.publication_id = format!("pub-{index}").parse().unwrap();
             record.value = "x".repeat(255);
             record.ttl_seconds = 2_147_483_647.into();
             record
@@ -226,7 +226,7 @@ fn response_correlations_and_exact_result_set_are_required() {
             3 => response.action = Action::Cleanup,
             4 => response.results.clear(),
             5 => response.results.push(result()),
-            6 => response.results[0].publication_id = "other".into(),
+            6 => response.results[0].publication_id = "other".parse().unwrap(),
             _ => response.results[0].status = "unknown".into(),
         }
         assert!(
@@ -256,10 +256,10 @@ fn receipt_id_exact_limits_and_ownership_are_validated() {
 fn partial_results_preserve_error_structure_and_forbid_contradictions() {
     let (mut request, mut response) = response();
     let mut second = request.records[0].clone();
-    second.publication_id = "pub-2".into();
+    second.publication_id = "pub-2".parse().unwrap();
     request.records.push(second);
     response.results.push(RecordResult {
-        publication_id: "pub-2".into(),
+        publication_id: "pub-2".parse().unwrap(),
         status: "error".into(),
         record_id: None,
         ownership: None,

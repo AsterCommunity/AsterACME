@@ -535,7 +535,7 @@ async fn successful_post_without_usable_nonce_keeps_location_and_fetches_fresh_n
                 .unwrap();
             assert_eq!(response.status, StatusCode::CREATED);
             assert_eq!(
-                client.account_location(&response).unwrap().as_str(),
+                client.location(&response).unwrap().as_str(),
                 format!("{}/created", server.uri())
             );
         }

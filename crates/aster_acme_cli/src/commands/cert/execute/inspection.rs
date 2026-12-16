@@ -1,13 +1,9 @@
 //! Certificate inspection execution.
-use crate::commands::cert::execute::options;
 use crate::commands::cert::{render, selection};
 use crate::common::args::{HttpArgs, LocalArgs};
-use crate::{
-    commands::account::args::AccountArgs,
-    common::{
-        context::{CliContext, CliSettings},
-        error::CliResult,
-    },
+use crate::common::{
+    context::{CliContext, CliSettings},
+    error::CliResult,
 };
 use aster_acme::issuance::service::IssueService;
 use aster_acme::issuance::{CertificateName, IssueIdentity, IssueRecord};
@@ -26,8 +22,7 @@ pub(super) async fn show(
     local: LocalArgs,
     cli: &crate::common::context::CommandContext,
 ) -> CliResult<crate::commands::cert::report::CertificateReport> {
-    let options = options(&local, &http, None);
-    let settings = CliSettings::load(&options).await?;
+    let settings = CliSettings::load(local.data_dir.as_deref()).await?;
     let store = CliIssueStore::new(settings.data_dir.clone());
     let mut record = selected_record(
         &store,
@@ -41,13 +36,17 @@ pub(super) async fn show(
     )
     .await?;
     if verify {
-        let operation_timeout = operation_timeout
-            .or(settings.config.operation_timeout)
-            .unwrap_or(600);
+        let operation_timeout = settings
+            .config
+            .limits(&crate::config::LimitOverrides {
+                operation_timeout,
+                ..crate::config::LimitOverrides::default()
+            })
+            .operation_timeout;
         let context = settings
-            .account(&AccountArgs {
+            .account(&crate::common::context::AccountSelection {
                 name: Some(record.account_name.clone()),
-                ..options
+                ca_directory: None,
             })
             .await?;
         record = inspect_remote(context, &http, operation_timeout, &record, &store, cli).await?;
@@ -109,7 +108,7 @@ pub(in crate::commands::cert) async fn selected_record(
 pub(super) async fn inspect_remote(
     context: CliContext,
     http: &HttpArgs,
-    operation_timeout: u64,
+    operation_timeout: Duration,
     record: &IssueRecord,
     store: &CliIssueStore,
     cli: &crate::common::context::CommandContext,
@@ -118,7 +117,7 @@ pub(super) async fn inspect_remote(
     let _signal = crate::common::signal::InterruptGuard::new(cancellation.clone());
     let execution = aster_acme::solver::ExecutionContext {
         cancellation,
-        deadline: std::time::Instant::now() + Duration::from_secs(operation_timeout),
+        deadline: std::time::Instant::now() + operation_timeout,
     };
     let signer = context
         .store
@@ -139,21 +138,13 @@ pub(super) async fn inspect_remote(
         .await?
         .ok_or("Account metadata missing.")?;
     let mut session = store.open(&record.name, &record.operation_id).await?;
-    let transport = context.transport_options(&AccountArgs {
-        user_agent: http.user_agent.clone(),
-        request_timeout: http.request_timeout,
-        ..AccountArgs::default()
-    })?;
-    execution
-        .check()
-        .map_err(aster_acme::issuance::IssueError::from)?;
-    let client = tokio::select! {
-        biased;
-        () = execution.cancellation.cancelled() => return Err(aster_acme::issuance::IssueError::Cancelled.into()),
-        result = tokio::time::timeout_at(execution.deadline.into(), cli.http.discover(context.directory, transport)) => {
-            Arc::new(result.map_err(|_| aster_acme::issuance::IssueError::TimedOut)??)
-        }
-    };
+    let transport = context.transport_options(http)?;
+    let client = Arc::new(
+        execution
+            .run(cli.http.discover(context.directory, transport))
+            .await
+            .map_err(aster_acme::issuance::IssueError::from)??,
+    );
     let identity = IssueIdentity { account, signer };
     Ok(IssueService::new(client, identity)?
         .inspect(session.as_mut(), &execution)

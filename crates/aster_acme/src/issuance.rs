@@ -26,7 +26,7 @@ pub use error::{
     InteractionPurpose, IssueError, LeaseKind, ListenerFailure, ListenerKind, ProfileError,
     PublicationError, ViolationKind,
 };
-pub use record::IssueRecord;
+pub use record::{DefinitionIdentity, GenerationIdentity, IssueRecord};
 pub use request::{CertificateName, IssueRequest};
 pub use retry::{PollWaitSource, RenewalPredecessor, RenewalRetryState, RequestFailure};
 pub use validation::{AuthorizationRecord, ValidationRequirement};
