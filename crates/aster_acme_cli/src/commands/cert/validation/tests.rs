@@ -694,3 +694,4 @@ pub(crate) fn publications(
         )
         .collect()
 }
+mod method_golden;
