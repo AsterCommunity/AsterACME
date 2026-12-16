@@ -699,8 +699,8 @@ async fn account_algorithms_survive_restart_and_mismatched_requests_never_replac
     use aster_acme::{crypto::key_algorithm::KeyAlgorithm, storage::account::KeyAccess};
     let temp = tempfile::tempdir().unwrap();
     let directory = AcmeUrl::new("https://ca.example/directory").unwrap();
-    for algorithm in KeyAlgorithm::ALL {
-        let name = algorithm.name();
+    for algorithm in KeyAlgorithm::ALL.iter().copied() {
+        let name = algorithm.as_str();
         let store = CliAccountStore::open(temp.path(), name, Duration::from_secs(1)).unwrap();
         let key = store
             .signer(&directory, name, KeyAccess::Create(Some(algorithm)))

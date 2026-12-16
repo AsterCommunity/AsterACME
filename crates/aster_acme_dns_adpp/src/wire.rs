@@ -61,7 +61,7 @@ pub struct Request {
 #[serde(deny_unknown_fields)]
 pub struct RequestRecord {
     /// Stable idempotency identity.
-    pub publication_id: String,
+    pub publication_id: aster_acme_dns::PublicationId,
     /// Exact DNS record data for present, and ownership verification for cleanup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<RecordData>,
@@ -119,7 +119,7 @@ pub struct Response {
 #[serde(deny_unknown_fields)]
 pub struct RecordResult {
     /// Stable publication ID from the request.
-    pub publication_id: String,
+    pub publication_id: aster_acme_dns::PublicationId,
     /// Action result state.
     pub status: RecordStatus,
     /// Provider record identity for a successful present.

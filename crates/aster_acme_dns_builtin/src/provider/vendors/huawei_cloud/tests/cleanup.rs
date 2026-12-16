@@ -112,7 +112,7 @@ fn root_and_wildcard_can_share_rrset_with_separate_markers_and_cleanup_preserves
     let first_marker = marker("publication-1", "our-value");
     let other_marker = marker("publication-2", "wildcard-value");
     let mut wildcard = record();
-    wildcard.publication_id = "publication-2".into();
+    wildcard.publication_id = "publication-2".parse().unwrap();
     wildcard.value = "wildcard-value".into();
     let mut op = factory()
         .start(ProviderAction::Present(wildcard), None)

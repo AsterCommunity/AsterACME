@@ -4,7 +4,7 @@ use crate::{
     commands::provider::{
         execute::execute,
         render::render,
-        report::{CleanupView, ProviderReport},
+        report::{CleanupStatus, CleanupView, ProviderReport},
     },
     common::{context::CommandContext, session::Format},
 };
@@ -133,6 +133,23 @@ async fn interactive_update_commits_once_and_refuses_concurrent_profile_changes(
     assert_eq!(store.get("prod".into()).await.unwrap(), concurrent);
 }
 
+fn cleanup_entries(report: &ProviderReport) -> &[CleanupView] {
+    let ProviderReport::Cleanup { entries, .. } = report else {
+        panic!("expected a cleanup report");
+    };
+    entries
+}
+
+fn profile(report: &ProviderReport) -> &crate::commands::provider::report::ProfileView {
+    let (ProviderReport::Added(profile)
+    | ProviderReport::Updated(profile)
+    | ProviderReport::Shown(profile)) = report
+    else {
+        panic!("expected a single-profile report");
+    };
+    profile
+}
+
 fn untrusted_profile_view() -> crate::commands::provider::report::ProfileView {
     crate::commands::provider::report::ProfileView {
         ttl_seconds: 120.into(),
@@ -150,21 +167,14 @@ fn untrusted_profile_view() -> crate::commands::provider::report::ProfileView {
 
 #[test]
 fn profile_and_cleanup_reports_escape_untrusted_fields_and_keep_machine_output_pure() {
-    let mut report = ProviderReport {
-        backends: Vec::new(),
-        operation: "shown",
-        profiles: vec![untrusted_profile_view()],
-        removed: None,
-        cleanup: Vec::new(),
-        cancelled: false,
-        incomplete: false,
-    };
-    for operation in ["shown", "listed"] {
-        report.operation = operation;
+    for report in [
+        ProviderReport::Shown(Box::new(untrusted_profile_view())),
+        ProviderReport::Listed(vec![untrusted_profile_view()]),
+    ] {
         let text = render(&report, Format::plain(false)).unwrap();
         assert!(!text.contains('\x1b'));
         assert!(!text.contains('\r'));
-        if operation == "shown" {
+        if matches!(report, ProviderReport::Shown(_)) {
             assert!(text.contains("bad\\u{1b}[2J"));
         }
         assert!(text.contains("zone\\r.example"));
@@ -179,13 +189,14 @@ fn profile_and_cleanup_reports_escape_untrusted_fields_and_keep_machine_output_p
         assert!(serde_json::from_str::<serde_json::Value>(&json).is_ok());
         assert!(!json.contains('\x1b'));
     }
-    report.operation = "cleanup";
-    report.cleanup = vec![CleanupView {
+    let cleanup = |entries, status| ProviderReport::Cleanup { entries, status };
+    let pending = CleanupView {
         certificate: "web\x1b[2J".into(),
         operation: "op".into(),
         completed: false,
         error: Some("failure\nnext".into()),
-    }];
+    };
+    let report = cleanup(vec![pending.clone()], CleanupStatus::Complete);
     let text = render(&report, Format::plain(false)).unwrap();
     assert!(!text.contains('\x1b'));
     assert_eq!(text.lines().count(), 1);
@@ -202,34 +213,43 @@ fn profile_and_cleanup_reports_escape_untrusted_fields_and_keep_machine_output_p
         .unwrap()
         .starts_with("\x1b[33m[WARN]")
     );
-    report.cleanup[0].completed = true;
-    report.cleanup[0].error = None;
-    let complete = render(&report, Format::plain(false)).unwrap();
+    let complete = render(
+        &cleanup(
+            vec![CleanupView {
+                completed: true,
+                error: None,
+                ..pending
+            }],
+            CleanupStatus::Complete,
+        ),
+        Format::plain(false),
+    )
+    .unwrap();
     assert!(complete.contains("cleanup complete"));
     assert!(!complete.contains("cleanup pending"));
-    report.cleanup.clear();
     assert!(
-        render(&report, Format::plain(false))
-            .unwrap()
-            .contains("No terminal DNS publication cleanup is pending")
+        render(
+            &cleanup(Vec::new(), CleanupStatus::Complete),
+            Format::plain(false)
+        )
+        .unwrap()
+        .contains("No terminal DNS publication cleanup is pending")
     );
-    report.incomplete = true;
     assert!(
-        render(&report, Format::plain(false))
-            .unwrap()
-            .contains("deadline expired")
+        render(
+            &cleanup(Vec::new(), CleanupStatus::Incomplete),
+            Format::plain(false)
+        )
+        .unwrap()
+        .contains("deadline expired")
     );
-    report.operation = "listed";
-    report.profiles.clear();
     assert!(
-        render(&report, Format::plain(false))
+        render(&ProviderReport::Listed(Vec::new()), Format::plain(false))
             .unwrap()
             .contains("No DNS provider profiles configured")
     );
-    report.removed = Some("prod\nunsafe".into());
-    report.operation = "removed";
     let removed = render(
-        &report,
+        &ProviderReport::Removed("prod\nunsafe".into()),
         Format {
             json: false,
             color: true,
@@ -240,20 +260,15 @@ fn profile_and_cleanup_reports_escape_untrusted_fields_and_keep_machine_output_p
 }
 
 #[test]
-fn backend_and_unrecognized_operation_reports_keep_their_rendering_boundaries() {
+fn backend_report_lists_every_descriptor() {
     let descriptors = crate::commands::provider::runtime::registry()
         .unwrap()
         .descriptors();
-    let report = ProviderReport {
-        backends: descriptors.clone(),
-        operation: "backends",
-        profiles: Vec::new(),
-        removed: None,
-        cleanup: Vec::new(),
-        cancelled: false,
-        incomplete: false,
-    };
-    let output = render(&report, Format::plain(false)).unwrap();
+    let output = render(
+        &ProviderReport::Backends(descriptors.clone()),
+        Format::plain(false),
+    )
+    .unwrap();
     assert!(output.contains("BACKEND ID") && output.contains("CONFIGURATION"));
     for descriptor in descriptors {
         assert!(output.contains(descriptor.id));
@@ -262,15 +277,6 @@ fn backend_and_unrecognized_operation_reports_keep_their_rendering_boundaries() 
             assert!(output.contains(field.name));
         }
     }
-
-    let mut report = report;
-    report.operation = "future-operation";
-    report.profiles.push(untrusted_profile_view());
-    assert!(
-        render(&report, Format::plain(false))
-            .unwrap()
-            .contains("DNS provider profiles:")
-    );
 }
 
 #[tokio::test]
@@ -368,24 +374,20 @@ async fn list_is_a_sorted_table_and_show_exposes_the_profile_file_with_shared_st
 
 #[test]
 fn incomplete_cleanup_report_is_rendered_and_fails_the_command() {
-    let report = ProviderReport {
-        backends: Vec::new(),
-        operation: "cleanup",
-        profiles: Vec::new(),
-        removed: None,
-        cleanup: vec![CleanupView {
+    let report = ProviderReport::Cleanup {
+        entries: vec![CleanupView {
             certificate: "web".into(),
             operation: "operation-id".into(),
             completed: true,
             error: None,
         }],
-        cancelled: false,
-        incomplete: true,
+        status: CleanupStatus::Incomplete,
     };
     assert!(report.has_failures());
+    // A run stopped before examining every request was always cancelled too.
     assert_eq!(
         crate::dispatch::CommandReport::Provider(report.clone()).exit_status(),
-        crate::common::session::ExitStatus::Failed
+        crate::common::session::ExitStatus::Cancelled
     );
     assert!(
         render(&report, Format::plain(false))
@@ -424,8 +426,7 @@ async fn cleanup_command_is_offline_and_reports_all_terminal_results() {
     )
     .await
     .unwrap();
-    assert_eq!(report.operation, "cleanup");
-    assert!(report.cleanup.is_empty());
+    assert!(cleanup_entries(&report).is_empty());
 }
 
 #[tokio::test]
@@ -513,7 +514,7 @@ async fn cleanup_filters_other_solver_foreign_idle_and_nonterminal_requests() {
     )
     .await
     .unwrap();
-    assert!(report.cleanup.is_empty());
+    assert!(cleanup_entries(&report).is_empty());
 }
 
 #[tokio::test]
@@ -594,16 +595,14 @@ async fn cleanup_records_open_failures_and_continues_to_later_matching_certifica
     )
     .await
     .unwrap();
-    assert_eq!(report.cleanup.len(), 2);
-    let locked = report
-        .cleanup
+    assert_eq!(cleanup_entries(&report).len(), 2);
+    let locked = cleanup_entries(&report)
         .iter()
         .find(|entry| entry.certificate == "a-locked")
         .unwrap();
     assert!(!locked.completed);
     assert!(locked.error.as_deref().unwrap().contains("lock"));
-    let later = report
-        .cleanup
+    let later = cleanup_entries(&report)
         .iter()
         .find(|entry| entry.certificate == "b-available")
         .unwrap();
@@ -761,9 +760,9 @@ async fn explicit_update_replaces_and_clears_fields_and_duplicate_add_is_rejecte
     )
     .await
     .unwrap();
-    assert_eq!(updated.profiles[0].args, ["--label=hello world"]);
-    assert_eq!(updated.profiles[0].allowed_zones, ["updated.example"]);
-    assert_eq!(updated.profiles[0].executable, executable);
+    assert_eq!(profile(&updated).args, ["--label=hello world"]);
+    assert_eq!(profile(&updated).allowed_zones, ["updated.example"]);
+    assert_eq!(profile(&updated).executable, executable);
     let cleared = execute(
         command(&[
             "update",
@@ -778,8 +777,8 @@ async fn explicit_update_replaces_and_clears_fields_and_duplicate_add_is_rejecte
     )
     .await
     .unwrap();
-    assert_eq!(cleared.profiles[0].args, Vec::<String>::new());
-    assert_eq!(cleared.profiles[0].allowed_zones, Vec::<String>::new());
+    assert_eq!(profile(&cleared).args, Vec::<String>::new());
+    assert_eq!(profile(&cleared).allowed_zones, Vec::<String>::new());
 }
 #[tokio::test]
 async fn zone_restriction_is_optional_and_can_be_added_or_cleared() {
@@ -824,7 +823,7 @@ async fn zone_restriction_is_optional_and_can_be_added_or_cleared() {
     )
     .await
     .unwrap();
-    assert_eq!(restricted.profiles[0].allowed_zones, ["example.com"]);
+    assert_eq!(profile(&restricted).allowed_zones, ["example.com"]);
     let cleared = execute(
         command(&[
             "update",
@@ -839,7 +838,7 @@ async fn zone_restriction_is_optional_and_can_be_added_or_cleared() {
     .await
     .unwrap();
     assert_eq!(
-        cleared.profiles[0].allowed_zones,
+        profile(&cleared).allowed_zones,
         [] as [std::string::String; 0]
     );
     let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
@@ -883,4 +882,5 @@ fn malformed_provider_and_external_dns_arguments_are_rejected() {
 }
 mod builtin;
 
+mod report_json;
 mod ttl;

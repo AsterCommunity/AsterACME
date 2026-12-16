@@ -606,17 +606,8 @@ fn validate_batch<'a>(
     }
     let mut ids = std::collections::BTreeSet::new();
     for record in records {
-        if record.publication_id.is_empty()
-            || record.publication_id.len() > 128
-            || !record
-                .publication_id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-            || !ids.insert(record.publication_id.as_str())
-        {
-            return Err(configuration_error(
-                "invalid or duplicate DNS publication identity",
-            ));
+        if !ids.insert(&record.publication_id) {
+            return Err(configuration_error("duplicate DNS publication identity"));
         }
     }
     Ok(())

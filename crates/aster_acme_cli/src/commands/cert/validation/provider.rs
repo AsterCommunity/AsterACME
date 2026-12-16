@@ -66,7 +66,10 @@ pub(in crate::commands::cert) fn provider_configuration(
             "dns_provider requires --provider <PROFILE>",
         ));
     };
-    if !aster_acme_cli_storage::account::valid_account_name(provider_instance_id) {
+    if provider_instance_id
+        .parse::<aster_acme_core::local_name::ProviderName>()
+        .is_err()
+    {
         return Err(IssueError::InvalidInput(
             "invalid DNS provider profile name",
         ));

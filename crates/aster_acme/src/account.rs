@@ -1,5 +1,6 @@
 //! ACME account registration and recovery ([RFC 8555 §7.3](https://datatracker.ietf.org/doc/html/rfc8555#section-7.3)).
 
+use crate::crypto::key_algorithm::KeyAlgorithm;
 use crate::storage::account::{AccountStore, AccountStoreError};
 use crate::{
     crypto::{CryptoError, ExternalAccountCredentials},
@@ -89,6 +90,30 @@ pub struct AccountRecord {
 }
 
 impl AccountRecord {
+    /// The record saved before `newAccount` is sent: the key identity is fixed,
+    /// nothing is confirmed by the CA yet. Registration options are set by the caller.
+    #[must_use]
+    pub fn pending(directory: AcmeUrl, algorithm: KeyAlgorithm, thumbprint: String) -> Self {
+        Self {
+            key_algorithm: algorithm,
+            user_agent: None,
+            times: AccountTimes::default(),
+            account_id: Self::stable_id(&directory, &thumbprint),
+            directory_url: directory,
+            key_thumbprint: thumbprint,
+            account_url: None,
+            contacts: Vec::new(),
+            server_contacts: None,
+            last_status: None,
+            deactivation: DeactivationState::NotRequested,
+            key_rotation: None,
+            accepted_terms_url: None,
+            preferred_profile: None,
+            auto_accept_terms_updates: false,
+            state: AccountRecordState::RegistrationPending,
+        }
+    }
+
     /// Derive the stable local account ID for an exact directory and key identity.
     /// Storage adapters call this instead of maintaining a parallel hash scheme.
     #[must_use]

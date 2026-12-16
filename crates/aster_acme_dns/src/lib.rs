@@ -83,12 +83,72 @@ impl From<RequestedTtl> for u32 {
     }
 }
 
+/// Stable idempotency identity of one DNS publication, persisted before any
+/// provider runs. [RFC 0001](https://github.com/AsterCommunity/AsterACME/blob/main/developer-docs/rfc/dns-provider-protocol/0001-asteracme-dns-provider-protocol.md)
+/// fixes the format: 1..=128 ASCII letters, digits, `-` and `_`. It is checked once,
+/// here; a provider that embeds it in a vendor field checks only that field's length.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PublicationId(String);
+
+/// A string that is not a valid [`PublicationId`]; never echoes the input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("publication ID must be 1 to 128 ASCII letters, digits, '-' or '_'")]
+pub struct InvalidPublicationId;
+
+impl PublicationId {
+    /// Longest accepted ID in bytes.
+    pub const MAX_LEN: usize = 128;
+
+    /// The ID as written on the wire and in journals.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for PublicationId {
+    type Error = InvalidPublicationId;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.is_empty()
+            || value.len() > Self::MAX_LEN
+            || !value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return Err(InvalidPublicationId);
+        }
+        Ok(Self(value))
+    }
+}
+
+impl std::str::FromStr for PublicationId {
+    type Err = InvalidPublicationId;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value.to_owned())
+    }
+}
+
+impl From<PublicationId> for String {
+    fn from(id: PublicationId) -> Self {
+        id.0
+    }
+}
+
+impl std::fmt::Display for PublicationId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
 /// Exact DNS-01 record requested by one ACME authorization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DnsRecord {
     /// Stable idempotency identity persisted before provider invocation.
-    pub publication_id: String,
+    pub publication_id: PublicationId,
     /// Original `_acme-challenge` owner.
     pub challenge_name: String,
     /// Resolved CNAME owner chain; empty when the target was explicitly configured.
@@ -152,7 +212,7 @@ pub struct CleanupRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CleanupResult {
     /// Publication ID from the request.
-    pub publication_id: String,
+    pub publication_id: PublicationId,
     /// Exact cleanup outcome or one-record provider failure.
     pub result: Result<CleanupStatus, ProviderError>,
 }
@@ -202,7 +262,7 @@ impl ProviderExecution {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresentResult {
     /// Publication ID from the request.
-    pub publication_id: String,
+    pub publication_id: PublicationId,
     /// Exact provider receipt or one-record provider failure.
     pub result: Result<PublicationReceipt, ProviderError>,
 }

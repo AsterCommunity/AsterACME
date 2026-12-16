@@ -304,7 +304,7 @@ fn list_text(
                 safe(&account.name)
             ),
             safe(account.directory.as_str()),
-            account.key_algorithm.name().into(),
+            account.key_algorithm.as_str().into(),
             match &account.key_rotation {
                 Some(rotation) => rotation_label(rotation.phase).into(),
                 None => state_label(account.state).into(),
@@ -393,7 +393,7 @@ fn local_text(local: &LocalAccountReport, color: bool) -> String {
             local
                 .record
                 .as_ref()
-                .map_or("unknown", |record| record.key_algorithm.name()),
+                .map_or("unknown", |record| record.key_algorithm.as_str()),
             color,
         ),
         field("Key thumbprint:", &safe(&local.key_thumbprint), color),

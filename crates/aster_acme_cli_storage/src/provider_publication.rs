@@ -59,10 +59,7 @@ impl PublicationStore for ProviderPublicationStore {
         let record = record.clone();
         let execution = execution.clone();
         tokio::task::spawn_blocking(move || {
-            if !aster_acme_dns::backend::valid_backend_id(&backend)
-                || record.publication_id.is_empty()
-                || record.publication_id.len() > 128
-            {
+            if !aster_acme_dns::backend::valid_backend_id(&backend) {
                 return Err(storage_error());
             }
             let publication = digest(&record.publication_id)?;

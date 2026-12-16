@@ -241,7 +241,7 @@ impl PublicationStore for Store {
         self.0.trace.lock().unwrap().push("bind");
         Ok(Box::new(Session {
             host: self.0.clone(),
-            id: record.publication_id.clone(),
+            id: record.publication_id.to_string(),
             cancellation: execution.cancellation.clone(),
         }))
     }
@@ -375,7 +375,7 @@ impl ProviderOperation for Operation {
 }
 fn record(id: &str) -> DnsRecord {
     DnsRecord {
-        publication_id: id.into(),
+        publication_id: id.parse().unwrap(),
         challenge_name: "_acme-challenge.example.com.".into(),
         cname_chain: vec!["_acme-challenge.example.com.".into()],
         name: "_acme-challenge.example.com.".into(),
@@ -540,7 +540,6 @@ async fn invalid_batch_size_or_duplicate_identity_is_rejected_before_any_host_ef
     for records in [
         vec![],
         vec![record("same"), record("same")],
-        vec![record("bad/id")],
         (0..101).map(|id| record(&format!("pub-{id}"))).collect(),
     ] {
         assert!(

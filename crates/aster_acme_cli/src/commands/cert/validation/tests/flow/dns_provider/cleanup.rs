@@ -93,7 +93,7 @@ async fn cleanup_keeps_processing_later_records_after_invalid_saved_routes() {
             identifier: aster_acme::identifier::Identifier::Dns(
                 aster_acme::identifier::DnsIdentifier::new("example.com").unwrap(),
             ),
-            publication_id: id.into(),
+            publication_id: id.parse().unwrap(),
             requirement: ValidationRequirement::Dns01 {
                 name: name.into(),
                 value: value.into(),
@@ -103,7 +103,7 @@ async fn cleanup_keeps_processing_later_records_after_invalid_saved_routes() {
         }
     };
     let mut invalid_chain = DnsRecord {
-        publication_id: "invalid-chain".into(),
+        publication_id: "invalid-chain".parse().unwrap(),
         challenge_name: "_acme-challenge.example.com.".into(),
         cname_chain: vec![
             "_acme-challenge.example.com.".into(),
@@ -114,13 +114,13 @@ async fn cleanup_keeps_processing_later_records_after_invalid_saved_routes() {
         ttl_seconds: 120.into(),
     };
     let mut valid = invalid_chain.clone();
-    valid.publication_id = "valid".into();
+    valid.publication_id = "valid".parse().unwrap();
     valid.cname_chain = vec![
         "_acme-challenge.example.com.".into(),
         "delegated.validation.net.".into(),
     ];
     valid.name = "delegated.validation.net.".into();
-    invalid_chain.publication_id = "invalid-chain".into();
+    invalid_chain.publication_id = "invalid-chain".parse().unwrap();
     let outcome = solver
         .cleanup(
             &[
@@ -133,7 +133,14 @@ async fn cleanup_keeps_processing_later_records_after_invalid_saved_routes() {
         .await
         .unwrap();
     assert!(outcome.failure.is_some());
-    assert_eq!(outcome.completed, ["valid"]);
+    assert_eq!(
+        outcome
+            .completed
+            .iter()
+            .map(aster_acme_dns::PublicationId::as_str)
+            .collect::<Vec<_>>(),
+        ["valid"]
+    );
     assert_eq!(dns.cleanups.load(Ordering::SeqCst), 1);
 }
 

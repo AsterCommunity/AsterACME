@@ -2,7 +2,7 @@
 //! an unsafe registry is still a storage failure that advances backoff.
 
 use crate::commands::cert::renewal::tests::LocalFixture;
-use crate::commands::cert::renewal::{RenewalExecutor, Transaction, execute_automatic};
+use crate::commands::cert::renewal::{RenewalExecutor, RenewalRun, Transaction, execute_automatic};
 use crate::commands::cert::report::RenewalResult;
 use crate::commands::cert::validation::ValidationMethod;
 use aster_acme::issuance::{IssueError, IssueRecord, LeaseKind};
@@ -69,10 +69,10 @@ async fn manual_renew_waiting_on_provider_registry_keeps_failure_count_and_retry
         settings: &fixture.settings,
         store: &fixture.store,
         run: &fixture.run,
-        immediate: false,
-        automatic: false,
-        key_algorithm: None,
-        cancellation: None,
+        renewal: RenewalRun::Single {
+            immediate: false,
+            key_algorithm: None,
+        },
         cli: &fixture.cli,
     };
     let Err(error) = executor.run(&current).await else {
@@ -156,10 +156,10 @@ async fn unsafe_provider_registry_is_a_storage_failure_that_advances_backoff() {
         settings: &fixture.settings,
         store: &fixture.store,
         run: &fixture.run,
-        immediate: true,
-        automatic: false,
-        key_algorithm: None,
-        cancellation: None,
+        renewal: RenewalRun::Single {
+            immediate: true,
+            key_algorithm: None,
+        },
         cli: &fixture.cli,
     };
     let Err(error) = executor.run(&current).await else {

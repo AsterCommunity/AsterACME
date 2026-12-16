@@ -74,14 +74,14 @@ impl<'a> RefreshCycle<'a> {
         let client = if let Some(client) = self.clients.get(key) {
             client.clone()
         } else {
-            let result = tokio::select! {
-                biased;
-                () = execution.cancellation.cancelled() => Err(IssueError::Cancelled),
-                result = tokio::time::timeout_at(execution.deadline.into(), self.pool.discover(record.directory.clone(), self.options.clone())) => match result {
-                    Ok(result) => result.map_err(IssueError::from),
-                    Err(_) => Err(IssueError::TimedOut),
-                },
-            };
+            let result = execution
+                .run(
+                    self.pool
+                        .discover(record.directory.clone(), self.options.clone()),
+                )
+                .await
+                .map_err(IssueError::from)
+                .and_then(|result| result.map_err(IssueError::from));
             let client = match result {
                 Ok(client) => Arc::new(client),
                 Err(error) => {

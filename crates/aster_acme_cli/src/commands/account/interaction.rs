@@ -17,24 +17,6 @@ pub(super) trait RegistrationPrompts {
 
 pub(super) struct TerminalPrompts<'a>(pub(super) &'a crate::common::session::OutputSession);
 
-/// Missing update input is never interpreted as permission to clear contacts.
-pub(super) fn replacement_contacts(
-    contacts: Vec<String>,
-    clear: bool,
-    interactive: bool,
-    prompts: &mut impl RegistrationPrompts,
-) -> CliResult<Vec<String>> {
-    match (clear, contacts.is_empty(), interactive) {
-        (true, true, _) => Ok(Vec::new()),
-        (true, false, _) => Err("Use --contact or --clear-contacts, not both.".into()),
-        (false, false, _) => Ok(crate::commands::account::contact::normalize(contacts)?),
-        (false, true, false) => Err("Specify --contact <EMAIL> or --clear-contacts.".into()),
-        (false, true, true) => Ok(crate::commands::account::contact::normalize(vec![
-            prompts.email()?,
-        ])?),
-    }
-}
-
 impl RegistrationPrompts for TerminalPrompts<'_> {
     fn confirm(&mut self, message: &str) -> CliResult<bool> {
         self.0.interaction_started();

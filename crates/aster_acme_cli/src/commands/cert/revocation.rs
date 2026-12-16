@@ -2,9 +2,7 @@
 
 use crate::{
     commands::cert::{
-        args::RevokeArgs,
-        execute::{inspection::selected_record, options},
-        report::CertificateReport,
+        args::RevokeArgs, execute::inspection::selected_record, report::CertificateReport,
         selection::RequestSelection,
     },
     common::{
@@ -16,7 +14,7 @@ use crate::{
 use aster_acme::{
     issuance::{IssueError, IssueRecord},
     revocation::RevocationError,
-    solver::ExecutionContext,
+    solver::{ExecutionContext, SolverError},
     storage::revocation::RevocationSession,
 };
 use aster_acme_cli_storage::issuance::CliIssueStore;
@@ -31,7 +29,7 @@ pub(super) async fn execute(
     args: RevokeArgs,
     cli: &CommandContext,
 ) -> CliResult<CertificateReport> {
-    let settings = CliSettings::load(&options(&args.local, &args.http, None)).await?;
+    let settings = CliSettings::load(args.local.data_dir.as_deref()).await?;
     let store = CliIssueStore::new(settings.data_dir.clone(), Duration::from_secs(5));
     let selected = selected_record(&store, &args.target, cli, RequestSelection::Completed).await?;
     // Preserve the existing local-only idempotent path, validating its exact leaf binding.
@@ -54,11 +52,13 @@ pub(super) async fn execute(
     let execution = ExecutionContext {
         cancellation: cancellation.clone(),
         deadline: Instant::now()
-            + Duration::from_secs(
-                args.operation_timeout
-                    .or(settings.config.operation_timeout)
-                    .unwrap_or(600),
-            ),
+            + settings
+                .config
+                .limits(&crate::config::LimitOverrides {
+                    operation_timeout: args.operation_timeout,
+                    ..crate::config::LimitOverrides::default()
+                })
+                .operation_timeout,
     };
     let result = run(&store, &settings, &selected, &args, cli, &execution).await;
     if cancellation.is_cancelled() && result.is_err() {
@@ -81,10 +81,18 @@ async fn run(
         preparation::Prepared::Confirmed(record) => return Ok(CertificateReport::Revoked(record)),
         preparation::Prepared::Submit(prepared) => prepared,
     };
-    let client = tokio::select! {
-        biased;
-        ()=execution.cancellation.cancelled()=>return Err(Box::new(terminal::Canceled)),
-        result=tokio::time::timeout_at(execution.deadline.into(),cli.http.discover(prepared.directory.clone(),prepared.transport.clone()))=>Arc::new(result.map_err(|_|IssueError::from(RevocationError::Interrupted))??),
+    let discovered = execution
+        .run(
+            cli.http
+                .discover(prepared.directory.clone(), prepared.transport.clone()),
+        )
+        .await;
+    let client = match discovered {
+        Ok(client) => Arc::new(client?),
+        Err(SolverError::Cancelled) => return Err(Box::new(terminal::Canceled)),
+        Err(SolverError::DeadlineExceeded) => {
+            return Err(IssueError::from(RevocationError::Interrupted).into());
+        }
     };
     Ok(CertificateReport::Revoked(Box::new(
         prepared.submit(client, execution).await?,

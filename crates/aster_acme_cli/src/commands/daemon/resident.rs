@@ -1,9 +1,6 @@
 //! Foreground, serial maintenance loop. No scheduler state is duplicated in memory.
 use crate::{
-    commands::{
-        account::args::AccountArgs,
-        daemon::{DaemonReport, DaemonStopped, RunOnceArgs, execute_cycle, render},
-    },
+    commands::daemon::{DaemonReport, DaemonStopped, RunOnceArgs, execute_cycle, render},
     common::{
         context::{CliSettings, CommandContext},
         error::CliResult,
@@ -30,12 +27,7 @@ pub(super) async fn run(
     interval_override: Option<u64>,
     cli: &CommandContext,
 ) -> CliResult<DaemonStopped> {
-    let settings = CliSettings::load(&AccountArgs {
-        data_dir: args.local.data_dir.clone(),
-        json: args.local.json,
-        ..AccountArgs::default()
-    })
-    .await?;
+    let settings = CliSettings::load(args.local.data_dir.as_deref()).await?;
     let interval = interval(interval_override, settings.config.daemon_interval)?;
     let cancellation = CancellationToken::new();
     // Register shutdown before waiting for the process lease. Acquiring a blocking

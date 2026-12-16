@@ -1,5 +1,5 @@
 //! Provider report presentation.
-use crate::commands::provider::report::{ProfileView, ProviderReport};
+use crate::commands::provider::report::{CleanupStatus, CleanupView, ProfileView, ProviderReport};
 use crate::common::{
     error::CliResult,
     output::{MessageKind, Style, field, safe, styled},
@@ -10,75 +10,69 @@ pub(crate) fn render(report: &ProviderReport, format: Format) -> CliResult<Strin
     if format.json {
         return Ok(serde_json::to_string_pretty(report)?);
     }
-    if let Some(name) = &report.removed {
-        return Ok(format!(
-            "{} Removed provider profile {}.",
-            MessageKind::Success.badge(format.color),
-            safe(name)
-        ));
-    }
-    if report.operation == "cleanup" {
-        return Ok(render_cleanup(report, format.color));
-    }
-    if report.operation == "backends" {
-        let mut rows = vec![["BACKEND ID".into(), "NAME".into(), "CONFIGURATION".into()]];
-        for backend in &report.backends {
-            rows.push([
-                backend.id.into(),
-                backend.label.into(),
-                backend
-                    .fields
-                    .iter()
-                    .map(|field| field.name)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ]);
+    let (heading, profile) = match report {
+        ProviderReport::Removed(name) => {
+            return Ok(format!(
+                "{} Removed provider profile {}.",
+                MessageKind::Success.badge(format.color),
+                safe(name)
+            ));
         }
-        return Ok(
-            crate::common::table::listing(&rows, format.color, |_, _| Style::Plain).join("\n"),
-        );
-    }
-    if report.profiles.is_empty() {
-        return Ok("No DNS provider profiles configured.".into());
-    }
-    if report.operation == "listed" {
-        let mut rows = vec![["NAME".into(), "BACKEND".into(), "ALLOWED ZONES".into()]];
-        for profile in &report.profiles {
-            rows.push([
-                profile.name.clone(),
-                profile.backend_id.clone(),
-                if profile.allowed_zones.is_empty() {
-                    "all (unrestricted)".into()
-                } else {
-                    profile.allowed_zones.join(", ")
-                },
-            ]);
+        ProviderReport::Cleanup { entries, status } => {
+            return Ok(render_cleanup(entries, *status, format.color));
         }
-        return Ok(
-            crate::common::table::listing(&rows, format.color, |_, column| {
-                if column == 0 {
-                    Style::Green
-                } else {
-                    Style::Plain
-                }
-            })
-            .join("\n"),
-        );
-    }
-    let mut lines = vec![styled(
-        &match report.operation {
-            "added" => "Added DNS provider profile.".to_owned(),
-            "updated" => "Updated DNS provider profile.".to_owned(),
-            "shown" => "DNS provider profile:".to_owned(),
-            _ => "DNS provider profiles:".to_owned(),
-        },
-        Style::BoldCyan,
-        format.color,
-    )];
-    for profile in &report.profiles {
-        lines.extend(detail_lines(profile, format.color)?);
-    }
+        ProviderReport::Backends(backends) => {
+            let mut rows = vec![["BACKEND ID".into(), "NAME".into(), "CONFIGURATION".into()]];
+            for backend in backends {
+                rows.push([
+                    backend.id.into(),
+                    backend.label.into(),
+                    backend
+                        .fields
+                        .iter()
+                        .map(|field| field.name)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ]);
+            }
+            return Ok(
+                crate::common::table::listing(&rows, format.color, |_, _| Style::Plain).join("\n"),
+            );
+        }
+        ProviderReport::Listed(profiles) => return Ok(render_listing(profiles, format.color)),
+        ProviderReport::Added(profile) => ("Added DNS provider profile.", profile),
+        ProviderReport::Updated(profile) => ("Updated DNS provider profile.", profile),
+        ProviderReport::Shown(profile) => ("DNS provider profile:", profile),
+    };
+    let mut lines = vec![styled(heading, Style::BoldCyan, format.color)];
+    lines.extend(detail_lines(profile, format.color)?);
     Ok(lines.join("\n").trim_end().to_owned())
+}
+
+fn render_listing(profiles: &[ProfileView], color: bool) -> String {
+    if profiles.is_empty() {
+        return "No DNS provider profiles configured.".into();
+    }
+    let mut rows = vec![["NAME".into(), "BACKEND".into(), "ALLOWED ZONES".into()]];
+    for profile in profiles {
+        rows.push([
+            profile.name.clone(),
+            profile.backend_id.clone(),
+            if profile.allowed_zones.is_empty() {
+                "all (unrestricted)".into()
+            } else {
+                profile.allowed_zones.join(", ")
+            },
+        ]);
+    }
+    crate::common::table::listing(&rows, color, |_, column| {
+        if column == 0 {
+            Style::Green
+        } else {
+            Style::Plain
+        }
+    })
+    .join("\n")
 }
 
 pub(super) fn detail_lines(profile: &ProfileView, color: bool) -> CliResult<Vec<String>> {
@@ -142,16 +136,15 @@ pub(super) fn detail_lines(profile: &ProfileView, color: bool) -> CliResult<Vec<
     Ok(lines)
 }
 
-fn render_cleanup(report: &ProviderReport, color: bool) -> String {
-    if report.cleanup.is_empty() {
-        return if report.incomplete {
+fn render_cleanup(entries: &[CleanupView], status: CleanupStatus, color: bool) -> String {
+    if entries.is_empty() {
+        return if status == CleanupStatus::Incomplete {
             "Provider cleanup deadline expired before all matching requests were examined.".into()
         } else {
             "No terminal DNS publication cleanup is pending for this provider.".into()
         };
     }
-    let mut lines = report
-        .cleanup
+    let mut lines = entries
         .iter()
         .map(|item| {
             format!(
@@ -174,7 +167,7 @@ fn render_cleanup(report: &ProviderReport, color: bool) -> String {
             )
         })
         .collect::<Vec<_>>();
-    if report.incomplete {
+    if status == CleanupStatus::Incomplete {
         lines.push(format!(
             "{} Provider cleanup did not examine all matching requests before its deadline.",
             MessageKind::Error.badge(color)

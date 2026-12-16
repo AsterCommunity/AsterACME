@@ -7,7 +7,7 @@ use crate::{
     account::AccountRecord,
     crypto::JwsSigner,
     storage::account::AccountLease,
-    transport::{AcmeResponse, NotSent, SubmissionOutcome, json_payload},
+    transport::{AcmeResponse, NotSent, SubmissionOutcome, TransportError},
 };
 use aster_acme_core::{
     account::{AccountAction, AccountOperation, DeactivationState},
@@ -55,7 +55,8 @@ impl AccountService {
                 .ok_or(AccountError::AccountDoesNotExist)?;
             record.contacts.clone_from(&contacts);
             self.store.save(&record, &lease).await?;
-            let payload = json_payload(&AccountUpdateRequest { contact: &contacts })?;
+            let payload = serde_json::to_vec(&AccountUpdateRequest { contact: &contacts })
+                .map_err(TransportError::Json)?;
             Ok::<_, AccountError>((record, account_url, payload, lease))
         }
         .await
@@ -240,9 +241,10 @@ impl AccountService {
         account_url: &AcmeUrl,
         lease: &Arc<dyn AccountLease>,
     ) -> Result<AcmeResponse, AccountError> {
-        let payload = json_payload(&AccountStatusRequest {
+        let payload = serde_json::to_vec(&AccountStatusRequest {
             status: AccountStatus::Deactivated,
-        })?;
+        })
+        .map_err(TransportError::Json)?;
         let outcome = self
             .client
             .submit(account_url, signer, Some(account_url), &payload, || async {

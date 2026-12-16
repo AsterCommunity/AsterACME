@@ -35,7 +35,7 @@ pub(super) fn config() -> Config {
 
 pub(super) fn record() -> DnsRecord {
     DnsRecord {
-        publication_id: "publication-1".into(),
+        publication_id: "publication-1".parse().unwrap(),
         challenge_name: "_acme-challenge.example.com.".into(),
         cname_chain: vec![
             "_acme-challenge.example.com.".into(),

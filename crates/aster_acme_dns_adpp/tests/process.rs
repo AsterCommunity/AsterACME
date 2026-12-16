@@ -88,7 +88,7 @@ fn fixture(mode: &str) {
 }
 fn record(id: &str) -> DnsRecord {
     DnsRecord {
-        publication_id: id.into(),
+        publication_id: id.parse().unwrap(),
         challenge_name: "_acme-challenge.example.com.".into(),
         cname_chain: vec!["_acme-challenge.example.com.".into()],
         name: "_acme-challenge.example.com.".into(),

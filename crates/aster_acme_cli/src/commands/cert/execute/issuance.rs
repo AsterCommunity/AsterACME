@@ -1,8 +1,9 @@
 //! Certificate issuance execution.
 use crate::commands::cert::execute::transaction::transact;
-use crate::commands::cert::execute::{IssueInput, Naming, RunMode, Start, options};
+use crate::commands::cert::execute::{IssueInput, Naming, RunMode, Start};
 use crate::commands::cert::progress::Progress;
 use crate::commands::cert::{args::IssueArgs, selection};
+use crate::common::context::AccountSelection;
 use crate::common::output::MessageKind;
 use crate::common::{context::CliSettings, error::CliResult, terminal};
 use aster_acme::storage::issuance::{IssueSession, IssueStore};
@@ -26,11 +27,14 @@ pub(super) async fn issue(
         &mut crate::commands::cert::interaction::TerminalPrompts(&cli.output),
     )
     .await?;
-    let mut options = options(&args.run.local, &args.run.http, args.account.clone());
-    let settings = CliSettings::load(&options).await?;
+    let mut account_selection = AccountSelection {
+        name: args.account.clone(),
+        ca_directory: None,
+    };
+    let settings = CliSettings::load(args.run.local.data_dir.as_deref()).await?;
     let store = CliIssueStore::new(settings.data_dir.clone(), Duration::from_secs(5));
     let mut proposed = if args.resume.is_none() {
-        let context = settings.clone().account(&options).await?;
+        let context = settings.clone().account(&account_selection).await?;
         context.require_account().await?;
         let account = context
             .store
@@ -42,7 +46,7 @@ pub(super) async fn issue(
         // --profile picks from the CA's advertised list (account default
         // preselected); scripts and --profile keep the flag requirement.
         if interactive && args.profile.is_none() {
-            prompt_profile(&mut request, &context, &options, &account, cli).await?;
+            prompt_profile(&mut request, &context, &args.run.http, &account, cli).await?;
         }
         if args.challenge == Some(crate::commands::cert::validation::ValidationMethod::DnsProvider)
         {
@@ -63,9 +67,9 @@ pub(super) async fn issue(
 
     let selected = select_saved_issue(&args, &store, proposed.as_ref(), cli).await?;
     if let Some(record) = &selected {
-        options.name = Some(record.account_name.clone());
+        account_selection.name = Some(record.account_name.clone());
     }
-    let run = args.run.clone();
+    let run = args.run.input();
     let root = settings.data_dir.clone();
     let input = if let Some(record) = selected {
         IssueInput::Resume {
@@ -84,7 +88,7 @@ pub(super) async fn issue(
     };
     let result = transact(
         settings,
-        options,
+        account_selection,
         &store,
         Start::Issue(input),
         &run,
@@ -127,11 +131,11 @@ fn request_chain_selection(args: &IssueArgs) -> Option<aster_acme::issuance::Cha
 async fn prompt_profile(
     request: &mut IssueRequest,
     context: &crate::common::context::CliContext,
-    options: &crate::commands::account::args::AccountArgs,
+    http: &crate::common::args::HttpArgs,
     account: &aster_acme::account::AccountRecord,
     cli: &crate::common::context::CommandContext,
 ) -> CliResult<()> {
-    let transport = context.transport_options(options)?;
+    let transport = context.transport_options(http)?;
     let advertised = cli
         .http
         .discover(context.directory.clone(), transport)
@@ -302,7 +306,7 @@ pub(super) fn request(
         .ok_or("At least one domain or IP address is required.")?;
     let request = IssueRequest {
         challenge: method.kind(),
-        solver_id: method.id().into(),
+        solver_id: method.as_str().into(),
         solver_config,
         key_algorithm: args.key_algorithm,
         name: match args.name.as_deref() {
@@ -345,7 +349,7 @@ pub(super) async fn prepare_session(
                 MessageKind::Info,
                 &format!(
                     "Certificate key type: {} (saved)",
-                    record.key_algorithm.name()
+                    record.key_algorithm.as_str()
                 ),
             );
             let session = store.open(&record.name, &record.operation_id).await?;
@@ -376,7 +380,7 @@ pub(super) async fn prepare_session(
             );
             progress.output.progress(
                 MessageKind::Info,
-                &format!("Certificate key type: {}", request.key_algorithm.name()),
+                &format!("Certificate key type: {}", request.key_algorithm.as_str()),
             );
             progress.output.progress(
                 MessageKind::Info,

@@ -97,15 +97,10 @@ pub(crate) struct RevokeArgs {
 fn revocation_signing_parser()
 -> impl clap::builder::TypedValueParser<Value = aster_acme::revocation::RevocationSigningMethod> {
     use aster_acme::revocation::RevocationSigningMethod;
-    clap::builder::PossibleValuesParser::new(
-        RevocationSigningMethod::ALL.map(RevocationSigningMethod::name),
+    crate::common::args::closed_value_parser(
+        RevocationSigningMethod::ALL,
+        RevocationSigningMethod::as_str,
     )
-    .try_map(|value: String| {
-        RevocationSigningMethod::ALL
-            .into_iter()
-            .find(|method| method.name() == value)
-            .ok_or_else(|| "unknown revocation signing method".to_owned())
-    })
 }
 
 /// One saved generation, shared by read-only inspection and revocation.
@@ -259,17 +254,21 @@ pub(crate) struct RunArgs {
     pub local: LocalArgs,
 }
 
-/// Resolve execution defaults once for all issue/resume/renew paths. Clap keeps
-/// omitted options as None so its defaults never mask explicit configuration.
+/// Clap keeps omitted options as `None`, so its defaults never mask explicit
+/// configuration; `Config::limits` resolves them.
 impl RunArgs {
-    pub(super) fn limits(&self, config: &crate::config::Config) -> (u64, u32, u64) {
-        (
-            self.operation_timeout
-                .or(config.operation_timeout)
-                .unwrap_or(600),
-            self.max_polls.or(config.max_polls).unwrap_or(30),
-            self.poll_interval.or(config.poll_interval).unwrap_or(5),
-        )
+    pub(crate) fn input(&self) -> crate::commands::cert::execute::RunInput {
+        crate::commands::cert::execute::RunInput {
+            http: self.http.clone(),
+            limits: crate::config::LimitOverrides {
+                request_timeout: self.http.request_timeout,
+                operation_timeout: self.operation_timeout,
+                max_polls: self.max_polls,
+                poll_interval: self.poll_interval,
+            },
+            json: self.local.json,
+            yes: self.yes,
+        }
     }
 }
 

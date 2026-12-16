@@ -71,6 +71,7 @@ rcgen.workspace = true
 url.workspace = true
 sha2.workspace = true
 base64.workspace = true
+aster_forge_macros.workspace = true
 aster_forge_panic.workspace = true
 async-trait.workspace = true
 tokio-util.workspace = true

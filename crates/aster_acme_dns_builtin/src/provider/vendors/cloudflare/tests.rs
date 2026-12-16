@@ -42,7 +42,7 @@ pub(super) fn factory(zone: Option<&str>) -> Arc<dyn OperationFactory> {
 
 pub(super) fn record() -> DnsRecord {
     DnsRecord {
-        publication_id: "publication-1".into(),
+        publication_id: "publication-1".parse().unwrap(),
         challenge_name: "_acme-challenge.example.com.".into(),
         cname_chain: vec!["_acme-challenge.example.com.".into()],
         name: "_acme-challenge.example.com.".into(),
@@ -553,6 +553,25 @@ fn token_file_is_read_through_the_host_before_any_request() {
         .start(ProviderAction::Present(record()), None)
         .unwrap();
     invariant(op.advance(ProviderEvent::Timer));
+}
+
+#[test]
+fn the_marker_fits_the_free_plan_comment_cap() {
+    // "asteracme-" plus 90 characters is exactly the 100-character comment cap.
+    let factory = factory(Some(ZONE));
+    let mut publication = record();
+    publication.publication_id = "a".repeat(90).parse().unwrap();
+    assert!(
+        factory
+            .start(ProviderAction::Present(publication.clone()), None)
+            .is_ok()
+    );
+    publication.publication_id = "a".repeat(91).parse().unwrap();
+    assert!(
+        factory
+            .start(ProviderAction::Present(publication), None)
+            .is_err()
+    );
 }
 
 #[test]

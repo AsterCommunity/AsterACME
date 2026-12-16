@@ -5,7 +5,7 @@ use crate::commands::account::{
     report::{AccountReport, LocalAccountReport},
 };
 use crate::common::{
-    context::{CliContext, CliSettings},
+    context::{AccountSelection, CliContext, CliSettings},
     error::CliResult,
 };
 use aster_acme::storage::account::{AccountKeyStore, AccountStore};
@@ -48,7 +48,16 @@ pub(crate) async fn execute(
 ) -> CliResult<AccountReport> {
     let (mut options, operation) = match command {
         AccountCommand::Update(args) => {
-            return crate::commands::account::mutation::update(args, cli).await;
+            let mut options = AccountArgs::from(args.network.clone());
+            let context = crate::commands::account::mutation::context(
+                &mut options,
+                aster_acme_core::account::AccountOperation::Update,
+                cli,
+            )
+            .await?;
+            let transport = context.transport_options(&options.http)?;
+            return crate::commands::account::mutation::update(args, &context, transport, cli)
+                .await;
         }
         AccountCommand::RotateKey(args) => {
             return crate::commands::account::mutation::rotate_key(args, cli).await;
@@ -70,7 +79,7 @@ pub(crate) async fn execute(
         ),
         AccountCommand::Default(options) => (AccountArgs::from(options), Operation::Default),
     };
-    let settings = CliSettings::load(&options).await?;
+    let settings = CliSettings::load(options.local.data_dir.as_deref()).await?;
     let mode = match operation {
         Operation::Register => crate::commands::account::selection::Mode::Register,
         Operation::Recover | Operation::Show { .. } | Operation::Remove { .. } => {
@@ -79,13 +88,13 @@ pub(crate) async fn execute(
         Operation::Default => crate::commands::account::selection::Mode::Registered,
     };
     crate::commands::account::selection::complete(&mut options, &settings, mode, cli).await?;
-    if matches!(operation, Operation::Default) && options.name.is_none() {
+    if matches!(operation, Operation::Default) && options.selection.name.is_none() {
         return Err(
             "Specify account default <NAME> or --name <NAME>, or use an interactive terminal to select an account."
                 .into(),
         );
     }
-    let context = settings.account(&options).await?;
+    let context = settings.account(&options.selection).await?;
     match operation {
         Operation::Register => {}
         Operation::Recover
@@ -129,7 +138,7 @@ pub(crate) async fn execute(
         .signer(
             &context.directory,
             &name,
-            operation.key_access(options.key_algorithm),
+            operation.key_access(options.register.key_algorithm),
         )
         .await?;
     if let Operation::Remove { deactivate: true } = operation {
@@ -141,7 +150,7 @@ pub(crate) async fn execute(
     }
     match operation {
         Operation::Show { verify, profiles } => {
-            let transport = context.transport_options(&options)?;
+            let transport = context.transport_options(&options.http)?;
             let client = Arc::new(
                 cli.http
                     .discover(context.directory.clone(), transport.clone())
@@ -162,7 +171,7 @@ pub(crate) async fn execute(
             local(&context, signer.as_ref(), name, verify).await
         }
         operation => {
-            let transport = context.transport_options(&options)?;
+            let transport = context.transport_options(&options.http)?;
             remote(context, signer, options, operation, reused, transport, cli).await
         }
     }
@@ -174,12 +183,7 @@ async fn list(
     args: crate::commands::account::args::ListArgs,
     cli: &crate::common::context::CommandContext,
 ) -> CliResult<AccountReport> {
-    let options = AccountArgs {
-        user_agent: args.http.user_agent,
-        request_timeout: args.http.request_timeout,
-        ..args.local.into()
-    };
-    let settings = CliSettings::load(&options).await?;
+    let settings = CliSettings::load(args.local.data_dir.as_deref()).await?;
     let mut accounts = aster_acme_cli_storage::inventory::query_accounts(
         settings.data_dir.clone(),
         AccountQuery::default(),
@@ -188,9 +192,9 @@ async fn list(
     let verification = if args.verify {
         let mut results = Vec::with_capacity(accounts.len());
         for account in &mut accounts {
-            let selected = AccountArgs {
+            let selected = AccountSelection {
                 name: Some(account.name.clone()),
-                ..AccountArgs::default()
+                ca_directory: None,
             };
             let result = async {
                 let context = settings.clone().account(&selected).await?;
@@ -202,7 +206,7 @@ async fn list(
                         aster_acme::storage::account::KeyAccess::Existing,
                     )
                     .await?;
-                let transport = context.transport_options(&options)?;
+                let transport = context.transport_options(&args.http)?;
                 let client = Arc::new(cli.http.discover(context.directory, transport).await?);
                 let observed = AccountService::new(client, context.store.clone())
                     .inspect(signer.as_ref())
@@ -349,7 +353,7 @@ async fn deactivate(
         options.yes,
         &cli.output,
     )?;
-    let transport = context.transport_options(options)?;
+    let transport = context.transport_options(&options.http)?;
     let client = Arc::new(
         cli.http
             .discover(context.directory.clone(), transport)
@@ -457,10 +461,10 @@ async fn remote(
 ) -> CliResult<AccountReport> {
     let name = context.name.clone();
     let yes = options.yes;
-    let interactive = crate::common::terminal::interactive(options.json);
-    let account_user_agent = options.user_agent.clone();
-    let mut persist_contacts = !options.contact.is_empty();
-    let requested_profile_flag = options.profile.clone();
+    let interactive = crate::common::terminal::interactive(options.local.json);
+    let account_user_agent = options.http.user_agent.clone();
+    let mut persist_contacts = !options.register.contact.is_empty();
+    let requested_profile_flag = options.register.profile.clone();
     let thumbprint = signer.jwk()?.thumbprint()?;
     let saved = context.store.load(&context.directory, &thumbprint).await?;
     if matches!(operation, Operation::Register)
@@ -687,7 +691,7 @@ pub(super) fn registration_options(
     options: AccountArgs,
     default_contacts: Vec<String>,
 ) -> CliResult<RegistrationOptions> {
-    let external_account = match (options.eab_kid, options.eab_key_file) {
+    let external_account = match (options.register.eab_kid, options.register.eab_key_file) {
         (Some(kid), Some(path)) => {
             use std::io::Read as _;
             let file = std::fs::File::open(path)?;
@@ -705,13 +709,15 @@ pub(super) fn registration_options(
         _ => return Err("EAB requires both --eab-kid and --eab-key-file.".into()),
     };
     Ok(RegistrationOptions {
-        contacts: crate::commands::account::contact::normalize(if options.contact.is_empty() {
-            default_contacts
-        } else {
-            options.contact
-        })?,
-        terms_accepted: options.accept_terms || options.auto_accept_new_terms,
-        auto_accept_terms_updates: options.auto_accept_new_terms,
+        contacts: crate::commands::account::contact::normalize(
+            if options.register.contact.is_empty() {
+                default_contacts
+            } else {
+                options.register.contact
+            },
+        )?,
+        terms_accepted: options.register.accept_terms || options.register.auto_accept_new_terms,
+        auto_accept_terms_updates: options.register.auto_accept_new_terms,
         external_account,
     })
 }

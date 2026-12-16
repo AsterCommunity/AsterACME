@@ -12,7 +12,10 @@
 )]
 pub(in crate::provider) const ASTERACME: &str = "asteracme-";
 
-pub(in crate::provider) fn marker(prefix: &str, publication_id: &str) -> String {
+pub(in crate::provider) fn marker(
+    prefix: &str,
+    publication_id: &aster_acme_dns::PublicationId,
+) -> String {
     format!("{prefix}{publication_id}")
 }
 
@@ -20,13 +23,5 @@ pub(in crate::provider) fn marker(prefix: &str, publication_id: &str) -> String 
 pub(in crate::provider) fn marked_id<'a>(prefix: &str, marker: &'a str) -> Option<&'a str> {
     marker
         .strip_prefix(prefix)
-        .filter(|id| valid_publication_id(id))
-}
-
-fn valid_publication_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 90
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        .filter(|id| id.parse::<aster_acme_dns::PublicationId>().is_ok())
 }

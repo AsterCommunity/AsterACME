@@ -208,7 +208,7 @@ fn remove_accepts_only_name_confirmation_and_local_options() {
 }
 #[test]
 fn all_certificate_key_types_parse_with_default_p256_and_cannot_replace_resumed_material() {
-    for algorithm in KeyAlgorithm::ALL {
+    for algorithm in KeyAlgorithm::ALL.iter().copied() {
         let args = Args::try_parse_from([
             "aster-acme",
             "cert",
@@ -216,7 +216,7 @@ fn all_certificate_key_types_parse_with_default_p256_and_cannot_replace_resumed_
             "-d",
             "example.com",
             "-k",
-            algorithm.name(),
+            algorithm.as_str(),
             "-c",
             "manual_dns",
         ])
@@ -339,10 +339,16 @@ fn renew_reuses_saved_definition_and_has_distinct_timing_dns_and_confirmation_fl
 #[test]
 fn renew_key_type_accepts_all_algorithms_and_conflicts_with_batch() {
     use aster_acme::crypto::key_algorithm::KeyAlgorithm;
-    for algorithm in KeyAlgorithm::ALL {
-        let parsed =
-            Args::try_parse_from(["aster-acme", "cert", "renew", "web", "-k", algorithm.name()])
-                .unwrap();
+    for algorithm in KeyAlgorithm::ALL.iter().copied() {
+        let parsed = Args::try_parse_from([
+            "aster-acme",
+            "cert",
+            "renew",
+            "web",
+            "-k",
+            algorithm.as_str(),
+        ])
+        .unwrap();
         let Command::Cert { command } = parsed.command else {
             panic!("cert expected")
         };

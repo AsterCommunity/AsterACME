@@ -60,16 +60,8 @@ impl<A: IndividualApi + 'static> IndividualFactory<A> {
         };
         let owner =
             absolute_name(&record.name).map_err(|_| configuration_error("invalid DNS owner"))?;
-        if record.publication_id.is_empty()
-            || record.publication_id.len() > 90
-            || !record
-                .publication_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            || record.value.is_empty()
-            || record.value.len() > 255
-        {
-            return Err(configuration_error("invalid publication identity or TXT value").into());
+        if record.value.is_empty() || record.value.len() > 255 {
+            return Err(configuration_error("invalid TXT value").into());
         }
         let marker = marker(A::MARKER_PREFIX, &record.publication_id);
         if marker.len() > A::MARKER_MAX {

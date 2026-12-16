@@ -2,33 +2,21 @@
 use crate::url::AcmeUrl;
 use serde::{Deserialize, Serialize};
 
-/// Public production CA presets. Only the entry-point directory is predefined;
-/// resource paths and EAB requirements must still be discovered from the server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Provider {
-    /// Let's Encrypt production.
-    Letsencrypt,
-    /// `ZeroSSL` production.
-    Zerossl,
-    /// Google Trust Services production.
-    Google,
+aster_forge_macros::str_enum! {
+    /// Public production CA presets. Only the entry-point directory is predefined;
+    /// resource paths and EAB requirements must still be discovered from the server.
+    /// `ALL` lists them in display order; there are no test-environment presets.
+    pub enum Provider {
+        /// Let's Encrypt production.
+        Letsencrypt => "letsencrypt",
+        /// `ZeroSSL` production.
+        Zerossl => "zerossl",
+        /// Google Trust Services production.
+        Google => "google",
+    }
 }
 
 impl Provider {
-    /// Available production providers in display order; no test-environment presets.
-    pub const ALL: [Self; 3] = [Self::Letsencrypt, Self::Zerossl, Self::Google];
-
-    /// Stable provider identifier for configuration and CLI input.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Letsencrypt => "letsencrypt",
-            Self::Zerossl => "zerossl",
-            Self::Google => "google",
-        }
-    }
-
     /// Public production directory URL, without assumptions about its resource paths.
     #[must_use]
     pub const fn directory(self) -> &'static str {
@@ -37,14 +25,6 @@ impl Provider {
             Self::Zerossl => "https://acme.zerossl.com/v2/DV90",
             Self::Google => "https://dv.acme-v02.api.pki.goog/directory",
         }
-    }
-
-    /// Parse an exact public provider identifier without accepting arbitrary aliases.
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|provider| provider.name() == name)
     }
 }
 

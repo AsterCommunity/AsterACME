@@ -228,7 +228,7 @@ impl<A: IndividualApi> Operation<A> {
         let marker = match record.marker.as_deref() {
             None | Some("") => MarkerState::Absent,
             Some(marker) => match marked_id(A::MARKER_PREFIX, marker) {
-                Some(id) if id == self.record().publication_id => MarkerState::Ours,
+                Some(id) if id == self.record().publication_id.as_str() => MarkerState::Ours,
                 Some(_) => MarkerState::OtherPublication,
                 None => MarkerState::Operator,
             },

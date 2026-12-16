@@ -4,7 +4,7 @@ use crate::commands::cert::validation::tests::flow::dns_provider::*;
 
 fn timed_publication(id: &str, ownership: RecordOwnership) -> ChallengePublication {
     let plan = DnsRecord {
-        publication_id: id.into(),
+        publication_id: id.parse().unwrap(),
         challenge_name: "_acme-challenge.example.com.".into(),
         cname_chain: vec![
             "_acme-challenge.example.com.".into(),
@@ -23,7 +23,7 @@ fn timed_publication(id: &str, ownership: RecordOwnership) -> ChallengePublicati
         identifier: aster_acme::identifier::Identifier::Dns(
             aster_acme::identifier::DnsIdentifier::new("example.com").unwrap(),
         ),
-        publication_id: id.into(),
+        publication_id: id.parse().unwrap(),
         requirement: ValidationRequirement::Dns01 {
             name: "_acme-challenge.example.com".into(),
             value: "expected".into(),
@@ -86,7 +86,14 @@ async fn provider_timeouts_respect_the_execution_deadline_and_cancellation() {
         .await
         .unwrap();
     assert!(matches!(cleanup.failure, Some(IssueError::TimedOut)));
-    assert_eq!(cleanup.completed, ["preexisting"]);
+    assert_eq!(
+        cleanup
+            .completed
+            .iter()
+            .map(aster_acme_dns::PublicationId::as_str)
+            .collect::<Vec<_>>(),
+        ["preexisting"]
+    );
     assert_eq!(dns.cleanups.load(Ordering::SeqCst), 0);
 }
 
@@ -110,7 +117,7 @@ async fn per_record_timeouts_preserve_successful_receipts_and_cleanup_results() 
     assert!(matches!(present.failure, Some(IssueError::TimedOut)));
     assert!(!present.ready);
     assert_eq!(present.receipts.len(), 1);
-    assert_eq!(present.receipts[0].publication_id, "success");
+    assert_eq!(present.receipts[0].publication_id.as_str(), "success");
     assert_eq!(dns.writes.load(Ordering::SeqCst), 1);
 
     dns.timeout_cleanup.store(true, Ordering::SeqCst);
@@ -127,6 +134,13 @@ async fn per_record_timeouts_preserve_successful_receipts_and_cleanup_results() 
         .await
         .unwrap();
     assert!(matches!(cleanup.failure, Some(IssueError::TimedOut)));
-    assert_eq!(cleanup.completed, ["success"]);
+    assert_eq!(
+        cleanup
+            .completed
+            .iter()
+            .map(aster_acme_dns::PublicationId::as_str)
+            .collect::<Vec<_>>(),
+        ["success"]
+    );
     assert!(dns.records.lock().unwrap().is_empty());
 }

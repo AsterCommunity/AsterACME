@@ -11,7 +11,7 @@ async fn contact_discovery_failure_reports_no_submission_and_leaves_record_uncha
     let server = MockServer::start().await;
     let (context, signer, transport, _handles) = account_fixture(&server).await;
     let before = stored(&context, &signer).await;
-    let error = update_with_transport(
+    let error = update(
         crate::commands::account::args::UpdateArgs {
             clear_contacts: true,
             yes: true,
@@ -63,7 +63,7 @@ async fn contact_acceptance_with_failed_local_save_reports_remote_evidence() {
         .expect(1)
         .mount(&server)
         .await;
-    let error = update_with_transport(
+    let error = update(
         crate::commands::account::args::UpdateArgs {
             contact: vec!["accepted@example.com".into()],
             profile: Some("shortlived".into()),
@@ -133,7 +133,7 @@ async fn rejected_or_uncertain_contact_updates_never_apply_later_scopes() {
             .expect(1)
             .mount(&server)
             .await;
-        let error = update_with_transport(
+        let error = update(
             crate::commands::account::args::UpdateArgs {
                 clear_contacts: true,
                 profile: Some("shortlived".into()),

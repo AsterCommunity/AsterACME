@@ -66,16 +66,20 @@ pub(crate) async fn account_fixture(
     let record = record(&directory, &thumbprint, Some(account_url));
     store.save(&record).await.unwrap();
     let options = AccountArgs {
-        name: Some("work".into()),
-        ca_directory: Some(directory.as_str().to_owned()),
-        data_dir: Some(temp.path().into()),
-        json: true,
+        selection: crate::common::context::AccountSelection {
+            name: Some("work".into()),
+            ca_directory: Some(directory.as_str().to_owned()),
+        },
+        local: crate::common::args::LocalArgs {
+            data_dir: Some(temp.path().into()),
+            json: true,
+        },
         ..AccountArgs::default()
     };
-    let context = CliSettings::load(&options)
+    let context = CliSettings::load(options.local.data_dir.as_deref())
         .await
         .unwrap()
-        .account(&options)
+        .account(&options.selection)
         .await
         .unwrap();
     let transport = aster_acme::transport::TransportOptions {
@@ -245,7 +249,7 @@ async fn terminal_update_consent_child() {
         }
     }
     let cli = CommandContext::new(false);
-    let result = update_with_transport(args, &context, transport, &cli).await;
+    let result = update(args, &context, transport, &cli).await;
     let status = match result {
         Err(error) => {
             assert!(cancelled || conflict);

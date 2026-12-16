@@ -1,0 +1,172 @@
+{
+  "ChainFallbackReason": [
+    {
+      "json": "\"unavailable\"",
+      "name": null,
+      "toml": "value = \"unavailable\"\n",
+      "variant": "Unavailable"
+    },
+    {
+      "json": "\"ambiguous\"",
+      "name": null,
+      "toml": "value = \"ambiguous\"\n",
+      "variant": "Ambiguous"
+    }
+  ],
+  "ChallengeKind": [
+    {
+      "json": "\"http-01\"",
+      "name": "HTTP-01",
+      "toml": "value = \"http-01\"\n",
+      "variant": "Http01"
+    },
+    {
+      "json": "\"dns-01\"",
+      "name": "DNS-01",
+      "toml": "value = \"dns-01\"\n",
+      "variant": "Dns01"
+    },
+    {
+      "json": "\"dns-persist-01\"",
+      "name": "DNS-PERSIST-01",
+      "toml": "value = \"dns-persist-01\"\n",
+      "variant": "DnsPersist01"
+    },
+    {
+      "json": "\"tls-alpn-01\"",
+      "name": "TLS-ALPN-01",
+      "toml": "value = \"tls-alpn-01\"\n",
+      "variant": "TlsAlpn01"
+    }
+  ],
+  "KeyAlgorithm": [
+    {
+      "json": "\"ecdsa-p256\"",
+      "name": "ecdsa-p256",
+      "toml": "value = \"ecdsa-p256\"\n",
+      "variant": "EcdsaP256"
+    },
+    {
+      "json": "\"ecdsa-p384\"",
+      "name": "ecdsa-p384",
+      "toml": "value = \"ecdsa-p384\"\n",
+      "variant": "EcdsaP384"
+    },
+    {
+      "json": "\"ecdsa-p521\"",
+      "name": "ecdsa-p521",
+      "toml": "value = \"ecdsa-p521\"\n",
+      "variant": "EcdsaP521"
+    },
+    {
+      "json": "\"ed25519\"",
+      "name": "ed25519",
+      "toml": "value = \"ed25519\"\n",
+      "variant": "Ed25519"
+    },
+    {
+      "json": "\"rsa-2048\"",
+      "name": "rsa-2048",
+      "toml": "value = \"rsa-2048\"\n",
+      "variant": "Rsa2048"
+    },
+    {
+      "json": "\"rsa-3072\"",
+      "name": "rsa-3072",
+      "toml": "value = \"rsa-3072\"\n",
+      "variant": "Rsa3072"
+    },
+    {
+      "json": "\"rsa-4096\"",
+      "name": "rsa-4096",
+      "toml": "value = \"rsa-4096\"\n",
+      "variant": "Rsa4096"
+    },
+    {
+      "json": "\"rsa-8192\"",
+      "name": "rsa-8192",
+      "toml": "value = \"rsa-8192\"\n",
+      "variant": "Rsa8192"
+    }
+  ],
+  "Provider": [
+    {
+      "json": "\"letsencrypt\"",
+      "name": "letsencrypt",
+      "toml": "value = \"letsencrypt\"\n",
+      "variant": "Letsencrypt"
+    },
+    {
+      "json": "\"zerossl\"",
+      "name": "zerossl",
+      "toml": "value = \"zerossl\"\n",
+      "variant": "Zerossl"
+    },
+    {
+      "json": "\"google\"",
+      "name": "google",
+      "toml": "value = \"google\"\n",
+      "variant": "Google"
+    }
+  ],
+  "RenewalSource": [
+    {
+      "json": "\"ari\"",
+      "name": null,
+      "toml": "value = \"ari\"\n",
+      "variant": "Ari"
+    },
+    {
+      "json": "\"fallback\"",
+      "name": null,
+      "toml": "value = \"fallback\"\n",
+      "variant": "Fallback"
+    }
+  ],
+  "RevocationSigningMethod": [
+    {
+      "json": "\"account\"",
+      "name": "account",
+      "toml": "value = \"account\"\n",
+      "variant": "Account"
+    },
+    {
+      "json": "\"certificate-key\"",
+      "name": "certificate-key",
+      "toml": "value = \"certificate-key\"\n",
+      "variant": "CertificateKey"
+    }
+  ],
+  "SignatureAlgorithm": [
+    {
+      "json": "\"ES256\"",
+      "name": null,
+      "toml": "value = \"ES256\"\n",
+      "variant": "Es256"
+    },
+    {
+      "json": "\"ES384\"",
+      "name": null,
+      "toml": "value = \"ES384\"\n",
+      "variant": "Es384"
+    },
+    {
+      "json": "\"ES512\"",
+      "name": null,
+      "toml": "value = \"ES512\"\n",
+      "variant": "Es512"
+    },
+    {
+      "json": "\"EdDSA\"",
+      "name": null,
+      "toml": "value = \"EdDSA\"\n",
+      "variant": "EdDsa"
+    },
+    {
+      "json": "\"RS256\"",
+      "name": null,
+      "toml": "value = \"RS256\"\n",
+      "variant": "Rs256"
+    }
+  ]
+}

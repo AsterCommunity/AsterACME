@@ -543,7 +543,7 @@ async fn cross_process_contender() {
     };
     let backend = std::env::var("ASTER_SIGNED_DNS_TEST_BACKEND").unwrap();
     let other = DnsRecord {
-        publication_id: "competing-process".into(),
+        publication_id: "competing-process".parse().unwrap(),
         challenge_name: "elsewhere.example.".into(),
         cname_chain: vec![],
         name: OWNER.into(),

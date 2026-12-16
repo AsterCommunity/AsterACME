@@ -1,7 +1,7 @@
 //! Shared JWS signing, [RFC 7638](https://datatracker.ietf.org/doc/html/rfc7638) thumbprints and [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555) flattened JWS.
 
 use aster_acme_protocol::jws::{
-    EabHeader, FlattenedJws, KeyChangeHeader, ProtectedHeader, RequestIdentity,
+    EabHeader, FlattenedJws, KeyChangeHeader, MacAlgorithm, ProtectedHeader, RequestIdentity,
 };
 use aster_acme_protocol::url::AcmeUrl;
 use base64::{
@@ -70,10 +70,20 @@ pub(crate) fn sign_request(
         nonce,
         url,
     };
+    flattened(&header, payload, |input| signer.sign(input))
+}
+
+/// Assemble a flattened JWS ([RFC 7515 §7.2.2](https://datatracker.ietf.org/doc/html/rfc7515#section-7.2.2)):
+/// `sign` receives the exact `protected.payload` signing input.
+fn flattened(
+    header: &impl serde::Serialize,
+    payload: &[u8],
+    sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, CryptoError>,
+) -> Result<FlattenedJws, CryptoError> {
     let protected =
-        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).map_err(|_| CryptoError::Encoding)?);
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(header).map_err(|_| CryptoError::Encoding)?);
     let payload = URL_SAFE_NO_PAD.encode(payload);
-    let signature = signer.sign(format!("{protected}.{payload}").as_bytes())?;
+    let signature = sign(format!("{protected}.{payload}").as_bytes())?;
     Ok(FlattenedJws {
         protected,
         payload,
@@ -96,17 +106,10 @@ pub(crate) fn sign_key_change(
         jwk: &new_key,
         url: endpoint,
     };
-    let payload = aster_acme_protocol::account::KeyChangePayload { account, old_key };
-    let protected =
-        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).map_err(|_| CryptoError::Encoding)?);
     let payload =
-        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).map_err(|_| CryptoError::Encoding)?);
-    let signature = new_signer.sign(format!("{protected}.{payload}").as_bytes())?;
-    Ok(FlattenedJws {
-        protected,
-        payload,
-        signature: URL_SAFE_NO_PAD.encode(signature),
-    })
+        serde_json::to_vec(&aster_acme_protocol::account::KeyChangePayload { account, old_key })
+            .map_err(|_| CryptoError::Encoding)?;
+    flattened(&header, &payload, |input| new_signer.sign(input))
 }
 
 /// External CA account binding credentials. Secret bytes zeroize on drop.
@@ -147,21 +150,16 @@ impl ExternalAccountCredentials {
 
     pub(crate) fn bind(&self, jwk: &Jwk, url: &str) -> Result<FlattenedJws, CryptoError> {
         let header = EabHeader {
-            alg: "HS256",
+            alg: MacAlgorithm::Hs256,
             kid: &self.kid,
             url,
         };
-        let protected =
-            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).map_err(|_| CryptoError::Encoding)?);
-        let payload =
-            URL_SAFE_NO_PAD.encode(serde_json::to_vec(jwk).map_err(|_| CryptoError::Encoding)?);
-        let mut mac =
-            Hmac::<Sha256>::new_from_slice(&self.key).map_err(|_| CryptoError::InvalidEab)?;
-        mac.update(format!("{protected}.{payload}").as_bytes());
-        Ok(FlattenedJws {
-            protected,
-            payload,
-            signature: URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()),
+        let payload = serde_json::to_vec(jwk).map_err(|_| CryptoError::Encoding)?;
+        flattened(&header, &payload, |input| {
+            let mut mac =
+                Hmac::<Sha256>::new_from_slice(&self.key).map_err(|_| CryptoError::InvalidEab)?;
+            mac.update(input);
+            Ok(mac.finalize().into_bytes().to_vec())
         })
     }
 }

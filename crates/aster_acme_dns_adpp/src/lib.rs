@@ -20,7 +20,7 @@
 use aster_acme_dns::{
     CleanupRequest, CleanupResult, CleanupStatus, DnsProvider, DnsRecord, HostErrorCode,
     PresentResult, ProviderContext, ProviderError, ProviderErrorCode, ProviderExecution,
-    ProviderFailure, PublicationReceipt, SideEffect, operation::MAX_PUBLICATIONS,
+    ProviderFailure, PublicationId, PublicationReceipt, SideEffect, operation::MAX_PUBLICATIONS,
 };
 use async_trait::async_trait;
 mod backend;
@@ -214,7 +214,7 @@ impl DnsProvider for AdppProvider {
 fn results<T>(
     response: Response,
     success: fn(&RecordResult) -> Option<T>,
-) -> Vec<(String, Result<T, ProviderError>)> {
+) -> Vec<(PublicationId, Result<T, ProviderError>)> {
     response
         .results
         .into_iter()
@@ -411,7 +411,7 @@ fn validate_request(request: &Request) -> Result<(), ProviderFailure> {
     }
     let mut ids = std::collections::BTreeSet::new();
     for record in &request.records {
-        if !valid_id(&record.publication_id) || !ids.insert(&record.publication_id) {
+        if !ids.insert(&record.publication_id) {
             return Err(invalid());
         }
         let data = record.record.as_ref().ok_or_else(invalid)?;

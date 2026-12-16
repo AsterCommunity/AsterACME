@@ -54,7 +54,7 @@ async fn update_applies_contacts_then_profile_preserving_server_state() {
     };
     // Loopback CA: inject the loopback-permitting transport through the
     // same seam the production path uses for its resolved transport.
-    let report = update_with_transport(args, &context, transport, &CommandContext::new(true))
+    let report = update(args, &context, transport, &CommandContext::new(true))
         .await
         .unwrap();
     // The combined invocation reports both scopes: the CA-committed contact
@@ -81,24 +81,88 @@ async fn update_applies_contacts_then_profile_preserving_server_state() {
 }
 
 #[test]
-fn scope_intent_maps_each_menu_scope_and_cancels_without_one() {
+fn menu_scopes_name_exactly_one_change_and_cancel_without_one() {
     use crate::commands::account::interaction::UpdateScope;
+    use crate::commands::account::mutation::{
+        ContactChange, ProfileChange, TermsDelegation, UpdateScopes,
+    };
     assert_eq!(
-        scope_intent(Some(UpdateScope::Contacts)).unwrap(),
-        (true, false, false)
+        UpdateScopes::from_menu(Some(UpdateScope::Contacts)).unwrap(),
+        UpdateScopes {
+            contacts: Some(ContactChange::Prompt),
+            profile: None,
+            terms: None,
+        }
     );
     assert_eq!(
-        scope_intent(Some(UpdateScope::Profile)).unwrap(),
-        (false, true, false)
+        UpdateScopes::from_menu(Some(UpdateScope::Profile)).unwrap(),
+        UpdateScopes {
+            contacts: None,
+            profile: Some(ProfileChange::Choose),
+            terms: None,
+        }
     );
     assert_eq!(
-        scope_intent(Some(UpdateScope::TermsDelegation)).unwrap(),
-        (false, false, true)
+        UpdateScopes::from_menu(Some(UpdateScope::TermsDelegation)).unwrap(),
+        UpdateScopes {
+            contacts: None,
+            profile: None,
+            terms: Some(TermsDelegation::Toggle),
+        }
     );
     assert!(
-        scope_intent(None)
+        UpdateScopes::from_menu(None)
             .unwrap_err()
             .is::<crate::common::terminal::Canceled>()
+    );
+}
+
+#[test]
+fn flags_combine_scopes_and_none_names_no_scope() {
+    use crate::commands::account::mutation::{
+        ContactChange, ProfileChange, TermsDelegation, UpdateScopes,
+    };
+    let parse = |words: &[&str]| {
+        let crate::app::Command::Account {
+            command: crate::commands::account::args::AccountCommand::Update(args),
+        } = <crate::app::Args as clap::Parser>::try_parse_from(
+            ["aster-acme", "account", "update"]
+                .into_iter()
+                .chain(words.iter().copied()),
+        )
+        .unwrap()
+        .command
+        else {
+            panic!("expected account update");
+        };
+        UpdateScopes::from_flags(&args)
+    };
+    assert_eq!(parse(&[]), None);
+    assert_eq!(
+        parse(&[
+            "--clear-contacts",
+            "--profile",
+            "short",
+            "--auto-accept-new-terms"
+        ]),
+        Some(UpdateScopes {
+            contacts: Some(ContactChange::Clear),
+            profile: Some(ProfileChange::Set("short".into())),
+            terms: Some(TermsDelegation::Enable),
+        })
+    );
+    assert_eq!(
+        parse(&[
+            "-m",
+            "a@example.org",
+            "--clear-profile",
+            "--clear-auto-accept-new-terms"
+        ]),
+        Some(UpdateScopes {
+            contacts: Some(ContactChange::Replace(vec!["a@example.org".into()])),
+            profile: Some(ProfileChange::Clear),
+            terms: Some(TermsDelegation::Disable),
+        })
     );
 }
 
@@ -118,7 +182,7 @@ async fn update_without_an_explicit_scope_lists_every_option() {
         },
         ..Default::default()
     };
-    let error = update_with_transport(args, &context, transport, &CommandContext::new(true))
+    let error = update(args, &context, transport, &CommandContext::new(true))
         .await
         .err()
         .unwrap()
@@ -189,7 +253,7 @@ async fn combined_revocation_never_accepts_directory_terms() {
                             .expect(u64::from(contacts))
                             .mount(&server)
                             .await;
-                        let report = update_with_transport(
+                        let report = update(
                             crate::commands::account::args::UpdateArgs {
                                 clear_contacts: contacts,
                                 profile: (!clear_profile).then(|| "shortlived".into()),
@@ -242,7 +306,7 @@ async fn clearing_profile_and_revoking_terms_work_offline() {
     before.auto_accept_terms_updates = true;
     before.accepted_terms_url = Some("https://ca.example/terms/v1".into());
     context.store.save(&before).await.unwrap();
-    let report = update_with_transport(
+    let report = update(
         crate::commands::account::args::UpdateArgs {
             clear_profile: true,
             clear_auto_accept_new_terms: true,
@@ -282,7 +346,7 @@ async fn terms_save_failure_preserves_every_preceding_scope() {
                 .expect(u64::from(contacts))
                 .mount(&server)
                 .await;
-            let error = update_with_transport(
+            let error = update(
                 crate::commands::account::args::UpdateArgs {
                     contact: if contacts {
                         vec!["new@example.com".into()]
@@ -367,7 +431,7 @@ async fn profile_save_failure_keeps_contact_evidence_and_does_not_apply_terms() 
             .expect(u64::from(contacts))
             .mount(&server)
             .await;
-        let error = update_with_transport(
+        let error = update(
             crate::commands::account::args::UpdateArgs {
                 contact: if contacts {
                     vec!["new@example.com".into()]
@@ -425,7 +489,7 @@ async fn combined_contacts_and_terms_report_both_outcomes() {
         })))
         .mount(&server)
         .await;
-    let report = update_with_transport(
+    let report = update(
         crate::commands::account::args::UpdateArgs {
             contact: vec!["mailto:new@example.com".into()],
             auto_accept_new_terms: true,
@@ -485,7 +549,7 @@ async fn all_three_scopes_apply_and_report_together() {
         })))
         .mount(&server)
         .await;
-    let report = update_with_transport(
+    let report = update(
         crate::commands::account::args::UpdateArgs {
             contact: vec!["mailto:new@example.com".into()],
             profile: Some("shortlived".into()),
@@ -525,7 +589,7 @@ async fn an_unadvertised_profile_blocks_the_entire_update_before_any_mutation() 
     let (server, context, signer, transport, _directory, _handles) =
         harness_with_terms(Some("https://ca.example/terms/v2")).await;
     let before = stored(&context, &signer).await;
-    let error = update_with_transport(
+    let error = update(
         crate::commands::account::args::UpdateArgs {
             contact: vec!["mailto:new@example.com".into()],
             profile: Some("premium".into()),
