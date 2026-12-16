@@ -9,7 +9,6 @@ use aster_acme::{
     account::AccountRecord,
     challenge::{ChallengeToken, tls_alpn01::TlsAlpn01Response},
     identifier::{DnsIdentifier, Identifier},
-    issuance::service::IssueService,
     issuance::{IssueExecution, IssueOutcome, IssueRequest},
     transport::{HttpPool, TransportOptions},
 };
@@ -64,6 +63,45 @@ fn fixture_solver_config(
     .unwrap()
 }
 
+/// Runs issuance through the public `Workflow` entry against the loopback CA.
+struct Issuance {
+    workflow: aster_acme::issuance::workflow::Workflow,
+    identity: aster_acme::issuance::IssueIdentity,
+}
+
+impl Issuance {
+    fn new(
+        client: Arc<aster_acme::transport::AcmeClient>,
+        identity: aster_acme::issuance::IssueIdentity,
+    ) -> Self {
+        let workflow = aster_acme::issuance::workflow::Workflow::new(
+            HttpPool::default(),
+            client.directory_url().clone(),
+            TransportOptions {
+                allow_loopback_http: true,
+                ..TransportOptions::default()
+            },
+        )
+        .unwrap();
+        Self { workflow, identity }
+    }
+
+    async fn run(
+        &self,
+        session: &mut dyn IssueSession,
+        solver: &dyn ChallengeSolver,
+        execution: &IssueExecution,
+    ) -> Result<IssueOutcome, IssueError> {
+        let identity = aster_acme::issuance::IssueIdentity {
+            account: self.identity.account.clone(),
+            signer: self.identity.signer.clone(),
+        };
+        self.workflow
+            .run(identity, session, solver, execution, None)
+            .await
+    }
+}
+
 struct Fixture {
     implementation: ValidationMethod,
     identifier: Identifier,
@@ -73,7 +111,7 @@ struct Fixture {
     server: MockServer,
     store: CliIssueStore,
     account: AccountRecord,
-    service: IssueService,
+    service: Issuance,
     session: Option<Box<dyn IssueSession>>,
     publication_fault: Arc<AtomicUsize>,
     generation: Arc<Mutex<PathBuf>>,
@@ -130,14 +168,13 @@ impl Fixture {
             )
             .await
             .unwrap();
-        let service = IssueService::new(
+        let service = Issuance::new(
             Arc::new(client),
             aster_acme::issuance::IssueIdentity {
                 account: account.clone(),
                 signer,
             },
-        )
-        .unwrap();
+        );
         let store = CliIssueStore::new(temp.path().into());
         let root = temp.path().join("www");
         std::fs::create_dir(&root).unwrap();

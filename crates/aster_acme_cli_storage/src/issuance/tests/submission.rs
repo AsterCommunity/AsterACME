@@ -43,7 +43,7 @@ impl JwsSigner for FailOnce {
     }
 }
 
-async fn service(fixture: &Fixture, step: Step) -> IssueService {
+async fn service(fixture: &Fixture, step: Step) -> Issuance {
     let directory = AcmeUrl::new(&format!("{}/directory", fixture.server.uri())).unwrap();
     let client = aster_acme::transport::HttpPool::default()
         .discover(
@@ -60,7 +60,7 @@ async fn service(fixture: &Fixture, step: Step) -> IssueService {
         .signer(&directory, "default", KeyAccess::Existing)
         .await
         .unwrap();
-    IssueService::new(
+    Issuance::new(
         Arc::new(client),
         IssueIdentity {
             account: fixture.account.clone(),
@@ -71,7 +71,6 @@ async fn service(fixture: &Fixture, step: Step) -> IssueService {
             }),
         },
     )
-    .unwrap()
 }
 
 fn marker(record: &IssueRecord, step: Step) -> bool {

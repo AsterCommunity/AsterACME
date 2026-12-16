@@ -75,6 +75,29 @@ impl ChallengeKind {
             crate::identifier::Identifier::Ip(_) => self.supports_ip_identifiers(),
         }
     }
+
+    /// The one compatibility check between a method and identifiers, shared by
+    /// new requests, saved requests before discovery, and CA authorizations.
+    pub(crate) fn check_identifiers(
+        self,
+        identifiers: &[crate::identifier::Identifier],
+    ) -> Result<(), crate::issuance::IssueError> {
+        if !self.supports_wildcards()
+            && identifiers
+                .iter()
+                .any(crate::identifier::Identifier::is_wildcard)
+        {
+            return Err(ChallengeError::WildcardMethod.into());
+        }
+        // RFC 8738 section 7: DNS-based methods never validate IP identifiers.
+        if !identifiers
+            .iter()
+            .all(|identifier| self.validates_identifier(identifier))
+        {
+            return Err(crate::issuance::IssueError::IdentifierKindMismatch { method: self });
+        }
+        Ok(())
+    }
 }
 
 /// Whether a publication is withdrawn at an issuance terminal state or retained.

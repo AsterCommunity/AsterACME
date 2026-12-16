@@ -115,25 +115,9 @@ impl IssueService {
         self.plan_renewal(session, execution).await
     }
 
-    /// Drive one saved issuance using explicit core actions and bounded cancellation-aware I/O.
-    /// Await solver shutdown on every return; hosts abandoning this future must
-    /// explicitly shut down or drop their solver to release temporary publication.
-    ///
-    /// # Errors
-    /// Never automatically recreates an uncertain order or resubmits an uncertain finalize.
-    pub async fn run(
-        &self,
-        session: &mut dyn IssueSession,
-        solver: &dyn ChallengeSolver,
-        execution: &IssueExecution,
-    ) -> Result<IssueOutcome, IssueError> {
-        let result = self.run_active(session, solver, execution).await;
-        // Shutdown has its own bounded local lifecycle: the operation may already
-        // be cancelled/expired, but its listener must not survive this invocation.
-        solver.shutdown().await;
-        result
-    }
-
+    /// Drive one saved issuance after `Workflow` checked it against the
+    /// discovered CA. Never automatically recreates an uncertain order or
+    /// resubmits an uncertain finalize.
     pub(crate) async fn run_active(
         &self,
         session: &mut dyn IssueSession,
@@ -143,7 +127,6 @@ impl IssueService {
         let mut record = session.record().await?;
         tracing::debug!(operation_id = %record.operation_id, phase = ?record.phase, new_order_intent_saved = record.new_order_intent_saved, has_order_url = record.order_url.is_some(), finalize = ?record.finalize_submitted, method = record.challenge.name(), "Loaded issuance checkpoint");
 
-        self.check_execution(&record, solver, execution)?;
         self.restore_publication(session, &mut record, solver, execution)
             .await?;
         let mut last_order_status = None;
@@ -236,12 +219,11 @@ impl IssueService {
         }
     }
 
-    // One library-owned guard for new issuance, recovery and renewal. Product
-    // adapters cannot reinterpret the saved method or bypass protocol eligibility.
+    // The checks that need the discovered CA and the bound account. The saved
+    // method, identifiers and recovery state were checked offline before discovery.
     pub(crate) fn check_execution(
         &self,
         record: &IssueRecord,
-        solver: &dyn ChallengeSolver,
         execution: &IssueExecution,
     ) -> Result<(), IssueError> {
         if execution.max_polls == 0 || execution.max_polls > 1000 {
@@ -251,29 +233,6 @@ impl IssueService {
             return Err(IssueError::InvalidInput("poll interval must be nonzero"));
         }
         self.check_identity(record)?;
-        if !record.challenge.supports_wildcards()
-            && record
-                .identifiers
-                .iter()
-                .any(crate::identifier::Identifier::is_wildcard)
-        {
-            return Err(crate::challenge::ChallengeError::WildcardMethod.into());
-        }
-        if !record
-            .identifiers
-            .iter()
-            .all(|identifier| record.challenge.validates_identifier(identifier))
-        {
-            return Err(IssueError::IdentifierKindMismatch {
-                method: record.challenge,
-            });
-        }
-        if solver.kind() != record.challenge {
-            return Err(IssueError::SolverContract(
-                "publication adapter does not implement the saved challenge method",
-            ));
-        }
-        record.check_recovery(time::OffsetDateTime::now_utc())?;
         if !record.new_order_intent_saved && record.order_url.is_none() {
             record
                 .challenge

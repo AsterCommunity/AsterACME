@@ -6,7 +6,7 @@ async fn discovers_then_drives_protocol_and_always_shuts_down_without_recreating
     let solver = Solver::default();
     assert!(matches!(
         f.workflow()
-            .run(f.identity(), &mut f.session, &solver, &execution())
+            .run(f.identity(), &mut f.session, &solver, &execution(), None)
             .await
             .unwrap(),
         IssueOutcome::ActionRequired { .. }
@@ -20,7 +20,7 @@ async fn discovers_then_drives_protocol_and_always_shuts_down_without_recreating
     assert!(before.order_url.is_some());
     assert!(matches!(
         f.workflow()
-            .run(f.identity(), &mut f.session, &solver, &execution())
+            .run(f.identity(), &mut f.session, &solver, &execution(), None)
             .await
             .unwrap(),
         IssueOutcome::ActionRequired { .. }
@@ -44,7 +44,7 @@ async fn finalize_download_and_complete_follow_the_real_http_transport() {
     let server = &f.server;
     let session = &mut f.session;
     let result = tokio::time::timeout(Duration::from_secs(10), async {
-        let task = workflow.run(identity, session, &solver, &context);
+        let task = workflow.run(identity, session, &solver, &context, None);
         tokio::pin!(task);
         tokio::select! {
             result = &mut task => panic!("workflow returned before ARI cancellation: {:?}", result.err()),
@@ -115,7 +115,7 @@ async fn uncertain_creation_fails_offline_and_cancelled_expired_inputs_never_dis
         }
         assert!(
             f.workflow()
-                .run(f.identity(), &mut f.session, &solver, &limits)
+                .run(f.identity(), &mut f.session, &solver, &limits, None)
                 .await
                 .is_err()
         );
@@ -342,7 +342,7 @@ async fn discovery_failure_and_deadline_keep_checkpoint_and_shutdown() {
         }
         assert!(
             f.workflow()
-                .run(f.identity(), &mut f.session, &solver, &limits)
+                .run(f.identity(), &mut f.session, &solver, &limits, None)
                 .await
                 .is_err()
         );
@@ -369,7 +369,7 @@ async fn cancellation_during_discovery_stops_without_submitting_order_and_releas
     let identity = f.identity();
     let execution = execution();
     let server = &f.server;
-    let mut running = Box::pin(workflow.run(identity, &mut f.session, &solver, &execution));
+    let mut running = Box::pin(workflow.run(identity, &mut f.session, &solver, &execution, None));
     tokio::select! {
         _ = &mut running => panic!("discovery exited before cancellation"),
         () = async {
@@ -420,7 +420,13 @@ async fn dns_publication_without_receipts_is_never_acknowledged() {
     let mut f = Fixture::new().await;
     let result = f
         .workflow()
-        .run(f.identity(), &mut f.session, &ReceiptlessDns, &execution())
+        .run(
+            f.identity(),
+            &mut f.session,
+            &ReceiptlessDns,
+            &execution(),
+            None,
+        )
         .await;
     assert!(
         matches!(
@@ -440,4 +446,42 @@ async fn dns_publication_without_receipts_is_never_acknowledged() {
             .iter()
             .all(|request| !request.url.path().contains("challenge"))
     );
+}
+
+/// A solver for another method than the saved request's.
+struct WrongMethod;
+
+#[async_trait]
+impl ChallengeSolver for WrongMethod {
+    fn kind(&self) -> ChallengeKind {
+        ChallengeKind::Http01
+    }
+    async fn ready(
+        &self,
+        _: &[crate::solver::ChallengePublication],
+        _: &ExecutionContext,
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
+        Ok(PublicationReport::new(ReadyOutcome::Ready))
+    }
+}
+
+#[tokio::test]
+async fn a_solver_for_another_method_is_rejected_before_discovery() {
+    let mut f = Fixture::new().await;
+    let result = f
+        .workflow()
+        .run(
+            f.identity(),
+            &mut f.session,
+            &WrongMethod,
+            &execution(),
+            None,
+        )
+        .await;
+    assert!(
+        matches!(result, Err(IssueError::SolverContract(_))),
+        "{:?}",
+        result.err()
+    );
+    assert!(f.server.received_requests().await.unwrap().is_empty());
 }

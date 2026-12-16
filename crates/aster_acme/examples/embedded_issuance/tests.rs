@@ -345,6 +345,7 @@ async fn loopback_ca_drives_the_real_workflow_and_example_adapters_to_completion
             session.as_mut(),
             &EmbeddedWebroot::new(temp.path().join("webroot")),
             &execution,
+            None,
         )
         .await
         .unwrap();

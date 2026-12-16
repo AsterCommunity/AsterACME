@@ -147,14 +147,13 @@ async fn rotate_account_identity(fixture: &mut Fixture) {
         )
         .await
         .unwrap();
-    fixture.service = IssueService::new(
+    fixture.service = Issuance::new(
         Arc::new(client),
         aster_acme::issuance::IssueIdentity {
             account: fixture.account.clone(),
             signer: key,
         },
-    )
-    .unwrap();
+    );
 }
 
 #[tokio::test]

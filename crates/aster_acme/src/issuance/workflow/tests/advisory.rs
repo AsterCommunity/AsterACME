@@ -71,13 +71,25 @@ async fn mismatch_lookup_failure_and_local_timeout_continue_and_resume_skips_the
         let stage = Stage::new(&advice).with_observer(&reports);
         assert!(
             f.workflow()
-                .run_with_precheck(f.identity(), &mut f.session, &solver, &execution(), &stage)
+                .run(
+                    f.identity(),
+                    &mut f.session,
+                    &solver,
+                    &execution(),
+                    Some(&stage)
+                )
                 .await
                 .is_ok()
         );
         assert!(
             f.workflow()
-                .run_with_precheck(f.identity(), &mut f.session, &solver, &execution(), &stage)
+                .run(
+                    f.identity(),
+                    &mut f.session,
+                    &solver,
+                    &execution(),
+                    Some(&stage)
+                )
                 .await
                 .is_ok()
         );
@@ -98,12 +110,12 @@ async fn cancellation_in_optional_check_stops_before_order_and_shutdown_is_await
     };
     let result = f
         .workflow()
-        .run_with_precheck(
+        .run(
             f.identity(),
             &mut f.session,
             &solver,
             &execution(),
-            &Stage::new(&advice),
+            Some(&Stage::new(&advice)),
         )
         .await;
     assert!(matches!(result, Err(IssueError::Cancelled)));
@@ -131,12 +143,12 @@ async fn invalid_identity_or_execution_never_runs_advice_or_new_order() {
         }
         assert!(
             f.workflow()
-                .run_with_precheck(
+                .run(
                     identity,
                     &mut f.session,
                     &solver,
                     &execution,
-                    &Stage::new(&advice)
+                    Some(&Stage::new(&advice))
                 )
                 .await
                 .is_err()
@@ -175,7 +187,7 @@ async fn uncooperative_advice_is_bounded_by_cancellation_and_operation_deadline(
         let workflow = f.workflow();
         let result = tokio::time::timeout(Duration::from_secs(5), async {
             let task =
-                workflow.run_with_precheck(f.identity(), &mut f.session, &solver, &scope, &stage);
+                workflow.run(f.identity(), &mut f.session, &solver, &scope, Some(&stage));
             tokio::pin!(task);
             tokio::select! {
                 result=&mut task => result,

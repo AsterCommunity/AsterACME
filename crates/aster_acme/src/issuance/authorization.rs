@@ -60,13 +60,10 @@ pub(super) fn prepare(
                     auth.resource.identifier.clone(),
                     auth.resource.wildcard,
                 )?;
-                if !record.challenge.validates_identifier(&identifier) {
-                    // No acknowledgement for a method that cannot validate this
-                    // identifier kind (RFC 8738 section 7).
-                    return Err(IssueError::IdentifierKindMismatch {
-                        method: record.challenge,
-                    });
-                }
+                // No acknowledgement for a method that cannot validate this identifier.
+                record
+                    .challenge
+                    .check_identifiers(std::slice::from_ref(&identifier))?;
                 let requirement = materials.derive(
                     &identifier,
                     challenge,

@@ -211,7 +211,7 @@ async fn certificate_algorithm_is_fixed_in_definition_journal_recovery_and_new_r
     }
 }
 
-async fn renewal_client(fixture: &Fixture, ari: bool) -> Arc<IssueService> {
+async fn renewal_client(fixture: &Fixture, ari: bool) -> Arc<Issuance> {
     Mock::given(method("GET")).and(path("/directory"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "newNonce":format!("{}/nonce",fixture.server.uri()),"newAccount":format!("{}/unused",fixture.server.uri()),
@@ -236,16 +236,13 @@ async fn renewal_client(fixture: &Fixture, ari: bool) -> Arc<IssueService> {
         )
         .await
         .unwrap();
-    Arc::new(
-        IssueService::new(
-            Arc::new(client),
-            IssueIdentity {
-                account: fixture.account.clone(),
-                signer,
-            },
-        )
-        .unwrap(),
-    )
+    Arc::new(Issuance::new(
+        Arc::new(client),
+        IssueIdentity {
+            account: fixture.account.clone(),
+            signer,
+        },
+    ))
 }
 
 async fn mount_renewal_order(fixture: &Fixture, replacement: Option<String>, chain: String) {

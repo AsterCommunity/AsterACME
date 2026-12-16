@@ -958,6 +958,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             session.as_mut(),
             &solver,
             &execution,
+            None,
         )
         .await?;
 

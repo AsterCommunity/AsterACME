@@ -81,18 +81,17 @@ impl Foreground<'_> {
             poll_interval: Duration::from_secs(poll_interval),
         };
         #[cfg(feature = "precheck")]
-        let result = {
-            let check = aster_acme_validation::caa::order::OrderCaa::default();
-            let observer =
-                crate::commands::cert::precheck::caa::Display::new(&saved, &self.progress);
-            let stage = aster_acme::precheck::order::Stage::new(&check).with_observer(&observer);
-            workflow
-                .run_with_precheck(identity, session, solver.as_ref(), &execution, &stage)
-                .await
-        };
+        let check = aster_acme_validation::caa::order::OrderCaa::default();
+        #[cfg(feature = "precheck")]
+        let observer = crate::commands::cert::precheck::caa::Display::new(&saved, &self.progress);
+        #[cfg(feature = "precheck")]
+        let stage = aster_acme::precheck::order::Stage::new(&check).with_observer(&observer);
+        #[cfg(feature = "precheck")]
+        let advice: Option<&dyn aster_acme::issuance::workflow::OrderAdvice> = Some(&stage);
         #[cfg(not(feature = "precheck"))]
+        let advice = None;
         let result = workflow
-            .run(identity, session, solver.as_ref(), &execution)
+            .run(identity, session, solver.as_ref(), &execution, advice)
             .await;
         if matches!(result, Err(IssueError::TimedOut)) && self.execution.cancellation.is_cancelled()
         {

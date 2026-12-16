@@ -287,6 +287,7 @@ impl aster_acme::issuance::progress::IssueObserver for Events {
         self.0.lock().unwrap().push(event.clone());
     }
 }
+impl aster_acme::issuance::workflow::WorkflowObserver for Events {}
 
 #[tokio::test]
 async fn issuance_reports_typed_progress_in_order_without_private_or_txt_material() {

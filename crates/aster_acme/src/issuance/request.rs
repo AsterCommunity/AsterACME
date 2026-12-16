@@ -132,20 +132,7 @@ impl IssueRequest {
                 "issuance requires unique identifiers and a valid publication implementation",
             ));
         }
-        if !self.challenge.supports_wildcards()
-            && self.identifiers.iter().any(Identifier::is_wildcard)
-        {
-            return Err(crate::challenge::ChallengeError::WildcardMethod.into());
-        }
-        if !self
-            .identifiers
-            .iter()
-            .all(|identifier| self.challenge.validates_identifier(identifier))
-        {
-            return Err(IssueError::IdentifierKindMismatch {
-                method: self.challenge,
-            });
-        }
+        self.challenge.check_identifiers(&self.identifiers)?;
         if let Some(profile) = &self.profile
             && (profile.is_empty() || profile.chars().any(char::is_control))
         {

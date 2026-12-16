@@ -623,7 +623,7 @@ async fn rejected_fixed_csr_survives_restart_even_when_another_request_completes
     );
     drop(session);
     complete_shared_order_with_p384(&fixture, stage, rejected.order_url.as_ref().unwrap()).await;
-    let requests_before = fixture.server.received_requests().await.unwrap().len();
+    let requests_before = ca_requests(&fixture).await;
     let mut restarted = fixture
         .store
         .open(&initial.name, &initial.operation_id)
@@ -638,10 +638,7 @@ async fn rejected_fixed_csr_survives_restart_even_when_another_request_completes
     assert!(
         matches!(error,IssueError::Transport(crate_error) if matches!(&crate_error,aster_acme::transport::TransportError::Problem {status:400,problem,..} if problem.kind==ProblemKind::BadCsr && problem.detail.as_deref()==Some("ECDSA curve P-521 not allowed")))
     );
-    assert_eq!(
-        fixture.server.received_requests().await.unwrap().len(),
-        requests_before
-    );
+    assert_eq!(ca_requests(&fixture).await, requests_before);
     assert_eq!(fs::read(generation.join("private-key.pk8")).unwrap(), key);
     assert_eq!(fs::read(generation.join("request.der")).unwrap(), csr);
     assert!(!generation.join("fullchain.pem").exists());

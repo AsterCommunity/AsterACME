@@ -24,6 +24,7 @@ use crate::issuance::*;
 use aster_acme::crypto::key_algorithm::KeyAlgorithm;
 use aster_acme::identifier::{DnsIdentifier, Identifier};
 use aster_acme::issuance::service::IssueService;
+use aster_acme::issuance::workflow::Workflow;
 use aster_acme::solver::ChallengeSolver;
 use aster_acme::storage::account::KeyAccess;
 use aster_acme::storage::account::{AccountKeyStore, AccountStore};
@@ -57,7 +58,82 @@ struct Fixture {
     server: MockServer,
     store: CliIssueStore,
     account: AccountRecord,
-    service: Arc<IssueService>,
+    service: Arc<Issuance>,
+}
+
+/// Runs issuance through the public `Workflow` entry, and inspects through
+/// `IssueService`, against the fixture's loopback CA.
+struct Issuance {
+    workflow: Workflow,
+    service: IssueService,
+    account: aster_acme::account::AccountRecord,
+    signer: Arc<dyn aster_acme::crypto::JwsSigner>,
+}
+
+impl Issuance {
+    fn new(client: Arc<aster_acme::transport::AcmeClient>, identity: IssueIdentity) -> Self {
+        let workflow = Workflow::new(
+            aster_acme::transport::HttpPool::default(),
+            client.directory_url().clone(),
+            TransportOptions {
+                allow_loopback_http: true,
+                ..TransportOptions::default()
+            },
+        )
+        .unwrap();
+        Self {
+            workflow,
+            account: identity.account.clone(),
+            signer: identity.signer.clone(),
+            service: IssueService::new(client, identity).unwrap(),
+        }
+    }
+
+    fn with_observer(
+        self,
+        observer: Arc<dyn aster_acme::issuance::workflow::WorkflowObserver>,
+    ) -> Self {
+        Self {
+            workflow: self.workflow.with_observer(observer),
+            ..self
+        }
+    }
+
+    async fn run(
+        &self,
+        session: &mut dyn aster_acme::storage::issuance::IssueSession,
+        solver: &dyn ChallengeSolver,
+        execution: &IssueExecution,
+    ) -> Result<IssueOutcome, IssueError> {
+        let identity = IssueIdentity {
+            account: self.account.clone(),
+            signer: self.signer.clone(),
+        };
+        self.workflow
+            .run(identity, session, solver, execution, None)
+            .await
+    }
+
+    async fn inspect(
+        &self,
+        session: &mut dyn aster_acme::storage::issuance::IssueSession,
+        execution: &ExecutionContext,
+    ) -> Result<IssueRecord, IssueError> {
+        self.service.inspect(session, execution).await
+    }
+}
+
+/// Requests that act on the CA: everything except directory discovery, which
+/// every `Workflow` run performs first.
+async fn ca_requests(fixture: &Fixture) -> usize {
+    fixture
+        .server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path() != "/directory")
+        .count()
 }
 
 async fn fixture() -> Fixture {
@@ -92,16 +168,13 @@ async fn fixture() -> Fixture {
         .await
         .unwrap();
     let store = CliIssueStore::new(temp.path().into());
-    let service = Arc::new(
-        IssueService::new(
-            Arc::new(client),
-            IssueIdentity {
-                account: account.clone(),
-                signer,
-            },
-        )
-        .unwrap(),
-    );
+    let service = Arc::new(Issuance::new(
+        Arc::new(client),
+        IssueIdentity {
+            account: account.clone(),
+            signer,
+        },
+    ));
     Fixture {
         temp,
         server,

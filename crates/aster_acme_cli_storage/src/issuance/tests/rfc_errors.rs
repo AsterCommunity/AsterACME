@@ -124,7 +124,7 @@ async fn new_order_error_matrix_is_persisted_losslessly_and_never_replayed() {
             time::OffsetDateTime::now_utc()
         ));
         drop(session);
-        let before = fixture.server.received_requests().await.unwrap().len();
+        let before = ca_requests(&fixture).await;
         let mut reopened = fixture
             .store
             .open(&saved.name, &saved.operation_id)
@@ -137,10 +137,7 @@ async fn new_order_error_matrix_is_persisted_losslessly_and_never_replayed() {
             .err()
             .unwrap();
         assert_saved_response(error, status, expected_kind, &body);
-        assert_eq!(
-            fixture.server.received_requests().await.unwrap().len(),
-            before
-        );
+        assert_eq!(ca_requests(&fixture).await, before);
         assert_eq!(
             reopened
                 .record()
@@ -399,6 +396,7 @@ async fn terminal_authorization_and_selected_challenge_failures_keep_problem_and
         ));
         drop(session);
         let before = fixture.server.received_requests().await.unwrap();
+        let requests_before = ca_requests(&fixture).await;
         assert!(
             !before
                 .iter()
@@ -417,10 +415,7 @@ async fn terminal_authorization_and_selected_challenge_failures_keep_problem_and
                 .await,
             Err(IssueError::AuthorizationFailed { .. })
         ));
-        assert_eq!(
-            fixture.server.received_requests().await.unwrap().len(),
-            before.len()
-        );
+        assert_eq!(ca_requests(&fixture).await, requests_before);
     }
 }
 
@@ -557,14 +552,13 @@ async fn rotated_account_signer_can_resume_saved_material_without_changing_its_t
         )
         .await
         .unwrap();
-    let service = IssueService::new(
+    let service = Issuance::new(
         Arc::new(client),
         IssueIdentity {
             account,
             signer: new,
         },
-    )
-    .unwrap();
+    );
     assert!(matches!(
         service
             .run(session.as_mut(), &Dns(false), &execution())
@@ -629,7 +623,7 @@ async fn uncertain_acknowledgement_retry_after_survives_reopen_and_blocks_early_
             Some(aster_acme::issuance::PollWaitSource::RetryAfter)
         );
         drop(session);
-        let before = fixture.server.received_requests().await.unwrap().len();
+        let before = ca_requests(&fixture).await;
         let mut reopened = fixture
             .store
             .open(&saved.name, &saved.operation_id)
@@ -644,10 +638,7 @@ async fn uncertain_acknowledgement_retry_after_survives_reopen_and_blocks_early_
                 .await
                 .is_err()
         );
-        assert_eq!(
-            fixture.server.received_requests().await.unwrap().len(),
-            before
-        );
+        assert_eq!(ca_requests(&fixture).await, before);
         assert_eq!(
             reopened.record().await.unwrap().next_poll_at,
             saved.next_poll_at
@@ -709,7 +700,7 @@ async fn finalize_refusals_preserve_retry_deadline_and_transient_submission_unce
                 > time::OffsetDateTime::now_utc() + time::Duration::seconds(110)
         );
         drop(session);
-        let before = fixture.server.received_requests().await.unwrap().len();
+        let before = ca_requests(&fixture).await;
         let mut reopened = fixture
             .store
             .open(&saved.name, &saved.operation_id)
@@ -724,9 +715,6 @@ async fn finalize_refusals_preserve_retry_deadline_and_transient_submission_unce
                 .await
                 .is_err()
         );
-        assert_eq!(
-            fixture.server.received_requests().await.unwrap().len(),
-            before
-        );
+        assert_eq!(ca_requests(&fixture).await, before);
     }
 }
