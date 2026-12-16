@@ -178,6 +178,7 @@ dependencies = [
  "aster_acme_dns_resolver",
  "aster_acme_protocol",
  "aster_acme_validation",
+ "aster_forge_macros",
  "aster_forge_panic",
  "aster_forge_process",
  "aster_forge_utils",

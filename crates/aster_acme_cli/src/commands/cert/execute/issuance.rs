@@ -302,7 +302,7 @@ pub(super) fn request(
         .ok_or("At least one domain or IP address is required.")?;
     let request = IssueRequest {
         challenge: method.kind(),
-        solver_id: method.id().into(),
+        solver_id: method.as_str().into(),
         solver_config,
         key_algorithm: args.key_algorithm,
         name: match args.name.as_deref() {

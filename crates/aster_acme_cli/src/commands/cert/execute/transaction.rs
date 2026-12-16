@@ -140,7 +140,8 @@ pub(in crate::commands::cert) async fn validate_new_provider_binding(
     let Start::Issue(IssueInput::New { request, .. }) = start else {
         return Ok(());
     };
-    let method = crate::commands::cert::validation::ValidationMethod::from_id(&request.solver_id)?;
+    let method =
+        crate::commands::cert::validation::ValidationMethod::from_saved(&request.solver_id)?;
     if method == crate::commands::cert::validation::ValidationMethod::DnsProvider {
         crate::commands::cert::validation::provider::validate_provider_binding(
             &request.solver_config,

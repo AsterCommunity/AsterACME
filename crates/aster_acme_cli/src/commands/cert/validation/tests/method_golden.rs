@@ -19,7 +19,7 @@ fn validation_method_spellings_match_the_recorded_fixture() {
                 "variant": format!("{method:?}"),
                 "json": serde_json::to_string(method).unwrap(),
                 "toml": toml::to_string(&Field { value: *method }).unwrap(),
-                "id": method.id(),
+                "id": method.as_str(),
                 "cli": method.to_possible_value().unwrap().get_name(),
             })
         })
@@ -28,5 +28,19 @@ fn validation_method_spellings_match_the_recorded_fixture() {
     if actual != expected {
         println!("{}", serde_json::to_string_pretty(&actual).unwrap());
         panic!("validation method spellings changed");
+    }
+}
+
+#[test]
+fn storage_recognizes_the_dns_provider_solver_id() {
+    assert_eq!(
+        aster_acme_cli_storage::issuance::SavedSolver::DNS_PROVIDER_ID,
+        ValidationMethod::DnsProvider.as_str()
+    );
+    for method in ValidationMethod::ALL {
+        assert_eq!(
+            method.as_str().parse::<ValidationMethod>().unwrap(),
+            *method
+        );
     }
 }

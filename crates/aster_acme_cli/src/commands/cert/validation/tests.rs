@@ -578,7 +578,7 @@ fn only_saved_noninteractive_validation_methods_are_eligible_for_automatic_renew
         (ValidationMethod::ManualDns, false),
         (ValidationMethod::ManualHttp, false),
     ] {
-        assert_eq!(method.automatic(), eligible, "{}", method.id());
+        assert_eq!(method.automatic(), eligible, "{}", method.as_str());
     }
     let mut record: aster_acme::issuance::IssueRecord = serde_json::from_value(serde_json::json!({
         "key_algorithm":"ecdsa-p256","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"example.com",
@@ -593,7 +593,7 @@ fn only_saved_noninteractive_validation_methods_are_eligible_for_automatic_renew
         ValidationMethod::DnsPersist,
         ValidationMethod::ManualHttp,
     ] {
-        record.solver_id = method.id().into();
+        record.solver_id = method.as_str().into();
         record.challenge = method.kind();
         assert_eq!(
             ValidationMethod::from_record(&record).unwrap().automatic(),

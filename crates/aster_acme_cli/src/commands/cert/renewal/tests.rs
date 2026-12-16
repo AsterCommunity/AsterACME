@@ -752,7 +752,7 @@ async fn daemon_skips_manual_methods_and_only_allowed_methods_enter_existing_tra
                 report.summary().failed,
                 1,
                 "{} should enter the transaction and fail at its unreachable fixture CA",
-                method.id()
+                method.as_str()
             );
             if method == ValidationMethod::DnsProvider {
                 let RenewalResult::Failed { message, .. } = &report.entries[0].result else {
@@ -845,7 +845,7 @@ impl LocalFixture {
         let req = IssueRequest {
             chain_selection: None,
             challenge: method.kind(),
-            solver_id: method.id().into(),
+            solver_id: method.as_str().into(),
             solver_config: config,
             name: CertificateName::new(name).unwrap(),
             identifiers: vec![aster_acme::identifier::Identifier::Dns(

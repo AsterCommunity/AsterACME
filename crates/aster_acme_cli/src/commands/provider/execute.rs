@@ -243,13 +243,8 @@ async fn cleanup_profile(
     let mut cleanup = Vec::new();
     let mut incomplete = false;
     for record in records.into_iter().filter(|record| {
-        aster_acme_cli_storage::issuance::ProviderSolverId::from_saved_id(&record.solver_id)
-            == aster_acme_cli_storage::issuance::ProviderSolverId::Current
-            && record
-                .solver_config
-                .get("provider_instance_id")
-                .and_then(serde_json::Value::as_str)
-                == Some(name)
+        aster_acme_cli_storage::issuance::SavedSolver::of(&record.solver_id, &record.solver_config)
+            .uses_profile(name)
             && record
                 .authorizations
                 .iter()
