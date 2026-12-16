@@ -75,3 +75,25 @@ fn closed_enum_spellings_match_the_recorded_fixture() {
         panic!("closed enum spellings changed");
     }
 }
+
+#[test]
+fn revocation_signer_tags_use_the_signing_method_values() {
+    use aster_acme::revocation::RevocationSigner;
+    use aster_acme_protocol::url::AcmeUrl;
+    let signers = [
+        RevocationSigner::Account {
+            account_id: "id".into(),
+            account_url: AcmeUrl::new("https://ca.example/acct/1").unwrap(),
+            key_thumbprint: "t".into(),
+        },
+        RevocationSigner::CertificateKey {
+            key_thumbprint: "t".into(),
+        },
+    ];
+    for signer in signers {
+        assert_eq!(
+            serde_json::to_value(&signer).unwrap()["method"],
+            signer.method().as_str()
+        );
+    }
+}
