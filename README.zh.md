@@ -187,7 +187,7 @@ aster-acme cert deploy add example-cert -n java \
 
 ## 安全
 
-- 请通过 [GitHub Security Advisories](https://github.com/AsterCommunity/AsterACME/security/advisories/new) 或 `report@esaps.net` 私密报告漏洞，完整政策见 [SECURITY.md](SECURITY.md)
+- 请通过 [GitHub Security Advisories](https://github.com/AsterCommunity/AsterACME/security/advisories/new) 或 `report@astercosm.com` 私密报告漏洞，完整政策见 [SECURITY.md](SECURITY.md)
 - 已发布的安全公告：[github.com/AsterCommunity/AsterACME/security/advisories](https://github.com/AsterCommunity/AsterACME/security/advisories)
 
 ## 许可

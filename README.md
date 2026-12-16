@@ -187,7 +187,7 @@ State is stored in the platform directory for `com.astercosm.acme`; use `--data-
 
 ## Security
 
-- Report vulnerabilities privately through [GitHub Security Advisories](https://github.com/AsterCommunity/AsterACME/security/advisories/new) or `report@esaps.net` — see [SECURITY.md](SECURITY.md) for the full policy
+- Report vulnerabilities privately through [GitHub Security Advisories](https://github.com/AsterCommunity/AsterACME/security/advisories/new) or `report@astercosm.com` — see [SECURITY.md](SECURITY.md) for the full policy
 - Published advisories: [github.com/AsterCommunity/AsterACME/security/advisories](https://github.com/AsterCommunity/AsterACME/security/advisories)
 
 ## License
