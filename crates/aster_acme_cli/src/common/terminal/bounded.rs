@@ -95,8 +95,18 @@ fn error(error: &io::Error) -> IssueError {
     IssueError::Publication(format!("bounded terminal prompt failed: {error}"))
 }
 
+/// Arguments that make a child process run the prompt worker for `payload`.
+pub(crate) type Launch = fn(&mut Command, &str);
+
+/// Production launch: the CLI re-executes itself with the hidden worker flag,
+/// which [`worker_entry`] handles before the public parser.
+pub(crate) fn launch_worker(command: &mut Command, payload: &str) {
+    command.arg(WORKER).arg(payload);
+}
+
 /// Return the stable option index, or 0/1 for a boolean question.
 pub(crate) fn prompt(
+    launch: Launch,
     prompt: &Prompt,
     output: &OutputSession,
     execution: &ExecutionContext,
@@ -115,24 +125,18 @@ pub(crate) fn prompt(
         crossterm::terminal::enable_raw_mode().map_err(|cause| error(&cause))?;
     }
     let mut terminal = TerminalGuard(restore_raw);
-    let result = run_child(&payload, execution);
+    let result = run_child(launch, &payload, execution);
     terminal.restore().map_err(|cause| error(&cause))?;
     result
 }
 
-fn run_child(payload: &str, execution: &ExecutionContext) -> Result<usize, IssueError> {
+fn run_child(
+    launch: Launch,
+    payload: &str,
+    execution: &ExecutionContext,
+) -> Result<usize, IssueError> {
     let mut command = Command::new(std::env::current_exe().map_err(|cause| error(&cause))?);
-    #[cfg(not(test))]
-    command.arg(WORKER).arg(payload);
-    #[cfg(test)]
-    command
-        .args([
-            "--exact",
-            "common::terminal::bounded::tests::prompt_worker",
-            "--ignored",
-            "--nocapture",
-        ])
-        .env("ASTER_ACME_TEST_PROMPT", payload);
+    launch(&mut command, payload);
     let mut child = PromptChild(
         command
             .stdin(Stdio::inherit())
@@ -175,12 +179,4 @@ fn wait_for_prompt(child: &mut Child, execution: &ExecutionContext) -> Result<us
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    #[ignore = "bounded inquire subprocess fixture"]
-    fn prompt_worker() {
-        let payload = std::env::var("ASTER_ACME_TEST_PROMPT").unwrap();
-        let prompt = serde_json::from_str(&payload).unwrap();
-        std::process::exit(i32::from(crate::common::terminal::bounded::worker(prompt)));
-    }
-}
+pub(crate) mod tests;

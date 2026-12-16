@@ -243,14 +243,6 @@ pub(crate) struct RenewalBatch {
 }
 
 impl RenewalBatch {
-    #[cfg(test)]
-    pub(crate) fn empty() -> Self {
-        Self {
-            entries: Vec::new(),
-            cancelled: false,
-        }
-    }
-
     pub(crate) fn cancelled() -> Self {
         Self {
             entries: Vec::new(),
@@ -334,3 +326,6 @@ impl RenewalBatch {
         summary
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

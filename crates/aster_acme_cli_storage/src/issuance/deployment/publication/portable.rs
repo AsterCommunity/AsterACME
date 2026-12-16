@@ -44,10 +44,6 @@ impl Temporary {
     pub(super) fn as_file_mut(&mut self) -> &mut File {
         self.0.as_file_mut()
     }
-    #[cfg(test)]
-    pub(super) fn path(&self) -> &Path {
-        self.0.path()
-    }
     pub(super) fn inspect(&self, path: &Path) -> Result<(), IssueError> {
         // Same-directory staging is required for replacement without a
         // cross-filesystem copy. Check the owned temporary as well as the target.

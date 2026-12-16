@@ -20,6 +20,7 @@ cargo fmt --all --check
 cargo doc --workspace --no-deps --locked
 python3 scripts/check-workspace-deps.py
 python3 scripts/check-rust-imports.py
+python3 scripts/check-test-cfg.py
 python3 scripts/check-tls-backend.py
 python3 scripts/check-dependency-features.py
 python3 -m unittest discover -s scripts/tests

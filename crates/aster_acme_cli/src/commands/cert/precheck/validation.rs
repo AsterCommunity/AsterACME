@@ -10,10 +10,6 @@ use aster_acme::{
 use aster_acme::{solver::ExecutionContext, transport::HttpPool};
 use async_trait::async_trait;
 use std::sync::Arc;
-#[cfg(test)]
-use std::time::Duration;
-#[cfg(test)]
-use std::time::Instant;
 
 pub(super) struct Checked {
     pub(super) inner: Box<dyn ChallengeSolver>,
@@ -121,6 +117,7 @@ mod tests {
     use crate::commands::cert::precheck::validation::*;
     use crate::commands::cert::validation::tests::publications;
     use aster_acme::issuance::ValidationRequirement;
+    use std::time::{Duration, Instant};
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path},

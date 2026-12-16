@@ -24,13 +24,19 @@ impl ChainSelector for InteractiveChainSelector {
         execution: &ExecutionContext,
     ) -> Result<ChainDecision, IssueError> {
         execution.check()?;
-        let decision = prompt_chain(candidates, &self.output, execution)?;
+        let decision = prompt_chain(
+            crate::common::terminal::bounded::launch_worker,
+            candidates,
+            &self.output,
+            execution,
+        )?;
         execution.check()?;
         Ok(decision)
     }
 }
 
 fn prompt_chain(
+    launch: crate::common::terminal::bounded::Launch,
     candidates: &[ChainCandidate],
     output: &OutputSession,
     execution: &ExecutionContext,
@@ -38,6 +44,7 @@ fn prompt_chain(
     use crate::common::terminal::bounded::{self, Prompt};
     let decision = select_chain(candidates, |labels| {
         bounded::prompt(
+            launch,
             &Prompt::Select {
                 message: "Certificate chain:".into(),
                 choices: labels.to_vec(),
@@ -49,6 +56,7 @@ fn prompt_chain(
     })?;
     confirm_preference(decision, || {
         bounded::prompt(
+            launch,
             &Prompt::Confirm {
                 message: "Prefer this chain for future renewals?".into(),
             },
@@ -156,7 +164,12 @@ mod tests {
         } else {
             &candidates[..]
         };
-        let result = prompt_chain(offered, &output, &execution);
+        let result = prompt_chain(
+            crate::common::terminal::bounded::tests::launch_test_worker,
+            offered,
+            &output,
+            &execution,
+        );
         if let Some(timer) = timer {
             timer.join().unwrap();
         }

@@ -27,6 +27,26 @@ fn assert_old(root: &Path) {
     }
 }
 
+/// Find a staged file from the outside: the deploy-prefixed entry in `root`
+/// that is the same file as the retained handle.
+pub(super) fn staged_path(root: &Path, staged: &File) -> PathBuf {
+    let mut matches = fs::read_dir(root).unwrap().filter_map(|entry| {
+        let path = entry.unwrap().path();
+        let staging = path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".aster-acme-deploy-");
+        (staging && crate::state_file::same_file(staged, &File::open(&path).unwrap()).unwrap())
+            .then_some(path)
+    });
+    let path = matches
+        .next()
+        .expect("staged file is in the destination directory");
+    assert!(matches.next().is_none());
+    path
+}
+
 fn assert_no_temporaries(root: &Path) {
     assert!(fs::read_dir(root).unwrap().all(|entry| {
         !entry
@@ -59,13 +79,9 @@ fn preparation_keeps_live_files_unchanged_until_explicit_commit_and_drop_cleans_
             bytes.ca_chain.as_slice(),
             bytes.private_key.as_slice(),
         ]) {
-            assert_eq!(fs::read(file.temporary.path()).unwrap(), expected);
-            assert_eq!(file.temporary.path().parent(), Some(root.path()));
-            assert!(
-                fs::symlink_metadata(file.temporary.path())
-                    .unwrap()
-                    .is_file()
-            );
+            let staged = staged_path(root.path(), file.temporary.as_file());
+            assert_eq!(fs::read(&staged).unwrap(), expected);
+            assert!(fs::symlink_metadata(&staged).unwrap().is_file());
         }
         if commit {
             prepared.commit().unwrap();
@@ -193,7 +209,11 @@ fn commit_failure_can_leave_a_partial_set_but_releases_staging_and_explicit_retr
         PreparedPublication::prepare(&target, &artifacts(), &DeploymentPermissions::default())
             .unwrap();
     // Remove a later staged file to produce a real persist failure after the first replacement.
-    fs::remove_file(prepared.files[1].temporary.path()).unwrap();
+    fs::remove_file(staged_path(
+        root.path(),
+        prepared.files[1].temporary.as_file(),
+    ))
+    .unwrap();
     let error = prepared.commit().unwrap_err().to_string();
     assert!(error.contains("replace destination") && error.contains("cert.pem"));
     assert!(error.contains("partial or changed set") && error.contains("reload is forbidden"));
