@@ -68,6 +68,7 @@ cargo doc --workspace --no-deps --locked
 # Repository contract checks
 python3 scripts/check-workspace-deps.py
 python3 scripts/check-rust-imports.py
+python3 scripts/check-test-cfg.py
 python3 scripts/check-dependency-features.py
 python3 scripts/check-doc-links.py
 ```

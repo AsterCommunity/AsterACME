@@ -16,6 +16,8 @@ Scope of the guard:
   such as lints and are out of scope.
 - Inline `mod tests { ... }` blocks are accepted here; moving them into
   `tests.rs` files is tracked separately (#92).
+- Only single-line `#[cfg(...)]` attributes are recognised; a predicate split
+  across lines is not checked.
 """
 from pathlib import Path
 import re

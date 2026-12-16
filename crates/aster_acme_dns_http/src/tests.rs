@@ -26,8 +26,8 @@ fn request(url: String) -> HttpRequest {
         mutation: true,
     }
 }
-/// Send through the production client, skipping only the HTTPS requirement
-/// that a local plaintext test server cannot meet.
+/// Skip `validated_url` entirely (its pure tests cover it) and exercise only
+/// the exchange in `send`, on the production client.
 async fn send(
     http: &ForgeDnsHttp,
     request: HttpRequest,

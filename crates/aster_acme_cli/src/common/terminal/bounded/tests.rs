@@ -1,9 +1,12 @@
 //! The test binary stands in for the CLI: it re-executes itself into the
 //! ignored `prompt_worker` fixture instead of the hidden worker flag.
+#[cfg(unix)]
 use std::process::Command;
 
 /// Test launch for [`crate::common::terminal::bounded::prompt`]; the payload
-/// travels in the environment because libtest owns the argument list.
+/// travels in the environment because libtest owns the argument list. Only
+/// the Unix PTY fixture drives a real prompt.
+#[cfg(unix)]
 pub(crate) fn launch_test_worker(command: &mut Command, payload: &str) {
     command
         .args([
