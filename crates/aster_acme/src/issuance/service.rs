@@ -3,7 +3,6 @@
 use crate::issuance::chain::ChainSelector;
 use crate::issuance::progress::{IssueEvent, IssueObserver};
 use crate::issuance::service::{
-    execution::{bounded, bounded_context, check},
     response::{parse_order, schedule},
 };
 use crate::issuance::{IssueError, IssueExecution, IssueIdentity, IssueOutcome, IssueRecord};
@@ -28,7 +27,6 @@ pub struct IssueService {
 
 mod authorization;
 mod certificate;
-mod execution;
 mod order;
 mod publication;
 mod response;
@@ -95,7 +93,7 @@ impl IssueService {
             .order_url
             .clone()
             .ok_or(IssueError::CreationUncertain)?;
-        let response = bounded_context(execution, self.post(&url, b"")).await?;
+        let response = execution.run(self.post(&url, b"")).await??;
         if response.status != reqwest::StatusCode::OK {
             return Err(IssueError::InvalidInput("order query must return HTTP 200"));
         }
@@ -107,7 +105,7 @@ impl IssueService {
             .authorizations
             .clone();
         for url in urls {
-            bounded_context(execution, self.authorization(&mut record, &url)).await?;
+            execution.run(self.authorization(&mut record, &url)).await??;
         }
         session.save(&record).await?;
         self.plan_renewal(session, execution).await
@@ -154,7 +152,7 @@ impl IssueService {
             self.create(session, &mut record, execution).await?;
         }
         loop {
-            check(execution)?;
+            execution.context.check()?;
             if record.expired(time::OffsetDateTime::now_utc()) {
                 return Err(IssueError::Expired);
             }
@@ -174,7 +172,7 @@ impl IssueService {
                 .order_url
                 .clone()
                 .ok_or(IssueError::CreationUncertain)?;
-            let response = bounded(execution, self.post(&url, b"")).await?;
+            let response = execution.context.run(self.post(&url, b"")).await??;
             if response.status != reqwest::StatusCode::OK {
                 return Err(IssueError::InvalidInput("order query must return HTTP 200"));
             }
@@ -346,11 +344,7 @@ impl IssueService {
                         .unwrap_or(crate::issuance::PollWaitSource::LocalInterval),
                 });
             }
-            bounded(execution, async {
-                tokio::time::sleep(delay).await;
-                Ok(())
-            })
-            .await?;
+            execution.context.run(tokio::time::sleep(delay)).await?;
         }
         Ok(())
     }

@@ -7,10 +7,7 @@ use crate::issuance::chain::{
     self, ChainCandidate, ChainDecision, ChainFallback, ChainFallbackReason, ChainSelection,
 };
 use crate::issuance::progress::IssueEvent;
-use crate::issuance::service::{
-    IssueService,
-    execution::{bounded, check},
-};
+use crate::issuance::service::IssueService;
 use crate::issuance::{IssueError, IssueExecution, IssueRecord};
 use crate::storage::issuance::IssueSession;
 use aster_acme_core::workflow::IssuancePhase;
@@ -32,7 +29,7 @@ impl IssueService {
         self.observe(&IssueEvent::Downloading);
         record.phase = IssuancePhase::Downloading;
         session.save(record).await?;
-        let response = bounded(execution, self.post(url, b"")).await?;
+        let response = execution.context.run(self.post(url, b"")).await??;
         if !Self::is_chain_response(&response) {
             return Err(IssueError::InvalidInput(
                 "CA returned an invalid certificate media type or status",
@@ -66,7 +63,7 @@ impl IssueService {
         } else {
             (default, selection.cloned(), None)
         };
-        check(execution)?;
+        execution.context.check()?;
         drop(key);
 
         record.phase = IssuancePhase::Completed;
@@ -174,7 +171,7 @@ impl IssueService {
         let leaf = chain::leaf_der(&default.pem)?;
         let mut candidates = vec![default];
         for url in alternates {
-            match bounded(execution, self.post(url, b"")).await {
+            match execution.context.run(self.post(url, b"")).await.map_err(IssueError::from).flatten() {
                 Ok(response) if Self::is_chain_response(&response) => {
                     let validated = crate::issuance::certificate::validate(
                         &response.body,

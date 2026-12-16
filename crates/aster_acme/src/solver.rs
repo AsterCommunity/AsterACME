@@ -1,5 +1,6 @@
 //! Runtime contracts for independently implemented challenge solvers.
 
+use std::future::Future;
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -98,6 +99,31 @@ impl ExecutionContext {
             return Err(SolverError::DeadlineExceeded);
         }
         Ok(())
+    }
+
+    /// Run `future` until it completes, the invocation is cancelled or the deadline passes.
+    /// Cancellation wins a tie so a cancelled invocation never reports completed work.
+    ///
+    /// # Errors
+    /// Returns cancellation or deadline expiry, checked before polling `future`.
+    pub async fn run<T>(&self, future: impl Future<Output = T>) -> Result<T, SolverError> {
+        self.check()?;
+        tokio::select! {
+            biased;
+            () = self.cancellation.cancelled() => Err(SolverError::Cancelled),
+            result = tokio::time::timeout_at(self.deadline.into(), future) => {
+                result.map_err(|_| SolverError::DeadlineExceeded)
+            }
+        }
+    }
+}
+
+impl From<SolverError> for crate::issuance::IssueError {
+    fn from(error: SolverError) -> Self {
+        match error {
+            SolverError::Cancelled => Self::Cancelled,
+            SolverError::DeadlineExceeded => Self::TimedOut,
+        }
     }
 }
 
