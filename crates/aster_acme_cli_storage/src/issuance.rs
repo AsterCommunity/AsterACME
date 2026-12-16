@@ -405,13 +405,22 @@ impl CliIssueStore {
     /// Prepare or resume a renewal under its certificate lease, applying the `in_use`
     /// version and due-time checks before creating keys or any remote side effects.
     ///
+    /// `key_algorithm` is an explicit algorithm for the new generation; `None` keeps
+    /// the managed definition's. An algorithm that differs from `in_use` is an early
+    /// request like `immediate` and advances the definition before material is
+    /// generated; existing generations keep their own recorded algorithm.
+    ///
     /// # Errors
-    /// Returns `RenewalPreparation::NotDue` without artifact writes; rejects stale `in_use` or uncertain revocation.
+    /// Returns `RenewalPreparation::NotDue` without artifact writes; rejects stale
+    /// `in_use`, the admission barriers (uncertain revocation, CA Retry-After,
+    /// uncertain prior result) and an unfinished renewal generated with another
+    /// algorithm than the one explicitly requested.
     pub async fn prepare_renewal(
         &self,
         name: &CertificateName,
         expected_in_use: &str,
         immediate: bool,
+        key_algorithm: Option<aster_acme::crypto::key_algorithm::KeyAlgorithm>,
         account: &AccountRecord,
     ) -> Result<RenewalPreparation, IssueError> {
         self.initialize(
@@ -419,31 +428,6 @@ impl CliIssueStore {
                 name: name.clone(),
                 expected_in_use: expected_in_use.into(),
                 immediate,
-            },
-            account,
-        )
-        .await
-    }
-
-    /// Change the managed certificate's key algorithm and issue a new generation
-    /// immediately, regardless of the saved renewal time.
-    ///
-    /// # Errors
-    /// Rejects stale `in_use`, an unfinished renewal generated with another
-    /// algorithm, and uncertain revocation; returns
-    /// `RenewalPreparation::NotDue` only when the requested algorithm equals the
-    /// current `in_use` one and that certificate is not due.
-    pub async fn rekey(
-        &self,
-        name: &CertificateName,
-        expected_in_use: &str,
-        key_algorithm: aster_acme::crypto::key_algorithm::KeyAlgorithm,
-        account: &AccountRecord,
-    ) -> Result<RenewalPreparation, IssueError> {
-        self.initialize(
-            Initialization::Rekey {
-                name: name.clone(),
-                expected_in_use: expected_in_use.into(),
                 key_algorithm,
             },
             account,

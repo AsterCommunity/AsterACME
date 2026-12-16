@@ -220,7 +220,7 @@ async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_cou
             assert_eq!(retry.ca_retry_at, expected_minutes.map(deadline));
             if expected_minutes.is_some() {
                 let error = store
-                    .prepare_renewal(&current.name, &current.operation_id, true, &account)
+                    .prepare_renewal(&current.name, &current.operation_id, true, None, &account)
                     .await
                     .err()
                     .expect("--now must preserve the CA deadline");
@@ -400,7 +400,7 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
     drop(initial);
     // Same algorithm: the label keeps the plain form with no previous suffix.
     let RenewalPreparation::Ready(same) = store
-        .prepare_renewal(&record.name, &record.operation_id, true, &account)
+        .prepare_renewal(&record.name, &record.operation_id, true, None, &account)
         .await
         .unwrap()
     else {
@@ -440,10 +440,11 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
     assert!(!text.contains("previous"), "{text}");
     // A different algorithm shows both the new and the previous choice.
     let RenewalPreparation::Ready(rekeyed) = store
-        .rekey(
+        .prepare_renewal(
             &record.name,
             &same_record.operation_id,
-            KeyAlgorithm::EcdsaP384,
+            false,
+            Some(KeyAlgorithm::EcdsaP384),
             &account,
         )
         .await

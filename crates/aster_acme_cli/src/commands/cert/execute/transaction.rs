@@ -88,7 +88,16 @@ pub(in crate::commands::cert) async fn transact(
     let allow_chain_prompt = matches!(start, Start::Issue(_)) && matches!(mode, RunMode::Single(_));
     let mut session = match start {
         Start::Issue(input) => prepare_session(store, input, &account, &progress).await?,
-        Start::Renew(start) => match prepare_renewal_session(store, &start, &account).await? {
+        Start::Renew(start) => match store
+            .prepare_renewal(
+                &start.name,
+                &start.expected_in_use,
+                start.now,
+                start.key_algorithm,
+                &account,
+            )
+            .await?
+        {
             RenewalPreparation::Ready(session) => session,
             RenewalPreparation::NotDue(record) => {
                 return Ok(crate::commands::cert::report::CertificateResult::NotDue(
@@ -171,27 +180,6 @@ pub(super) async fn attach_deployment_results(
             outcome,
             deployments,
             deployment_events,
-        }
-    }
-}
-
-// An explicit key algorithm uses the rekey entry (immediate, regardless of the
-// saved renewal time); otherwise the ordinary due-time renewal applies.
-async fn prepare_renewal_session(
-    store: &CliIssueStore,
-    start: &crate::commands::cert::execute::RenewStart,
-    account: &aster_acme::account::AccountRecord,
-) -> Result<RenewalPreparation, IssueError> {
-    match start.key_algorithm {
-        Some(algorithm) => {
-            store
-                .rekey(&start.name, &start.expected_in_use, algorithm, account)
-                .await
-        }
-        None => {
-            store
-                .prepare_renewal(&start.name, &start.expected_in_use, start.now, account)
-                .await
         }
     }
 }

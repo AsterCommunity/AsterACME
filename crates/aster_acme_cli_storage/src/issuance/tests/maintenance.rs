@@ -672,6 +672,7 @@ async fn cross_process_renewal_child() {
             &name,
             &std::env::var("ASTER_ACME_RENEW_IN_USE").unwrap(),
             true,
+            None,
             &account,
         )
         .await
@@ -771,7 +772,7 @@ async fn cross_process_renewal_retry_child() {
     match std::env::var("ASTER_ACME_RETRY_ROLE").as_deref() {
         Ok("daemon") => {
             let RenewalPreparation::Ready(session) = store
-                .prepare_renewal(&name, &in_use, false, &account)
+                .prepare_renewal(&name, &in_use, false, None, &account)
                 .await
                 .unwrap()
             else {
@@ -804,7 +805,7 @@ async fn cross_process_renewal_retry_child() {
             assert_eq!(candidate.len(), 1);
             fs::write(root.join("retry-foreground-snapshot"), "due").unwrap();
             let result = store
-                .prepare_renewal(&name, &in_use, false, &account)
+                .prepare_renewal(&name, &in_use, false, None, &account)
                 .await
                 .unwrap();
             assert!(matches!(result, RenewalPreparation::NotDue(_)));
@@ -904,7 +905,7 @@ async fn renewal_failure_backoff_persists_on_predecessor_and_admin_now_only_bypa
 
     let RenewalPreparation::Ready(attempt) = f
         .store
-        .prepare_renewal(&current.name, &current.operation_id, true, &f.account)
+        .prepare_renewal(&current.name, &current.operation_id, true, None, &f.account)
         .await
         .unwrap()
     else {
@@ -949,13 +950,19 @@ async fn renewal_failure_backoff_persists_on_predecessor_and_admin_now_only_bypa
 
     let normal = f
         .store
-        .prepare_renewal(&current.name, &current.operation_id, false, &f.account)
+        .prepare_renewal(
+            &current.name,
+            &current.operation_id,
+            false,
+            None,
+            &f.account,
+        )
         .await
         .unwrap();
     assert!(matches!(normal, RenewalPreparation::NotDue(_)));
     let RenewalPreparation::Ready(manual) = f
         .store
-        .prepare_renewal(&current.name, &current.operation_id, true, &f.account)
+        .prepare_renewal(&current.name, &current.operation_id, true, None, &f.account)
         .await
         .unwrap()
     else {
@@ -983,7 +990,7 @@ async fn ca_retry_after_is_not_bypassed_by_manual_now() {
     save(&f, &current).await;
     let RenewalPreparation::Ready(attempt) = f
         .store
-        .prepare_renewal(&current.name, &current.operation_id, true, &f.account)
+        .prepare_renewal(&current.name, &current.operation_id, true, None, &f.account)
         .await
         .unwrap()
     else {
@@ -1008,7 +1015,13 @@ async fn ca_retry_after_is_not_bypassed_by_manual_now() {
     for immediate in [false, true] {
         assert!(
             f.store
-                .prepare_renewal(&current.name, &current.operation_id, immediate, &f.account)
+                .prepare_renewal(
+                    &current.name,
+                    &current.operation_id,
+                    immediate,
+                    None,
+                    &f.account
+                )
                 .await
                 .is_err()
         );
@@ -1019,7 +1032,13 @@ async fn ca_retry_after_is_not_bypassed_by_manual_now() {
     save(&f, &elapsed).await;
     assert!(matches!(
         f.store
-            .prepare_renewal(&current.name, &current.operation_id, false, &f.account)
+            .prepare_renewal(
+                &current.name,
+                &current.operation_id,
+                false,
+                None,
+                &f.account
+            )
             .await
             .unwrap(),
         RenewalPreparation::Ready(_)
@@ -1034,7 +1053,7 @@ async fn uncertain_new_order_outcome_blocks_automatic_and_manual_new_attempts() 
     save(&f, &current).await;
     let RenewalPreparation::Ready(attempt) = f
         .store
-        .prepare_renewal(&current.name, &current.operation_id, true, &f.account)
+        .prepare_renewal(&current.name, &current.operation_id, true, None, &f.account)
         .await
         .unwrap()
     else {
@@ -1055,7 +1074,13 @@ async fn uncertain_new_order_outcome_blocks_automatic_and_manual_new_attempts() 
     for immediate in [false, true] {
         assert!(
             f.store
-                .prepare_renewal(&current.name, &current.operation_id, immediate, &f.account)
+                .prepare_renewal(
+                    &current.name,
+                    &current.operation_id,
+                    immediate,
+                    None,
+                    &f.account
+                )
                 .await
                 .is_err()
         );

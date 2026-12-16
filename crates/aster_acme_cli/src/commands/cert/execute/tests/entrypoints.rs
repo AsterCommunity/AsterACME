@@ -362,28 +362,46 @@ async fn renew_with_a_different_key_type_issues_immediately_and_advances_the_def
         .is_err()
     );
     assert_eq!(store.query(IssueQuery::default()).await.unwrap().len(), 2);
+    let in_use = || async {
+        store
+            .query(IssueQuery {
+                name: Some(aster_acme::issuance::CertificateName::new("web").unwrap()),
+                in_use: Some(true),
+                ..IssueQuery::default()
+            })
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+    };
+    let retry_before = in_use().await.renewal_retry;
     // A different algorithm is refused while the P-384 renewal is unfinished.
+    // `--now` would make any counted failure write a retry checkpoint, so this
+    // also shows the conflict is not accounted as a failed renewal attempt.
     let error = execute::execute(
-        command(temp.path(), &["renew", "web", "-k", "ecdsa-p521"]),
+        command(temp.path(), &["renew", "web", "-k", "ecdsa-p521", "--now"]),
         &cli,
     )
     .await
     .err()
     .expect("unfinished renewal must block another key type");
-    assert!(error.to_string().contains("unfinished renewal"), "{error}");
+    assert!(
+        matches!(
+            error.downcast_ref::<aster_acme::issuance::IssueError>(),
+            Some(aster_acme::issuance::IssueError::RenewalAdmission(
+                aster_acme::renewal::admission::AdmissionError::KeyAlgorithmConflict {
+                    pending: KeyAlgorithm::EcdsaP384,
+                    requested: KeyAlgorithm::EcdsaP521,
+                }
+            ))
+        ),
+        "{error}"
+    );
     assert_eq!(store.query(IssueQuery::default()).await.unwrap().len(), 2);
-    // The failed key change goes through the standard renewal failure path:
-    // its schedule and material stay intact on the old in_use generation.
-    let current = store
-        .query(IssueQuery {
-            name: Some(aster_acme::issuance::CertificateName::new("web").unwrap()),
-            in_use: Some(true),
-            ..IssueQuery::default()
-        })
-        .await
-        .unwrap()
-        .pop()
-        .unwrap();
+    // The refused key change leaves the old in_use generation's schedule,
+    // retry checkpoint and material intact.
+    let current = in_use().await;
+    assert_eq!(current.renewal_retry, retry_before);
     assert_eq!(current.operation_id, record.operation_id);
     assert_eq!(current.key_algorithm, KeyAlgorithm::EcdsaP256);
     assert!(current.renewal.is_some());

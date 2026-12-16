@@ -283,8 +283,9 @@ pub(crate) struct RenewArgs {
     /// Renew before the saved renewal time; does not bypass validation or confirmation.
     #[arg(long)]
     pub now: bool,
-    /// Replace the managed certificate's key algorithm and issue a new generation
-    /// immediately, regardless of the saved renewal time. Omit to keep the saved choice.
+    /// Replace the managed certificate's key algorithm. A different algorithm issues a
+    /// new generation immediately, like --now; the current one follows the saved
+    /// renewal time unless --now is given. Omit to keep the saved choice.
     #[arg(short = 'k', long = "key-type", value_parser = key_algorithm_parser())]
     pub key_algorithm: Option<KeyAlgorithm>,
     #[command(flatten)]

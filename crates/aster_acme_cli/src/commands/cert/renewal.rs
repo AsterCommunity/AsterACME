@@ -185,9 +185,17 @@ impl RenewalExecutor for Transaction<'_> {
         if let Err(error) = &result
             && !cancellation.is_cancelled()
             && !error.is::<crate::common::terminal::Canceled>()
+            // Neither a busy lease nor a key-type conflict is a failed attempt:
+            // both are refused before any material or CA request, and the caller
+            // corrects them, so they never delay the certificate's renewal.
             && !matches!(
                 error.downcast_ref::<aster_acme::issuance::IssueError>(),
-                Some(aster_acme::issuance::IssueError::LeaseUnavailable(..))
+                Some(
+                    aster_acme::issuance::IssueError::LeaseUnavailable(..)
+                        | aster_acme::issuance::IssueError::RenewalAdmission(
+                            aster_acme::renewal::admission::AdmissionError::KeyAlgorithmConflict { .. }
+                        )
+                )
             )
         {
             // The generation path already checkpoints protocol failures while

@@ -1,6 +1,7 @@
 //! Loopback CA exercises real journals, fixed CSR and restartable foreground execution.
 mod deployment_checkpoint;
 mod failed_removal;
+mod key_algorithm;
 mod maintenance;
 mod query;
 mod retry;
@@ -1527,7 +1528,13 @@ async fn scheduled_renewal_recovers_committed_downloads_before_admission_and_rej
         }
         let result = fixture
             .store
-            .prepare_renewal(&record.name, &record.operation_id, false, &fixture.account)
+            .prepare_renewal(
+                &record.name,
+                &record.operation_id,
+                false,
+                None,
+                &fixture.account,
+            )
             .await;
         if corrupt {
             assert!(result.is_err());
@@ -1633,7 +1640,13 @@ async fn expired_committed_downloads_recover_for_renewal_but_corrupt_artifacts_f
         drop(session);
         let result = fixture
             .store
-            .prepare_renewal(&record.name, &record.operation_id, false, &fixture.account)
+            .prepare_renewal(
+                &record.name,
+                &record.operation_id,
+                false,
+                None,
+                &fixture.account,
+            )
             .await;
         if corrupt {
             assert!(result.is_err());
@@ -3084,13 +3097,14 @@ async fn scheduled_renewal_keeps_name_definition_and_promotes_new_key_with_and_w
     for ari in [false, true] {
         let fixture = fixture().await;
         let in_use = completed_generation(&fixture).await;
-        let slot = fixture.store.slot(&in_use.name);
+        let (name, id) = (&in_use.name, in_use.operation_id.as_str());
+        let slot = fixture.store.slot(name);
         let old_key =
             fs::read(slot.join(in_use.generation_name()).join("private-key.pk8")).unwrap();
         assert!(matches!(
             fixture
                 .store
-                .prepare_renewal(&in_use.name, &in_use.operation_id, false, &fixture.account)
+                .prepare_renewal(name, id, false, None, &fixture.account)
                 .await,
             Ok(RenewalPreparation::NotDue(_))
         ));
@@ -3105,7 +3119,7 @@ async fn scheduled_renewal_keeps_name_definition_and_promotes_new_key_with_and_w
         );
         let RenewalPreparation::Ready(session) = fixture
             .store
-            .prepare_renewal(&in_use.name, &in_use.operation_id, true, &fixture.account)
+            .prepare_renewal(name, id, true, None, &fixture.account)
             .await
             .unwrap()
         else {
@@ -3130,7 +3144,7 @@ async fn scheduled_renewal_keeps_name_definition_and_promotes_new_key_with_and_w
         // A subsequent command, even without --now, resumes the same durable operation.
         let RenewalPreparation::Ready(mut resumed) = fixture
             .store
-            .prepare_renewal(&in_use.name, &in_use.operation_id, false, &fixture.account)
+            .prepare_renewal(name, id, false, None, &fixture.account)
             .await
             .unwrap()
         else {
@@ -3190,7 +3204,7 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
     assert!(
         fixture
             .store
-            .prepare_renewal(&in_use.name, "stale", true, &fixture.account)
+            .prepare_renewal(&in_use.name, "stale", true, None, &fixture.account)
             .await
             .is_err()
     );
@@ -3206,7 +3220,13 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
     assert!(
         fixture
             .store
-            .prepare_renewal(&in_use.name, &in_use.operation_id, true, &fixture.account)
+            .prepare_renewal(
+                &in_use.name,
+                &in_use.operation_id,
+                true,
+                None,
+                &fixture.account
+            )
             .await
             .is_err()
     );
@@ -3223,7 +3243,13 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
     drop(session);
     let RenewalPreparation::Ready(renewal) = fixture
         .store
-        .prepare_renewal(&in_use.name, &in_use.operation_id, false, &fixture.account)
+        .prepare_renewal(
+            &in_use.name,
+            &in_use.operation_id,
+            false,
+            None,
+            &fixture.account,
+        )
         .await
         .unwrap()
     else {
@@ -3239,294 +3265,6 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
             .len(),
         2
     );
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "One scenario asserts immediate rekey, history preservation and resume"
-)]
-#[tokio::test]
-async fn explicit_key_change_issues_a_new_generation_immediately_and_keeps_old_history() {
-    use aster_acme::crypto::key_algorithm::KeyAlgorithm;
-    let fixture = fixture().await;
-    let current = completed_generation(&fixture).await;
-    assert_eq!(current.key_algorithm, KeyAlgorithm::EcdsaP256);
-    let slot = fixture.store.slot(&current.name);
-    let old_generation = slot.join(current.generation_name());
-    let old_key = fs::read(old_generation.join("private-key.pk8")).unwrap();
-    let old_chain = fs::read(old_generation.join("fullchain.pem")).unwrap();
-    // Not due: the unqualified renewal must stay NotDue and create nothing.
-    assert!(matches!(
-        fixture
-            .store
-            .prepare_renewal(
-                &current.name,
-                &current.operation_id,
-                false,
-                &fixture.account
-            )
-            .await,
-        Ok(RenewalPreparation::NotDue(_))
-    ));
-    // A different algorithm ignores the saved renewal time and issues at once.
-    let RenewalPreparation::Ready(session) = fixture
-        .store
-        .rekey(
-            &current.name,
-            &current.operation_id,
-            KeyAlgorithm::EcdsaP384,
-            &fixture.account,
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("explicit key change must not be NotDue")
-    };
-    let next = session.record().await.unwrap();
-    assert_ne!(next.operation_id, current.operation_id);
-    assert_eq!(next.key_algorithm, KeyAlgorithm::EcdsaP384);
-    assert_eq!(
-        next.renewal_of.as_ref().unwrap().operation_id,
-        current.operation_id
-    );
-    let next_generation = slot.join(next.generation_name());
-    let next_key = fs::read(next_generation.join("private-key.pk8")).unwrap();
-    KeyAlgorithm::EcdsaP384.validate_key(&next_key).unwrap();
-    assert_ne!(next_key, old_key);
-    // The definition now targets P-384 for future generations.
-    assert_eq!(
-        selection(&slot).unwrap().cert.key_algorithm,
-        KeyAlgorithm::EcdsaP384
-    );
-    // The old generation's material and journal key choice are untouched and
-    // still openable under its own algorithm. Drop the new generation's lease first.
-    assert_eq!(
-        fs::read(old_generation.join("private-key.pk8")).unwrap(),
-        old_key
-    );
-    assert_eq!(
-        fs::read(old_generation.join("fullchain.pem")).unwrap(),
-        old_chain
-    );
-    // The new generation is unfinished and does not replace in_use yet.
-    assert_eq!(
-        selection(&slot).unwrap().cert.in_use.as_deref(),
-        Some(current.operation_id.as_str())
-    );
-    drop(session);
-    let old = fixture
-        .store
-        .open(&current.name, &current.operation_id)
-        .await
-        .unwrap();
-    assert_eq!(
-        old.record().await.unwrap().key_algorithm,
-        KeyAlgorithm::EcdsaP256
-    );
-    assert_eq!(
-        old.csr().await.unwrap(),
-        fs::read(old_generation.join("request.der")).unwrap()
-    );
-    drop(old);
-    // Repeating the same explicit request resumes that same generation, never a second one.
-    let RenewalPreparation::Ready(resumed) = fixture
-        .store
-        .rekey(
-            &current.name,
-            &current.operation_id,
-            KeyAlgorithm::EcdsaP384,
-            &fixture.account,
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("resumed generation expected")
-    };
-    assert_eq!(
-        resumed.record().await.unwrap().operation_id,
-        next.operation_id
-    );
-    drop(resumed);
-    assert_eq!(
-        fixture
-            .store
-            .query(IssueQuery::default())
-            .await
-            .unwrap()
-            .len(),
-        2
-    );
-}
-
-#[tokio::test]
-async fn explicit_key_change_refuses_stale_in_use_and_unfinished_renewals_before_material() {
-    use aster_acme::crypto::key_algorithm::KeyAlgorithm;
-    let fixture = fixture().await;
-    let first = completed_generation(&fixture).await;
-    let stale = fixture
-        .store
-        .rekey(
-            &first.name,
-            &first.operation_id,
-            KeyAlgorithm::EcdsaP384,
-            &fixture.account,
-        )
-        .await;
-    assert!(matches!(stale, Ok(RenewalPreparation::Ready(_))));
-    let RenewalPreparation::Ready(pending) = stale.unwrap() else {
-        unreachable!()
-    };
-    let pending_record = pending.record().await.unwrap();
-    drop(pending);
-    let generations = fixture.store.query(IssueQuery::default()).await.unwrap();
-    assert_eq!(generations.len(), 2);
-    // A different explicit algorithm must not silently reuse or replace the
-    // unfinished P-384 renewal that was generated for P-521.
-    let error = fixture
-        .store
-        .rekey(
-            &first.name,
-            &first.operation_id,
-            KeyAlgorithm::EcdsaP521,
-            &fixture.account,
-        )
-        .await
-        .err()
-        .expect("unfinished renewal with another key type must block a rekey");
-    assert!(error.to_string().contains("unfinished renewal"), "{error}");
-    assert_eq!(
-        fixture
-            .store
-            .query(IssueQuery::default())
-            .await
-            .unwrap()
-            .len(),
-        2
-    );
-    assert_eq!(
-        selection(&fixture.store.slot(&first.name))
-            .unwrap()
-            .cert
-            .key_algorithm,
-        KeyAlgorithm::EcdsaP384
-    );
-    // A stale in_use selection is rejected regardless of the algorithm request.
-    assert!(
-        fixture
-            .store
-            .rekey(
-                &first.name,
-                "stale",
-                KeyAlgorithm::EcdsaP521,
-                &fixture.account,
-            )
-            .await
-            .is_err()
-    );
-    // Same algorithm as the unfinished child resumes it instead of starting a new one.
-    let RenewalPreparation::Ready(resumed) = fixture
-        .store
-        .rekey(
-            &first.name,
-            &first.operation_id,
-            KeyAlgorithm::EcdsaP384,
-            &fixture.account,
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("same algorithm must resume the pending renewal")
-    };
-    assert_eq!(
-        resumed.record().await.unwrap().operation_id,
-        pending_record.operation_id
-    );
-}
-
-#[tokio::test]
-async fn explicit_key_change_to_same_algorithm_keeps_scheduled_renewal_semantics() {
-    use aster_acme::crypto::key_algorithm::KeyAlgorithm;
-    let fixture = fixture().await;
-    let current = completed_generation(&fixture).await;
-    // Same algorithm is not a change: the saved schedule still decides.
-    assert!(matches!(
-        fixture
-            .store
-            .rekey(
-                &current.name,
-                &current.operation_id,
-                KeyAlgorithm::EcdsaP256,
-                &fixture.account,
-            )
-            .await,
-        Ok(RenewalPreparation::NotDue(_))
-    ));
-    assert_eq!(
-        fixture
-            .store
-            .query(IssueQuery::default())
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-}
-
-#[tokio::test]
-async fn completed_key_change_promotes_p384_and_definition_drives_future_renewals() {
-    use aster_acme::crypto::key_algorithm::KeyAlgorithm;
-    let fixture = fixture().await;
-    let current = completed_generation(&fixture).await;
-    let slot = fixture.store.slot(&current.name);
-    let RenewalPreparation::Ready(session) = fixture
-        .store
-        .rekey(
-            &current.name,
-            &current.operation_id,
-            KeyAlgorithm::EcdsaP384,
-            &fixture.account,
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("explicit key change expected")
-    };
-    let mut record = session.record().await.unwrap();
-    let chain = leaf_for(&slot.join(record.generation_name()), &record.identifiers);
-    record.phase = IssuancePhase::Completed;
-    session.complete(&record, chain.as_bytes()).await.unwrap();
-    drop(session);
-    // Now the definition targets P-384: a later scheduled renewal inherits it.
-    let RenewalPreparation::Ready(renewal) = fixture
-        .store
-        .prepare_renewal(&current.name, &record.operation_id, true, &fixture.account)
-        .await
-        .unwrap()
-    else {
-        panic!("scheduled renewal expected")
-    };
-    let next = renewal.record().await.unwrap();
-    assert_eq!(next.key_algorithm, KeyAlgorithm::EcdsaP384);
-    assert_eq!(
-        next.renewal_of.as_ref().unwrap().operation_id,
-        record.operation_id
-    );
-    let key = fs::read(slot.join(next.generation_name()).join("private-key.pk8")).unwrap();
-    KeyAlgorithm::EcdsaP384.validate_key(&key).unwrap();
-    // History keeps each generation's own recorded choice.
-    let mut by_id = fixture
-        .store
-        .query(IssueQuery::default())
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|record| (record.operation_id, record.key_algorithm))
-        .collect::<Vec<_>>();
-    by_id.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(by_id.len(), 3);
-    assert!(by_id.contains(&(current.operation_id, KeyAlgorithm::EcdsaP256)));
-    assert!(by_id.contains(&(record.operation_id, KeyAlgorithm::EcdsaP384)));
-    assert!(by_id.contains(&(next.operation_id, KeyAlgorithm::EcdsaP384)));
 }
 
 #[tokio::test]
@@ -3615,7 +3353,13 @@ async fn interrupted_manual_renewal_retains_old_in_use_and_resumes_the_same_orde
     let stage = mount_flow(&fixture).await;
     let RenewalPreparation::Ready(mut session) = fixture
         .store
-        .prepare_renewal(&in_use.name, &in_use.operation_id, true, &fixture.account)
+        .prepare_renewal(
+            &in_use.name,
+            &in_use.operation_id,
+            true,
+            None,
+            &fixture.account,
+        )
         .await
         .unwrap()
     else {
@@ -3635,7 +3379,13 @@ async fn interrupted_manual_renewal_retains_old_in_use_and_resumes_the_same_orde
     drop(session);
     let RenewalPreparation::Ready(mut restored) = fixture
         .store
-        .prepare_renewal(&in_use.name, &in_use.operation_id, false, &fixture.account)
+        .prepare_renewal(
+            &in_use.name,
+            &in_use.operation_id,
+            false,
+            None,
+            &fixture.account,
+        )
         .await
         .unwrap()
     else {
@@ -3689,7 +3439,13 @@ async fn renewal_rejects_missing_or_changed_replaces_echo_without_redoing_new_or
         let in_use = completed_generation(&fixture).await;
         let RenewalPreparation::Ready(mut session) = fixture
             .store
-            .prepare_renewal(&in_use.name, &in_use.operation_id, true, &fixture.account)
+            .prepare_renewal(
+                &in_use.name,
+                &in_use.operation_id,
+                true,
+                None,
+                &fixture.account,
+            )
             .await
             .unwrap()
         else {
@@ -3725,7 +3481,13 @@ async fn renewal_rejects_missing_or_changed_replaces_echo_without_redoing_new_or
         drop(session);
         let RenewalPreparation::Ready(mut session) = fixture
             .store
-            .prepare_renewal(&in_use.name, &in_use.operation_id, false, &fixture.account)
+            .prepare_renewal(
+                &in_use.name,
+                &in_use.operation_id,
+                false,
+                None,
+                &fixture.account,
+            )
             .await
             .unwrap()
         else {
@@ -3754,7 +3516,13 @@ async fn failed_renewal_cannot_promote_an_old_result_after_in_use_changes() {
     let first = completed_generation(&fixture).await;
     let RenewalPreparation::Ready(session) = fixture
         .store
-        .prepare_renewal(&first.name, &first.operation_id, true, &fixture.account)
+        .prepare_renewal(
+            &first.name,
+            &first.operation_id,
+            true,
+            None,
+            &fixture.account,
+        )
         .await
         .unwrap()
     else {

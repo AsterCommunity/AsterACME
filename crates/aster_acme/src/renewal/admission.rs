@@ -78,6 +78,19 @@ pub enum AdmissionError {
     /// Choosing between saved requests requires explicit operator input.
     #[error("several unfinished renewals match in_use; select an exact operation")]
     Ambiguous,
+    /// An explicit key choice never resumes material generated for another algorithm;
+    /// the caller resumes the unfinished renewal with its own algorithm or removes it.
+    #[error(
+        "an unfinished renewal uses {}; resume it with that key type or remove it before requesting {}",
+        pending.name(),
+        requested.name()
+    )]
+    KeyAlgorithmConflict {
+        /// Algorithm of the unfinished renewal's fixed key and CSR.
+        pending: crate::crypto::key_algorithm::KeyAlgorithm,
+        /// Algorithm the caller explicitly requested.
+        requested: crate::crypto::key_algorithm::KeyAlgorithm,
+    },
 }
 
 /// An admitted foreground action; refusals are returned as typed errors.
