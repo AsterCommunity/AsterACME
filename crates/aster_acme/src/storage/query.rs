@@ -74,7 +74,7 @@ impl IssueQuery {
                 .is_none_or(|value| record.unfinished() == value)
             && self
                 .revocation
-                .is_none_or(|state| record.revocation.state == state)
+                .is_none_or(|state| record.revocation.state() == state)
             && self
                 .resumable
                 .is_none_or(|value| record.resume_candidate() == value)

@@ -9,7 +9,7 @@ use crate::issuance::service::{
 use crate::issuance::{IssueError, IssueExecution, IssueIdentity, IssueOutcome, IssueRecord};
 use crate::solver::ChallengeSolver;
 use crate::storage::issuance::IssueSession;
-use crate::transport::{AcmeClient, AcmeResponse};
+use crate::transport::{AcmeClient, AcmeResponse, SubmissionOutcome};
 use aster_acme_core::{
     machine::{OrderAction, order_action},
     protocol::OrderStatus,
@@ -286,7 +286,7 @@ impl IssueService {
             )?;
         }
         if !matches!(
-            record.revocation.state,
+            record.revocation.state(),
             aster_acme_core::revocation::RevocationState::NotRequested
         ) {
             return Err(IssueError::InvalidInput(
@@ -312,6 +312,29 @@ impl IssueService {
             ));
         }
         Ok(())
+    }
+
+    /// Mutating POST with this account; `persist_intent` saves the submission marker.
+    async fn submit<F, Fut>(
+        &self,
+        url: &AcmeUrl,
+        payload: &[u8],
+        persist_intent: F,
+    ) -> Result<SubmissionOutcome<IssueError>, IssueError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<(), IssueError>> + Send,
+    {
+        Ok(self
+            .client
+            .submit(
+                url,
+                self.identity.signer.as_ref(),
+                self.identity.account.account_url.as_ref(),
+                payload,
+                persist_intent,
+            )
+            .await)
     }
 
     async fn post(&self, url: &AcmeUrl, payload: &[u8]) -> Result<AcmeResponse, IssueError> {

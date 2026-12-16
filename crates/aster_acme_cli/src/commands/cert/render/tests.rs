@@ -214,7 +214,7 @@ fn revoked_and_pending_records_suspend_scheduling_without_claiming_fresh_verific
     let record = Box::new(detailed_record());
     for state in [RevocationState::Pending, RevocationState::Confirmed] {
         let mut record = record.as_ref().clone();
-        record.revocation.state = state;
+        record.revocation.state() = state;
         let human = show_text(&record, time::OffsetDateTime::now_utc(), false, false);
         assert!(human.contains(match state {
             RevocationState::Pending => "suspended (revocation unconfirmed)",
@@ -404,7 +404,7 @@ fn final_output_variants_cannot_mix_manual_actions_artifacts_or_not_due_results(
     assert!(json.get("artifacts").is_none());
     for state in [RevocationState::NotRequested, RevocationState::Pending] {
         let mut record = record.clone();
-        record.revocation.state = state;
+        record.revocation.state() = state;
         assert!(revoked(&record, crate::common::session::Format::plain(true)).is_err());
     }
 }

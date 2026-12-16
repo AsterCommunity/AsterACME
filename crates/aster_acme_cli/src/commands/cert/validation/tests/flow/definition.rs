@@ -247,7 +247,7 @@ async fn similarity_requires_a_complete_resumable_definition_and_ignores_domain_
                 other.new_order_intent_saved = true;
                 other.order_url = None;
             }
-            11 => other.revocation.state = aster_acme_core::revocation::RevocationState::Pending,
+            11 => other.revocation.state() = aster_acme_core::revocation::RevocationState::Pending,
             _ => panic!("unknown test case"),
         }
         assert!(

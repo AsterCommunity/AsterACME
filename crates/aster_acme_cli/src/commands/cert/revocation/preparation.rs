@@ -9,8 +9,8 @@ use crate::{
 };
 use aster_acme::{
     account::AccountRecord,
-    issuance::{IssueError, IssueRecord},
-    revocation::{RevocationSigningMethod, authority::RevocationAuthority},
+    issuance::IssueRecord,
+    revocation::{RevocationError, RevocationSigningMethod, authority::RevocationAuthority},
     solver::ExecutionContext,
     storage::{
         account::{AccountKeyStore, AccountLease, AccountStore, KeyAccess},
@@ -67,7 +67,7 @@ pub(super) async fn prepare(
 ) -> CliResult<Prepared> {
     execution
         .check()
-        .map_err(|_| IssueError::RevocationInterrupted)?;
+        .map_err(|_| RevocationError::Interrupted)?;
     // Account -> certificate for account mode. Certificate-key mode never accesses accounts.
     let account = match args.sign_with {
         RevocationSigningMethod::Account => Some(load_account(settings, selected, args).await?),
@@ -78,8 +78,8 @@ pub(super) async fn prepare(
         .await?;
     let record = session.certificate_record().await?;
     let target = session.target().await?;
-    let (fingerprint, reason) = record.revocation.check_request(&target, args.reason)?;
-    if record.revocation.state == RevocationState::Confirmed {
+    let (fingerprint, reason) = target.check_request(&record.revocation, args.reason)?;
+    if record.revocation.state() == RevocationState::Confirmed {
         return Ok(Prepared::Confirmed(Box::new(record)));
     }
     let (authority, transport) = match account.as_ref() {
@@ -122,7 +122,7 @@ pub(super) async fn prepare(
     )?;
     execution
         .check()
-        .map_err(|_| IssueError::RevocationInterrupted)?;
+        .map_err(|_| RevocationError::Interrupted)?;
     Ok(Prepared::Submit(Box::new(PreparedRevocation {
         session,
         authority,

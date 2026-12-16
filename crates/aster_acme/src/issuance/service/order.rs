@@ -8,7 +8,7 @@ use crate::issuance::service::{
 };
 use crate::issuance::{IssueError, IssueExecution, IssueRecord};
 use crate::storage::issuance::IssueSession;
-use crate::transport::json_payload;
+use crate::transport::{NotSent, SubmissionOutcome, json_payload};
 use aster_acme_core::workflow::{IssuancePhase, SubmissionState};
 use aster_acme_protocol::{
     order::{FinalizeRequest, NewOrderRequest, WireIdentifier},
@@ -49,18 +49,36 @@ impl IssueService {
             replaces: record.submitted_replaces.as_deref(),
             profile: record.profile.as_deref(),
         })?;
-        record.new_order_intent_saved = true;
-        record.phase = IssuancePhase::CreatingOrder;
-        session.save(record).await?;
-        tracing::debug!(operation_id = %record.operation_id, "newOrder intent persisted; about to send request");
-        self.observe(&IssueEvent::CreatingOrder {
-            method: record.challenge,
-            solver_id: record.solver_id.clone(),
-        });
+        let previous_phase = record.phase;
         let started = std::time::Instant::now();
-        let response = match bounded(execution, self.post(endpoint, &body)).await {
-            Ok(response) => response,
-            Err(error) => {
+        let outcome = bounded(
+            execution,
+            self.submit(endpoint, &body, || async {
+                record.new_order_intent_saved = true;
+                record.phase = IssuancePhase::CreatingOrder;
+                session.save(record).await?;
+                tracing::debug!(operation_id = %record.operation_id, "newOrder intent persisted; about to send request");
+                self.observe(&IssueEvent::CreatingOrder {
+                    method: record.challenge,
+                    solver_id: record.solver_id.clone(),
+                });
+                Ok(())
+            }),
+        )
+        .await?;
+        let response = match outcome {
+            SubmissionOutcome::Accepted(response) => response,
+            SubmissionOutcome::NotSent(NotSent::Preparation(error)) => return Err(error.into()),
+            SubmissionOutcome::NotSent(NotSent::Intent(error)) => {
+                // Nothing was sent: an unconfirmed intent write must not block a retry.
+                record.new_order_intent_saved = false;
+                record.phase = previous_phase;
+                return Err(error);
+            }
+            SubmissionOutcome::Rejected(error)
+            | SubmissionOutcome::Deferred(error)
+            | SubmissionOutcome::Unknown(error) => {
+                let error = IssueError::Transport(error);
                 if let Some(failure) = crate::issuance::RequestFailure::from_error(&error) {
                     record.creation_failure = Some(failure);
                     session.save(record).await?;
@@ -106,86 +124,38 @@ impl IssueService {
             .clone();
         let csr = URL_SAFE_NO_PAD.encode(session.csr().await?);
         let body = json_payload(&FinalizeRequest { csr: &csr })?;
-        record.finalize_submitted = SubmissionState::Submitted;
-        record.phase = IssuancePhase::Finalizing;
-        session.save(record).await?;
         if record.expired(time::OffsetDateTime::now_utc()) {
             return Err(IssueError::Expired);
         }
-        self.observe(&IssueEvent::Finalizing);
-        let response = match bounded(execution, self.post(&url, &body)).await {
-            Err(error) => {
-                if let IssueError::Transport(crate::transport::TransportError::Problem {
-                    status,
-                    problem,
-                    retry_after,
-                }) = &error
-                    && (400..500).contains(status)
-                {
-                    if !crate::transport::definitive_rejection(*status) {
-                        schedule_retry(record, retry_after.as_ref(), execution.poll_interval);
-                        session.save(record).await?;
-                        return Err(error);
-                    }
-                    match problem.kind {
-                        ProblemKind::BadCsr => {
-                            record.finalize_rejection =
-                                crate::issuance::RequestFailure::from_error(&error);
-                            session.save(record).await?;
-                        }
-                        ProblemKind::OrderNotReady => {
-                            // RFC 8555 §7.4: this is an explicit refusal, not
-                            // an uncertain submission. Query the order next;
-                            // only an observed ready state permits another finalize.
-                            record.finalize_submitted = SubmissionState::NotSubmitted;
-                            record.phase = IssuancePhase::AwaitingOrderReady;
-                            schedule_retry(record, retry_after.as_ref(), execution.poll_interval);
-                            session.save(record).await?;
-                            return Ok(());
-                        }
-                        ProblemKind::AlreadyReplaced
-                        | ProblemKind::AutoRenewalCanceled
-                        | ProblemKind::AutoRenewalExpired
-                        | ProblemKind::AutoRenewalCancellationInvalid
-                        | ProblemKind::AutoRenewalRevocationNotSupported
-                        | ProblemKind::AccountDoesNotExist
-                        | ProblemKind::AlreadyRevoked
-                        | ProblemKind::BadNonce
-                        | ProblemKind::BadPublicKey
-                        | ProblemKind::BadRevocationReason
-                        | ProblemKind::BadSignatureAlgorithm
-                        | ProblemKind::Caa
-                        | ProblemKind::Compound
-                        | ProblemKind::Connection
-                        | ProblemKind::Dns
-                        | ProblemKind::ExternalAccountRequired
-                        | ProblemKind::IncorrectResponse
-                        | ProblemKind::InvalidContact
-                        | ProblemKind::UnknownDelegation
-                        | ProblemKind::Malformed
-                        | ProblemKind::OnionCaaRequired
-                        | ProblemKind::BadAttestationStatement
-                        | ProblemKind::RateLimited
-                        | ProblemKind::RejectedIdentifier
-                        | ProblemKind::ServerInternal
-                        | ProblemKind::Tls
-                        | ProblemKind::Unauthorized
-                        | ProblemKind::UnsupportedContact
-                        | ProblemKind::UnsupportedIdentifier
-                        | ProblemKind::UserActionRequired
-                        | ProblemKind::Unknown(_) => {
-                            // RFC 8555 §§6.7/7.4: an explicit 4xx refusal
-                            // permits a later attempt after refreshing the order.
-                            record.finalize_submitted = SubmissionState::NotSubmitted;
-                            record.phase = IssuancePhase::AwaitingOrderReady;
-                            schedule_retry(record, retry_after.as_ref(), execution.poll_interval);
-                            session.save(record).await?;
-                        }
-                    }
-                }
+        let previous_phase = record.phase;
+        let outcome = bounded(
+            execution,
+            self.submit(&url, &body, || async {
+                record.finalize_submitted = SubmissionState::Submitted;
+                record.phase = IssuancePhase::Finalizing;
+                session.save(record).await?;
+                self.observe(&IssueEvent::Finalizing);
+                Ok(())
+            }),
+        )
+        .await?;
+        let response = match outcome {
+            SubmissionOutcome::Accepted(response) => response,
+            SubmissionOutcome::NotSent(NotSent::Preparation(error))
+            | SubmissionOutcome::Unknown(error) => return Err(error.into()),
+            SubmissionOutcome::NotSent(NotSent::Intent(error)) => {
+                record.finalize_submitted = SubmissionState::NotSubmitted;
+                record.phase = previous_phase;
                 return Err(error);
             }
-            Ok(response) => response,
+            SubmissionOutcome::Deferred(error) => {
+                schedule_retry(record, error.retry_after(), execution.poll_interval);
+                session.save(record).await?;
+                return Err(error.into());
+            }
+            SubmissionOutcome::Rejected(error) => {
+                return finalize_rejected(session, record, error, execution.poll_interval).await;
+            }
         };
         if response.status != reqwest::StatusCode::OK {
             return Err(IssueError::InvalidInput("finalize must return 200"));
@@ -195,4 +165,74 @@ impl IssueService {
         schedule(record, &response, execution.poll_interval);
         session.save(record).await
     }
+}
+
+/// Apply an explicit finalize refusal; only orderNotReady is not an error.
+async fn finalize_rejected(
+    session: &dyn IssueSession,
+    record: &mut IssueRecord,
+    error: crate::transport::TransportError,
+    poll_interval: std::time::Duration,
+) -> Result<(), IssueError> {
+    let retry_after = error.retry_after().cloned();
+    let kind = error.problem().map(|problem| problem.kind.clone());
+    let error = IssueError::Transport(error);
+    if let Some(kind) = kind {
+        match kind {
+            ProblemKind::BadCsr => {
+                record.finalize_rejection =
+                    crate::issuance::RequestFailure::from_error(&error);
+                session.save(record).await?;
+            }
+            ProblemKind::OrderNotReady => {
+                // RFC 8555 §7.4: this is an explicit refusal, not
+                // an uncertain submission. Query the order next;
+                // only an observed ready state permits another finalize.
+                record.finalize_submitted = SubmissionState::NotSubmitted;
+                record.phase = IssuancePhase::AwaitingOrderReady;
+                schedule_retry(record, retry_after.as_ref(), poll_interval);
+                session.save(record).await?;
+                return Ok(());
+            }
+            ProblemKind::AlreadyReplaced
+            | ProblemKind::AutoRenewalCanceled
+            | ProblemKind::AutoRenewalExpired
+            | ProblemKind::AutoRenewalCancellationInvalid
+            | ProblemKind::AutoRenewalRevocationNotSupported
+            | ProblemKind::AccountDoesNotExist
+            | ProblemKind::AlreadyRevoked
+            | ProblemKind::BadNonce
+            | ProblemKind::BadPublicKey
+            | ProblemKind::BadRevocationReason
+            | ProblemKind::BadSignatureAlgorithm
+            | ProblemKind::Caa
+            | ProblemKind::Compound
+            | ProblemKind::Connection
+            | ProblemKind::Dns
+            | ProblemKind::ExternalAccountRequired
+            | ProblemKind::IncorrectResponse
+            | ProblemKind::InvalidContact
+            | ProblemKind::UnknownDelegation
+            | ProblemKind::Malformed
+            | ProblemKind::OnionCaaRequired
+            | ProblemKind::BadAttestationStatement
+            | ProblemKind::RateLimited
+            | ProblemKind::RejectedIdentifier
+            | ProblemKind::ServerInternal
+            | ProblemKind::Tls
+            | ProblemKind::Unauthorized
+            | ProblemKind::UnsupportedContact
+            | ProblemKind::UnsupportedIdentifier
+            | ProblemKind::UserActionRequired
+            | ProblemKind::Unknown(_) => {
+                // RFC 8555 §§6.7/7.4: an explicit 4xx refusal
+                // permits a later attempt after refreshing the order.
+                record.finalize_submitted = SubmissionState::NotSubmitted;
+                record.phase = IssuancePhase::AwaitingOrderReady;
+                schedule_retry(record, retry_after.as_ref(), poll_interval);
+                session.save(record).await?;
+            }
+        }
+    }
+    Err(error)
 }

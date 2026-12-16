@@ -28,13 +28,76 @@ mod http_precheck;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 const NONCE_POOL_CAPACITY: usize = 64;
 
-/// Status eligible for definitive rejection when accompanied by an ACME problem.
-/// [RFC 9110 §15.5.9](https://datatracker.ietf.org/doc/html/rfc9110#section-15.5.9) permits retrying 408 and [RFC 6585 §4](https://datatracker.ietf.org/doc/html/rfc6585#section-4) defines 429 throttling.
-/// Keeping both nonterminal is our conservative recovery policy, not a claim
-/// that either response proves the origin applied the mutation. Endpoints still
-/// own problem-specific transitions and must preserve prior uncertain attempts.
-pub(crate) const fn definitive_rejection(status: u16) -> bool {
-    status >= 400 && status < 500 && !matches!(status, 408 | 429)
+/// What one HTTP response to a mutation proves, shared by live responses and
+/// saved evidence such as `RequestFailure`. One table keeps every operation's
+/// "rejected / retry later / unknown" decision identical.
+///
+/// Only an ACME problem document proves that the CA itself refused the request:
+/// a bare 4xx may come from a proxy or load balancer. [RFC 9110 §15.5.9](https://datatracker.ietf.org/doc/html/rfc9110#section-15.5.9) 408 and
+/// [RFC 6585 §4](https://datatracker.ietf.org/doc/html/rfc6585#section-4) 429 ask for a later attempt, so they are deferred, never final.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResponseClass {
+    /// Any 2xx; the endpoint still checks its exact expected status.
+    Accepted,
+    /// The CA explicitly refused this request; a later explicit attempt may start over.
+    Rejected,
+    /// The CA asked for a later attempt (408/429).
+    Deferred,
+    /// The response does not establish whether the CA applied the request.
+    Unknown,
+}
+
+impl ResponseClass {
+    /// The single classification table; see the type documentation.
+    pub(crate) fn of(status: u16, problem: Option<&Problem>) -> Self {
+        match (status, problem) {
+            (200..=299, _) => Self::Accepted,
+            (408 | 429, _) => Self::Deferred,
+            (400..=499, Some(_)) => Self::Rejected,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// The local side of a submission that never reached the CA.
+#[derive(Debug)]
+pub(crate) enum NotSent<E> {
+    /// Nonce, signing or HTTP preparation failed before `persist_intent` ran.
+    Preparation(TransportError),
+    /// `persist_intent` returned this error; its write may or may not have landed.
+    Intent(E),
+}
+
+/// Classified result of one mutating POST. Every endpoint matches only this.
+#[derive(Debug)]
+#[must_use]
+pub(crate) enum SubmissionOutcome<E> {
+    /// No request left this process.
+    NotSent(NotSent<E>),
+    /// A 2xx response.
+    Accepted(AcmeResponse),
+    /// [`ResponseClass::Rejected`]; carries the problem, or the badNonce
+    /// rejection whose replacement request could not be prepared.
+    Rejected(TransportError),
+    /// [`ResponseClass::Deferred`].
+    Deferred(TransportError),
+    /// [`ResponseClass::Unknown`], or a transport failure after sending.
+    Unknown(TransportError),
+}
+
+impl<E> SubmissionOutcome<E> {
+    fn response(response: &AcmeResponse, error: TransportError) -> Self {
+        let problem = match &error {
+            TransportError::Problem { problem, .. } => Some(problem.as_ref()),
+            _ => None,
+        };
+        match ResponseClass::of(response.status.as_u16(), problem) {
+            // `response_error` is only built for non-success responses.
+            ResponseClass::Accepted | ResponseClass::Unknown => Self::Unknown(error),
+            ResponseClass::Rejected => Self::Rejected(error),
+            ResponseClass::Deferred => Self::Deferred(error),
+        }
+    }
 }
 
 /// Retry information returned to callers, never an instruction for unbounded retries.
@@ -61,9 +124,6 @@ pub enum TransportError {
     /// Invalid custom HTTP User-Agent.
     #[error("invalid User-Agent; use 1 to 512 printable characters")]
     InvalidUserAgent,
-    /// Durable ACME submission intent failed before the request was sent.
-    #[error("could not persist ACME submission intent: {0}")]
-    SubmissionIntent(String),
     /// Underlying network failure; mutations may already have happened remotely.
     #[error("ACME network request failed: {0}")]
     Network(#[from] reqwest::Error),
@@ -116,12 +176,24 @@ pub enum TransportError {
 }
 
 impl TransportError {
-    /// Only a structured ACME refusal can clear this attempt's submission evidence.
-    pub(crate) fn is_definitive_rejection(&self) -> bool {
+    /// The CA's problem document, including the badNonce rejection kept by
+    /// [`TransportError::RetryPreparation`].
+    pub(crate) fn problem(&self) -> Option<&Problem> {
         match self {
-            Self::Problem { status, .. } => definitive_rejection(*status),
-            Self::RetryPreparation { rejection, .. } => rejection.is_definitive_rejection(),
-            _ => false,
+            Self::Problem { problem, .. } => Some(problem),
+            Self::RetryPreparation { rejection, .. } => rejection.problem(),
+            _ => None,
+        }
+    }
+
+    /// The response's scheduling hint, if this error came from an HTTP response.
+    pub(crate) fn retry_after(&self) -> Option<&RetryAfter> {
+        match self {
+            Self::Problem { retry_after, .. } | Self::HttpStatus { retry_after, .. } => {
+                retry_after.as_ref()
+            }
+            Self::RetryPreparation { rejection, .. } => rejection.retry_after(),
+            _ => None,
         }
     }
 
@@ -262,6 +334,7 @@ pub struct AcmeClient {
     nonces: Mutex<VecDeque<String>>,
 }
 
+#[derive(Debug)]
 pub(crate) struct AcmeResponse {
     pub status: StatusCode,
     pub headers: HeaderMap,
@@ -329,6 +402,9 @@ impl AcmeClient {
         nonce(response.headers()).ok_or(TransportError::MissingNonce)
     }
 
+    /// Signed POST whose outcome needs no submission bookkeeping: POST-as-GET
+    /// reads and the idempotent newAccount lookup. Every other non-2xx result is
+    /// returned as its transport error.
     pub(crate) async fn signed(
         &self,
         url: &AcmeUrl,
@@ -336,120 +412,161 @@ impl AcmeClient {
         kid: Option<&AcmeUrl>,
         payload: &[u8],
     ) -> Result<AcmeResponse, TransportError> {
-        self.signed_observed(
-            url,
-            signer,
-            kid,
-            payload,
-            &std::sync::atomic::AtomicBool::new(false),
-            || std::future::ready(Ok(())),
-        )
-        .await
+        match self
+            .submit(url, signer, kid, payload, || {
+                std::future::ready(Ok::<(), std::convert::Infallible>(()))
+            })
+            .await
+        {
+            SubmissionOutcome::Accepted(response) => Ok(response),
+            SubmissionOutcome::NotSent(NotSent::Preparation(error))
+            | SubmissionOutcome::Rejected(error)
+            | SubmissionOutcome::Deferred(error)
+            | SubmissionOutcome::Unknown(error) => Err(error),
+            SubmissionOutcome::NotSent(NotSent::Intent(never)) => match never {},
+        }
     }
 
-    pub(crate) async fn signed_observed<F, Fut>(
+    /// The one mutating POST. `persist_intent` runs once, after the request is
+    /// signed and prepared and immediately before the first send, so a
+    /// preparation failure never leaves durable intent behind. A badNonce
+    /// rejection is retried with the response's nonce and the same payload.
+    pub(crate) async fn submit<E, F, Fut>(
         &self,
         url: &AcmeUrl,
         signer: &dyn JwsSigner,
         kid: Option<&AcmeUrl>,
         payload: &[u8],
-        submitted: &std::sync::atomic::AtomicBool,
-        before_submit: F,
-    ) -> Result<AcmeResponse, TransportError>
+        persist_intent: F,
+    ) -> SubmissionOutcome<E>
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<(), String>> + Send,
+        Fut: std::future::Future<Output = Result<(), E>> + Send,
     {
-        check_transport(url, &self.options)?;
-        let jwk = signer.jwk()?;
-        let mut current_nonce = self.take_nonce().await?;
-        let mut before_submit = Some(before_submit);
+        let not_sent = |error| SubmissionOutcome::NotSent(NotSent::Preparation(error));
+        if let Err(error) = check_transport(url, &self.options) {
+            return not_sent(error);
+        }
+        let jwk = match signer.jwk() {
+            Ok(jwk) => jwk,
+            Err(error) => return not_sent(error.into()),
+        };
+        let mut current_nonce = match self.take_nonce().await {
+            Ok(nonce) => nonce,
+            Err(error) => return not_sent(error),
+        };
+        let mut persist_intent = Some(persist_intent);
         let mut retry_rejection: Option<TransportError> = None;
         for attempt in 0..=self.options.bad_nonce_retries {
             let identity = match kid {
                 Some(kid) => RequestIdentity::Kid { kid: kid.as_str() },
                 None => RequestIdentity::Jwk { jwk: &jwk },
             };
-            let mut preparation_error = |source| match retry_rejection.take() {
-                Some(rejection) => TransportError::RetryPreparation {
-                    rejection: Box::new(rejection),
-                    source: Box::new(source),
-                },
-                None => source,
+            // After a badNonce rejection the only sent request was refused, so a
+            // failed replacement keeps that rejection as the outcome.
+            let preparation_failed = |source: TransportError,
+                                      retry_rejection: Option<TransportError>| {
+                match retry_rejection {
+                    Some(rejection) => SubmissionOutcome::Rejected(TransportError::RetryPreparation {
+                        rejection: Box::new(rejection),
+                        source: Box::new(source),
+                    }),
+                    None => not_sent(source),
+                }
             };
-            let jws = sign_request(signer, identity, &current_nonce, url.as_str(), payload)
-                .map_err(|error| preparation_error(error.into()))?;
+            let jws = match sign_request(signer, identity, &current_nonce, url.as_str(), payload) {
+                Ok(jws) => jws,
+                Err(error) => return preparation_failed(error.into(), retry_rejection),
+            };
             let started = std::time::Instant::now();
             tracing::debug!(
                 request_kind = "signed_post",
                 nonce_retry = attempt,
                 "ACME request started"
             );
-            let http = self.http_pool.client().await.map_err(preparation_error)?;
+            let http = match self.http_pool.client().await {
+                Ok(http) => http,
+                Err(error) => return preparation_failed(error, retry_rejection),
+            };
             let prepared = request(http, Method::POST, url, &self.options)
                 .header("Content-Type", "application/jose+json")
                 .json(&jws);
-            if let Some(before_submit) = before_submit.take() {
-                before_submit()
-                    .await
-                    .map_err(TransportError::SubmissionIntent)?;
+            if let Some(persist_intent) = persist_intent.take()
+                && let Err(error) = persist_intent().await
+            {
+                return SubmissionOutcome::NotSent(NotSent::Intent(error));
             }
-            submitted.store(true, std::sync::atomic::Ordering::SeqCst);
-            let sent = prepared.send().await;
-            if let Err(error) = &sent {
-                tracing::debug!(
-                    request_kind = "signed_post",
-                    nonce_retry = attempt,
-                    timeout = error.is_timeout(),
-                    connect_error = error.is_connect(),
-                    elapsed_ms = started.elapsed().as_millis(),
-                    "ACME transport failed"
-                );
-            }
-            let response = read_response(sent?).await?;
-            tracing::debug!(
-                request_kind = "signed_post",
-                nonce_retry = attempt,
-                status = response.status.as_u16(),
-                has_location = response.headers.contains_key(LOCATION), retry_after = ?retry_after(&response.headers),
-                elapsed_ms = started.elapsed().as_millis(),
-                "ACME response received"
-            );
+            let response = match send(prepared, attempt, started).await {
+                Ok(response) => response,
+                Err(error) => return SubmissionOutcome::Unknown(error),
+            };
             let fresh = nonce(&response.headers);
             if response.status.is_success() {
                 // RFC 8555 section 6.5.1: ignore invalid Replay-Nonce values.
                 // Preserve a successful mutation response (especially its Location);
                 // the next signed request can acquire a fresh nonce with HEAD.
                 self.remember_nonce(fresh).await;
-                return Ok(response);
+                return SubmissionOutcome::Accepted(response);
             }
             let error = response_error(&response);
-            if error.is_problem(&ProblemKind::BadNonce)
-                && error.is_definitive_rejection()
-                && attempt < self.options.bad_nonce_retries
-            {
-                // RFC 8555 §6.5: retry MUST consume this response's nonce, not a pooled nonce.
-                submitted.store(false, std::sync::atomic::Ordering::SeqCst);
-                match fresh {
-                    Some(nonce) => {
-                        current_nonce = nonce;
-                        retry_rejection = Some(error);
-                    }
-                    None => {
-                        return Err(TransportError::RetryPreparation {
-                            rejection: Box::new(error),
-                            source: Box::new(TransportError::MissingNonce),
-                        });
+            let outcome = SubmissionOutcome::response(&response, error);
+            match outcome {
+                SubmissionOutcome::Rejected(error)
+                    if error.is_problem(&ProblemKind::BadNonce)
+                        && attempt < self.options.bad_nonce_retries =>
+                {
+                    // RFC 8555 §6.5: retry MUST consume this response's nonce, not a pooled nonce.
+                    match fresh {
+                        Some(nonce) => {
+                            current_nonce = nonce;
+                            retry_rejection = Some(error);
+                        }
+                        None => {
+                            return SubmissionOutcome::Rejected(TransportError::RetryPreparation {
+                                rejection: Box::new(error),
+                                source: Box::new(TransportError::MissingNonce),
+                            });
+                        }
                     }
                 }
-            } else {
-                self.remember_nonce(fresh).await;
-                return Err(error);
+                outcome => {
+                    self.remember_nonce(fresh).await;
+                    return outcome;
+                }
             }
         }
         // The inclusive retry loop always returns on its final attempt.
-        Err(TransportError::MissingNonce)
+        not_sent(TransportError::MissingNonce)
     }
+}
+
+/// Send one prepared signed POST; any failure here happens after sending.
+async fn send(
+    prepared: aster_forge_http::HttpRequestBuilder,
+    attempt: u8,
+    started: std::time::Instant,
+) -> Result<AcmeResponse, TransportError> {
+    let sent = prepared.send().await;
+    if let Err(error) = &sent {
+        tracing::debug!(
+            request_kind = "signed_post",
+            nonce_retry = attempt,
+            timeout = error.is_timeout(),
+            connect_error = error.is_connect(),
+            elapsed_ms = started.elapsed().as_millis(),
+            "ACME transport failed"
+        );
+    }
+    let response = read_response(sent?).await?;
+    tracing::debug!(
+        request_kind = "signed_post",
+        nonce_retry = attempt,
+        status = response.status.as_u16(),
+        has_location = response.headers.contains_key(LOCATION), retry_after = ?retry_after(&response.headers),
+        elapsed_ms = started.elapsed().as_millis(),
+        "ACME response received"
+    );
+    Ok(response)
 }
 
 pub(crate) fn response_location(

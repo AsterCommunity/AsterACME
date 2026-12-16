@@ -88,14 +88,14 @@ fn exact_due_time_and_only_local_backoff_are_overridable() {
 fn missing_plans_and_revocation_never_turn_into_storage_failures() {
     let mut current = record();
     let now = OffsetDateTime::UNIX_EPOCH;
-    current.revocation.state = RevocationState::Pending;
+    current.revocation.state() = RevocationState::Pending;
     assert!(matches!(
         admission::request(&current, &[], true, None, now),
         Err(IssueError::RenewalAdmission(
             AdmissionError::RevocationUncertain
         ))
     ));
-    current.revocation.state = RevocationState::Confirmed;
+    current.revocation.state() = RevocationState::Confirmed;
     assert_eq!(
         admission::request(&current, &[], false, None, now).unwrap(),
         RenewalAdmission::NotDue
@@ -234,14 +234,14 @@ fn explicit_key_algorithm_is_an_early_request_that_never_resumes_other_material(
         RenewalAdmission::Start
     );
     // Like --now, a key change never bypasses an unconfirmed revocation.
-    current.revocation.state = RevocationState::Pending;
+    current.revocation.state() = RevocationState::Pending;
     assert!(matches!(
         admission::request(&current, &[], false, Some(KeyAlgorithm::EcdsaP384), undue),
         Err(IssueError::RenewalAdmission(
             AdmissionError::RevocationUncertain
         ))
     ));
-    current.revocation.state = RevocationState::NotRequested;
+    current.revocation.state() = RevocationState::NotRequested;
     let previous = RenewalPredecessor {
         operation_id: current.operation_id.clone(),
         certificate_id: None,

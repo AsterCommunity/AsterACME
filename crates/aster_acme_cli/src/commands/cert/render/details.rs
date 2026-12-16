@@ -122,7 +122,7 @@ pub(in crate::commands::cert::render) fn revocation_lines(
     color: bool,
 ) -> Vec<String> {
     let mut lines = Vec::new();
-    let (revocation, style) = match record.revocation.state {
+    let (revocation, style) = match record.revocation.state() {
         RevocationState::NotRequested => ("not requested", Style::Plain),
         RevocationState::Pending => ("pending; CA outcome unconfirmed", Style::Yellow),
         RevocationState::Confirmed => ("confirmed revoked", Style::Red),
@@ -134,19 +134,20 @@ pub(in crate::commands::cert::render) fn revocation_lines(
     ));
     lines.push(field(
         "Revocation source:",
-        RevocationSource::from(record.revocation.state).label(),
+        RevocationSource::from(record.revocation.state()).label(),
         color,
     ));
-    if let Some(signer) = &record.revocation.signer {
+    if let Some(binding) = record.revocation.binding() {
+        let signer = &binding.signer;
         lines.push(field("Revocation signer:", signer.method().name(), color));
     }
-    if let Some(at) = record.revocation.confirmed_at {
+    if let Some(at) = record.revocation.confirmed_at() {
         lines.push(field("Revoked at:", &timestamp(Some(at)), color));
     }
-    if let Some(at) = record.revocation.requested_at {
+    if let Some(at) = record.revocation.requested_at() {
         lines.push(field("Revocation requested:", &timestamp(Some(at)), color));
     }
-    if let Some(reason) = record.revocation.reason {
+    if let Some(reason) = record.revocation.binding().and_then(|binding| binding.reason) {
         lines.push(field("Revocation reason:", &reason.to_string(), color));
     }
     lines
@@ -157,7 +158,7 @@ pub(in crate::commands::cert::render) fn renewal_lines(
     now: time::OffsetDateTime,
     color: bool,
 ) -> Vec<String> {
-    match record.revocation.state {
+    match record.revocation.state() {
         RevocationState::Confirmed => {
             return vec![field(
                 "Next renewal:",
