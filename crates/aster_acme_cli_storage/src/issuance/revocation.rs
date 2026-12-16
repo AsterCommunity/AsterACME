@@ -1,6 +1,8 @@
 //! Managed revocation leases load certificates without issuance/private-key prerequisites.
+use crate::issuance::{corrupt, file_error};
+use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreFile};
 use crate::issuance::{
-    CliIssueStore, OpenMode, Session, failure, read_journal, read_private, write_journal,
+    CliIssueStore, OpenMode, Session, read_journal, read_private, write_journal,
 };
 use aster_acme::{
     crypto::{JwsSigner, key::SoftwareSigningKey},
@@ -31,7 +33,7 @@ impl CliIssueStore {
             .open_session(name, operation_id, OpenMode::Observation)
             .await?;
         if session.initial.phase != IssuancePhase::Completed {
-            return Err(failure("only an issued certificate can be revoked"));
+            return Err(corrupt(StoreFile::Journal, "the revocation target is not issued"));
         }
         let target = read_target(&session).await?;
         target.fingerprint()?;
@@ -57,24 +59,24 @@ impl ManagedRevocationSession {
             let _permit = permit;
             let bytes = zeroize::Zeroizing::new(
                 read_private(&session.generation.join("private-key.pk8"), 64 * 1024)
-                    .map_err(|_| failure("certificate signing key missing or unsafe"))?,
+                    .map_err(file_error(StoreFile::CertificateKey))?,
             );
             session.initial.key_algorithm.validate_key(&bytes)?;
             let signer: Arc<dyn JwsSigner> = Arc::new(SoftwareSigningKey::from_pkcs8(&bytes)?);
             Ok(signer)
         })
         .await
-        .map_err(|_| failure("certificate signer worker failed"))?
+        .map_err(|_| IssueError::from(CertStoreError::Worker))?
     }
 }
 
 fn target(session: &Session, record: &IssueRecord) -> Result<RevocationTarget, IssueError> {
     session.verify_identity(record)?;
     if record.phase != IssuancePhase::Completed {
-        return Err(failure("revocation target is not issued"));
+        return Err(corrupt(StoreFile::Journal, "the revocation target is not issued"));
     }
     let chain = read_private(&session.generation.join("fullchain.pem"), 1024 * 1024)
-        .map_err(|_| failure("revocation certificate missing or unsafe"))?;
+        .map_err(file_error(StoreFile::Artifacts))?;
     Ok(RevocationTarget {
         directory: record.directory.clone(),
         certificate_der: certificate::leaf_der(&chain)?,
@@ -94,7 +96,7 @@ async fn read_target(original: &Session) -> Result<RevocationTarget, IssueError>
         target(&session, &record)
     })
     .await
-    .map_err(|_| failure("revocation target worker failed"))?
+    .map_err(|_| IssueError::from(CertStoreError::Worker))?
 }
 
 #[async_trait]
@@ -118,21 +120,17 @@ impl RevocationSession for ManagedRevocationSession {
             let mut record = read_journal(&path)?;
             let target = target(&session, &record)?;
             if checkpoint.check_target(&target)? != expected_target {
-                return Err(failure(
-                    "revocation certificate changed after the session was opened",
-                ));
+                return Err(IssueError::from(CertStoreError::Stale(StaleState::RevocationTarget)));
             }
             if record.revocation.state == RevocationState::Confirmed
                 && record.revocation != checkpoint
             {
-                return Err(failure(
-                    "confirmed revocation checkpoint cannot be replaced",
-                ));
+                return Err(corrupt(StoreFile::Revocation, "a confirmed revocation checkpoint cannot be replaced"));
             }
             record.revocation = checkpoint;
             write_journal(&path, &record)
         })
         .await
-        .map_err(|_| failure("revocation checkpoint worker failed"))?
+        .map_err(|_| IssueError::from(CertStoreError::Worker))?
     }
 }

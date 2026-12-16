@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -117,7 +116,7 @@ impl PublicationStore for ProviderPublicationStore {
                     }
                     journal
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Err(crate::state_file::FileError::NotFound) => {
                     let journal = Journal {
                         version: 1,
                         backend,

@@ -1,5 +1,6 @@
 //! Compare-and-update renewal failure checkpoints for errors before a generation opens.
-use crate::issuance::{CliIssueStore, IssueError, IssueRecord, failure, query, write_journal};
+use aster_acme::storage::issuance::CertStoreError;
+use crate::issuance::{CliIssueStore, IssueError, IssueRecord, query, write_journal};
 use aster_acme::issuance::RenewalRetryState;
 use aster_acme::storage::query::IssueQuery;
 
@@ -53,6 +54,6 @@ impl CliIssueStore {
             Ok(Some(state))
         })
         .await
-        .map_err(|_| failure("renewal preparation retry worker failed"))?
+        .map_err(|_| IssueError::from(CertStoreError::Worker))?
     }
 }

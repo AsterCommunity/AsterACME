@@ -1,8 +1,11 @@
 //! Platforms without descriptor-relative replacement require trusted parents.
-use crate::issuance::IssueError;
+use crate::issuance::io_error;
+use aster_acme::storage::issuance::StoreFile;
+use crate::issuance::{IssueError, io_error};
 use crate::issuance::deployment::publication::{
     ExpectedFile, inspect_destination, parent, path_error, verify_contents,
 };
+use aster_acme::storage::issuance::{DeploymentStage, StoreFile};
 use std::{fs::File, path::Path};
 
 pub(super) struct Temporary(tempfile::NamedTempFile);
@@ -10,7 +13,7 @@ pub(super) struct Temporary(tempfile::NamedTempFile);
 pub(super) struct Published(File);
 impl Published {
     pub(super) fn verify(&self, path: &Path, expected: &ExpectedFile) -> Result<(), IssueError> {
-        inspect_destination(path).map_err(|error| path_error("verification", path, &error))?;
+        inspect_destination(path).map_err(|error| path_error(DeploymentStage::Verify, path, &format_args!("verification: {}", error)))?;
         let file = self.reopen_same(path)?;
         verify_contents(file, expected, path)?;
         self.reopen_same(path).map(|_| ())
@@ -18,14 +21,11 @@ impl Published {
 
     fn reopen_same(&self, path: &Path) -> Result<File, IssueError> {
         let file = crate::state_file::open_regular(path)
-            .map_err(|error| path_error("verification open", path, &error))?;
+            .map_err(|error| path_error(DeploymentStage::Verify, path, &format_args!("verification open: {}", error)))?;
         if !crate::state_file::same_file(&self.0, &file)
-            .map_err(|error| path_error("verification identity", path, &error))?
+            .map_err(|error| path_error(DeploymentStage::Verify, path, &format_args!("verification identity: {}", error)))?
         {
-            return Err(crate::issuance::failure(&format!(
-                "deployment verification failed at {}: file identity changed",
-                path.display()
-            )));
+            return Err(path_error(DeploymentStage::Verify, path, &"file identity changed"));
         }
         Ok(file)
     }
@@ -36,7 +36,7 @@ impl Temporary {
             .prefix(".aster-acme-deploy-")
             .tempfile_in(parent(path)?)
             .map(Self)
-            .map_err(|error| path_error("stage file", path, &error))
+            .map_err(|error| path_error(DeploymentStage::Prepare, path, &format_args!("stage file: {}", error)))
     }
     pub(super) fn as_file(&self) -> &File {
         self.0.as_file()
@@ -48,9 +48,7 @@ impl Temporary {
         // Same-directory staging is required for replacement without a
         // cross-filesystem copy. Check the owned temporary as well as the target.
         if self.0.path().parent() != Some(parent(path)?) {
-            return Err(crate::issuance::failure(
-                "deployment temporary and destination directories differ",
-            ));
+            return Err(io_error(StoreFile::Deployment, "the temporary and destination directories differ"));
         }
         inspect_destination(path)
     }
@@ -58,9 +56,9 @@ impl Temporary {
         let file = self
             .0
             .persist(path)
-            .map_err(|error| path_error("replace destination", path, &error.error))?;
+            .map_err(|error| path_error(DeploymentStage::Replace, path, &format_args!("replace destination: {}", error.error)))?;
         crate::state_file::sync_directory(parent(path)?)
-            .map_err(|error| path_error("sync parent directory", path, &error))?;
+            .map_err(|error| path_error(DeploymentStage::Replace, path, &format_args!("sync parent directory: {}", error)))?;
         Ok(Published(file))
     }
 }

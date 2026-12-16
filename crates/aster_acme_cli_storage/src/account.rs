@@ -1,12 +1,12 @@
 //! File-backed account identities, signer loading and metadata persistence.
 use aster_acme::storage::account::{
-    AccountKeyStore, AccountLease, AccountStore, AccountStoreError,
+    AccountKeyStore, AccountLease, AccountStore, AccountStoreError, AccountStoreErrorKind,
 };
 use aster_acme_protocol::url::AcmeUrl;
 
 use aster_acme::{
     account::AccountRecord,
-    crypto::{CryptoError, JwsSigner, key::SoftwareSigningKey},
+    crypto::{JwsSigner, key::SoftwareSigningKey},
 };
 use std::{
     fs,
@@ -20,11 +20,11 @@ use serde::{Deserialize, Serialize};
 
 mod removal;
 mod rotation;
-use crate::toml_file;
-use crate::toml_file::{FileLease, atomic_write, ensure_real_dir, private_dir, read_private};
+use crate::state_file::{FileError, atomic_write, prepare_directory};
+use crate::toml_file::{self, FileLease, LockError, LockMode};
 
-const MAX_ACCOUNT_FILE: u64 = 256 * 1024;
-const MAX_KEY_FILE: u64 = 64 * 1024;
+const MAX_ACCOUNT_FILE: usize = 256 * 1024;
+const MAX_KEY_FILE: usize = 64 * 1024;
 
 /// Local file store with directory-scoped identities and process locks.
 #[derive(Debug, Clone)]
@@ -51,8 +51,9 @@ impl CliAccountStore {
             return Err(store_error("invalid lock timeout"));
         }
         let root = root.into();
-        toml_file::durable_private_dir(&root)?;
-        toml_file::durable_private_dir(&root.join("accounts"))?;
+        toml_file::durable_private_dir(&root).map_err(file_error("cannot prepare data directory"))?;
+        toml_file::durable_private_dir(&root.join("accounts"))
+            .map_err(file_error("cannot prepare accounts directory"))?;
         Ok(Self {
             root: Arc::new(root),
             name: Arc::from(name),
@@ -87,43 +88,23 @@ impl CliAccountStore {
         self.root.join("accounts").join(self.name.as_ref())
     }
 
-    fn lock_path(&self) -> Result<PathBuf, AccountStoreError> {
-        toml_file::object_lock(&self.root, toml_file::ObjectKind::Account, &self.name)
-    }
-
-    async fn acquire(&self, path: PathBuf) -> Result<FileLease, StorageError> {
+    /// Acquire the account lease; contention through the timeout is
+    /// [`AccountStoreErrorKind::LockUnavailable`].
+    async fn acquire(&self) -> Result<FileLease, AccountStoreError> {
+        let path = toml_file::object_lock(&self.root, toml_file::ObjectKind::Account, &self.name)
+            .map_err(file_error("cannot prepare account lock"))?;
         let timeout = self.lock_timeout;
-        tokio::task::spawn_blocking(move || toml_file::lock(&path, timeout))
+        tokio::task::spawn_blocking(move || toml_file::lock(&path, timeout, LockMode::Exclusive))
             .await
-            .map_err(|_| StorageError::Io)?
-            .map_err(|error| match error.kind() {
-                std::io::ErrorKind::TimedOut => StorageError::LockTimeout,
-                _ => StorageError::Io,
+            .map_err(|_| store_error("account lock worker failed"))?
+            .map_err(|error| match error {
+                LockError::Busy => AccountStoreError::new(
+                    AccountStoreErrorKind::LockUnavailable,
+                    "account storage lock timed out",
+                ),
+                LockError::Io | LockError::InvalidTimeout => store_error(&error.to_string()),
             })
     }
-}
-
-/// Failure opening or protecting local account files.
-#[derive(Debug, thiserror::Error)]
-pub enum StorageError {
-    /// Lock remained held through the configured deadline.
-    #[error("account storage lock timed out")]
-    LockTimeout,
-    /// Key file does not exist.
-    #[error("account key not found")]
-    NotFound,
-    /// File exceeded its configured maximum.
-    #[error("account storage file exceeds its size limit")]
-    TooLarge,
-    /// File/directory was a symlink, wrong kind, or insecurely permissioned.
-    #[error("account storage path is unsafe")]
-    InsecurePath,
-    /// Filesystem operation failed; details may contain local paths and are intentionally hidden.
-    #[error("account storage I/O failed")]
-    Io,
-    /// Cryptographic key encoding failed.
-    #[error(transparent)]
-    Crypto(#[from] CryptoError),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -139,12 +120,7 @@ impl AccountStore for CliAccountStore {
         _directory: &AcmeUrl,
         _thumbprint: &str,
     ) -> Result<Arc<dyn AccountLease>, AccountStoreError> {
-        Ok(Arc::new(self.acquire(self.lock_path()?).await.map_err(
-            |error| match error {
-                StorageError::LockTimeout => AccountStoreError::lock_unavailable(error.to_string()),
-                other => store_error(&other.to_string()),
-            },
-        )?))
+        Ok(Arc::new(self.acquire().await?))
     }
 
     async fn load(
@@ -219,26 +195,20 @@ impl AccountKeyStore for CliAccountStore {
             ));
         }
         let slot = self.account_slot();
-        let lease = self
-            .acquire(self.lock_path()?)
-            .await
-            .map_err(|error| match error {
-                StorageError::LockTimeout => AccountStoreError::lock_unavailable(error.to_string()),
-                other => store_error(&other.to_string()),
-            })?;
+        let lease = self.acquire().await?;
         let directory = directory.clone();
         tokio::task::spawn_blocking(move || {
             let _lease = lease;
-            if create { toml_file::durable_private_dir(&slot)?; }
-            if slot.exists() {ensure_real_dir(&slot)?;private_dir(&slot)?;}
+            if create { toml_file::durable_private_dir(&slot).map_err(file_error("cannot prepare account directory"))?; }
+            if slot.exists() { prepare_directory(&slot).map_err(file_error("account directory"))?; }
             let metadata = slot.join("account.toml");
             let previous = read_record(&metadata)?;
             if let Some(record) = &previous
                 && record.directory_url != directory {
-                return Err(store_error("account name is already bound to another CA; choose a different --name"));
+                return Err(store_error("account name is already bound to another CA"));
             }
             let path = slot.join("account-key.pk8");
-            match read_private(&path, MAX_KEY_FILE) {
+            match crate::state_file::read_private(&path, MAX_KEY_FILE) {
                 Ok(bytes) => {
                     let key = SoftwareSigningKey::from_pkcs8(&zeroize::Zeroizing::new(bytes)).map_err(|_| store_error("account key is corrupt"))?;
                     let thumbprint = key.jwk().and_then(|jwk| jwk.thumbprint()).map_err(|_| store_error("cannot identify account key"))?;
@@ -250,7 +220,7 @@ impl AccountKeyStore for CliAccountStore {
                     rotation::cleanup(&slot, &record)?;
                     Ok(Arc::new(key) as Arc<dyn JwsSigner>)
                 }
-                Err(StorageError::NotFound) if create && previous.is_none() => {
+                Err(FileError::NotFound) if create && previous.is_none() => {
                     let key = SoftwareSigningKey::generate(requested.unwrap_or_default()).map_err(|_| store_error("cannot generate account key"))?;
                     let thumbprint = key.jwk().and_then(|jwk| jwk.thumbprint()).map_err(|_| store_error("cannot identify account key"))?;
                     let record = AccountRecord {
@@ -271,8 +241,9 @@ deactivation: aster_acme_core::account::DeactivationState::NotRequested, key_rot
                         .map_err(|_| store_error("cannot persist account key"))?;
                     Ok(Arc::new(key) as Arc<dyn JwsSigner>)
                 }
-                Err(StorageError::NotFound) if previous.is_some() => Err(store_error("account key is missing from an initialized account; refusing to replace it")),
-                Err(error) => Err(store_error(&error.to_string())),
+                Err(FileError::NotFound) if previous.is_some() => Err(store_error("account key is missing from an initialized account; refusing to replace it")),
+                Err(FileError::NotFound) => Err(AccountStoreError::new(AccountStoreErrorKind::KeyMissing, "no key is saved for this account name and CA")),
+                Err(error) => Err(file_error("account key")(error)),
             }
         }).await.map_err(|_| store_error("account key worker failed"))?
     }
@@ -292,7 +263,7 @@ fn verify_identity(
 }
 
 pub(crate) fn read_record(path: &Path) -> Result<Option<AccountRecord>, AccountStoreError> {
-    match read_private(path, MAX_ACCOUNT_FILE) {
+    match crate::state_file::read_private(path, MAX_ACCOUNT_FILE) {
         Ok(bytes) => {
             let stored: StoredAccount = toml::from_str(
                 std::str::from_utf8(&bytes)
@@ -304,8 +275,8 @@ pub(crate) fn read_record(path: &Path) -> Result<Option<AccountRecord>, AccountS
             }
             Ok(Some(stored.account))
         }
-        Err(StorageError::NotFound) => Ok(None),
-        Err(error) => Err(store_error(&error.to_string())),
+        Err(FileError::NotFound) => Ok(None),
+        Err(error) => Err(file_error("account metadata")(error)),
     }
 }
 
@@ -324,10 +295,12 @@ fn write_record(path: &Path, record: &AccountRecord) -> Result<(), AccountStoreE
 }
 
 pub(crate) fn store_error(message: &str) -> AccountStoreError {
-    AccountStoreError {
-        message: message.to_owned(),
-        kind: aster_acme::storage::account::AccountStoreErrorKind::Other,
-    }
+    AccountStoreError::new(AccountStoreErrorKind::Other, message)
+}
+
+/// Name the account file or step in a typed file failure.
+pub(crate) fn file_error(context: &'static str) -> impl Fn(FileError) -> AccountStoreError {
+    move |error| store_error(&format!("{context}: {error}"))
 }
 
 /// Account names are 1–64 ASCII letters, digits, hyphens or underscores.

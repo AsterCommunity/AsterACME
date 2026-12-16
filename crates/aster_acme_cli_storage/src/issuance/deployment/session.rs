@@ -1,12 +1,14 @@
 //! Deployment session: leased file operations, not business policy.
+use crate::issuance::{file_error, io_error, read_private};
+use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile};
 use crate::issuance::deployment::configuration::validate_binding;
 use crate::issuance::deployment::{
     DeploymentArtifacts, DeploymentBinding, DeploymentSession, publication, targets, validate_id,
 };
 use crate::issuance::{
-    CertificateName, CliIssueStore, IssueError, IssueRecord, failure, selection,
+    CertificateName, CliIssueStore, IssueError, IssueRecord, selection,
 };
-use crate::toml_file::read_private;
+
 use aster_acme::{deployment::DeploymentIntent, issuance::certificate, storage::query::IssueQuery};
 use std::{path::Path, sync::Arc};
 use zeroize::Zeroizing;
@@ -43,22 +45,20 @@ impl CliIssueStore {
                 .iter()
                 .find(|item| item.id == id)
                 .cloned()
-                .ok_or_else(|| failure("deployment ID not found"))?;
+                .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::Deployment)))?;
             validate_binding(&definition)?;
             targets::check_conflicts(&root, &name, &definition)?;
             let record = selected_record(&slot, &name)?;
             if !record.deployment_eligible() {
-                return Err(failure(
-                    "cannot deploy an unfinished or revoked certificate",
-                ));
+                return Err(IssueError::from(CertStoreError::InvalidDeployment("cannot deploy an unfinished or revoked certificate".into())));
             }
             let generation = record.generation_name();
             let path = slot.join(&generation);
             let fullchain = read_private(&path.join("fullchain.pem"), 1024 * 1024)
-                .map_err(|_| failure("fullchain unavailable"))?;
+                .map_err(file_error(StoreFile::Artifacts))?;
             let der = Zeroizing::new(
                 read_private(&path.join("private-key.pk8"), 64 * 1024)
-                    .map_err(|_| failure("certificate key unavailable"))?,
+                    .map_err(file_error(StoreFile::CertificateKey))?,
             );
             certificate::validate(&fullchain, &der, &record.identifiers)?;
             let artifacts = certificate::artifacts(&fullchain, &der)?;
@@ -86,7 +86,7 @@ impl CliIssueStore {
             })
         })
         .await
-        .map_err(|_| failure("deployment open worker failed"))?
+        .map_err(|_| IssueError::from(CertStoreError::Worker))?
     }
 }
 
@@ -174,7 +174,7 @@ impl DeploymentSession {
             publication::PreparedPublication::prepare(&target, &artifacts, &permissions)?.commit()
         })
         .await
-        .map_err(|_| failure("deployment file worker failed"))?
+        .map_err(|_| IssueError::from(CertStoreError::Worker))?
     }
 }
 
@@ -184,7 +184,7 @@ pub(super) fn selected_record(
 ) -> Result<IssueRecord, IssueError> {
     let root = slot
         .parent()
-        .ok_or_else(|| failure("certificate directory has no parent"))?;
+        .ok_or_else(|| io_error(StoreFile::Catalog, "the certificate directory has no parent"))?;
     crate::issuance::query::read(
         root,
         &IssueQuery {
@@ -194,5 +194,5 @@ pub(super) fn selected_record(
         },
     )?
     .pop()
-    .ok_or_else(|| failure("certificate has no selected generation"))
+    .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::InUse)))
 }

@@ -1,7 +1,8 @@
 //! Deployment checkpoint: leased file operations, not business policy.
+use aster_acme::storage::issuance::{CertStoreError, StaleState};
 use crate::issuance::deployment::{DeploymentBinding, DeploymentSession};
 use crate::issuance::{
-    CertificateName, CliIssueStore, IssueError, failure, selection, write_selection,
+    CertificateName, CliIssueStore, IssueError, selection, write_selection,
 };
 use aster_acme::deployment::DeploymentPhase;
 
@@ -31,9 +32,7 @@ impl CliIssueStore {
                 || !record.deployment_eligible()
                 || record.generation_name() != generation
             {
-                return Err(failure(
-                    "in_use changed before deployment intent could be saved",
-                ));
+                return Err(IssueError::from(CertStoreError::Stale(StaleState::InUse)));
             }
             let binding = config
                 .cert
@@ -41,7 +40,7 @@ impl CliIssueStore {
                 .iter_mut()
                 .find(|item| item.id == id)
                 .ok_or_else(|| {
-                    failure("deployment binding removed before intent could be saved")
+                    IssueError::from(CertStoreError::Stale(StaleState::DeploymentBinding))
                 })?;
             crate::issuance::deployment::configuration::validate_binding(binding)?;
             let mut updated = binding.clone();
@@ -53,7 +52,7 @@ impl CliIssueStore {
             Ok(updated)
         })
         .await
-        .map_err(|_| failure("deployment intent worker failed"))?
+        .map_err(|_| IssueError::from(CertStoreError::Worker))?
     }
 }
 
@@ -117,9 +116,7 @@ impl DeploymentSession {
             .last_error
             .clone_from(&self.definition.last_error);
         if configuration != self.definition {
-            return Err(failure(
-                "deployment checkpoint configuration does not match this session",
-            ));
+            return Err(IssueError::from(CertStoreError::Stale(StaleState::DeploymentCheckpoint)));
         }
         self.persist_binding(previous.clone()).await
     }
@@ -140,22 +137,22 @@ impl DeploymentSession {
             let mut config = selection(&slot)?;
             if config.cert.name != name || config.cert.in_use.as_deref() != Some(operation.as_str())
             {
-                return Err(failure("in_use changed during deployment"));
+                return Err(IssueError::from(CertStoreError::Stale(StaleState::InUse)));
             }
             let binding = config
                 .cert
                 .deployments
                 .iter_mut()
                 .find(|item| item.id == id)
-                .ok_or_else(|| failure("deployment binding removed during execution"))?;
+                .ok_or_else(|| IssueError::from(CertStoreError::Stale(StaleState::DeploymentBinding)))?;
             if *binding != expected {
-                return Err(failure("deployment checkpoint changed during execution"));
+                return Err(IssueError::from(CertStoreError::Stale(StaleState::DeploymentCheckpoint)));
             }
             *binding = stored;
             write_selection(&slot, &config)
         })
         .await
-        .map_err(|_| failure("deployment state worker failed"))??;
+        .map_err(|_| IssueError::from(CertStoreError::Worker))??;
         self.definition = updated;
         Ok(())
     }
@@ -200,9 +197,7 @@ impl DeploymentSession {
 
     fn check_attempted_generation(&self) -> Result<(), IssueError> {
         if self.definition.generation.as_deref() != Some(self.artifacts.generation.as_str()) {
-            return Err(failure(
-                "deployment checkpoint does not match the selected generation",
-            ));
+            return Err(IssueError::from(CertStoreError::Stale(StaleState::DeploymentCheckpoint)));
         }
         Ok(())
     }

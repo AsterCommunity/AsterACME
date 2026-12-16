@@ -15,7 +15,7 @@ use crate::{
 use aster_acme::storage::account::{AccountKeyStore, AccountStore};
 use aster_acme::storage::issuance::IssueStore as _;
 use aster_acme::{
-    issuance::{IssueError, IssueIdentity, IssueOutcome, IssueRecord, LeaseKind},
+    issuance::{IssueError, IssueIdentity, IssueOutcome, IssueRecord},
     solver::ExecutionContext,
 };
 use aster_acme_cli_storage::issuance::{CliIssueStore, RenewalPreparation};
@@ -54,12 +54,7 @@ pub(in crate::commands::cert) async fn transact(
             aster_acme::storage::account::KeyAccess::Existing,
         )
         .await
-        .map_err(|error| match error.kind {
-            aster_acme::storage::account::AccountStoreErrorKind::LockUnavailable => {
-                IssueError::LeaseUnavailable(LeaseKind::Account)
-            }
-            aster_acme::storage::account::AccountStoreErrorKind::Other => IssueError::Store(error),
-        })?;
+        .map_err(IssueError::from)?;
     let thumbprint = signer.jwk()?.thumbprint()?;
     // Lock order is account, then certificate. Rotation/deactivation/removal cannot
     // change the account identity during challenge material derivation or signing.
@@ -67,12 +62,7 @@ pub(in crate::commands::cert) async fn transact(
         .store
         .lock_account(&context.directory, &thumbprint)
         .await
-        .map_err(|error| match error.kind {
-            aster_acme::storage::account::AccountStoreErrorKind::LockUnavailable => {
-                IssueError::LeaseUnavailable(LeaseKind::Account)
-            }
-            aster_acme::storage::account::AccountStoreErrorKind::Other => IssueError::Store(error),
-        })?;
+        .map_err(IssueError::from)?;
     let account = context
         .store
         .load(&context.directory, &thumbprint)

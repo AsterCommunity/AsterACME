@@ -1,6 +1,7 @@
 //! Issuance error contracts.
 use crate::issuance::CertificateName;
-use crate::storage::account::AccountStoreError;
+use crate::storage::account::{AccountStoreError, AccountStoreErrorKind};
+use crate::storage::issuance::CertStoreError;
 use thiserror::Error;
 
 /// Sanitized validation publication failure; never includes credentials or keys.
@@ -108,6 +109,8 @@ pub enum LeaseKind {
     Daemon,
     /// Shared DNS provider registry lease held while certificate references are created or executed.
     ProviderRegistry,
+    /// Lease serializing deployment destination ownership checks across certificates.
+    DeploymentConfiguration,
 }
 
 impl std::fmt::Display for LeaseKind {
@@ -117,6 +120,7 @@ impl std::fmt::Display for LeaseKind {
             Self::Certificate => "certificate",
             Self::Daemon => "daemon",
             Self::ProviderRegistry => "provider registry",
+            Self::DeploymentConfiguration => "deployment configuration",
         })
     }
 }
@@ -243,9 +247,13 @@ pub enum IssueError {
     /// Typed transport error.
     #[error(transparent)]
     Transport(#[from] crate::transport::TransportError),
-    /// Storage failure.
+    /// Certificate store failure, typed by the store where it happened.
+    #[error("certificate storage failed: {0}")]
+    Store(#[from] CertStoreError),
+    /// Account store failure other than lease contention, which is reported as
+    /// [`IssueError::LeaseUnavailable`] instead.
     #[error(transparent)]
-    Store(#[from] AccountStoreError),
+    AccountStore(AccountStoreError),
     /// Invalid identifier.
     #[error(transparent)]
     Identifier(#[from] crate::identifier::IdentifierError),
@@ -258,4 +266,17 @@ pub enum IssueError {
     /// Key/signature failure.
     #[error(transparent)]
     Crypto(#[from] crate::crypto::CryptoError),
+}
+
+/// Account lease contention keeps its typed meaning; every other account-store
+/// failure is carried unchanged.
+impl From<AccountStoreError> for IssueError {
+    fn from(error: AccountStoreError) -> Self {
+        match error.kind {
+            AccountStoreErrorKind::LockUnavailable => Self::LeaseUnavailable(LeaseKind::Account),
+            AccountStoreErrorKind::KeyMissing | AccountStoreErrorKind::Other => {
+                Self::AccountStore(error)
+            }
+        }
+    }
 }

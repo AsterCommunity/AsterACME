@@ -9,10 +9,12 @@
 //! generation, catalog commit and rollback decision. Two renames are recoverable,
 //! not a cross-platform atomic exchange; preserve that distinction in the public contract.
 //! <https://github.com/AsterCommunity/AsterFs/issues/4>
-use crate::issuance::{IssueRecord, failure, read_journal};
+use crate::issuance::{corrupt, file_error, io_error, read_private};
+use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile};
+use crate::issuance::{IssueRecord, read_journal};
 use crate::{
     state_file::{self, ViewKind},
-    toml_file::{ensure_real_dir, private_dir, read_private},
+    
 };
 use aster_acme::issuance::IssueError;
 use std::{
@@ -26,7 +28,7 @@ pub(super) fn recover_selection(slot: &Path) -> Result<(), IssueError> {
     let expected = match config.cert.in_use.as_ref() {
         Some(id) => crate::issuance::query::read(
             slot.parent()
-                .ok_or_else(|| failure("missing catalog parent"))?,
+                .ok_or_else(|| io_error(StoreFile::Catalog, "the catalog has no parent"))?,
             &aster_acme::storage::query::IssueQuery {
                 name: Some(config.cert.name),
                 operation_id: Some(id.clone()),
@@ -36,7 +38,7 @@ pub(super) fn recover_selection(slot: &Path) -> Result<(), IssueError> {
         .into_iter()
         .find(|record| &record.operation_id == id)
         .map(|record| record.generation_name())
-        .ok_or_else(|| failure("selected certificate generation missing"))
+        .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::InUse)))
         .map(Some)?,
         None => None,
     };
@@ -67,56 +69,54 @@ impl Publication {
             recover_stage(&stage, &record.generation_name())?;
         } else if let Some(target) = self.target(&stage)? {
             if target != record.generation_name() {
-                return Err(failure("publication staging belongs to another generation"));
+                return Err(corrupt(StoreFile::Marker, "the staging marker names another generation"));
             }
             self.remove(&stage)?;
         }
         match kind {
             ViewKind::Link => {
                 state_file::create_view_link(Path::new(&record.generation_name()), &stage)
-                    .map_err(|_| failure("cannot create in_use certificate link"))?;
+                    .map_err(|_| io_error(StoreFile::View, "cannot create the in_use certificate link"))?;
                 fs::rename(&stage, &active)
-                    .map_err(|_| failure("cannot publish certificate link"))?;
+                    .map_err(|_| io_error(StoreFile::View, "cannot publish the link"))?;
             }
             ViewKind::Copy => {
-                fs::create_dir(&stage).map_err(|_| failure("cannot prepare certificate view"))?;
-                private_dir(&stage)?;
+                fs::create_dir(&stage).map_err(|_| io_error(StoreFile::View, "cannot prepare the view"))?;
+                crate::state_file::prepare_directory(&stage).map_err(file_error(StoreFile::View))?;
                 write_stage(&stage.join(MARKER), record.generation_name().as_bytes())
-                    .map_err(|_| failure("cannot identify certificate view"))?;
+                    .map_err(|_| io_error(StoreFile::View, "cannot identify the view"))?;
                 for name in FILES {
                     let bytes = zeroize::Zeroizing::new(
                         read_private(&slot.join(record.generation_name()).join(name), 1024 * 1024)
-                            .map_err(|_| failure("cannot read complete certificate artifacts"))?,
+                            .map_err(|_| io_error(StoreFile::Artifacts, "cannot read the complete artifact set"))?,
                     );
                     write_stage(&stage.join(name), &bytes)
-                        .map_err(|_| failure("cannot prepare certificate view artifacts"))?;
+                        .map_err(|_| io_error(StoreFile::View, "cannot prepare view artifacts"))?;
                 }
                 state_file::sync_directory(&stage)
-                    .map_err(|_| failure("cannot sync prepared certificate view"))?;
+                    .map_err(|_| io_error(StoreFile::View, "cannot sync the prepared view"))?;
                 let backup = slot.join(PREVIOUS);
                 if self.target(&backup)?.is_some() {
-                    return Err(failure(
-                        "unfinished certificate view swap requires recovery",
-                    ));
+                    return Err(io_error(StoreFile::View, "an unfinished view swap needs recovery"));
                 }
                 if self.target(&active)?.is_some() {
                     // Reject unknown user content before moving or deleting a managed view.
                     validate_entries(&active)?;
                     fs::rename(&active, &backup)
-                        .map_err(|_| failure("cannot retain previous certificate view"))?;
+                        .map_err(|_| io_error(StoreFile::View, "cannot retain the previous view"))?;
                     state_file::sync_directory(slot)
-                        .map_err(|_| failure("cannot sync previous certificate view"))?;
+                        .map_err(|_| io_error(StoreFile::View, "cannot sync the previous view"))?;
                 }
                 if fs::rename(&stage, &active).is_err() {
                     if self.target(&backup)?.is_some() {
                         fs::rename(&backup, &active)
-                            .map_err(|_| failure("certificate view rollback requires recovery"))?;
+                            .map_err(|_| io_error(StoreFile::View, "rolling back the view needs recovery"))?;
                     }
-                    return Err(failure("cannot install prepared certificate view"));
+                    return Err(io_error(StoreFile::View, "cannot install the prepared view"));
                 }
             }
         }
-        state_file::sync_directory(slot).map_err(|_| failure("cannot sync certificate publication"))
+        state_file::sync_directory(slot).map_err(|_| io_error(StoreFile::View, "cannot sync the publication"))
     }
 }
 
@@ -124,24 +124,24 @@ fn recover_stage(stage: &Path, expected: &str) -> Result<(), IssueError> {
     if !stage.exists() {
         return Ok(());
     }
-    ensure_real_dir(stage)?;
+    crate::state_file::ensure_directory(stage).map_err(file_error(StoreFile::View))?;
     validate_entries(stage)?;
     // Direct stage writes may leave a partial marker. Only a prefix of this
     // exact operation's generation is recoverable; unknown content stays intact.
     let marker = read_private(&stage.join(MARKER), 256)
-        .map_err(|_| failure("certificate staging marker missing or unsafe"))?;
+        .map_err(file_error(StoreFile::Marker))?;
     if !expected.as_bytes().starts_with(&marker) {
-        return Err(failure("publication staging belongs to another generation"));
+        return Err(corrupt(StoreFile::Marker, "the staging marker names another generation"));
     }
     for name in FILES.into_iter().chain([MARKER]) {
         match fs::remove_file(stage.join(name)) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(failure("cannot remove incomplete certificate staging file")),
+            Err(_) => return Err(io_error(StoreFile::Marker, "cannot remove an incomplete staging file")),
         }
     }
     fs::remove_dir(stage)
-        .map_err(|_| failure("cannot remove incomplete certificate staging directory"))
+        .map_err(|_| io_error(StoreFile::Marker, "cannot remove an incomplete staging directory"))
 }
 
 // The unpublished directory is private and contains only deterministic names.
@@ -163,7 +163,7 @@ fn write_stage(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 fn validate_generation(slot: &Path, target: &str, record: &IssueRecord) -> Result<(), IssueError> {
     let previous = read_journal(&slot.join(target).join("operation.toml"))?;
     if previous.name != record.name || previous.generation_name() != target {
-        return Err(failure("certificate view generation identity mismatch"));
+        return Err(corrupt(StoreFile::View, "the view does not match its generation"));
     }
     Ok(())
 }
@@ -180,7 +180,7 @@ impl Publication {
                     Some(target) => {
                         let record = read_journal(&slot.join(target).join("operation.toml"))?;
                         if record.generation_name() != target {
-                            return Err(failure("selected generation identity mismatch"));
+                            return Err(corrupt(StoreFile::Configuration, "the selected generation does not match its journal"));
                         }
                         self.publish(slot, &record)?;
                     }
@@ -201,21 +201,19 @@ impl Publication {
                     self.remove(&active)?;
                 }
                 fs::rename(&backup, &active)
-                    .map_err(|_| failure("cannot recover previous certificate view"))?;
+                    .map_err(|_| io_error(StoreFile::View, "cannot recover the previous view"))?;
             }
             (None, Some(_)) => {
-                return Err(failure(
-                    "previous certificate view does not match selection",
-                ));
+                return Err(corrupt(StoreFile::View, "the previous view does not match the selection"));
             }
             (Some(_), Some(_)) => {
-                return Err(failure("certificate view swap does not match selection"));
+                return Err(corrupt(StoreFile::View, "the view swap does not match the selection"));
             }
             (Some(_), None) if expected.is_none() => self.remove(&active)?,
             _ => {}
         }
         state_file::sync_directory(slot)
-            .map_err(|_| failure("cannot sync recovered certificate view"))
+            .map_err(|_| io_error(StoreFile::View, "cannot sync the recovered view"))
     }
 
     pub(super) fn matches(&self, slot: &Path, record: &IssueRecord) -> Result<bool, IssueError> {
@@ -227,11 +225,11 @@ impl Publication {
             for name in FILES {
                 let expected = zeroize::Zeroizing::new(
                     read_private(&slot.join(record.generation_name()).join(name), 1024 * 1024)
-                        .map_err(|_| failure("selected certificate artifact unavailable"))?,
+                        .map_err(file_error(StoreFile::Artifacts))?,
                 );
                 let actual = zeroize::Zeroizing::new(
                     read_private(&active.join(name), 1024 * 1024)
-                        .map_err(|_| failure("in_use certificate copy unavailable"))?,
+                        .map_err(file_error(StoreFile::View))?,
                 );
                 if *actual != *expected {
                     return Ok(false);
@@ -245,56 +243,52 @@ impl Publication {
         let metadata = match fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(failure("cannot inspect certificate view")),
+            Err(_) => return Err(io_error(StoreFile::View, "cannot inspect the view")),
         };
         let target = match self.kind {
             ViewKind::Link if metadata.file_type().is_symlink() => {
-                fs::read_link(path).map_err(|_| failure("cannot inspect certificate link"))?
+                fs::read_link(path).map_err(|_| io_error(StoreFile::View, "cannot inspect the link"))?
             }
             ViewKind::Copy if metadata.is_dir() && !metadata.file_type().is_symlink() => {
-                ensure_real_dir(path)?;
+                crate::state_file::ensure_directory(path).map_err(file_error(StoreFile::View))?;
                 PathBuf::from(
                     String::from_utf8(
                         read_private(&path.join(MARKER), 256)
-                            .map_err(|_| failure("certificate copy marker missing or unsafe"))?,
+                            .map_err(file_error(StoreFile::Marker))?,
                     )
-                    .map_err(|_| failure("invalid certificate copy marker"))?,
+                    .map_err(|_| corrupt(StoreFile::Marker, "the copy marker is invalid"))?,
                 )
             }
-            _ => return Err(failure("certificate view is not a managed link/copy")),
+            _ => return Err(IssueError::from(CertStoreError::Unsafe { file: StoreFile::View })),
         };
         let name = target
             .to_str()
-            .ok_or_else(|| failure("invalid certificate view target"))?;
+            .ok_or_else(|| corrupt(StoreFile::View, "the view target is invalid"))?;
         if target.is_absolute()
             || target.components().count() != 1
             || name == "."
             || name == ".."
             || name.contains(['/', '\\', ':'])
         {
-            return Err(failure(
-                "certificate view points outside managed generations",
-            ));
+            return Err(corrupt(StoreFile::View, "the view points outside managed generations"));
         }
         Ok(Some(name.to_owned()))
     }
 }
 
 fn validate_entries(path: &Path) -> Result<(), IssueError> {
-    for entry in fs::read_dir(path).map_err(|_| failure("cannot inspect certificate copy"))? {
-        let entry = entry.map_err(|_| failure("cannot inspect certificate copy file"))?;
+    for entry in fs::read_dir(path).map_err(|_| io_error(StoreFile::View, "cannot inspect the copy"))? {
+        let entry = entry.map_err(|_| io_error(StoreFile::View, "cannot inspect a copied file"))?;
         let name = entry.file_name();
         if !name
             .to_str()
             .is_some_and(|name| name == MARKER || FILES.contains(&name))
         {
-            return Err(failure(
-                "certificate view contains user files; refusing replacement or deletion",
-            ));
+            return Err(IssueError::from(CertStoreError::Unsafe { file: StoreFile::View }));
         }
         let _bytes = zeroize::Zeroizing::new(
             read_private(&entry.path(), 1024 * 1024)
-                .map_err(|_| failure("unsafe certificate copy file"))?,
+                .map_err(|_| IssueError::from(CertStoreError::Unsafe { file: StoreFile::View }))?,
         );
     }
     Ok(())
@@ -309,19 +303,19 @@ impl Publication {
         }
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
-                ensure_real_dir(path)?;
+                crate::state_file::ensure_directory(path).map_err(file_error(StoreFile::View))?;
                 if fs::read_dir(path)
-                    .map_err(|_| failure("cannot inspect incomplete copy"))?
+                    .map_err(|_| io_error(StoreFile::View, "cannot inspect an incomplete copy"))?
                     .next()
                     .is_none()
                 {
                     fs::remove_dir(path)
-                        .map_err(|_| failure("cannot remove empty incomplete copy"))?;
+                        .map_err(|_| io_error(StoreFile::View, "cannot remove an empty incomplete copy"))?;
                 }
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(failure("cannot inspect incomplete copy")),
+            Err(_) => return Err(io_error(StoreFile::View, "cannot inspect an incomplete copy")),
         }
         Ok(())
     }
@@ -332,7 +326,7 @@ impl Publication {
         }
         match self.kind {
             ViewKind::Link => {
-                fs::remove_file(path).map_err(|_| failure("cannot remove certificate link"))
+                fs::remove_file(path).map_err(|_| io_error(StoreFile::View, "cannot remove the link"))
             }
             ViewKind::Copy => {
                 validate_entries(path)?;
@@ -340,11 +334,11 @@ impl Publication {
                     match fs::remove_file(path.join(name)) {
                         Ok(()) => {}
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(_) => return Err(failure("cannot remove certificate copy file")),
+                        Err(_) => return Err(io_error(StoreFile::View, "cannot remove a copied file")),
                     }
                 }
                 fs::remove_dir(path)
-                    .map_err(|_| failure("cannot remove certificate copy directory"))
+                    .map_err(|_| io_error(StoreFile::View, "cannot remove the copy directory"))
             }
         }
     }

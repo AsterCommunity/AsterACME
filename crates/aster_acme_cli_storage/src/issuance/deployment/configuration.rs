@@ -1,10 +1,11 @@
 //! Deployment configuration: leased file operations, not business policy.
+use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreLimit};
 use crate::issuance::deployment::session::selected_record;
 use crate::issuance::deployment::{
     DeploymentBinding, DeploymentDefinition, DeploymentTarget, permissions, targets, validate_id,
 };
 use crate::issuance::{
-    CertificateName, CliIssueStore, IssueError, failure, selection, write_selection,
+    CertificateName, CliIssueStore, IssueError, selection, write_selection,
 };
 use aster_acme::deployment::DeploymentPhase;
 
@@ -32,12 +33,10 @@ impl CliIssueStore {
             let mut config = selection(&slot)?;
             let current = selected_record(&slot, &name)?;
             if config.cert.name != name || !current.deployment_eligible() {
-                return Err(failure(
-                    "adding a deployment requires a completed, non-revoked in-use certificate",
-                ));
+                return Err(IssueError::from(CertStoreError::InvalidDeployment("adding a deployment requires a completed, non-revoked in_use certificate".into())));
             }
             if config.cert.deployments.len() >= MAX_DEPLOYMENTS {
-                return Err(failure("certificate deployment limit reached"));
+                return Err(IssueError::from(CertStoreError::Limit(StoreLimit::Deployments)));
             }
             let id = allocate_name(definition.name, &config.cert.deployments, || {
                 let random = crate::issuance::new_operation_id()?;
@@ -65,7 +64,7 @@ impl CliIssueStore {
             Ok(binding)
         })
         .await
-        .map_err(|_| failure("deployment configuration worker failed"))?
+        .map_err(|_| IssueError::from(CertStoreError::Worker))?
     }
 
     /// List deployment bindings without reading certificate keys or executing commands.
@@ -80,7 +79,7 @@ impl CliIssueStore {
         let _lease = self.lease(name).await?;
         tokio::task::spawn_blocking(move || Ok(selection(&slot)?.cert.deployments))
             .await
-            .map_err(|_| failure("deployment listing worker failed"))?
+            .map_err(|_| IssueError::from(CertStoreError::Worker))?
     }
 
     /// Read one exact binding's local configuration and saved state, without key reads or reload.
@@ -103,10 +102,10 @@ impl CliIssueStore {
                 .deployments
                 .into_iter()
                 .find(|binding| binding.id == id)
-                .ok_or_else(|| failure("deployment name not found"))
+                .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::Deployment)))
         })
         .await
-        .map_err(|_| failure("deployment lookup worker failed"))?
+        .map_err(|_| IssueError::from(CertStoreError::Worker))?
     }
 
     /// Remove a binding but leave files it published untouched.
@@ -128,12 +127,12 @@ impl CliIssueStore {
             let count = config.cert.deployments.len();
             config.cert.deployments.retain(|item| item.id != id);
             if count == config.cert.deployments.len() {
-                return Err(failure("deployment ID not found"));
+                return Err(IssueError::from(CertStoreError::NotFound(StoreEntry::Deployment)));
             }
             write_selection(&slot, &config)
         })
         .await
-        .map_err(|_| failure("deployment removal worker failed"))??;
+        .map_err(|_| IssueError::from(CertStoreError::Worker))??;
         Ok(())
     }
 }
@@ -148,16 +147,14 @@ pub(super) fn validate_binding(binding: &DeploymentBinding) -> Result<(), IssueE
             .iter()
             .any(|word| word.contains('\0') || word.len() > 4096)
     {
-        return Err(failure(
-            "reload command must contain a program and bounded arguments",
-        ));
+        return Err(IssueError::from(CertStoreError::InvalidDeployment("reload command must contain a program and bounded arguments".into())));
     }
     if binding.timeout_seconds == 0 || binding.timeout_seconds > 3600 || binding.max_retries > 10 {
-        return Err(failure("deployment timeout or retry limit is out of range"));
+        return Err(IssueError::from(CertStoreError::InvalidDeployment("deployment timeout or retry limit is out of range".into())));
     }
     match &binding.target {
         DeploymentTarget::Directory { path } if !path.is_absolute() => {
-            return Err(failure("deployment directory must be absolute"));
+            return Err(IssueError::from(CertStoreError::InvalidDeployment("deployment directory must be absolute".into())));
         }
         DeploymentTarget::Files {
             certificate,
@@ -174,9 +171,7 @@ pub(super) fn validate_binding(binding: &DeploymentBinding) -> Result<(), IssueE
                 && private_key.is_none()
                 && pkcs12.is_none()
             {
-                return Err(failure(
-                    "exact deployment needs at least one file destination",
-                ));
+                return Err(IssueError::from(CertStoreError::InvalidDeployment("exact deployment needs at least one file destination".into())));
             }
             let mut seen = std::collections::HashSet::new();
             for path in private_key
@@ -187,16 +182,12 @@ pub(super) fn validate_binding(binding: &DeploymentBinding) -> Result<(), IssueE
                 .chain(pkcs12.iter())
             {
                 if !path.is_absolute() || !seen.insert(path) {
-                    return Err(failure(
-                        "deployment destinations must be distinct absolute paths",
-                    ));
+                    return Err(IssueError::from(CertStoreError::InvalidDeployment("deployment destinations must be distinct absolute paths".into())));
                 }
             }
             if pkcs12.is_none() && (pkcs12_password_env.is_some() || pkcs12_password_file.is_some())
             {
-                return Err(failure(
-                    "PKCS#12 password sources require a PKCS#12 destination",
-                ));
+                return Err(IssueError::from(CertStoreError::InvalidDeployment("PKCS#12 password sources require a PKCS#12 destination".into())));
             }
             match (pkcs12_password_env, pkcs12_password_file) {
                 (Some(name), None) => {
@@ -207,20 +198,16 @@ pub(super) fn validate_binding(binding: &DeploymentBinding) -> Result<(), IssueE
                             .bytes()
                             .any(|byte| byte.is_ascii_control() || byte == b'=')
                     {
-                        return Err(failure(
-                            "invalid PKCS#12 password environment variable name",
-                        ));
+                        return Err(IssueError::from(CertStoreError::InvalidDeployment("invalid PKCS#12 password environment variable name".into())));
                     }
                 }
                 (None, Some(path)) => {
                     if !path.is_absolute() {
-                        return Err(failure("PKCS#12 password file must be absolute"));
+                        return Err(IssueError::from(CertStoreError::InvalidDeployment("PKCS#12 password file must be absolute".into())));
                     }
                 }
                 (Some(_), Some(_)) => {
-                    return Err(failure(
-                        "choose one PKCS#12 password source, not both env and file",
-                    ));
+                    return Err(IssueError::from(CertStoreError::InvalidDeployment("a PKCS#12 deployment takes one password source, not both env and file".into())));
                 }
                 (None, None) => {}
             }
@@ -238,9 +225,7 @@ pub(super) fn allocate_name(
     if let Some(id) = explicit {
         validate_id(&id)?;
         if existing.iter().any(|entry| entry.id == id) {
-            return Err(failure(
-                "deployment name already exists for this certificate",
-            ));
+            return Err(IssueError::from(CertStoreError::InvalidDeployment("deployment name already exists for this certificate".into())));
         }
         return Ok(id);
     }
@@ -251,7 +236,5 @@ pub(super) fn allocate_name(
             return Ok(id);
         }
     }
-    Err(failure(
-        "deployment name allocation exceeded its collision budget",
-    ))
+    Err(IssueError::from(CertStoreError::Limit(StoreLimit::NameAllocation)))
 }

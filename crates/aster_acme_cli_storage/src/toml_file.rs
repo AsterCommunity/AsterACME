@@ -176,7 +176,7 @@ where
         let _lease = lock(&sidecar(&path)?, timeout, LockMode::Exclusive)?;
         let bytes = read_text(&path, 65536)?;
         let text = edit(std::str::from_utf8(&bytes).map_err(io::Error::other)?)?;
-        write_text(&path, &text, 65536)
+        Ok(write_text(&path, &text, 65536)?)
     })
     .await
     .map_err(|_| io::Error::other("TOML update worker failed"))?
@@ -241,14 +241,11 @@ fn read_text(path: &Path, max: usize) -> io::Result<Vec<u8>> {
 
 /// Atomically replace a bounded UTF-8 document. The caller must hold its operation lease;
 /// account operations retain it across network and persistence, configuration across edits.
-pub(crate) fn write_text(path: &Path, text: &str, max: usize) -> io::Result<()> {
+pub(crate) fn write_text(path: &Path, text: &str, max: usize) -> Result<(), FileError> {
     if text.len() > max {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "TOML document exceeds size limit",
-        ));
+        return Err(FileError::TooLarge);
     }
-    atomic_write(path, text.as_bytes())
+    crate::state_file::atomic_write(path, text.as_bytes())
 }
 
 #[cfg(all(test, unix))]
