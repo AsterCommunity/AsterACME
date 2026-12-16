@@ -1033,9 +1033,15 @@ async fn reusing_one_embedded_session_reads_its_latest_checkpoint_instead_of_rec
     );
 }
 
-struct DelayedPublication(std::sync::atomic::AtomicBool);
+// Manual publication that finishes only after the wall clock has passed the
+// expiry the CA handed out. The wait is on the wall clock itself, not on a
+// duration, because monotonic sleeps and the wall clock drift apart on CI hosts.
+struct PublicationOutlivesOrder {
+    started: std::sync::atomic::AtomicBool,
+    order_expires: Arc<std::sync::Mutex<Option<time::OffsetDateTime>>>,
+}
 #[async_trait]
-impl ChallengeSolver for DelayedPublication {
+impl ChallengeSolver for PublicationOutlivesOrder {
     fn kind(&self) -> aster_acme::challenge::ChallengeKind {
         aster_acme::challenge::ChallengeKind::Dns01
     }
@@ -1044,8 +1050,15 @@ impl ChallengeSolver for DelayedPublication {
         _records: &[aster_acme::solver::ChallengePublication],
         _execution: &ExecutionContext,
     ) -> Result<aster_acme::solver::ReadyResult, IssueError> {
-        self.0.store(true, Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_millis(2100)).await;
+        self.started.store(true, Ordering::SeqCst);
+        let expires = self
+            .order_expires
+            .lock()
+            .unwrap()
+            .expect("the order is served before publication starts");
+        while time::OffsetDateTime::now_utc() <= expires {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         Ok(aster_acme::solver::ReadyResult {
             ready: true,
             ..Default::default()
@@ -1057,19 +1070,25 @@ impl ChallengeSolver for DelayedPublication {
 async fn expiry_during_manual_publication_is_rechecked_before_ca_notification() {
     let fixture = fixture().await;
     mount_flow(&fixture).await;
+    let order_expires = Arc::new(std::sync::Mutex::new(None));
+    let served = order_expires.clone();
     let pending = order(&fixture.server, "pending", Some("2099-01-01T00:00:00Z"));
     Mock::given(method("POST"))
         .and(path("/order/custom"))
         .respond_with(move |_: &wiremock::Request| {
+            // The margin only has to cover the local checks before publication
+            // starts; publication itself then outlives the order by construction.
+            let expires = time::OffsetDateTime::now_utc() + time::Duration::seconds(2);
+            *served.lock().unwrap() = Some(expires);
             let mut pending = pending.clone();
             pending["expires"] = serde_json::json!(
-                (time::OffsetDateTime::now_utc() + time::Duration::seconds(2))
+                expires
                     .format(&time::format_description::well_known::Rfc3339)
                     .unwrap()
             );
             ResponseTemplate::new(200)
                 .insert_header("Replay-Nonce", "before_publication")
-                .set_body_json(pending.clone())
+                .set_body_json(pending)
         })
         .with_priority(1)
         .mount(&fixture.server)
@@ -1079,7 +1098,10 @@ async fn expiry_during_manual_publication_is_rechecked_before_ca_notification() 
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let dns = DelayedPublication(std::sync::atomic::AtomicBool::new(false));
+    let dns = PublicationOutlivesOrder {
+        started: std::sync::atomic::AtomicBool::new(false),
+        order_expires,
+    };
     let execution = execution();
     assert!(matches!(
         fixture
@@ -1088,7 +1110,7 @@ async fn expiry_during_manual_publication_is_rechecked_before_ca_notification() 
             .await,
         Err(IssueError::Expired)
     ));
-    assert!(dns.0.load(Ordering::SeqCst));
+    assert!(dns.started.load(Ordering::SeqCst));
     assert!(
         !fixture
             .server
