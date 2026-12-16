@@ -14,7 +14,7 @@
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, num::NonZeroU32, time::Instant};
+use std::{collections::BTreeMap, future::Future, num::NonZeroU32, time::Instant};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
@@ -111,7 +111,10 @@ pub enum RecordOwnership {
     Preexisting,
 }
 
-/// Durable provider receipt for one publication.
+/// Durable provider receipt for one publication: only the facts the DNS service reported.
+///
+/// The route (owner name and CNAME chain) is frozen in the [`DnsRecord`] plan before any
+/// write, so the receipt does not repeat it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublicationReceipt {
@@ -122,14 +125,11 @@ pub struct PublicationReceipt {
     pub effective_ttl_seconds: Option<u32>,
     /// Whether cleanup may remove the record.
     pub ownership: RecordOwnership,
-    /// Exact publication owner chosen when the DNS mutation occurred.
-    pub record_name: String,
-    /// Resolved CNAME chain, or empty for an explicitly configured target.
-    pub cname_chain: Vec<String>,
 }
 
 /// One completed cleanup result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CleanupStatus {
     /// The owned record was removed.
     Removed,
@@ -139,11 +139,9 @@ pub enum CleanupStatus {
     AlreadyAbsent,
 }
 
-/// One cleanup operation.
+/// One cleanup operation; the publication identity is `record.publication_id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CleanupRequest {
-    /// Stable publication identity.
-    pub publication_id: String,
     /// Saved exact-record receipt.
     pub receipt: PublicationReceipt,
     /// Original record tuple to verify exact ownership.
@@ -166,6 +164,38 @@ pub struct ProviderExecution {
     pub cancellation: CancellationToken,
     /// Absolute monotonic deadline.
     pub deadline: Instant,
+}
+
+/// The invocation was cancelled or its deadline passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("DNS provider execution interrupted")]
+pub struct Interrupted;
+
+impl ProviderExecution {
+    /// Whether cancellation was requested or the deadline has passed.
+    #[must_use]
+    pub fn expired(&self) -> bool {
+        self.cancellation.is_cancelled() || Instant::now() >= self.deadline
+    }
+
+    /// Sleep until `until`; cancellation or the deadline ends the wait first.
+    /// # Errors
+    /// Returns [`Interrupted`] when cancellation or the deadline comes first.
+    pub async fn sleep_until(&self, until: Instant) -> Result<(), Interrupted> {
+        self.run(tokio::time::sleep_until(until.into())).await
+    }
+
+    /// Drive `future` until it completes, cancellation is requested or the deadline passes.
+    /// Cancellation is checked first, so an already cancelled invocation never polls it.
+    /// # Errors
+    /// Returns [`Interrupted`] when cancellation or the deadline comes first.
+    pub async fn run<T>(&self, future: impl Future<Output = T>) -> Result<T, Interrupted> {
+        tokio::select! {
+            biased;
+            () = self.cancellation.cancelled() => Err(Interrupted),
+            result = tokio::time::timeout_at(self.deadline.into(), future) => result.map_err(|_| Interrupted),
+        }
+    }
 }
 
 /// One publication result, including partial-batch errors.
@@ -246,8 +276,10 @@ impl std::fmt::Display for ProviderErrorCode {
 }
 
 /// Structured provider failure. Messages are diagnostic and must be sanitized.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Error)]
-#[error("{code}: {message}")]
+///
+/// The diagnostic context (API operation, HTTP status, provider code, request ID) lives in
+/// typed fields and is rendered once by `Display`; nothing parses the message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderError {
     /// Stable protocol code.
@@ -262,6 +294,65 @@ pub struct ProviderError {
     /// Optional stable provider-specific diagnostic code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_code: Option<String>,
+    /// HTTP status of the provider API response that produced this failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+    /// Safe provider API operation (action name or method and path), set by the host runner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_operation: Option<String>,
+    /// Safe provider request ID for support correlation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+}
+
+impl ProviderError {
+    /// Failure with no retry hint and no diagnostic context.
+    #[must_use]
+    pub fn new(code: ProviderErrorCode, message: impl Into<String>, side_effect: SideEffect) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            side_effect,
+            retry_after_seconds: None,
+            provider_code: None,
+            http_status: None,
+            api_operation: None,
+            request_id: None,
+        }
+    }
+}
+
+impl std::fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)?;
+        let context = [
+            self.api_operation.as_deref().map(|value| ("API request ", Context::Text(value))),
+            self.http_status.map(|value| ("HTTP ", Context::Status(value))),
+            self.provider_code.as_deref().map(|value| ("provider code ", Context::Text(value))),
+            self.request_id.as_deref().map(|value| ("request ID ", Context::Text(value))),
+        ];
+        let mut separator = " (";
+        for (label, value) in context.into_iter().flatten() {
+            f.write_str(separator)?;
+            f.write_str(label)?;
+            match value {
+                Context::Text(text) => f.write_str(text)?,
+                Context::Status(status) => write!(f, "{status}")?,
+            }
+            separator = "; ";
+        }
+        if separator == "; " {
+            f.write_str(")")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ProviderError {}
+
+enum Context<'a> {
+    Text(&'a str),
+    Status(u16),
 }
 
 /// DNS provider operation surface shared by external and built-in adapters.

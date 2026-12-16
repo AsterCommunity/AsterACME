@@ -2,15 +2,16 @@ use crate::{
     DnsRecord, ProviderContext, ProviderError, ProviderErrorCode, ProviderExecution,
     RecordOwnership, SideEffect,
     backend::{
-        BackendConfig, BackendDescriptor, BackendImplementation, DnsBackend, ProviderRegistry,
-        configuration_error,
+        BackendConfig, BackendDescriptor, BackendImplementation, BackendSettings, Configured,
+        DnsBackend, ProviderRegistry, configuration_error,
     },
+    operation::request_diagnostic,
     operation::{
-        CredentialReader, HttpExecutor, HttpFailure, HttpRequest, HttpResponse, OperationFactory,
-        ProviderAction, ProviderEffect, ProviderEvent, ProviderHost, ProviderOperation,
-        ProviderOutcome, PublicationSession, PublicationStore, RecoveryState,
+        CredentialReader, HttpExecutor, HttpFailure, HttpRequest, HttpResponse, OperationError,
+        OperationFactory, ProviderAction, ProviderEffect, ProviderEvent, ProviderHost,
+        ProviderOperation, ProviderOutcome, PublicationSession, PublicationStore, RecoveryState,
+        RequestKind,
     },
-    operation::{annotate_provider_error, request_diagnostic},
 };
 use async_trait::async_trait;
 use std::{
@@ -27,7 +28,7 @@ fn request_diagnostics_keep_safe_actions_and_status_but_never_url_queries() {
         url: "https://api.example.test/v2/zones?token=secret-sentinel".into(),
         headers: vec![],
         body: b"secret-sentinel".to_vec(),
-        mutation: false,
+        kind: RequestKind::Read,
     };
     assert_eq!(request_diagnostic(&request), "DescribeRecordList");
 
@@ -38,19 +39,15 @@ fn request_diagnostics_keep_safe_actions_and_status_but_never_url_queries() {
     let action = request_diagnostic(&request);
     assert!(action.contains("/v2/zones"));
     assert!(!action.contains("secret"));
-    let error = annotate_provider_error(
-        ProviderError {
-            code: ProviderErrorCode::InternalError,
-            message: "provider failure".into(),
-            side_effect: SideEffect::None,
-            retry_after_seconds: None,
-            provider_code: None,
+}
+
+fn native_config() -> BackendConfig {
+    BackendConfig {
+        version: 1,
+        settings: BackendSettings::Native {
+            custom: serde_json::Map::new(),
         },
-        Some(action),
-        Some(403),
-    );
-    assert!(error.message.contains("HTTP 403"));
-    assert!(!error.message.contains("secret-sentinel"));
+    }
 }
 
 #[derive(Default, PartialEq)]
@@ -68,12 +65,13 @@ enum SpecialMode {
     InvalidCheckpoint,
     MutationWithoutCheckpoint,
     WrongOutcome,
+    InvariantBeforeWrite,
+    InvariantAfterWrite,
 }
 
 struct SpecialBackend(SpecialMode);
 struct SpecialFactory(SpecialMode);
 struct SpecialOperation {
-    record: DnsRecord,
     mode: SpecialMode,
 }
 
@@ -83,22 +81,19 @@ impl DnsBackend for SpecialBackend {
             id: "com.example.dns.special",
             label: "Special",
             config_version: 1,
-            executable: false,
             mutation_model: crate::backend::MutationModel::IndividualRecords,
             fields: &[],
         }
     }
-    fn validate(&self, _: &BackendConfig) -> Result<(), ProviderError> {
-        Ok(())
-    }
-    fn binding(&self, _: &BackendConfig) -> Result<String, ProviderError> {
-        Ok("special".into())
-    }
-    fn create(&self, _: &BackendConfig) -> Result<BackendImplementation, ProviderError> {
+    fn configure(&self, _: &BackendSettings) -> Result<Configured, ProviderError> {
         let mode = self.0;
-        Ok(BackendImplementation::Native(Arc::new(SpecialFactory(
+        let implementation = BackendImplementation::Native(Arc::new(SpecialFactory(
             mode,
-        ))))
+        )));
+        Ok(Configured {
+            binding: "special".into(),
+            implementation,
+        })
     }
 }
 
@@ -107,17 +102,16 @@ impl OperationFactory for SpecialFactory {
         &self,
         action: ProviderAction,
         _: Option<RecoveryState>,
-    ) -> Result<Box<dyn ProviderOperation>, ProviderError> {
-        let ProviderAction::Present(record) = action else {
-            return Err(configuration_error("special backend only presents"));
+    ) -> Result<Box<dyn ProviderOperation>, OperationError> {
+        let ProviderAction::Present(_) = action else {
+            return Err(configuration_error("special backend only presents").into());
         };
-        let mode = self.0;
-        Ok(Box::new(SpecialOperation { record, mode }))
+        Ok(Box::new(SpecialOperation { mode: self.0 }))
     }
 }
 
 impl ProviderOperation for SpecialOperation {
-    fn advance(&mut self, event: ProviderEvent) -> Result<ProviderEffect, ProviderError> {
+    fn advance(&mut self, event: ProviderEvent) -> Result<ProviderEffect, OperationError> {
         match (&self.mode, event) {
             (SpecialMode::Secret, ProviderEvent::Start) => {
                 Ok(ProviderEffect::ReadSecret("/private/token".into()))
@@ -129,12 +123,10 @@ impl ProviderOperation for SpecialOperation {
                             effective_ttl_seconds: None,
                             record_id: "secret-record".into(),
                             ownership: RecordOwnership::Created,
-                            record_name: self.record.name.clone(),
-                            cname_chain: self.record.cname_chain.clone(),
                         },
                     )))
                 } else {
-                    Err(configuration_error("unexpected secret"))
+                    Err(configuration_error("unexpected secret").into())
                 }
             }
             (SpecialMode::Wait, ProviderEvent::Start) => Ok(ProviderEffect::WaitUntil(
@@ -145,8 +137,6 @@ impl ProviderOperation for SpecialOperation {
                     effective_ttl_seconds: None,
                     record_id: "wait-record".into(),
                     ownership: RecordOwnership::Created,
-                    record_name: self.record.name.clone(),
-                    cname_chain: self.record.cname_chain.clone(),
                 }),
             )),
             (SpecialMode::InvalidCheckpoint, ProviderEvent::Start) => {
@@ -162,13 +152,33 @@ impl ProviderOperation for SpecialOperation {
                     url: "https://dns.example/mutation".into(),
                     headers: vec![],
                     body: vec![],
-                    mutation: true,
+                    kind: RequestKind::Mutation,
                 }))
             }
             (SpecialMode::WrongOutcome, ProviderEvent::Start) => Ok(ProviderEffect::Complete(
                 ProviderOutcome::Cleaned(crate::CleanupStatus::Removed),
             )),
-            _ => Err(configuration_error("unexpected special event")),
+            (SpecialMode::InvariantBeforeWrite, ProviderEvent::Start)
+            | (SpecialMode::InvariantAfterWrite, ProviderEvent::Http(_)) => {
+                Err(OperationError::Invariant("impossible event"))
+            }
+            (SpecialMode::InvariantAfterWrite, ProviderEvent::Start) => {
+                Ok(ProviderEffect::Checkpoint(RecoveryState {
+                    version: 1,
+                    data: serde_json::json!({"intent":"write"}),
+                }))
+            }
+            (SpecialMode::InvariantAfterWrite, ProviderEvent::CheckpointSaved) => {
+                Ok(ProviderEffect::Http(HttpRequest {
+                    operation: None,
+                    method: crate::operation::HttpMethod::Delete,
+                    url: "https://dns.example/record".into(),
+                    headers: vec![],
+                    body: vec![],
+                    kind: RequestKind::Mutation,
+                }))
+            }
+            _ => Err(configuration_error("unexpected special event").into()),
         }
     }
 }
@@ -187,11 +197,15 @@ impl CredentialReader for SecretReader {
 
 fn special_provider(mode: SpecialMode, credentials: bool) -> Arc<dyn crate::DnsProvider> {
     let host = Arc::new(Host::default());
-    ProviderRegistry::new(vec![Arc::new(SpecialBackend(mode))])
-        .unwrap()
+    let registry = ProviderRegistry::new(vec![Arc::new(SpecialBackend(mode))]).unwrap();
+    let binding = registry
+        .bind("com.example.dns.special", &native_config())
+        .unwrap();
+    registry
         .provider(
             "com.example.dns.special",
-            &BackendConfig::default(),
+            &native_config(),
+            &binding,
             ProviderHost {
                 timeout: Duration::from_secs(1),
                 credentials: credentials
@@ -290,21 +304,18 @@ impl DnsBackend for Backend {
             id: self.id,
             label: "Test",
             config_version: 1,
-            executable: false,
             mutation_model: crate::backend::MutationModel::IndividualRecords,
             fields: &[],
         }
     }
-    fn validate(&self, _: &BackendConfig) -> Result<(), ProviderError> {
-        Ok(())
-    }
-    fn binding(&self, _: &BackendConfig) -> Result<String, ProviderError> {
-        Ok("zone".into())
-    }
-    fn create(&self, _: &BackendConfig) -> Result<BackendImplementation, ProviderError> {
-        Ok(BackendImplementation::Native(Arc::new(Factory(
+    fn configure(&self, _: &BackendSettings) -> Result<Configured, ProviderError> {
+        let implementation = BackendImplementation::Native(Arc::new(Factory(
             self.checkpoint,
-        ))))
+        )));
+        Ok(Configured {
+            binding: "zone".into(),
+            implementation,
+        })
     }
 }
 struct Factory(bool);
@@ -317,9 +328,9 @@ impl OperationFactory for Factory {
         &self,
         action: ProviderAction,
         _: Option<RecoveryState>,
-    ) -> Result<Box<dyn ProviderOperation>, ProviderError> {
+    ) -> Result<Box<dyn ProviderOperation>, OperationError> {
         let ProviderAction::Present(record) = action else {
-            return Err(configuration_error("only present"));
+            return Err(configuration_error("only present").into());
         };
         Ok(Box::new(Operation {
             record,
@@ -328,7 +339,7 @@ impl OperationFactory for Factory {
     }
 }
 impl ProviderOperation for Operation {
-    fn advance(&mut self, event: ProviderEvent) -> Result<ProviderEffect, ProviderError> {
+    fn advance(&mut self, event: ProviderEvent) -> Result<ProviderEffect, OperationError> {
         match event {
             ProviderEvent::Start if self.checkpoint => {
                 Ok(ProviderEffect::Checkpoint(RecoveryState {
@@ -343,7 +354,7 @@ impl ProviderOperation for Operation {
                     url: format!("https://dns.example/{}", self.record.publication_id),
                     headers: vec![],
                     body: vec![],
-                    mutation: true,
+                    kind: RequestKind::Mutation,
                 }))
             }
             ProviderEvent::Http(Ok(response)) if response.status == 200 => Ok(
@@ -351,19 +362,18 @@ impl ProviderOperation for Operation {
                     effective_ttl_seconds: None,
                     record_id: "record".into(),
                     ownership: RecordOwnership::Created,
-                    record_name: self.record.name.clone(),
-                    cname_chain: self.record.cname_chain.clone(),
                 })),
             ),
-            ProviderEvent::Http(Err(failure)) => Err(ProviderError {
-                code: failure.code,
-                side_effect: failure.side_effect,
-                message: "HTTP execution failed".into(),
-                retry_after_seconds: None,
-                provider_code: None,
-            }),
-            ProviderEvent::Http(Ok(_)) => Err(configuration_error("provider operation failed")),
-            _ => Err(configuration_error("unexpected event")),
+            ProviderEvent::Http(Err(failure)) => Err(ProviderError::new(
+                failure.code,
+                "HTTP execution failed",
+                failure.side_effect,
+            )
+            .into()),
+            ProviderEvent::Http(Ok(_)) => {
+                Err(configuration_error("provider operation failed").into())
+            }
+            _ => Err(configuration_error("unexpected event").into()),
         }
     }
 }
@@ -391,14 +401,16 @@ fn context() -> ProviderContext {
     }
 }
 fn provider(host: Arc<Host>, checkpoint: bool) -> Arc<dyn crate::DnsProvider> {
-    ProviderRegistry::new(vec![Arc::new(Backend {
+    let registry = ProviderRegistry::new(vec![Arc::new(Backend {
         id: "com.example.dns.test",
         checkpoint,
     })])
-    .unwrap()
-    .provider(
+    .unwrap();
+    let binding = registry.bind("com.example.dns.test", &native_config()).unwrap();
+    registry.provider(
         "com.example.dns.test",
-        &BackendConfig::default(),
+        &native_config(),
+        &binding,
         ProviderHost {
             timeout: Duration::from_secs(1),
             credentials: None,
@@ -419,7 +431,15 @@ async fn writes_follow_durable_binding_and_checkpoint_and_partial_success_is_pre
         .await
         .unwrap();
     assert!(result[0].result.is_ok());
-    assert!(result[1].result.is_err());
+    let error = result[1].result.as_ref().unwrap_err();
+    // The runner fills the request context once; the message itself stays unchanged.
+    assert_eq!(error.http_status, Some(403));
+    assert_eq!(error.api_operation.as_deref(), Some("POST /second"));
+    assert_eq!(error.message, "provider operation failed");
+    assert_eq!(
+        error.to_string(),
+        "invalid_request: provider operation failed (API request POST /second; HTTP 403)"
+    );
     assert_eq!(
         *host.trace.lock().unwrap(),
         ["bind", "save", "http", "bind", "save", "http"]
@@ -606,6 +626,69 @@ async fn special_operations_cover_secret_wait_checkpoint_and_outcome_boundaries(
         .unwrap();
     assert!(matches!(
         wrong[0].result,
-        Err(ref error) if error.code == ProviderErrorCode::InvalidRequest
+        Err(ref error) if error.code == ProviderErrorCode::InternalError
     ));
+
+    // An invariant break is reported by the runner, which knows whether DNS was written.
+    for (mode, side_effect) in [
+        (SpecialMode::InvariantBeforeWrite, SideEffect::None),
+        (SpecialMode::InvariantAfterWrite, SideEffect::Unknown),
+    ] {
+        let failed = special_provider(mode, false)
+            .present(&context(), &[record("invariant")], &scope())
+            .await
+            .unwrap();
+        assert!(matches!(
+            failed[0].result,
+            Err(ref error) if error.code == ProviderErrorCode::InternalError
+                && error.side_effect == side_effect
+        ));
+    }
+}
+
+#[test]
+fn registry_binds_once_and_refuses_a_changed_binding_or_settings_kind() {
+    let registry = ProviderRegistry::new(vec![Arc::new(Backend {
+        id: "com.example.dns.test",
+        checkpoint: true,
+    })])
+    .unwrap();
+    let binding = registry.bind("com.example.dns.test", &native_config()).unwrap();
+    assert_eq!(binding.backend_id, "com.example.dns.test");
+    assert_eq!(binding.config_version, 1);
+    assert_eq!(binding.binding, "zone");
+    let host = Arc::new(Host::default());
+    let host = ProviderHost {
+        timeout: Duration::from_secs(1),
+        credentials: None,
+        http: host.clone(),
+        publications: Arc::new(Store(host)),
+    };
+    let changed = crate::backend::Binding {
+        binding: "other".into(),
+        ..binding.clone()
+    };
+    assert!(
+        registry
+            .provider("com.example.dns.test", &native_config(), &changed, host.clone())
+            .is_err()
+    );
+    let external = BackendConfig {
+        version: 1,
+        settings: BackendSettings::External {
+            executable: "/bin/provider".into(),
+            args: Vec::new(),
+        },
+    };
+    assert!(registry.bind("com.example.dns.test", &external).is_err());
+    let newer = BackendConfig {
+        version: 2,
+        ..native_config()
+    };
+    assert!(registry.bind("com.example.dns.test", &newer).is_err());
+    assert!(
+        registry
+            .provider("com.example.dns.test", &native_config(), &binding, host)
+            .is_ok()
+    );
 }

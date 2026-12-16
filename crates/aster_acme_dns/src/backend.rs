@@ -3,7 +3,7 @@ use crate::{
     DnsProvider, ProviderError, ProviderErrorCode, SideEffect,
     operation::{OperationFactory, ProviderHost, RegisteredProvider},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -37,13 +37,11 @@ pub struct ConfigField {
 }
 
 /// Remote write primitive required by this implementation.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MutationModel {
     /// Creates and deletes one DNS record per API call.
     IndividualRecords,
-    /// Replaces `RRsets` atomically with a precondition on the current state.
-    ConditionalRrsets,
     /// Replaces `RRsets` without read-back; concurrent edits may be overwritten.
     BestEffortRrsets,
     /// Mutations happen in an external process over the ADPP wire protocol.
@@ -59,36 +57,37 @@ pub struct BackendDescriptor {
     pub label: &'static str,
     /// Configuration schema version; configuration files carry a matching version.
     pub config_version: u32,
-    /// Whether the implementation dispatches to an external ADPP executable.
-    pub executable: bool,
-    /// Remote write primitive the implementation requires.
+    /// Remote write primitive the implementation requires; `ExternalProtocol` backends take
+    /// [`BackendSettings::External`], every other model takes [`BackendSettings::Native`].
     pub mutation_model: MutationModel,
     /// Configuration fields the host should render, in declaration order.
     pub fields: &'static [ConfigField],
 }
 
 /// Private construction input. Never log or display arbitrary configuration values.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 pub struct BackendConfig {
-    /// Configuration schema version; must equal the descriptor's `config_version`.
+    /// Configuration schema version; the registry checks it against the descriptor.
     pub version: u32,
-    /// External ADPP executable path; unused by native implementations.
-    pub executable: PathBuf,
-    /// Additional arguments passed to the external executable.
-    pub args: Vec<String>,
-    /// Provider-defined field values keyed by `ConfigField::name`.
-    pub custom: serde_json::Map<String, serde_json::Value>,
+    /// Settings shaped for the backend's kind.
+    pub settings: BackendSettings,
 }
 
-impl Default for BackendConfig {
-    fn default() -> Self {
-        Self {
-            version: 1,
-            executable: PathBuf::new(),
-            args: Vec::new(),
-            custom: serde_json::Map::new(),
-        }
-    }
+/// Backend settings: provider fields for in-process backends, a command for external ones.
+#[derive(Clone)]
+pub enum BackendSettings {
+    /// In-process backend; provider-defined field values keyed by `ConfigField::name`.
+    Native {
+        /// Provider-defined field values.
+        custom: serde_json::Map<String, serde_json::Value>,
+    },
+    /// External ADPP executable.
+    External {
+        /// Absolute executable path.
+        executable: PathBuf,
+        /// Exact arguments passed to the executable.
+        args: Vec<String>,
+    },
 }
 
 impl std::fmt::Debug for BackendConfig {
@@ -105,21 +104,36 @@ pub enum BackendImplementation {
     External(Arc<dyn DnsProvider>),
 }
 
+/// A configuration decoded once into its remote scope and its implementation.
+pub struct Configured {
+    /// Stable, non-sensitive remote scope; credential rotation must not change it.
+    pub binding: String,
+    /// Operation implementation built from the same decoded configuration.
+    pub implementation: BackendImplementation,
+}
+
 /// One backend owns its configuration, remote identity and operation construction.
 pub trait DnsBackend: Send + Sync {
     /// Static catalog metadata describing this backend implementation.
     fn descriptor(&self) -> BackendDescriptor;
-    /// Validate configuration offline. Errors must not echo credentials.
+    /// Decode and validate the settings once, without I/O. Errors must not echo credentials.
+    ///
+    /// The registry has already checked the version and that the settings kind matches
+    /// [`BackendDescriptor::mutation_model`].
     /// # Errors
-    /// Rejects malformed or unsupported backend configuration without echoing values.
-    fn validate(&self, config: &BackendConfig) -> Result<(), ProviderError>;
-    /// Stable, non-sensitive remote scope; credential rotation must not change it.
-    /// # Errors
-    /// Rejects configurations whose stable remote identity cannot be determined offline.
-    fn binding(&self, config: &BackendConfig) -> Result<String, ProviderError>;
-    /// # Errors
-    /// Rejects invalid configuration or unavailable operation implementations.
-    fn create(&self, config: &BackendConfig) -> Result<BackendImplementation, ProviderError>;
+    /// Rejects malformed or unsupported settings without echoing values.
+    fn configure(&self, settings: &BackendSettings) -> Result<Configured, ProviderError>;
+}
+
+/// The remote scope a configuration is bound to, saved with a certificate definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binding {
+    /// Registered backend identifier.
+    pub backend_id: String,
+    /// Configuration schema version the binding was computed with.
+    pub config_version: u32,
+    /// Backend-defined, non-sensitive remote scope.
+    pub binding: String,
 }
 
 /// Statically collected factories. Runtime registry instances remain caller-owned.
@@ -190,13 +204,22 @@ impl ProviderRegistry {
             .ok_or_else(|| configuration_error("DNS backend is unavailable in this build"))
     }
 
-    /// Construct a bound provider with host-owned execution and durable recovery storage.
+    /// Validate a configuration and compute the remote scope it is bound to.
     /// # Errors
-    /// Rejects unavailable implementations, invalid configuration and invalid bindings.
+    /// Rejects unavailable backends, version or kind mismatches and invalid settings.
+    pub fn bind(&self, id: &str, config: &BackendConfig) -> Result<Binding, ProviderError> {
+        self.configure(id, config).map(|(binding, _)| binding)
+    }
+
+    /// Construct a provider whose configuration is still bound to `expected`.
+    /// # Errors
+    /// Rejects unavailable implementations, invalid configuration, a changed binding and
+    /// an invalid host timeout.
     pub fn provider(
         &self,
         id: &str,
         config: &BackendConfig,
+        expected: &Binding,
         host: ProviderHost,
     ) -> Result<Arc<dyn DnsProvider>, ProviderError> {
         if host.timeout.is_zero() || host.timeout > std::time::Duration::from_secs(300) {
@@ -204,23 +227,55 @@ impl ProviderRegistry {
                 "DNS provider timeout must be within 1..=300 seconds",
             ));
         }
+        let (binding, implementation) = self.configure(id, config)?;
+        if &binding != expected {
+            return Err(configuration_error(
+                "DNS provider backend or remote scope differs from the saved binding",
+            ));
+        }
+        Ok(Arc::new(RegisteredProvider::new(
+            binding.backend_id,
+            binding.binding,
+            implementation,
+            host,
+        )))
+    }
+
+    fn configure(
+        &self,
+        id: &str,
+        config: &BackendConfig,
+    ) -> Result<(Binding, BackendImplementation), ProviderError> {
         let backend = self.require(id)?;
-        if config.version != backend.descriptor().config_version {
+        let descriptor = backend.descriptor();
+        if config.version != descriptor.config_version {
             return Err(configuration_error(
                 "unsupported DNS backend configuration version",
             ));
         }
-        backend.validate(config)?;
-        let binding = backend.binding(config)?;
+        let external = descriptor.mutation_model == MutationModel::ExternalProtocol;
+        if external != matches!(config.settings, BackendSettings::External { .. }) {
+            return Err(configuration_error(if external {
+                "external DNS backend requires an executable"
+            } else {
+                "built-in DNS backend does not accept an executable or arguments"
+            }));
+        }
+        let Configured {
+            binding,
+            implementation,
+        } = backend.configure(&config.settings)?;
         if binding.is_empty() || binding.len() > 4096 || binding.chars().any(char::is_control) {
             return Err(configuration_error("invalid DNS backend binding"));
         }
-        Ok(Arc::new(RegisteredProvider::new(
-            id.to_owned(),
-            binding,
-            backend.create(config)?,
-            host,
-        )))
+        Ok((
+            Binding {
+                backend_id: descriptor.id.to_owned(),
+                config_version: descriptor.config_version,
+                binding,
+            },
+            implementation,
+        ))
     }
 }
 
@@ -249,11 +304,12 @@ pub fn valid_backend_id(id: &str) -> bool {
 /// Provider error for invalid host or configuration input; never a remote side effect.
 #[must_use]
 pub fn configuration_error(message: &'static str) -> ProviderError {
-    ProviderError {
-        code: ProviderErrorCode::InvalidRequest,
-        message: message.into(),
-        side_effect: SideEffect::None,
-        retry_after_seconds: None,
-        provider_code: None,
-    }
+    ProviderError::new(ProviderErrorCode::InvalidRequest, message, SideEffect::None)
+}
+
+/// An implementation broke its own invariant (an impossible event or an inconsistent
+/// state after a write). `side_effect` must say whether a write may already have happened.
+#[must_use]
+pub fn invariant(message: &'static str, side_effect: SideEffect) -> ProviderError {
+    ProviderError::new(ProviderErrorCode::InternalError, message, side_effect)
 }

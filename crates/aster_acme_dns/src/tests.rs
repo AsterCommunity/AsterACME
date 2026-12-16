@@ -607,3 +607,147 @@ fn requested_ttl_reads_zero_as_service_default_and_keeps_the_integer_shape() {
     let decoded: DnsRecord = serde_json::from_value(plan).unwrap();
     assert_eq!(decoded.ttl_seconds, crate::RequestedTtl::ServiceDefault);
 }
+
+#[test]
+fn provider_error_code_serde_and_display_spell_every_variant_alike() {
+    use crate::ProviderErrorCode as Code;
+    // Exhaustive: a new variant fails to compile until it is listed here.
+    let all = |code: Code| match code {
+        Code::InvalidRequest
+        | Code::UnsupportedVersion
+        | Code::UnsupportedAction
+        | Code::ProviderNotConfigured
+        | Code::CredentialsUnavailable
+        | Code::AuthenticationFailed
+        | Code::AuthorizationDenied
+        | Code::ZoneNotFound
+        | Code::ZoneAmbiguous
+        | Code::RecordConflict
+        | Code::RateLimited
+        | Code::ProviderUnavailable
+        | Code::ProviderTimeout
+        | Code::RecordNotOwned
+        | Code::InternalError => code,
+    };
+    for code in [
+        Code::InvalidRequest,
+        Code::UnsupportedVersion,
+        Code::UnsupportedAction,
+        Code::ProviderNotConfigured,
+        Code::CredentialsUnavailable,
+        Code::AuthenticationFailed,
+        Code::AuthorizationDenied,
+        Code::ZoneNotFound,
+        Code::ZoneAmbiguous,
+        Code::RecordConflict,
+        Code::RateLimited,
+        Code::ProviderUnavailable,
+        Code::ProviderTimeout,
+        Code::RecordNotOwned,
+        Code::InternalError,
+    ] {
+        assert_eq!(
+            serde_json::to_value(all(code)).unwrap(),
+            serde_json::Value::String(code.to_string())
+        );
+    }
+}
+
+#[test]
+fn cleanup_status_keeps_the_published_checkpoint_spelling() {
+    use crate::CleanupStatus;
+    // Golden bytes written by the Huawei checkpoint mirror enum since v0.1.0-alpha.3.
+    for (status, wire) in [
+        (CleanupStatus::Removed, "\"removed\""),
+        (CleanupStatus::Retained, "\"retained\""),
+        (CleanupStatus::AlreadyAbsent, "\"already_absent\""),
+    ] {
+        assert_eq!(serde_json::to_string(&status).unwrap(), wire);
+        assert_eq!(serde_json::from_str::<CleanupStatus>(wire).unwrap(), status);
+    }
+}
+
+#[test]
+fn provider_error_renders_its_context_once_in_a_fixed_order() {
+    use crate::{ProviderError, ProviderErrorCode, SideEffect};
+    let mut error = ProviderError::new(
+        ProviderErrorCode::RateLimited,
+        "DNS API rejected or did not confirm the request",
+        SideEffect::None,
+    );
+    assert_eq!(
+        error.to_string(),
+        "rate_limited: DNS API rejected or did not confirm the request"
+    );
+    error.request_id = Some("req-1".into());
+    error.provider_code = Some("Throttling".into());
+    error.http_status = Some(429);
+    error.api_operation = Some("DescribeDomains".into());
+    assert_eq!(
+        error.to_string(),
+        "rate_limited: DNS API rejected or did not confirm the request (API request DescribeDomains; HTTP 429; provider code Throttling; request ID req-1)"
+    );
+}
+
+#[test]
+fn zone_matching_respects_labels_and_reports_missing_or_ambiguous_zones() {
+    use crate::routing::{ZoneMatch, longest_zone, zone_contains};
+    assert!(zone_contains("example.com.", "example.com."));
+    assert!(zone_contains("example.com.", "_acme-challenge.a.example.com."));
+    assert!(!zone_contains("example.com.", "badexample.com."));
+    let zones = [
+        ("1", "com."),
+        ("2", "example.com."),
+        ("3", "a.example.com."),
+        ("4", "b.example.com."),
+    ];
+    fn name<'a>(zone: &'a (&'static str, &'static str)) -> &'a str {
+        zone.1
+    }
+    assert_eq!(
+        longest_zone(&zones, name, "_acme-challenge.a.example.com.").unwrap().0,
+        "3"
+    );
+    assert_eq!(longest_zone(&zones, name, "x.example.com.").unwrap().0, "2");
+    assert_eq!(
+        longest_zone(&zones, name, "example.net.").unwrap_err(),
+        ZoneMatch::NotFound
+    );
+    let twins = [("1", "example.com."), ("2", "example.com.")];
+    assert_eq!(
+        longest_zone(&twins, name, "x.example.com.").unwrap_err(),
+        ZoneMatch::Ambiguous
+    );
+    // A longer unique match resolves an ambiguity among shorter ones.
+    let nested = [("1", "example.com."), ("2", "example.com."), ("3", "x.example.com.")];
+    assert_eq!(longest_zone(&nested, name, "y.x.example.com.").unwrap().0, "3");
+}
+
+#[tokio::test]
+async fn execution_helpers_stop_at_cancellation_or_deadline() {
+    let active = execution();
+    assert!(!active.expired());
+    assert_eq!(active.run(async { 7 }).await, Ok(7));
+    let cancelled = execution();
+    cancelled.cancellation.cancel();
+    assert!(cancelled.expired());
+    assert!(cancelled.run(async { 7 }).await.is_err());
+    let short = ProviderExecution {
+        cancellation: CancellationToken::new(),
+        deadline: Instant::now() + Duration::from_millis(10),
+    };
+    let started = Instant::now();
+    assert!(
+        short
+            .sleep_until(Instant::now() + Duration::from_secs(5))
+            .await
+            .is_err()
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(
+        active
+            .sleep_until(Instant::now() + Duration::from_millis(1))
+            .await
+            .is_ok()
+    );
+}
