@@ -248,11 +248,13 @@ async fn bad_csr_external_publication_must_be_cleaned_before_certificate_removal
 }
 
 #[tokio::test]
-async fn legacy_dns_external_cleanup_checkpoint_blocks_removal() {
+async fn non_provider_cleanup_checkpoint_does_not_block_removal() {
+    // Only `dns_provider` records can be cleaned by `provider cleanup`; any other
+    // solver ID must not be told to run it, or removal has no way forward.
     let f = fixture().await;
-    let mut legacy_request = request();
-    legacy_request.solver_id = "dns_external".into();
-    let session = f.store.create(&legacy_request, &f.account).await.unwrap();
+    let mut other_request = request();
+    other_request.solver_id = "retired_solver".into();
+    let session = f.store.create(&other_request, &f.account).await.unwrap();
     let mut saved = session.record().await.unwrap();
     saved.phase = aster_acme_core::workflow::IssuancePhase::Finalizing;
     saved.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
@@ -284,6 +286,11 @@ async fn legacy_dns_external_cleanup_checkpoint_blocks_removal() {
         )
         .await
         .unwrap();
-    assert!(removal.remove().await.is_err());
-    assert!(f.store.open(&saved.name, &saved.operation_id).await.is_ok());
+    removal.remove().await.unwrap();
+    assert!(
+        f.store
+            .open(&saved.name, &saved.operation_id)
+            .await
+            .is_err()
+    );
 }
