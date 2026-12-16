@@ -1531,7 +1531,6 @@ async fn matching_includes_every_unfinished_phase_but_unconfirmed_creation_never
         solver_config: record.solver_config.clone(),
     };
     for phase in [
-        IssuancePhase::PreparingAccount,
         IssuancePhase::CreatingOrder,
         IssuancePhase::Authorizing,
         IssuancePhase::AwaitingOrderReady,

@@ -77,7 +77,6 @@ pub(crate) fn render(
 pub(super) fn phase_label(phase: aster_acme_core::workflow::IssuancePhase) -> &'static str {
     use aster_acme_core::workflow::IssuancePhase;
     match phase {
-        IssuancePhase::PreparingAccount => "preparing account",
         IssuancePhase::CreatingOrder => "creating order",
         IssuancePhase::Authorizing => "authorizing domains",
         IssuancePhase::AwaitingOrderReady => "waiting for order readiness",

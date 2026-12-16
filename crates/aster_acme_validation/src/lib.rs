@@ -12,11 +12,9 @@
     )
 )]
 
-#[cfg(any(feature = "dns01", feature = "precheck-caa"))]
+#[cfg(any(feature = "precheck-dns", feature = "precheck-caa"))]
 mod dns;
-#[cfg(feature = "dns01")]
-pub mod dns01;
-#[cfg(any(feature = "dns01", feature = "precheck-caa"))]
+#[cfg(any(feature = "precheck-dns", feature = "precheck-caa"))]
 pub mod resolver;
 
 #[cfg(feature = "precheck-caa")]

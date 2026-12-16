@@ -3,7 +3,6 @@ use crate::{
     account::AccountRecord,
     issuance::{CertificateName, IssueRecord, IssueRequest},
 };
-use aster_acme_core::workflow::IssuancePhase;
 
 /// Per-certificate inventory projection.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -53,8 +52,6 @@ pub struct IssueQuery {
     pub operation_id: Option<String>,
     /// Restrict to current (`true`) or historical (`false`) generations.
     pub in_use: Option<bool>,
-    /// Restrict to an exact local execution phase.
-    pub phase: Option<IssuancePhase>,
     /// Restrict to completed (`false`) or unfinished (`true`) records.
     pub unfinished: Option<bool>,
     /// Restrict to one saved certificate revocation state.
@@ -72,7 +69,6 @@ impl IssueQuery {
                 .as_deref()
                 .is_none_or(|id| record.operation_id == id)
             && self.in_use.is_none_or(|value| record.is_in_use == value)
-            && self.phase.is_none_or(|phase| record.phase == phase)
             && self
                 .unfinished
                 .is_none_or(|value| record.unfinished() == value)
@@ -102,12 +98,8 @@ impl IssueQuery {
 pub struct AccountQuery {
     /// Local operation eligibility, evaluated through the core lifecycle decision.
     pub operation: Option<aster_acme_core::account::AccountOperation>,
-    /// Exact local name; adapters can read this account directly.
-    pub name: Option<String>,
     /// Exact saved CA directory URL.
     pub directory: Option<aster_acme_protocol::url::AcmeUrl>,
-    /// Saved account stage.
-    pub state: Option<aster_acme_core::account::AccountRecordState>,
     /// Local lifecycle eligibility, not a fresh CA observation.
     pub usable: Option<bool>,
 }
@@ -115,15 +107,11 @@ pub struct AccountQuery {
 impl AccountQuery {
     /// Check metadata without loading its private key or contacting a CA.
     #[must_use]
-    pub fn matches(&self, name: &str, record: &AccountRecord) -> bool {
-        self.matches_fields(
-            name,
-            &record.directory_url,
-            record.state,
-            record.is_usable(),
-        ) && self
-            .operation
-            .is_none_or(|operation| record.action(operation).is_ok())
+    pub fn matches(&self, record: &AccountRecord) -> bool {
+        self.matches_fields(&record.directory_url, record.is_usable())
+            && self
+                .operation
+                .is_none_or(|operation| record.action(operation).is_ok())
     }
 
     /// Evaluate scalar catalog predicates. Operation eligibility requires the full record
@@ -131,14 +119,10 @@ impl AccountQuery {
     #[must_use]
     pub fn matches_fields(
         &self,
-        name: &str,
         directory: &aster_acme_protocol::url::AcmeUrl,
-        state: aster_acme_core::account::AccountRecordState,
         usable: bool,
     ) -> bool {
-        self.name.as_deref().is_none_or(|wanted| wanted == name)
-            && self.directory.as_ref().is_none_or(|url| directory == url)
-            && self.state.is_none_or(|wanted| state == wanted)
+        self.directory.as_ref().is_none_or(|url| directory == url)
             && self.usable.is_none_or(|wanted| usable == wanted)
     }
 }
