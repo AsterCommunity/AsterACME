@@ -22,7 +22,6 @@ CASES = [
     ("aster_acme", "precheck"),
     ("aster_acme", "precheck-http"),
     ("aster_acme_validation", None),
-    ("aster_acme_validation", "dns01"),
     ("aster_acme_validation", "precheck-caa"),
     ("aster_acme_validation", "precheck-dns"),
     ("aster_acme_cli", None),
@@ -38,7 +37,7 @@ def main():
         if feature:
             command += ["--features", feature]
         subprocess.run(command, cwd=ROOT, check=True)
-    for feature in [None, "dns01", "precheck-caa", "precheck-dns"]:
+    for feature in [None, "precheck-caa", "precheck-dns"]:
         command = ["cargo", "test", "-p", "aster_acme_validation", "--no-default-features", "--locked", "--lib"]
         if feature:
             command += ["--features", feature]

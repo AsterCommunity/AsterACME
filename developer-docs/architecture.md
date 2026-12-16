@@ -10,7 +10,7 @@ AsterACME 提供可嵌入的 Rust ACME 客户端与 CLI。本文只说明层次�
 | `aster_acme_protocol` | 具名wire模型、directory与Provider、精确URL、Problem、JWS结构 | HTTP执行、签名、CLI输出DTO |
 | `aster_acme` | ACME编排、JWS签名、transport、证书校验、材料推导、对象安全存储/solver契约、维护周期编排与重试准入策略 | 文件布局、终端、部署进程 |
 | `aster_acme_dns` | DNS发布记录/回执、后端registry、effects/runner、CNAME/传播策略 | 具体resolver、进程、凭据解释和CA推进 |
-| `aster_acme_dns_builtin` | feature选中的厂商配置/API状态机及条件RRset更新构件 | HTTP、文件、CLI交互、CA推进 |
+| `aster_acme_dns_builtin` | feature选中的厂商配置/API状态机 | HTTP、文件、CLI交互、CA推进 |
 | `aster_acme_dns_http` | Forge HTTP执行、响应大小/取消/期限 | 厂商签名、错误语义、自动重试、文件存储 |
 | `aster_acme_dns_adpp` | ADPP wire、外部provider适配、响应校验和错误分类 | 终端、文件布局、ACME推进 |
 | `aster_acme_dns_resolver` | Hickory系统查询adapter，保留初始化/查询原因 | vendor/修补依赖、公共DNS回退、DNS写入 |
