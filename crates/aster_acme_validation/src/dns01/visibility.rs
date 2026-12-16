@@ -22,8 +22,11 @@ impl ChallengeSolver for DnsVisibility {
         execution: &ExecutionContext,
     ) -> Result<ReadyResult, IssueError> {
         execution.check().map_err(IssueError::from)?;
-        let resolver = crate::resolver::system()
-            .map_err(|error| IssueError::Publication(error.to_string()))?;
+        let resolver = crate::resolver::system().map_err(|error| {
+            aster_acme::issuance::PublicationError::Webroot {
+                detail: error.to_string(),
+            }
+        })?;
         for publication in publications {
             let requirement = &publication.requirement;
             let ValidationRequirement::Dns01 { name, value } = requirement else {
@@ -36,9 +39,11 @@ impl ChallengeSolver for DnsVisibility {
                 ()=execution.cancellation.cancelled()=>return Err(IssueError::Cancelled),
                 result=tokio::time::timeout_at(tokio::time::Instant::from_std(execution.deadline),resolver.txt_lookup(format!("{name}.")))=>result.map_err(|_|IssueError::TimedOut)?,
             };
-            if !observe_lookup(lookup, value)
-                .map_err(|error| IssueError::Publication(error.to_string()))?
-            {
+            if !observe_lookup(lookup, value).map_err(|error| {
+                aster_acme::issuance::PublicationError::Webroot {
+                    detail: error.to_string(),
+                }
+            })? {
                 return Ok(ReadyResult::default());
             }
         }
