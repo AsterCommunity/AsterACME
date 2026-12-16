@@ -37,7 +37,17 @@ pub(super) async fn report_issue_failure(
     } else if saved.authorization_failure().is_some() {
         progress.output.progress(MessageKind::Warning, "Failed authorization retained for inspection. Correct validation and start a new cert issue; this authorization cannot be resumed.");
     } else if saved.finalize_rejection.is_some() {
-        progress.output.progress(MessageKind::Warning, "The CA rejected this fixed CSR. Start a new cert issue with a supported --key-type; resume will retain this rejection.");
+        // A renewal keeps its managed definition; only an explicit key change
+        // tries another algorithm, whereas a first issuance starts a new request.
+        let guidance = if saved.renewal_of.is_some() {
+            format!(
+                "The CA rejected this fixed CSR. Automatic renewal keeps the saved key type; to try another, run aster-acme cert renew '{}' -k <supported key type>. Resume will retain this rejection.",
+                record.name.as_str()
+            )
+        } else {
+            "The CA rejected this fixed CSR. Start a new cert issue with a supported --key-type; resume will retain this rejection.".into()
+        };
+        progress.output.progress(MessageKind::Warning, &guidance);
     } else {
         progress.output.progress(
             MessageKind::Info,

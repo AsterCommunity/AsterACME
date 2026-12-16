@@ -8,8 +8,7 @@ use crate::issuance::{
 };
 use crate::issuance::{publication, removal};
 use crate::toml_file::{ensure_real_dir, read_private};
-use aster_acme::renewal::admission::AdmissionError;
-use std::{path::Path, sync::Arc};
+use std::path::Path;
 
 impl CliIssueStore {
     pub(super) async fn initialize(
@@ -41,9 +40,17 @@ impl CliIssueStore {
             if let Some(record) = aster_acme::renewal::admission::existing(
                 &generations,
                 renewal_of.as_ref(),
+                input.key_algorithm(),
                 time::OffsetDateTime::now_utc(),
             )? {
-                return resume_existing(&slot, &input, record, lease);
+                let generation = slot.join(record.generation_name());
+                check_material(&generation, record)?;
+                return Ok(RenewalPreparation::Ready(Box::new(Session::new(
+                    slot,
+                    generation,
+                    lease,
+                    record.clone(),
+                ))));
             }
             if generations.len() >= 1024 {
                 return Err(failure("certificate generation limit reached"));
@@ -142,9 +149,6 @@ fn validate_initialization(
 }
 
 /// Apply the renewal admission to the live `in_use` generation.
-/// An explicit key algorithm that differs from `in_use` is an early request like
-/// `--now`: it bypasses the saved renewal time and local backoff only, never the
-/// revocation, CA Retry-After or uncertain-result barriers.
 pub(super) fn check_renewal_schedule(
     slot: &Path,
     expected_in_use: &str,
@@ -153,10 +157,9 @@ pub(super) fn check_renewal_schedule(
 ) -> Result<Option<IssueRecord>, IssueError> {
     use aster_acme::renewal::admission::RenewalAdmission;
     let (in_use, records) = live_in_use(slot, expected_in_use)?;
-    let immediate =
-        immediate || key_algorithm.is_some_and(|requested| requested != in_use.key_algorithm);
     let now = time::OffsetDateTime::now_utc();
-    match aster_acme::renewal::admission::request(&in_use, &records, immediate, now)? {
+    match aster_acme::renewal::admission::request(&in_use, &records, immediate, key_algorithm, now)?
+    {
         RenewalAdmission::NotDue => Ok(Some(in_use)),
         RenewalAdmission::Start | RenewalAdmission::Resume => Ok(None),
     }
@@ -186,37 +189,6 @@ fn live_in_use(
     }
     in_use.is_in_use = true;
     Ok((in_use, records))
-}
-
-// Unfinished renewals are only resumed by a request whose key choice matches
-// the material already generated; an explicit rekey never silently reuses
-// material generated for another algorithm.
-fn resume_existing(
-    slot: &Path,
-    input: &Initialization,
-    record: &IssueRecord,
-    lease: Arc<crate::toml_file::FileLease>,
-) -> Result<RenewalPreparation, IssueError> {
-    if let Initialization::Scheduled {
-        key_algorithm: Some(requested),
-        ..
-    } = input
-        && record.key_algorithm != *requested
-    {
-        return Err(AdmissionError::KeyAlgorithmConflict {
-            pending: record.key_algorithm,
-            requested: *requested,
-        }
-        .into());
-    }
-    let generation = slot.join(record.generation_name());
-    check_material(&generation, record)?;
-    Ok(RenewalPreparation::Ready(Box::new(Session::new(
-        slot.to_path_buf(),
-        generation,
-        lease,
-        record.clone(),
-    ))))
 }
 
 // Validate the live selection under the object lease before key generation.
@@ -301,6 +273,16 @@ pub(super) enum Initialization {
     },
 }
 
+impl Initialization {
+    /// The explicit key choice for the new generation, if the caller made one.
+    fn key_algorithm(&self) -> Option<aster_acme::crypto::key_algorithm::KeyAlgorithm> {
+        match self {
+            Initialization::Scheduled { key_algorithm, .. } => *key_algorithm,
+            Initialization::New(_) | Initialization::Renewal(_) => None,
+        }
+    }
+}
+
 fn validate_request(request: &IssueRequest, account: &AccountRecord) -> Result<(), IssueError> {
     request.validate()?;
     if !account.is_usable() {
@@ -373,13 +355,7 @@ fn initialize_definition(
                 ));
             }
             // An explicit key choice is the algorithm for the new generation.
-            let key_algorithm = match input {
-                Initialization::Scheduled {
-                    key_algorithm: Some(key_algorithm),
-                    ..
-                } => *key_algorithm,
-                _ => config.cert.key_algorithm,
-            };
+            let key_algorithm = input.key_algorithm().unwrap_or(config.cert.key_algorithm);
             let request = IssueRequest {
                 challenge: config.cert.challenge,
                 solver_id: config.cert.solver_id,

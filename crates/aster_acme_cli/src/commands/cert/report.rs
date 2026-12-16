@@ -217,7 +217,7 @@ impl RenewalWork {
             not_due: 0,
         };
         for record in records.iter().filter(|record| record.is_in_use) {
-            match aster_acme::renewal::admission::request(record, records, immediate, now) {
+            match aster_acme::renewal::admission::request(record, records, immediate, None, now) {
                 Ok(RenewalAdmission::Start | RenewalAdmission::Resume) => work.scheduled += 1,
                 Ok(RenewalAdmission::NotDue) => work.not_due += 1,
                 Err(_) => {}

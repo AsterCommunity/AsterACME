@@ -233,6 +233,79 @@ async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_cou
     }
 }
 
+// A rejected fixed CSR is guided by context: a first issuance starts a new
+// request, a renewal names the explicit key change for that managed certificate.
+#[tokio::test]
+async fn rejected_csr_guidance_names_cert_renew_only_for_renewals() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+    let account = allocation_account();
+    let current = renewal_failure_predecessor(&store, temp.path(), &account).await;
+    let rejection = aster_acme::issuance::RequestFailure {
+        status: 400,
+        problem: None,
+        retry_at: None,
+    };
+    let execution = ExecutionContext {
+        cancellation: CancellationToken::new(),
+        deadline: Instant::now(),
+    };
+    let mut renewal = store.renew(&current.name, &account).await.unwrap();
+    let mut renewal_record = renewal.record().await.unwrap();
+    renewal_record.finalize_rejection = Some(rejection.clone());
+    renewal.save(&renewal_record).await.unwrap();
+    let (output, _, stderr) = crate::common::session::tests::session(false);
+    report_issue_failure(
+        renewal.as_mut(),
+        &renewal_record,
+        &Progress::new(output),
+        &execution,
+        Box::new(IssueError::Cancelled),
+    )
+    .await
+    .err()
+    .expect("the original error is returned");
+    drop(renewal);
+    let text = stderr.text();
+    assert!(
+        text.contains("run aster-acme cert renew 'deadline' -k <supported key type>"),
+        "{text}"
+    );
+    assert!(!text.contains("Start a new cert issue"), "{text}");
+    let request = IssueRequest {
+        chain_selection: None,
+        name: CertificateName::new("first").unwrap(),
+        identifiers: vec![Identifier::Dns(DnsIdentifier::new("example.com").unwrap())],
+        profile: None,
+        account_name: "default".into(),
+        key_algorithm: aster_acme::crypto::key_algorithm::KeyAlgorithm::EcdsaP256,
+        challenge: aster_acme::challenge::ChallengeKind::Dns01,
+        solver_id: "manual_dns".into(),
+        solver_config: serde_json::json!({}),
+    };
+    let mut first = store.create(&request, &account).await.unwrap();
+    let mut first_record = first.record().await.unwrap();
+    first_record.finalize_rejection = Some(rejection);
+    first.save(&first_record).await.unwrap();
+    let (output, _, stderr) = crate::common::session::tests::session(false);
+    report_issue_failure(
+        first.as_mut(),
+        &first_record,
+        &Progress::new(output),
+        &execution,
+        Box::new(IssueError::Cancelled),
+    )
+    .await
+    .err()
+    .expect("the original error is returned");
+    let text = stderr.text();
+    assert!(
+        text.contains("Start a new cert issue with a supported --key-type"),
+        "{text}"
+    );
+    assert!(!text.contains("cert renew"), "{text}");
+}
+
 async fn renewal_failure_predecessor(
     store: &CliIssueStore,
     root: &std::path::Path,

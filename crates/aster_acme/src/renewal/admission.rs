@@ -1,4 +1,5 @@
 //! Renewal eligibility and recovery from saved observations; no clocks, locks or files.
+use crate::crypto::key_algorithm::KeyAlgorithm;
 use crate::issuance::{IssueError, IssueRecord, RenewalPredecessor, RenewalRetryState};
 use aster_acme_core::renewal::{RenewalDecision, RetryAdmission, renewal_decision};
 use time::OffsetDateTime;
@@ -87,9 +88,9 @@ pub enum AdmissionError {
     )]
     KeyAlgorithmConflict {
         /// Algorithm of the unfinished renewal's fixed key and CSR.
-        pending: crate::crypto::key_algorithm::KeyAlgorithm,
+        pending: KeyAlgorithm,
         /// Algorithm the caller explicitly requested.
-        requested: crate::crypto::key_algorithm::KeyAlgorithm,
+        requested: KeyAlgorithm,
     },
 }
 
@@ -107,14 +108,21 @@ pub enum RenewalAdmission {
 /// Decide whether the selected certificate may start or resume a foreground renewal.
 /// The adapter must first revalidate the live selection under its certificate lease.
 ///
+/// `key_algorithm` is an explicit key choice for the new generation. One that
+/// differs from `current` is an early request like `immediate`: it bypasses the
+/// saved renewal time and local backoff, never the other barriers.
+///
 /// # Errors
 /// Rejects uncertain attempts, unelapsed CA deadlines, missing plans and uncertain revocation.
 pub fn request(
     current: &IssueRecord,
     generations: &[IssueRecord],
     immediate: bool,
+    key_algorithm: Option<KeyAlgorithm>,
     now: OffsetDateTime,
 ) -> Result<RenewalAdmission, IssueError> {
+    let immediate =
+        immediate || key_algorithm.is_some_and(|requested| requested != current.key_algorithm);
     if let Some(retry) = &current.renewal_retry {
         match retry.admission(now, immediate) {
             RetryAdmission::Uncertain => {
@@ -187,12 +195,15 @@ pub fn preparation_failure(
 
 /// Choose one resumable child, retaining submission barriers even if the parent
 /// retry checkpoint was never written. The adapter supplies observations from its lease.
+/// An explicit `key_algorithm` never resumes material generated for another algorithm.
 ///
 /// # Errors
-/// Rejects unknown newOrder results, outstanding CA deadlines and ambiguous children.
+/// Rejects unknown newOrder results, outstanding CA deadlines, ambiguous children
+/// and a resumable child whose algorithm differs from the explicit `key_algorithm`.
 pub fn existing<'a>(
     generations: &'a [IssueRecord],
     previous: Option<&RenewalPredecessor>,
+    key_algorithm: Option<KeyAlgorithm>,
     now: OffsetDateTime,
 ) -> Result<Option<&'a IssueRecord>, IssueError> {
     let Some(previous) = previous else {
@@ -228,6 +239,15 @@ pub fn existing<'a>(
     let first = pending.next();
     if pending.next().is_some() {
         return Err(AdmissionError::Ambiguous.into());
+    }
+    if let (Some(child), Some(requested)) = (first, key_algorithm)
+        && child.key_algorithm != requested
+    {
+        return Err(AdmissionError::KeyAlgorithmConflict {
+            pending: child.key_algorithm,
+            requested,
+        }
+        .into());
     }
     Ok(first)
 }
