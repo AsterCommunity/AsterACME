@@ -49,7 +49,6 @@ impl CliIssueStore {
                 return Err(failure("certificate generation limit reached"));
             }
             let operation_id = new_operation_id()?;
-            advance_definition(&slot, &input)?;
             let material = certificate::generate(&request.identifiers, request.key_algorithm)?;
             let record = IssueRecord {
                 is_in_use: false,
@@ -218,26 +217,6 @@ fn resume_existing(
         lease,
         record.clone(),
     ))))
-}
-
-// An explicit key change advances the definition and is persisted before
-// material generation so a resumed renewal keeps the new default. Existing
-// generations keep their own recorded choice.
-fn advance_definition(slot: &Path, input: &Initialization) -> Result<(), IssueError> {
-    let Initialization::Scheduled {
-        key_algorithm: Some(key_algorithm),
-        ..
-    } = input
-    else {
-        return Ok(());
-    };
-    let config = selection(slot)?;
-    if config.cert.key_algorithm == *key_algorithm {
-        return Ok(());
-    }
-    let mut updated = config;
-    updated.cert.key_algorithm = *key_algorithm;
-    write_selection(slot, &updated)
 }
 
 // Validate the live selection under the object lease before key generation.

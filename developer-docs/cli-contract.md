@@ -87,7 +87,7 @@
 | account rotate-key | [NAME] / -n、-k/--key-type、已有账户 CA 选择、HTTP、-y |
 | account remove --deactivate | [NAME] / -n、已有账户 CA 选择、HTTP、-y；纯本地删除时无 CA/HTTP |
 | account remove | [NAME] / -n、-y；仅本地操作 |
-| cert renew | [NAME] / -n 或 --all；--now、-k/--key-type、-y、HTTP、--operation-timeout；定义固定，未到期返回 not_due；指定不同算法时等同 --now 立即签发新版本并推进定义，与 --all 互斥 |
+| cert renew | [NAME] / -n 或 --all；--now、-k/--key-type、-y、HTTP、--operation-timeout；定义固定，未到期返回 not_due；指定不同算法时等同 --now 立即签发新版本，新版本晋升为 in_use 时定义随之更新，与 --all 互斥 |
 | cert deploy | run/add/list/show/update/remove [CERT_NAME]；show 另接受位置 DEPLOY_NAME，其余部署名称用 -n/--name；add/update 提供目标、reload、权限配置 |
 | cert issue | -n、重复 -d、重复 --ip、-a、-c manual_dns/dns_persist/dns_provider/manual_http/webroot/standalone/tls_alpn、webroot的-w、监听的--listen-address、-k/--key-type、--profile、--chain / --preferred-chain / --default-chain；或 --resume NAME / --operation ID；-y、HTTP、--operation-timeout |
 | cert list | -n 筛选；默认每个托管证书一行，--history 展开版本；不访问 CA |
@@ -179,7 +179,7 @@ cert show 的核验按资源区分：JSON 使用 ca_query.order_refreshed / auth
 
 证书密钥和吊销原因共用库/协议枚举产生 CLI 选项；支持算法与 RFC 原因码、CA 可拒绝边界见生命周期契约。账户 register/rotate-key 同样支持 -k/--key-type，但独立于证书选项；普通账户操作沿用已保存密钥。
 
---now只在cert renew提前执行，不隐含--yes。cert renew -k/--key-type 允许显式更换证书密钥算法：与当前 in_use 算法不同时等同 --now，不等续期时间立即生成新世代，并先推进 cert.toml 的目标算法；相同算法按普通到期判断，带 --now 时提前。两者都走同一续期准入：未确认吊销、CA Retry-After 和结果未知的上次尝试仍拒绝。存在不同算法的未完成续期时以 KeyAlgorithmConflict 拒绝且不计为续期失败（不写 renewal_retry）；同算法未完成续期则恢复它。--all 不接受 -k。DNS跳过及force参数已移除，无别名；issue/renew共享RunArgs，其余定义（域名、账户、验证实现）不允许覆盖。账户list JSON按ca_query记录查询证据，remove只描述本次CA请求。
+--now只在cert renew提前执行，不隐含--yes。cert renew -k/--key-type 允许显式更换证书密钥算法：与当前 in_use 算法不同时等同 --now，不等续期时间立即生成新世代；cert.toml 的算法只在该世代晋升为 in_use 时（与 in_use 同一次写入）更新，CA 拒绝时保持原算法；相同算法按普通到期判断，带 --now 时提前。两者都走同一续期准入：未确认吊销、CA Retry-After 和结果未知的上次尝试仍拒绝。存在不同算法的未完成续期时以 KeyAlgorithmConflict 拒绝且不计为续期失败（不写 renewal_retry）；同算法未完成续期则恢复它。--all 不接受 -k。DNS跳过及force参数已移除，无别名；issue/renew共享RunArgs，其余定义（域名、账户、验证实现）不允许覆盖。账户list JSON按ca_query记录查询证据，remove只描述本次CA请求。
 
 批量入口为 cert renew --all，与NAME/--name互斥；顺序检查托管身份，not_due/待办/跳过/完成/失败分开计数，单项失败继续，Ctrl-C停止整个批次。批量不弹TXT确认，首次新TXT仍yield。JSON一次输出完整汇总：失败退出1，取消130，待办无失败退出0；不会再追加第二份错误JSON。细节见生命周期契约。
 

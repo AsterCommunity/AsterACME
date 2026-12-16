@@ -268,7 +268,7 @@ async fn automatic_issue_names_and_similar_recovery_do_not_allocate_duplicate_ge
     reason = "End-to-end rekey, resume and conflict flow against an unreachable CA"
 )]
 #[tokio::test]
-async fn renew_with_a_different_key_type_issues_immediately_and_advances_the_definition() {
+async fn renew_with_a_different_key_type_issues_immediately_and_keeps_its_own_key_on_resume() {
     use aster_acme::crypto::key_algorithm::KeyAlgorithm;
     use aster_acme::issuance::IssueRequest;
     use aster_acme_core::workflow::IssuancePhase;
@@ -362,6 +362,29 @@ async fn renew_with_a_different_key_type_issues_immediately_and_advances_the_def
         .is_err()
     );
     assert_eq!(store.query(IssueQuery::default()).await.unwrap().len(), 2);
+    // A plain renew without -k also resumes the P-384 generation with its own
+    // key (--now only because the failed attempts put in_use in local backoff).
+    let error = execute::execute(command(temp.path(), &["renew", "web", "--now"]), &cli)
+        .await
+        .err()
+        .expect("the unreachable CA fails the resumed generation");
+    assert!(
+        !matches!(
+            error.downcast_ref::<aster_acme::issuance::IssueError>(),
+            Some(aster_acme::issuance::IssueError::RenewalAdmission(_))
+        ),
+        "{error}"
+    );
+    let resumed = store.query(IssueQuery::default()).await.unwrap();
+    assert_eq!(resumed.len(), 2);
+    assert!(resumed.iter().any(|candidate| {
+        candidate.operation_id == rekeyed.operation_id
+            && candidate.key_algorithm == KeyAlgorithm::EcdsaP384
+    }));
+    assert_eq!(
+        std::fs::read(next_generation.join("private-key.pk8")).unwrap(),
+        next_key
+    );
     let in_use = || async {
         store
             .query(IssueQuery {

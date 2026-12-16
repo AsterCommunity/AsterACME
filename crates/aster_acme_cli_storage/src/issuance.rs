@@ -143,9 +143,10 @@ struct CertificateSelection {
 
 impl CertificateSelection {
     /// Check a generation against the managed definition. `key_algorithm` is
-    /// the intended choice for the next generation, so it is deliberately not
-    /// part of this identity: existing generations keep their own choice, and
-    /// an explicit algorithm change advances the definition for new ones.
+    /// the default for new generations (the first request's choice, then the
+    /// last promoted generation's), so it is deliberately not part of this
+    /// identity: an unfinished generation from an explicit algorithm change
+    /// keeps its own choice until it is promoted.
     fn matches_record(&self, record: &IssueRecord) -> bool {
         self.name == record.name
             && self.identifiers == record.identifiers
@@ -407,8 +408,10 @@ impl CliIssueStore {
     ///
     /// `key_algorithm` is an explicit algorithm for the new generation; `None` keeps
     /// the managed definition's. An algorithm that differs from `in_use` is an early
-    /// request like `immediate` and advances the definition before material is
-    /// generated; existing generations keep their own recorded algorithm.
+    /// request like `immediate`. The definition adopts the new algorithm only when
+    /// that generation is promoted to `in_use`; until then (and if the CA rejects
+    /// it) later renewals keep the definition's algorithm, while an unfinished
+    /// generation always resumes with its own recorded algorithm.
     ///
     /// # Errors
     /// Returns `RenewalPreparation::NotDue` without artifact writes; rejects stale
