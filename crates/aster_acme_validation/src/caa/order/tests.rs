@@ -54,7 +54,9 @@ async fn directory_identity_is_required_and_request_inputs_reach_the_evaluator()
     let report = checker.check(&directory, &saved, &execution).await.unwrap();
     assert!(matches!(
         report.observations[0].result,
-        Err(Failure::Unavailable { .. })
+        Err(Failure::Unavailable(
+            Unavailability::CaaIdentitiesNotAdvertised
+        ))
     ));
     assert_eq!(
         report.observations[0]

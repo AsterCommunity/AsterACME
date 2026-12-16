@@ -17,7 +17,7 @@ pub mod order;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Failure {
     /// The checker cannot run for this request.
-    #[error("precheck unavailable: {0}")]
+    #[error("precheck configuration unavailable: {0}")]
     Unavailable(Unavailability),
     /// Lookup or request failed; the checker-owned cause keeps its category.
     #[error("precheck {cause} failed: {detail}")]
