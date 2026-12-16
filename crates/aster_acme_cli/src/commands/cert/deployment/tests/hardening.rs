@@ -165,7 +165,7 @@ async fn unverifiable_ownership_keeps_history_and_reports_each_target_until_dire
         json["deployments"][0]["execution_error"]
             .as_str()
             .unwrap()
-            .contains("cannot resolve deployment directory")
+            .contains("cannot resolve the directory")
     );
     assert!(
         json["deployments"][1]["execution_error"]
