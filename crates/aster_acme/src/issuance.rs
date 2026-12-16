@@ -22,7 +22,7 @@ pub use chain::{
     ChainCandidate, ChainDecision, ChainFallback, ChainFallbackReason, ChainIdentity, ChainName,
     ChainSelection, ChainSelector,
 };
-pub use error::IssueError;
+pub use error::{IssueError, LeaseKind};
 pub use record::IssueRecord;
 pub use request::{CertificateName, IssueRequest};
 pub use retry::{PollWaitSource, RenewalPredecessor, RenewalRetryState, RequestFailure};

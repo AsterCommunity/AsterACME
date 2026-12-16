@@ -24,6 +24,10 @@
 
   CLI behaviour and on-disk formats do not change.
 
+### Fixed
+
+- **Provider registry contention no longer advances renewal backoff (#76)** — When another process holds the DNS provider registry (for example `provider add/edit/remove`) through the lock timeout, `cert renew` and the daemon now report `provider registry execution lock is unavailable: lock wait timed out` with the lock-contention hint, and the saved failure count and retry time stay unchanged, as already promised for other lease contention. An unsafe registry lock path is still a storage failure that counts toward backoff, now reported as `Could not access certificate storage: <cause>` with the storage hint instead of the combined `provider registry is busy or unsafe` (or the bare `provider registry is busy`). Lock wait messages for every lease now end in `: lock wait timed out` instead of the inner lock error text. Library break: `IssueError::LeaseUnavailable(&'static str, String)` becomes `IssueError::LeaseUnavailable(LeaseKind)` with `LeaseKind { Account, Certificate, Daemon, ProviderRegistry }`, and `ProviderProfileStore::lease` returns `Result<ProviderLease, IssueError>`.
+
 ## [0.1.0-alpha.4] - 2026-11-29
 
 ### Added

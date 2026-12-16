@@ -20,7 +20,7 @@ impl DaemonLease {
             let path = toml_file::object_lock(&root, ObjectKind::Daemon, "instance")?;
             let lease = toml_file::lock(&path, timeout).map_err(|error| {
                 if error.kind() == std::io::ErrorKind::TimedOut {
-                    IssueError::LeaseUnavailable("daemon", error.to_string())
+                    IssueError::LeaseUnavailable(aster_acme::issuance::LeaseKind::Daemon)
                 } else {
                     IssueError::Store(crate::account::store_error("daemon lock failed"))
                 }

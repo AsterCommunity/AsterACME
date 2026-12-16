@@ -20,8 +20,7 @@ impl CliIssueStore {
         let provider_registry =
             crate::provider::ProviderProfileStore::new(self.root.clone(), self.timeout)
                 .lease()
-                .await
-                .map_err(|_| failure("provider registry is busy or unsafe"))?;
+                .await?;
         let name = match &input {
             Initialization::New(request) => &request.name,
             Initialization::Renewal(name) | Initialization::Scheduled { name, .. } => name,
