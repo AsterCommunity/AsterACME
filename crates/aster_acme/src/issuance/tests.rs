@@ -243,3 +243,56 @@ fn certificate_profile_names_are_bounded_and_become_resume_identity() {
         time::OffsetDateTime::from_unix_timestamp(1_800_000_001).unwrap()
     ));
 }
+
+#[test]
+fn initial_record_and_identities_follow_the_request_and_account() {
+    let request = IssueRequest {
+        name: CertificateName::new("web").unwrap(),
+        identifiers: vec![Identifier::Dns(DnsIdentifier::new("example.com").unwrap())],
+        key_algorithm: crate::crypto::key_algorithm::KeyAlgorithm::EcdsaP256,
+        account_name: "default".into(),
+        challenge: crate::challenge::ChallengeKind::Http01,
+        solver_id: "webroot".into(),
+        solver_config: serde_json::json!({"root": "/srv"}),
+        profile: None,
+        chain_selection: None,
+    };
+    let directory = aster_acme_protocol::url::AcmeUrl::new("https://ca.example/dir").unwrap();
+    let mut account = crate::account::AccountRecord::pending(
+        directory.clone(),
+        crate::crypto::key_algorithm::KeyAlgorithm::EcdsaP256,
+        "T".repeat(43),
+    );
+    let now = time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    // An unregistered account has no kid to sign the order with.
+    assert!(IssueRecord::initial(request.clone(), &account, "op".into(), None, now).is_err());
+    account.account_url =
+        Some(aster_acme_protocol::url::AcmeUrl::new("https://ca.example/a/1").unwrap());
+    let record = IssueRecord::initial(request, &account, "op".into(), None, now).unwrap();
+    assert_eq!(
+        record.phase,
+        aster_acme_core::workflow::IssuancePhase::CreatingOrder
+    );
+    assert_eq!(record.directory, directory);
+    assert_eq!(record.account_id, account.account_id);
+    assert_eq!(record.created_at, now);
+
+    // The key algorithm is fixed per generation, never per definition.
+    let mut other = record.clone();
+    other.key_algorithm = crate::crypto::key_algorithm::KeyAlgorithm::Ed25519;
+    assert_eq!(other.definition_identity(), record.definition_identity());
+    assert_ne!(other.generation_identity(), record.generation_identity());
+    let mut other = record.clone();
+    other.created_at += time::Duration::seconds(1);
+    assert_eq!(other.definition_identity(), record.definition_identity());
+    assert_ne!(other.generation_identity(), record.generation_identity());
+    let mut other = record.clone();
+    other.solver_config = serde_json::json!({"root": "/var/www"});
+    assert_ne!(other.definition_identity(), record.definition_identity());
+    assert_ne!(other.generation_identity(), record.generation_identity());
+    // Mutable progress never changes either identity.
+    let mut other = record.clone();
+    other.phase = aster_acme_core::workflow::IssuancePhase::Authorizing;
+    other.new_order_intent_saved = true;
+    assert_eq!(other.generation_identity(), record.generation_identity());
+}

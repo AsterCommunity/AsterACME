@@ -244,7 +244,7 @@ pub enum IssueError {
     /// The validation method cannot validate an identifier of this kind:
     /// [RFC 8738 §7](https://www.rfc-editor.org/rfc/rfc8738.html#section-7)
     /// allows only HTTP-01 and TLS-ALPN-01 for IP identifiers.
-    #[error("{} cannot validate IP identifiers", method.name())]
+    #[error("{} cannot validate IP identifiers", method.as_str())]
     IdentifierKindMismatch {
         /// The method that was selected or saved.
         method: crate::challenge::ChallengeKind,

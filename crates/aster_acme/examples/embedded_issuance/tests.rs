@@ -202,7 +202,7 @@ async fn promotion_validates_material_and_leaves_checkpoint_on_write_failure() {
     );
     std::fs::remove_file(blocker).unwrap();
     let completed = session.complete(&record, pem.as_bytes()).await.unwrap();
-    assert!(completed.is_in_use);
+    assert!(session.generation().await.unwrap().in_use());
     assert!(completed.renewal.is_some());
     let output = artifact_paths(temp.path(), &record.name);
     assert_eq!(
@@ -352,7 +352,7 @@ async fn loopback_ca_drives_the_real_workflow_and_example_adapters_to_completion
     let IssueOutcome::Completed { record, .. } = outcome else {
         panic!("issuance did not complete")
     };
-    assert!(record.is_in_use);
+    assert!(session.generation().await.unwrap().in_use());
     assert!(record.renewal.is_some());
     assert_eq!(
         std::fs::read_to_string(artifact_paths(temp.path(), &record.name).join("fullchain.pem"))

@@ -1,5 +1,6 @@
 //! Runtime contracts for independently implemented challenge solvers.
 
+use std::future::Future;
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -14,7 +15,7 @@ pub struct ChallengePublication {
     /// Canonical certificate identifier, including any DNS wildcard prefix.
     pub identifier: crate::identifier::Identifier,
     /// Stable ID persisted before invoking any external provider.
-    pub publication_id: String,
+    pub publication_id: aster_acme_dns::PublicationId,
     /// Exact ACME-derived public validation material.
     pub requirement: crate::challenge::ChallengeMaterial,
     /// Provider receipt saved from an earlier successful present operation.
@@ -27,7 +28,7 @@ pub struct ChallengePublication {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicationPlanUpdate {
     /// Publication identity supplied by the caller.
-    pub publication_id: String,
+    pub publication_id: aster_acme_dns::PublicationId,
     /// Exact route and record persisted before provider invocation.
     pub plan: aster_acme_dns::DnsRecord,
 }
@@ -36,7 +37,7 @@ pub struct PublicationPlanUpdate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicationReceiptUpdate {
     /// Publication ID from the invocation.
-    pub publication_id: String,
+    pub publication_id: aster_acme_dns::PublicationId,
     /// Exact provider record identity and ownership.
     pub receipt: aster_acme_dns::PublicationReceipt,
 }
@@ -83,7 +84,7 @@ pub enum ReadyOutcome {
 #[derive(Debug, Default)]
 pub struct CleanupOutcome {
     /// Publication IDs whose cleanup is complete, including preexisting values retained.
-    pub completed: Vec<String>,
+    pub completed: Vec<aster_acme_dns::PublicationId>,
     /// Sanitized failure while other cleanup work may have completed.
     pub failure: Option<crate::issuance::IssueError>,
 }
@@ -110,6 +111,31 @@ impl ExecutionContext {
             return Err(SolverError::DeadlineExceeded);
         }
         Ok(())
+    }
+
+    /// Run `future` until it completes, the invocation is cancelled or the deadline passes.
+    /// Cancellation wins a tie so a cancelled invocation never reports completed work.
+    ///
+    /// # Errors
+    /// Returns cancellation or deadline expiry, checked before polling `future`.
+    pub async fn run<T>(&self, future: impl Future<Output = T>) -> Result<T, SolverError> {
+        self.check()?;
+        tokio::select! {
+            biased;
+            () = self.cancellation.cancelled() => Err(SolverError::Cancelled),
+            result = tokio::time::timeout_at(self.deadline.into(), future) => {
+                result.map_err(|_| SolverError::DeadlineExceeded)
+            }
+        }
+    }
+}
+
+impl From<SolverError> for crate::issuance::IssueError {
+    fn from(error: SolverError) -> Self {
+        match error {
+            SolverError::Cancelled => Self::Cancelled,
+            SolverError::DeadlineExceeded => Self::TimedOut,
+        }
     }
 }
 
@@ -191,3 +217,5 @@ pub trait DnsPublication: Send + Sync {
         execution: &ExecutionContext,
     ) -> Result<Vec<PublicationPlanUpdate>, crate::issuance::IssueError>;
 }
+#[cfg(test)]
+mod tests;

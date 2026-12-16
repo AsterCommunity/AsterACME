@@ -1,21 +1,18 @@
 //! Certificate foreground execution.
 use crate::commands::cert::execute::RunMode;
 use crate::commands::cert::progress::Progress;
-use crate::{
-    commands::account::args::AccountArgs,
-    common::{context::CliContext, error::CliResult, terminal},
-};
+use crate::common::{context::CliContext, error::CliResult, terminal};
 use aster_acme::storage::issuance::IssueSession;
 use aster_acme::{
     issuance::{IssueError, IssueExecution, IssueIdentity, IssueOutcome},
     solver::ExecutionContext,
 };
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 pub(super) struct Foreground<'a> {
     pub(super) context: &'a CliContext,
-    pub(super) options: &'a AccountArgs,
-    pub(super) args: &'a crate::commands::cert::args::RunArgs,
+    pub(super) run: &'a crate::commands::cert::execute::RunInput,
+    pub(super) limits: crate::config::Limits,
     pub(super) mode: RunMode,
     pub(super) allow_chain_prompt: bool,
     pub(super) cli: &'a crate::common::context::CommandContext,
@@ -46,8 +43,8 @@ impl Foreground<'_> {
         } else {
             crate::commands::cert::validation::adapter(
                 &saved,
-                matches!(self.mode, RunMode::Single(_)) && terminal::interactive(self.options.json),
-                self.args.yes,
+                matches!(self.mode, RunMode::Single(_)) && terminal::interactive(self.run.json),
+                self.run.yes,
                 self.progress.clone(),
             )?
         };
@@ -60,12 +57,12 @@ impl Foreground<'_> {
         let workflow = aster_acme::issuance::workflow::Workflow::new(
             self.cli.http.clone(),
             self.context.directory.clone(),
-            self.context.transport_options(self.options)?,
+            self.context.transport_options(&self.run.http)?,
         )?
         .with_observer(self.progress.clone());
         // Interactive sessions choose among validated alternate chains at
         // download time; scripts keep the CA default without prompting.
-        let workflow = if self.allow_chain_prompt && terminal::interactive(self.options.json) {
+        let workflow = if self.allow_chain_prompt && terminal::interactive(self.run.json) {
             workflow.with_chain_selector(Arc::new(
                 crate::commands::cert::execute::chain_selector::InteractiveChainSelector::new(
                     self.cli,
@@ -74,11 +71,10 @@ impl Foreground<'_> {
         } else {
             workflow
         };
-        let (_, max_polls, poll_interval) = self.args.limits(&self.context.config);
         let execution = IssueExecution {
-            max_polls,
+            max_polls: self.limits.max_polls,
             context: self.execution.clone(),
-            poll_interval: Duration::from_secs(poll_interval),
+            poll_interval: self.limits.poll_interval,
         };
         #[cfg(feature = "precheck")]
         let check = aster_acme_validation::caa::order::OrderCaa::default();

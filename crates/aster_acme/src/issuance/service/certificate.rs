@@ -8,10 +8,7 @@ use crate::issuance::chain::{
     self, ChainDecision, ChainFallback, ChainFallbackReason, ChainIdentity, ChainSelection,
 };
 use crate::issuance::progress::IssueEvent;
-use crate::issuance::service::{
-    IssueService,
-    execution::{bounded, check},
-};
+use crate::issuance::service::IssueService;
 use crate::issuance::{IssueError, IssueExecution, IssueRecord};
 use crate::storage::issuance::IssueSession;
 use aster_acme_core::workflow::IssuancePhase;
@@ -33,7 +30,7 @@ impl IssueService {
         self.observe(&IssueEvent::Downloading);
         record.phase = IssuancePhase::Downloading;
         session.save(record).await?;
-        let response = bounded(execution, self.post(url, b"")).await?;
+        let response = execution.context.run(self.post(url, b"")).await??;
         if !Self::is_chain_response(&response) {
             return Err(IssueError::ProtocolViolation(
                 ViolationKind::Certificate,
@@ -65,7 +62,7 @@ impl IssueService {
         } else {
             (default, selection.cloned(), None)
         };
-        check(execution)?;
+        execution.context.check()?;
         drop(key);
 
         record.phase = IssuancePhase::Completed;
@@ -167,10 +164,16 @@ impl IssueService {
         default: DownloadedChain,
         execution: &IssueExecution,
     ) -> Result<Vec<DownloadedChain>, IssueError> {
-        let leaf = chain::leaf_der(&default.pem)?;
+        let leaf = crate::issuance::certificate::leaf_der(&default.pem)?;
         let mut candidates = vec![default];
         for url in alternates {
-            match bounded(execution, self.post(url, b"")).await {
+            match execution
+                .context
+                .run(self.post(url, b""))
+                .await
+                .map_err(IssueError::from)
+                .flatten()
+            {
                 Ok(response) if Self::is_chain_response(&response) => {
                     let validated = crate::issuance::certificate::validate(
                         &response.body,
@@ -178,7 +181,7 @@ impl IssueService {
                         &record.identifiers,
                     )
                     .and_then(|_| {
-                        if chain::leaf_der(&response.body)? != leaf {
+                        if crate::issuance::certificate::leaf_der(&response.body)? != leaf {
                             return Err(IssueError::ProtocolViolation(
                                 ViolationKind::Certificate,
                                 "alternate chain has a different leaf",

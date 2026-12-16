@@ -5,12 +5,11 @@ use crate::issuance::progress::IssueEvent;
 use crate::issuance::service::response::require_status;
 use crate::issuance::service::{
     IssueService,
-    execution::bounded,
     response::{parse_order, schedule, schedule_retry},
 };
 use crate::issuance::{IssueError, IssueExecution, IssueRecord};
 use crate::storage::issuance::IssueSession;
-use crate::transport::{NotSent, SubmissionOutcome, json_payload};
+use crate::transport::{NotSent, SubmissionOutcome, TransportError};
 use aster_acme_core::workflow::{IssuancePhase, SubmissionState};
 use aster_acme_protocol::{
     order::{FinalizeRequest, NewOrderRequest, WireIdentifier},
@@ -49,15 +48,15 @@ impl IssueService {
                 .and_then(|previous| previous.certificate_id.clone()),
             None => None,
         };
-        let body = json_payload(&NewOrderRequest {
+        let body = serde_json::to_vec(&NewOrderRequest {
             identifiers: &identifiers,
             replaces: record.submitted_replaces.as_deref(),
             profile: record.profile.as_deref(),
-        })?;
+        })
+        .map_err(TransportError::Json)?;
         let previous_phase = record.phase;
         let started = std::time::Instant::now();
-        let outcome = bounded(
-            execution,
+        let outcome = execution.context.run(
             self.submit(endpoint, &body, || async {
                 record.new_order_intent_saved = true;
                 record.phase = IssuancePhase::CreatingOrder;
@@ -70,7 +69,7 @@ impl IssueService {
                 Ok(())
             }),
         )
-        .await?;
+        .await??;
         let response = match outcome {
             SubmissionOutcome::Accepted(response) => response,
             SubmissionOutcome::NotSent(NotSent::Preparation(error)) => return Err(error.into()),
@@ -103,7 +102,7 @@ impl IssueService {
             ViolationKind::Order,
         )?;
         // Save the Location before parsing its body; malformed JSON must not lose recovery.
-        let location = self.client.account_location(&response)?;
+        let location = self.client.location(&response)?;
         record.order_url = Some(location.clone());
         session.save(record).await?;
         tracing::debug!(operation_id = %record.operation_id, has_order_url = true, "newOrder Location checkpoint persisted");
@@ -132,22 +131,22 @@ impl IssueService {
             .finalize
             .clone();
         let csr = URL_SAFE_NO_PAD.encode(session.csr().await?);
-        let body = json_payload(&FinalizeRequest { csr: &csr })?;
+        let body =
+            serde_json::to_vec(&FinalizeRequest { csr: &csr }).map_err(TransportError::Json)?;
         if record.expired(time::OffsetDateTime::now_utc()) {
             return Err(IssueError::Expired);
         }
         let previous_phase = record.phase;
-        let outcome = bounded(
-            execution,
-            self.submit(&url, &body, || async {
+        let outcome = execution
+            .context
+            .run(self.submit(&url, &body, || async {
                 record.finalize_submitted = SubmissionState::Submitted;
                 record.phase = IssuancePhase::Finalizing;
                 session.save(record).await?;
                 self.observe(&IssueEvent::Finalizing);
                 Ok(())
-            }),
-        )
-        .await?;
+            }))
+            .await??;
         let response = match outcome {
             SubmissionOutcome::Accepted(response) => response,
             SubmissionOutcome::NotSent(NotSent::Preparation(error))

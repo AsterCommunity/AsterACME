@@ -260,7 +260,7 @@ fn verify_account_jws(key: &SoftwareSigningKey, jws: &FlattenedJws) {
 
 #[test]
 fn all_account_algorithms_roundtrip_and_emit_verifiable_jwk_kid_and_eab_requests() {
-    for algorithm in KeyAlgorithm::ALL {
+    for algorithm in KeyAlgorithm::ALL.iter().copied() {
         let key = SoftwareSigningKey::generate(algorithm).unwrap();
         let encoded = key.to_pkcs8().unwrap();
         let restored = SoftwareSigningKey::from_pkcs8(&encoded).unwrap();

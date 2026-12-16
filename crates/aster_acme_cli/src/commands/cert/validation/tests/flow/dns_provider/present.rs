@@ -132,7 +132,7 @@ async fn multiple_owners_use_explicit_mapping_or_independent_dns_resolution() {
             })
             .unwrap(),
         ),
-        publication_id: id.into(),
+        publication_id: id.parse().unwrap(),
         requirement: ChallengeMaterial::Dns01(aster_acme::challenge::dns01::Dns01Record {
             record_name: aster_acme::identifier::DnsName::new(name).unwrap(),
             txt_value: format!("value-{id}"),

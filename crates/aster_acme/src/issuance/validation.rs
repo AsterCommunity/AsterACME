@@ -17,7 +17,7 @@ pub struct AuthorizationRecord {
     pub validation_requirement: Option<crate::challenge::ChallengeMaterial>,
     /// Stable idempotency identity saved before invoking a publication solver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub publication_id: Option<String>,
+    pub publication_id: Option<aster_acme_dns::PublicationId>,
     /// Exact provider receipt; never contains credentials.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publication_receipt: Option<aster_acme_dns::PublicationReceipt>,

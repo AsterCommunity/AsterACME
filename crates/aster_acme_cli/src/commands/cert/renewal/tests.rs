@@ -193,7 +193,7 @@ struct LocalFixture {
     settings: CliSettings,
     store: CliIssueStore,
     account: aster_acme::account::AccountRecord,
-    run: RunArgs,
+    run: crate::commands::cert::execute::RunInput,
     cli: crate::common::context::CommandContext,
 }
 
@@ -217,7 +217,7 @@ impl LocalFixture {
         account.account_url =
             Some(aster_acme_protocol::url::AcmeUrl::new("https://127.0.0.1:1/account").unwrap());
         accounts.save(&account).await.unwrap();
-        let run = RunArgs {
+        let run = crate::commands::cert::args::RunArgs {
             max_polls: Some(30),
             poll_interval: None,
             yes: false,
@@ -232,15 +232,16 @@ impl LocalFixture {
                 json: true,
             },
         };
-        let options = crate::commands::cert::execute::options(&run.local, &run.http, None);
-        let settings = CliSettings::load(&options).await.unwrap();
+        let settings = CliSettings::load(run.local.data_dir.as_deref())
+            .await
+            .unwrap();
         let store = CliIssueStore::new(temp.path().into());
         Self {
             _temp: temp,
             settings,
             store,
             account,
-            run,
+            run: run.input(),
             cli: crate::common::context::CommandContext::new(true),
         }
     }
@@ -345,10 +346,10 @@ async fn real_transactions_keep_not_due_material_unchanged_skip_unissued_and_con
         settings: &fixture.settings,
         store: &fixture.store,
         run: &fixture.run,
-        timing: RenewalTiming::Scheduled,
-        automatic: false,
-        key_algorithm: None,
-        cancellation: Some(&token),
+        renewal: RenewalRun::Batch {
+            timing: RenewalTiming::Scheduled,
+            cancellation: &token,
+        },
         cli: &fixture.cli,
     };
     let report = run_batch(records, &executor, &token).await;
@@ -401,10 +402,10 @@ async fn now_failure_is_reported_per_item_and_preserves_the_previous_in_use_cert
         settings: &fixture.settings,
         store: &fixture.store,
         run: &fixture.run,
-        timing: RenewalTiming::Now,
-        automatic: false,
-        key_algorithm: None,
-        cancellation: Some(&token),
+        renewal: RenewalRun::Batch {
+            timing: RenewalTiming::Now,
+            cancellation: &token,
+        },
         cli: &fixture.cli,
     };
     let report = run_batch(
@@ -523,10 +524,10 @@ async fn certificate_lock_timeout_is_one_failure_and_does_not_stop_the_next_due_
         settings: &fixture.settings,
         store: &fixture.store,
         run: &fixture.run,
-        timing: RenewalTiming::Scheduled,
-        automatic: false,
-        key_algorithm: None,
-        cancellation: Some(&token),
+        renewal: RenewalRun::Batch {
+            timing: RenewalTiming::Scheduled,
+            cancellation: &token,
+        },
         cli: &fixture.cli,
     };
     let report = run_batch(records, &executor, &token).await;
@@ -569,10 +570,10 @@ async fn missing_account_before_session_creation_gets_one_persisted_backoff() {
         settings: &fixture.settings,
         store: &fixture.store,
         run: &fixture.run,
-        timing: RenewalTiming::Now,
-        automatic: false,
-        key_algorithm: None,
-        cancellation: Some(&token),
+        renewal: RenewalRun::Batch {
+            timing: RenewalTiming::Now,
+            cancellation: &token,
+        },
         cli: &fixture.cli,
     };
     assert!(executor.run(&current).await.is_err());
@@ -655,10 +656,10 @@ async fn unreadable_account_key_and_fixed_csr_failures_are_checkpointed_before_s
             settings: &fixture.settings,
             store: &fixture.store,
             run: &fixture.run,
-            timing: RenewalTiming::Now,
-            automatic: false,
-            key_algorithm: None,
-            cancellation: Some(&token),
+            renewal: RenewalRun::Batch {
+                timing: RenewalTiming::Now,
+                cancellation: &token,
+            },
             cli: &fixture.cli,
         };
         assert!(executor.run(&current).await.is_err());
@@ -760,7 +761,7 @@ async fn daemon_skips_manual_methods_and_only_allowed_methods_enter_existing_tra
                 report.summary().failed,
                 1,
                 "{} should enter the transaction and fail at its unreachable fixture CA",
-                method.id()
+                method.as_str()
             );
             if method == ValidationMethod::DnsProvider {
                 let RenewalResult::Failed { message, .. } = &report.entries[0].result else {
@@ -852,7 +853,7 @@ impl LocalFixture {
         let req = IssueRequest {
             chain_selection: None,
             challenge: method.kind(),
-            solver_id: method.id().into(),
+            solver_id: method.as_str().into(),
             solver_config: config,
             name: CertificateName::new(name).unwrap(),
             identifiers: vec![aster_acme::identifier::Identifier::Dns(

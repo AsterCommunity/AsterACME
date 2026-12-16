@@ -2,7 +2,7 @@
 
 use crate::common::error::CliResult;
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 use toml_edit::{DocumentMut, Item, Table, value};
 
 /// Build an editable TOML document without persisting secrets or blanket terms consent.
@@ -102,7 +102,9 @@ fn parse(text: &str) -> CliResult<Config> {
     }
     crate::ca::resolve(document.config.ca, document.config.ca_directory.as_deref())?;
     if let Some(name) = &document.config.default_account
-        && !aster_acme_cli_storage::account::valid_account_name(name)
+        && name
+            .parse::<aster_acme_core::local_name::AccountName>()
+            .is_err()
     {
         return Err(
             "Invalid config.default_account: use 1–64 letters, digits, hyphens or underscores."
@@ -249,6 +251,54 @@ pub(crate) struct Config {
     pub(crate) max_polls: Option<u32>,
     pub(crate) poll_interval: Option<u64>,
     pub(crate) daemon_interval: Option<u64>,
+}
+
+/// Command-line values that override configuration for one invocation; `None`
+/// keeps the configured value or its default.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct LimitOverrides {
+    pub(crate) request_timeout: Option<u64>,
+    pub(crate) operation_timeout: Option<u64>,
+    pub(crate) max_polls: Option<u32>,
+    pub(crate) poll_interval: Option<u64>,
+}
+
+/// Effective request and operation limits. Ranges are checked where values
+/// enter: clap for arguments, [`parse`] for the configuration file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Limits {
+    /// One HTTP request.
+    pub(crate) request_timeout: Duration,
+    /// One certificate issue, resume or renew invocation.
+    pub(crate) operation_timeout: Duration,
+    /// CA order polls per certificate invocation.
+    pub(crate) max_polls: u32,
+    /// Local delay between CA polls; a valid Retry-After takes precedence.
+    pub(crate) poll_interval: Duration,
+}
+
+impl Config {
+    /// The one place where arguments, configuration and defaults combine.
+    pub(crate) fn limits(&self, overrides: &LimitOverrides) -> Limits {
+        Limits {
+            request_timeout: Duration::from_secs(
+                overrides
+                    .request_timeout
+                    .or(self.request_timeout)
+                    .unwrap_or(30),
+            ),
+            operation_timeout: Duration::from_secs(
+                overrides
+                    .operation_timeout
+                    .or(self.operation_timeout)
+                    .unwrap_or(600),
+            ),
+            max_polls: overrides.max_polls.or(self.max_polls).unwrap_or(30),
+            poll_interval: Duration::from_secs(
+                overrides.poll_interval.or(self.poll_interval).unwrap_or(5),
+            ),
+        }
+    }
 }
 
 /// Resolve platform paths like gcop-rs, keeping config and private state under one root.

@@ -78,14 +78,14 @@ impl<'a> RefreshCycle<'a> {
         let client = if let Some(client) = self.clients.get(&key) {
             client.clone()
         } else {
-            let result = tokio::select! {
-                biased;
-                () = execution.cancellation.cancelled() => Err(IssueError::Cancelled),
-                result = tokio::time::timeout_at(execution.deadline.into(), self.pool.discover(generation.record.directory.clone(), self.options.clone())) => match result {
-                    Ok(result) => result.map_err(IssueError::from),
-                    Err(_) => Err(IssueError::TimedOut),
-                },
-            };
+            let result = execution
+                .run(
+                    self.pool
+                        .discover(generation.record.directory.clone(), self.options.clone()),
+                )
+                .await
+                .map_err(IssueError::from)
+                .and_then(|result| result.map_err(IssueError::from));
             let client = match result {
                 Ok(client) => Arc::new(client),
                 Err(error) => {
@@ -211,18 +211,13 @@ async fn query(
     execution: &ExecutionContext,
 ) -> Result<crate::transport::AcmeResponse, IssueError> {
     for attempt in 0..3u32 {
-        let response = tokio::select! {
-            () = execution.cancellation.cancelled() => return Err(IssueError::Cancelled),
-            result = tokio::time::timeout_at(execution.deadline.into(), client.get(url)) => result.map_err(|_| IssueError::TimedOut)?,
-        };
+        let response = execution.run(client.get(url)).await?;
         match response {
             Ok(response) => return Ok(response),
             Err(error) if attempt < 2 && temporary(&error) => {
-                tokio::select! {
-                    () = execution.cancellation.cancelled() => return Err(IssueError::Cancelled),
-                    () = tokio::time::sleep_until(execution.deadline.into()) => return Err(IssueError::TimedOut),
-                    () = tokio::time::sleep(Duration::from_secs(1 << attempt)) => {}
-                }
+                execution
+                    .run(tokio::time::sleep(Duration::from_secs(1 << attempt)))
+                    .await?;
             }
             Err(error) => return Err(error.into()),
         }

@@ -120,7 +120,7 @@ pub(super) fn apply_receipts(
     let mut seen = std::collections::BTreeSet::new();
     let mut changed = false;
     for update in updates {
-        if !seen.insert(update.publication_id.as_str()) {
+        if !seen.insert(&update.publication_id) {
             return Err(IssueError::SolverContract(
                 "publication solver returned a duplicate receipt ID",
             ));
@@ -128,7 +128,7 @@ pub(super) fn apply_receipts(
         let auth = next
             .authorizations
             .iter_mut()
-            .find(|auth| auth.publication_id.as_deref() == Some(update.publication_id.as_str()))
+            .find(|auth| auth.publication_id.as_ref() == Some(&update.publication_id))
             .ok_or(IssueError::SolverContract(
                 "publication solver returned an unknown receipt ID",
             ))?;
@@ -241,12 +241,11 @@ pub(super) async fn cleanup_saved(
     let result = report.outcome;
     let expected = pending
         .iter()
-        .map(|publication| publication.publication_id.as_str())
+        .map(|publication| &publication.publication_id)
         .collect::<std::collections::BTreeSet<_>>();
     let completed = result
         .completed
         .iter()
-        .map(String::as_str)
         .collect::<std::collections::BTreeSet<_>>();
     if completed.len() != result.completed.len() || !completed.is_subset(&expected) {
         return Err(IssueError::SolverContract(
@@ -258,7 +257,7 @@ pub(super) async fn cleanup_saved(
         for auth in &mut next.authorizations {
             if auth
                 .publication_id
-                .as_deref()
+                .as_ref()
                 .is_some_and(|id| completed.contains(id))
             {
                 auth.cleanup_pending = false;
@@ -338,7 +337,7 @@ mod tests {
 
     fn update() -> PublicationReceiptUpdate {
         PublicationReceiptUpdate {
-            publication_id: "publication-1".into(),
+            publication_id: "publication-1".parse().unwrap(),
             receipt: PublicationReceipt {
                 record_id: "provider-record-1".into(),
                 effective_ttl_seconds: Some(120),
@@ -369,7 +368,7 @@ mod tests {
         let mut duplicate = update();
         duplicate.receipt.record_id = "second".into();
         let mut unknown = update();
-        unknown.publication_id = "unknown".into();
+        unknown.publication_id = "unknown".parse().unwrap();
         let mut empty_id = update();
         empty_id.receipt.record_id.clear();
         let mut long_id = update();

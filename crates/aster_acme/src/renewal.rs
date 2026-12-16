@@ -3,17 +3,16 @@
 pub mod admission;
 pub mod refresh;
 
-use crate::issuance::IssueError;
-use crate::issuance::{Generation, ViolationKind};
-use aster_acme_core::renewal::RenewalTiming;
-use aster_acme_core::renewal::{RenewalAction, renewal_action};
+use crate::issuance::certificate::{leaf_der, parse_leaf};
+use crate::issuance::{Generation, IssueError, ViolationKind};
+use aster_acme_core::renewal::{AriEndpoint, RenewalAction, RenewalTiming, renewal_action};
 use aster_acme_protocol::renewal::{RenewalInfo, SuggestedWindow};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use x509_parser::{extensions::ParsedExtension, pem::parse_x509_pem, prelude::FromDer as _};
+use x509_parser::extensions::ParsedExtension;
 
-use crate::renewal_calculation::fallback_renew_at;
+use crate::renewal_calculation::{Bounds, fallback_renew_at, sample_in};
 
 /// Whether a saved generation is eligible for a scheduled renewal at this instant:
 /// exactly when [`admission::evaluate`] admits it with `RenewalTiming::Scheduled`.
@@ -38,20 +37,28 @@ pub fn refresh_due(generation: &Generation, now: OffsetDateTime) -> bool {
         && record.renewal.as_ref().is_some_and(|plan| {
             now < plan.not_after
                 && matches!(
-                    renewal_action(plan.certificate_id.is_some(), plan.next_check_at, now),
+                    renewal_action(
+                        if plan.certificate_id.is_some() {
+                            AriEndpoint::Advertised
+                        } else {
+                            AriEndpoint::Unavailable
+                        },
+                        plan.next_check_at,
+                        now
+                    ),
                     RenewalAction::Query
                 )
         })
 }
 
-/// Provenance of a saved renewal time, independent of last-query success.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RenewalSource {
-    /// Uniformly sampled inside the CA's suggested window.
-    Ari,
-    /// Local randomized fallback derived from the certificate's validity interval.
-    Fallback,
+aster_forge_macros::str_enum! {
+    /// Provenance of a saved renewal time, independent of last-query success.
+    pub enum RenewalSource {
+        /// Uniformly sampled inside the CA's suggested window.
+        Ari => "ari",
+        /// Local randomized fallback derived from the certificate's validity interval.
+        Fallback => "fallback",
+    }
 }
 
 /// Durable per-certificate schedule; timestamps preserve [RFC 3339](https://datatracker.ietf.org/doc/html/rfc3339) precision on disk.
@@ -109,12 +116,9 @@ impl RenewalPlan {
     /// # Errors
     /// Rejects malformed certificates, duplicate extensions or empty validity intervals.
     pub fn from_certificate(chain: &[u8]) -> Result<Self, IssueError> {
-        let (_, pem) = parse_x509_pem(chain)
-            .map_err(|_| IssueError::InvalidInput("invalid renewal certificate PEM"))?;
-        let (_, cert) = x509_parser::certificate::X509Certificate::from_der(&pem.contents)
-            .map_err(|_| IssueError::InvalidInput("invalid renewal certificate DER"))?;
+        let der = leaf_der(chain)?;
+        let cert = parse_leaf(&der)?;
         let invalid = || IssueError::InvalidInput("invalid certificate renewal metadata");
-        cert.extensions_map().map_err(|_| invalid())?;
         let certificate_id = certificate_identifier(&cert);
         let not_before =
             OffsetDateTime::from_unix_timestamp(cert.validity().not_before.timestamp())
@@ -165,10 +169,15 @@ impl RenewalPlan {
         if self.suggested_window.as_ref() != Some(window) {
             // RFC 9773 §4.2 permits windows spanning certificate expiry.
             // Sample the usable prefix while retaining the original CA window.
-            self.renew_at = sample(&SuggestedWindow {
-                start: window.start,
-                end: window.end.min(self.not_after),
-            })?;
+            self.renew_at = sample_in(
+                window.start,
+                window.end.min(self.not_after),
+                Bounds::StartInclusive,
+            )?
+            .ok_or(IssueError::ProtocolViolation(
+                ViolationKind::RenewalInfo,
+                "empty ARI interval",
+            ))?;
         }
         self.source = RenewalSource::Ari;
         self.suggested_window = Some(info.suggested_window);
@@ -183,13 +192,8 @@ impl RenewalPlan {
 /// # Errors
 /// Rejects malformed certificates and duplicate extensions; expired leaves remain valid inputs.
 pub fn identifier_from_certificate(chain: &[u8]) -> Result<Option<String>, IssueError> {
-    let (_, pem) = parse_x509_pem(chain)
-        .map_err(|_| IssueError::InvalidInput("invalid renewal certificate PEM"))?;
-    let (_, cert) = x509_parser::certificate::X509Certificate::from_der(&pem.contents)
-        .map_err(|_| IssueError::InvalidInput("invalid renewal certificate DER"))?;
-    cert.extensions_map()
-        .map_err(|_| IssueError::InvalidInput("invalid certificate renewal metadata"))?;
-    Ok(certificate_identifier(&cert))
+    let der = leaf_der(chain)?;
+    Ok(certificate_identifier(&parse_leaf(&der)?))
 }
 
 fn certificate_identifier(cert: &x509_parser::certificate::X509Certificate<'_>) -> Option<String> {
@@ -207,41 +211,6 @@ fn certificate_identifier(cert: &x509_parser::certificate::X509Certificate<'_>) 
             }
             _ => None,
         })
-}
-
-// Rejection sampling avoids modulo bias, including for subsecond windows. RNG failure
-// keeps the durable fallback rather than choosing the same window start for every client.
-fn sample(window: &SuggestedWindow) -> Result<OffsetDateTime, IssueError> {
-    let width = u128::try_from((window.end - window.start).whole_nanoseconds()).map_err(|_| {
-        IssueError::ProtocolViolation(ViolationKind::RenewalInfo, "invalid ARI interval")
-    })?;
-    if width == 0 {
-        return Err(IssueError::ProtocolViolation(
-            ViolationKind::RenewalInfo,
-            "empty ARI interval",
-        ));
-    }
-    let threshold = width.wrapping_neg() % width;
-    loop {
-        let mut bytes = [0; 16];
-        aws_lc_rs::rand::fill(&mut bytes)
-            .map_err(|_| IssueError::InvalidInput("renewal randomness unavailable"))?;
-        let value = u128::from_be_bytes(bytes);
-        if value >= threshold {
-            let offset = i128::try_from(value % width).map_err(|_| {
-                IssueError::ProtocolViolation(
-                    ViolationKind::RenewalInfo,
-                    "invalid ARI interval width",
-                )
-            })?;
-            return OffsetDateTime::from_unix_timestamp_nanos(
-                window.start.unix_timestamp_nanos() + offset,
-            )
-            .map_err(|_| {
-                IssueError::ProtocolViolation(ViolationKind::RenewalInfo, "ARI time out of range")
-            });
-        }
-    }
 }
 
 #[cfg(test)]

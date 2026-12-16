@@ -7,7 +7,7 @@ use crate::{
     issuance::IssueError,
     solver::ExecutionContext,
     storage::revocation::RevocationSession,
-    transport::{AcmeClient, NotSent, SubmissionOutcome, TransportError, json_payload},
+    transport::{AcmeClient, NotSent, SubmissionOutcome, TransportError},
 };
 use aster_acme_core::revocation::{
     ReasonMatch, Revocation, RevocationAction, RevocationEffect, RevocationEvent,
@@ -69,27 +69,15 @@ pub enum RevocationError {
     Uncertain(#[source] TransportError),
 }
 
-/// Caller selection; never inferred from missing account files or a rejected request.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RevocationSigningMethod {
-    /// Authorize with an account kid.
-    #[default]
-    Account,
-    /// Authorize with the certificate public JWK.
-    CertificateKey,
-}
-
-impl RevocationSigningMethod {
-    /// Explicit choices shared by embedders and CLI parsers.
-    pub const ALL: [Self; 2] = [Self::Account, Self::CertificateKey];
-    /// Stable selection and diagnostic name.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Account => "account",
-            Self::CertificateKey => "certificate-key",
-        }
+aster_forge_macros::str_enum! {
+    /// Caller selection; never inferred from missing account files or a rejected request.
+    #[derive(Default)]
+    pub enum RevocationSigningMethod {
+        /// Authorize with an account kid.
+        #[default]
+        Account => "account",
+        /// Authorize with the certificate public JWK.
+        CertificateKey => "certificate-key",
     }
 }
 
@@ -266,10 +254,11 @@ impl RevocationService {
             .revoke_cert
             .as_ref()
             .ok_or(RevocationError::EndpointUnavailable)?;
-        let payload = json_payload(&RevocationRequest {
+        let payload = serde_json::to_vec(&RevocationRequest {
             certificate: URL_SAFE_NO_PAD.encode(&target.certificate_der),
             reason,
-        })?;
+        })
+        .map_err(TransportError::Json)?;
         let event = RevocationEvent::Requested {
             reason: reason_match(&saved, reason),
             binding: RevocationBinding {
@@ -287,9 +276,10 @@ impl RevocationService {
         }
         let intent = machine.persisted();
         let session: &dyn RevocationSession = session;
-        let outcome = bounded(
-            execution,
-            self.client.submit(
+        // A cancelled or timed-out submission is dropped mid-flight; its saved
+        // intent, if written, keeps the request pending.
+        let outcome = execution
+            .run(self.client.submit(
                 endpoint,
                 authority.signer,
                 authority.kid,
@@ -300,9 +290,9 @@ impl RevocationService {
                         .check()
                         .map_err(|_| IssueError::from(RevocationError::Interrupted))
                 },
-            ),
-        )
-        .await?;
+            ))
+            .await
+            .map_err(|_| IssueError::from(RevocationError::Interrupted))?;
         let (event, failure) = classify(outcome);
         let (machine, effect) = next(machine, event).map_err(RevocationError::from)?;
         let record = machine.persisted();
@@ -370,24 +360,6 @@ fn classify(
         }
         SubmissionOutcome::Deferred(error) | SubmissionOutcome::Unknown(error) => {
             (RevocationEvent::Unknown, Some(Failure::Remote(error)))
-        }
-    }
-}
-
-/// A cancelled or timed-out submission is dropped mid-flight; its saved intent,
-/// if written, keeps the request pending.
-async fn bounded<T>(
-    execution: &ExecutionContext,
-    future: impl std::future::Future<Output = T>,
-) -> Result<T, IssueError> {
-    execution
-        .check()
-        .map_err(|_| RevocationError::Interrupted)?;
-    tokio::select! {
-        biased;
-        () = execution.cancellation.cancelled() => Err(RevocationError::Interrupted.into()),
-        result = tokio::time::timeout_at(execution.deadline.into(), future) => {
-            result.map_err(|_| RevocationError::Interrupted.into())
         }
     }
 }

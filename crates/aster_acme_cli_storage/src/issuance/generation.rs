@@ -12,7 +12,6 @@ use aster_acme::renewal::admission::{RenewalAdmission, RenewalRequest, evaluate}
 use aster_acme::storage::issuance::{
     CertStoreError, RenewalPreparation, StaleState, StoreEntry, StoreFile, StoreLimit,
 };
-use aster_acme_core::workflow::{IssuancePhase, SubmissionState};
 use std::path::Path;
 
 impl CliIssueStore {
@@ -83,7 +82,7 @@ impl CliIssueStore {
             let generations = read_generations(&slot, &name)?;
             if generations
                 .iter()
-                .any(|record| !config.cert.matches_record(record))
+                .any(|record| config.cert.identity() != record.definition_identity())
             {
                 return Err(corrupt(
                     StoreFile::Configuration,
@@ -162,43 +161,13 @@ fn start_generation(
     }
     let operation_id = new_operation_id()?;
     let material = certificate::generate(&request.identifiers, request.key_algorithm)?;
-    let record = IssueRecord {
-        renewal_of,
-        solver_id: request.solver_id,
-        challenge: request.challenge,
-        solver_config: request.solver_config,
+    let record = IssueRecord::initial(
+        request,
+        account,
         operation_id,
-        name: request.name,
-        created_at: time::OffsetDateTime::now_utc(),
-        account_name: request.account_name,
-        account_id: account.account_id.clone(),
-        directory: account.directory_url.clone(),
-        account_url: account
-            .account_url
-            .clone()
-            .ok_or_else(|| corrupt(StoreFile::Journal, "the account URL is missing"))?,
-        account_thumbprint: account.key_thumbprint.clone(),
-        key_algorithm: request.key_algorithm,
-        profile: request.profile,
-        chain_selection: request.chain_selection,
-        selected_chain: None,
-        chain_fallback: None,
-        identifiers: request.identifiers,
-        phase: IssuancePhase::CreatingOrder,
-        new_order_intent_saved: false,
-        creation_failure: None,
-        submitted_replaces: None,
-        order_url: None,
-        order: None,
-        authorizations: Vec::new(),
-        finalize_submitted: SubmissionState::NotSubmitted,
-        finalize_rejection: None,
-        next_poll_at: None,
-        poll_wait_source: None,
-        renewal: None,
-        renewal_retry: None,
-        revocation: aster_acme::revocation::RevocationRecord::default(),
-    };
+        renewal_of,
+        time::OffsetDateTime::now_utc(),
+    )?;
     let generation = slot.join(record.generation_name());
     fs::create_dir(&generation).map_err(|_| io_error(StoreFile::Generation, "cannot create it"))?;
     crate::state_file::prepare_directory(&generation).map_err(file_error(StoreFile::Generation))?;

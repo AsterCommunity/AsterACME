@@ -57,7 +57,10 @@ pub(in crate::commands::cert) fn provider_configuration(
     let Some(provider_instance_id) = provider else {
         return Err(InputError("dns_provider requires --provider <PROFILE>"));
     };
-    if !aster_acme_cli_storage::account::valid_account_name(provider_instance_id) {
+    if provider_instance_id
+        .parse::<aster_acme_core::local_name::ProviderName>()
+        .is_err()
+    {
         return Err(InputError("invalid DNS provider profile name"));
     }
     serde_json::to_value(DnsProviderConfig {

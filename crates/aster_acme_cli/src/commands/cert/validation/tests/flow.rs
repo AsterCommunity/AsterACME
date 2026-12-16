@@ -187,7 +187,7 @@ impl Fixture {
             key_algorithm: aster_acme::crypto::key_algorithm::KeyAlgorithm::EcdsaP256,
             account_name: "default".into(),
             challenge: implementation.kind(),
-            solver_id: implementation.id().into(),
+            solver_id: implementation.as_str().into(),
             solver_config,
         };
         let session = store.create(&request, &account).await.unwrap();

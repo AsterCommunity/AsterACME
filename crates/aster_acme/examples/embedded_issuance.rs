@@ -39,7 +39,7 @@ use std::{
 };
 
 use aster_acme::{
-    account::{AccountRecord, AccountService, AccountTimes, RegistrationOptions},
+    account::{AccountRecord, AccountService, RegistrationOptions},
     challenge::{ChallengeKind, ChallengeMaterial},
     crypto::{JwsSigner, key::SoftwareSigningKey, key_algorithm::KeyAlgorithm},
     identifier::Identifier,
@@ -61,10 +61,7 @@ use aster_acme::{
     },
     transport::{HttpPool, TransportOptions},
 };
-use aster_acme_core::{
-    account::{AccountRecordState, DeactivationState},
-    workflow::{IssuancePhase, SubmissionState},
-};
+use aster_acme_core::workflow::IssuancePhase;
 use aster_acme_protocol::{directory::Directory, url::AcmeUrl};
 use async_trait::async_trait;
 use clap::Parser;
@@ -190,24 +187,7 @@ impl AccountKeyStore for EmbeddedAccountStore {
                 .jwk()
                 .and_then(|jwk| jwk.thumbprint())
                 .map_err(|_| account_store_error("account key identity is unavailable"))?;
-            let record = AccountRecord {
-                key_algorithm: signer.algorithm(),
-                user_agent: None,
-                times: AccountTimes::default(),
-                account_id: AccountRecord::stable_id(directory, &thumbprint),
-                directory_url: directory.clone(),
-                key_thumbprint: thumbprint,
-                account_url: None,
-                contacts: Vec::new(),
-                server_contacts: None,
-                last_status: None,
-                deactivation: DeactivationState::NotRequested,
-                key_rotation: None,
-                accepted_terms_url: None,
-                preferred_profile: None,
-                auto_accept_terms_updates: false,
-                state: AccountRecordState::RegistrationPending,
-            };
+            let record = AccountRecord::pending(directory.clone(), signer.algorithm(), thumbprint);
             *self
                 .record
                 .lock()
@@ -433,9 +413,6 @@ impl IssueStore for EmbeddedIssueStore {
         account: &AccountRecord,
     ) -> Result<Box<dyn IssueSession>, IssueError> {
         request.validate()?;
-        let account_url = account.account_url.clone().ok_or(IssueError::InvalidInput(
-            "registered account URL is missing",
-        ))?;
         // Key and CSR are generated once per operation and retained with its journal.
         let material = certificate::generate(&request.identifiers, request.key_algorithm)?;
         let sequence = NEXT_OPERATION_ID.fetch_add(1, Ordering::Relaxed);
@@ -443,40 +420,13 @@ impl IssueStore for EmbeddedIssueStore {
             "{}-{sequence}",
             time::OffsetDateTime::now_utc().unix_timestamp_nanos()
         );
-        let record = IssueRecord {
-            chain_selection: request.chain_selection.clone(),
-            selected_chain: None,
-            chain_fallback: None,
-            challenge: request.challenge,
-            solver_config: request.solver_config.clone(),
-            renewal_of: None,
-            solver_id: request.solver_id.clone(),
-            operation_id: operation_id.clone(),
-            name: request.name.clone(),
-            created_at: time::OffsetDateTime::now_utc(),
-            account_name: request.account_name.clone(),
-            account_id: account.account_id.clone(),
-            directory: account.directory_url.clone(),
-            account_url,
-            account_thumbprint: account.key_thumbprint.clone(),
-            key_algorithm: request.key_algorithm,
-            profile: request.profile.clone(),
-            identifiers: request.identifiers.clone(),
-            phase: IssuancePhase::CreatingOrder,
-            new_order_intent_saved: false,
-            creation_failure: None,
-            submitted_replaces: None,
-            order_url: None,
-            order: None,
-            authorizations: Vec::new(),
-            finalize_submitted: SubmissionState::NotSubmitted,
-            finalize_rejection: None,
-            next_poll_at: None,
-            poll_wait_source: None,
-            revocation: aster_acme::revocation::RevocationRecord::default(),
-            renewal: None,
-            renewal_retry: None,
-        };
+        let record = IssueRecord::initial(
+            request.clone(),
+            account,
+            operation_id.clone(),
+            None,
+            time::OffsetDateTime::now_utc(),
+        )?;
         let mut generations = self
             .generations
             .lock()
@@ -720,7 +670,7 @@ impl IssueObserver for ProgressPrinter {
     fn observe(&self, event: &IssueEvent) {
         let message = match event {
             IssueEvent::CreatingOrder { method, .. } => {
-                format!("creating {} order", method.name())
+                format!("creating {} order", method.as_str().to_ascii_uppercase())
             }
             IssueEvent::OrderCreated { .. } => "order created".to_owned(),
             IssueEvent::OrderObserved { status } => format!("order status: {status:?}"),
@@ -731,7 +681,7 @@ impl IssueObserver for ProgressPrinter {
                 format!("{count} publication(s) required")
             }
             IssueEvent::PublicationReady { method } => {
-                format!("{} publication ready", method.name())
+                format!("{} publication ready", method.as_str().to_ascii_uppercase())
             }
             IssueEvent::CleanupPending => "cleanup pending".to_owned(),
             IssueEvent::ValidationSubmitted { identifier } => {

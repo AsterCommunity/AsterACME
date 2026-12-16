@@ -71,17 +71,15 @@ impl OperationFactory for Cloudflare {
             ProviderAction::Present(record) => record,
             ProviderAction::Cleanup(request) => &request.record,
         };
-        if record.publication_id.is_empty()
-            || record.publication_id.len() > 90
-            || !record
-                .publication_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        // The marker is stored as the record comment, which Cloudflare caps at
+        // 100 characters on Free plans (500 on paid plans):
+        // https://developers.cloudflare.com/dns/manage-dns-records/reference/record-attributes/
+        if publication(&record.publication_id).len() > 100
             || record.value.is_empty()
             || record.value.len() > 255
         {
             return Err(configuration_error(
-                "invalid Cloudflare publication identity or TXT value",
+                "Cloudflare record comment or TXT value is too long",
             ));
         }
         Ok(Box::new(Operation {

@@ -16,37 +16,22 @@ pub mod dns_persist;
 pub mod http01;
 pub mod tls_alpn01;
 
-/// Known executable challenge methods; a solver must also be registered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ChallengeKind {
-    /// HTTP-01 response.
-    #[serde(rename = "http-01")]
-    Http01,
-    /// DNS-01 TXT response.
-    #[serde(rename = "dns-01")]
-    Dns01,
-    /// Persistent DNS TXT response ([draft-ietf-acme-dns-persist-02](https://datatracker.ietf.org/doc/html/draft-ietf-acme-dns-persist-02)).
-    #[serde(rename = "dns-persist-01")]
-    DnsPersist01,
-    /// TLS-ALPN-01 response (contract only until a solver is supplied).
-    #[serde(rename = "tls-alpn-01")]
-    TlsAlpn01,
+aster_forge_macros::str_enum! {
+    /// Known executable challenge methods; a solver must also be registered.
+    /// The value is the ACME challenge type, saved in definitions and journals.
+    pub enum ChallengeKind {
+        /// HTTP-01 response.
+        Http01 => "http-01",
+        /// DNS-01 TXT response.
+        Dns01 => "dns-01",
+        /// Persistent DNS TXT response ([draft-ietf-acme-dns-persist-02](https://datatracker.ietf.org/doc/html/draft-ietf-acme-dns-persist-02)).
+        DnsPersist01 => "dns-persist-01",
+        /// TLS-ALPN-01 response (contract only until a solver is supplied).
+        TlsAlpn01 => "tls-alpn-01",
+    }
 }
 
 impl ChallengeKind {
-    /// ACME wire label ([RFC 8555 §8](https://www.rfc-editor.org/rfc/rfc8555.html#section-8)),
-    /// identical to the serialized form. Products choose their own display spelling.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Dns01 => "dns-01",
-            Self::DnsPersist01 => "dns-persist-01",
-            Self::Http01 => "http-01",
-            Self::TlsAlpn01 => "tls-alpn-01",
-        }
-    }
-
     /// Whether this method can validate wildcard DNS identifiers.
     #[must_use]
     pub fn supports_wildcards(self) -> bool {

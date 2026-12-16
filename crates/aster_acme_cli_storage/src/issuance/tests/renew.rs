@@ -158,7 +158,7 @@ async fn renewed_generation_keeps_the_managed_definition_and_rejects_changed_acc
 #[tokio::test]
 async fn certificate_algorithm_is_fixed_in_definition_journal_recovery_and_new_renewal_material() {
     use aster_acme::crypto::key_algorithm::KeyAlgorithm;
-    for algorithm in KeyAlgorithm::ALL {
+    for algorithm in KeyAlgorithm::ALL.iter().copied() {
         let fixture = fixture().await;
         let mut requested = request();
         requested.key_algorithm = algorithm;

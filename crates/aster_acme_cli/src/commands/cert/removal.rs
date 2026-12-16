@@ -1,9 +1,6 @@
 //! Local-only certificate removal: resolve a name, validate under lease, confirm and delete.
 use crate::commands::cert::{args::SavedTargetArgs, selection};
-use crate::{
-    commands::account::args::AccountArgs,
-    common::{args::LocalArgs, context::CliSettings, error::CliResult, terminal},
-};
+use crate::common::{args::LocalArgs, context::CliSettings, error::CliResult, terminal};
 use aster_acme::storage::issuance::IssueStore;
 use aster_acme::storage::query::IssueQuery;
 use aster_acme_cli_storage::issuance::{
@@ -20,12 +17,7 @@ pub(super) async fn execute(
     local: LocalArgs,
     cli: &crate::common::context::CommandContext,
 ) -> CliResult<crate::commands::cert::report::CertificateReport> {
-    let settings = CliSettings::load(&AccountArgs {
-        data_dir: local.data_dir.clone(),
-        json: local.json,
-        ..AccountArgs::default()
-    })
-    .await?;
+    let settings = CliSettings::load(local.data_dir.as_deref()).await?;
     let store = CliIssueStore::new(settings.data_dir);
     let explicit = target
         .identity

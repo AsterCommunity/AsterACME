@@ -189,10 +189,14 @@ async fn wait<T>(
     if Instant::now() >= deadline {
         return Ok(None);
     }
-    let result = tokio::select! {
-        biased;
-        () = execution.cancellation.cancelled() => return Err(Error::Interrupted),
-        result = tokio::time::timeout_at(deadline.min(execution.deadline).into(), future) => result.ok(),
+    // The advisory budget may end before the invocation deadline; only the
+    // invocation's own cancellation or deadline interrupts the caller.
+    let result = match execution
+        .run(tokio::time::timeout_at(deadline.into(), future))
+        .await
+    {
+        Ok(result) => result.ok(),
+        Err(_) => return Err(Error::Interrupted),
     };
     execution.check().map_err(|_| Error::Interrupted)?;
     Ok(result)

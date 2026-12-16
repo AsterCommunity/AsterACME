@@ -97,7 +97,131 @@ pub struct IssueRecord {
     pub renewal_retry: Option<RenewalRetryState>,
 }
 
+/// What a managed certificate definition fixes for every one of its generations.
+/// The certificate key algorithm is deliberately absent: an explicit algorithm
+/// change keeps its own choice until that generation is promoted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DefinitionIdentity<'a> {
+    /// Long-lived certificate name.
+    pub name: &'a CertificateName,
+    /// Ordered canonical identifiers.
+    pub identifiers: &'a [Identifier],
+    /// Selected CA profile.
+    pub profile: Option<&'a str>,
+    /// Local account binding.
+    pub account_name: &'a str,
+    /// Stable account identity.
+    pub account_id: &'a str,
+    /// Bound directory.
+    pub directory: &'a AcmeUrl,
+    /// Verification method.
+    pub challenge: crate::challenge::ChallengeKind,
+    /// Publication adapter identity.
+    pub solver_id: &'a str,
+    /// Publication adapter configuration.
+    pub solver_config: &'a serde_json::Value,
+}
+
+/// Everything that never changes after a generation is created; any difference
+/// means a journal belongs to another generation or was edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GenerationIdentity<'a> {
+    /// The definition this generation was created for.
+    pub definition: DefinitionIdentity<'a>,
+    /// Unique operation ID.
+    pub operation_id: &'a str,
+    /// Local creation time.
+    pub created_at: time::OffsetDateTime,
+    /// Account URL used as `kid`.
+    pub account_url: &'a AcmeUrl,
+    /// Account key thumbprint behind the key authorizations.
+    pub account_thumbprint: &'a str,
+    /// Renewal predecessor.
+    pub renewal_of: Option<&'a RenewalPredecessor>,
+    /// Certificate key algorithm.
+    pub key_algorithm: crate::crypto::key_algorithm::KeyAlgorithm,
+}
+
 impl IssueRecord {
+    /// The journal state of a new generation before `newOrder` is sent.
+    ///
+    /// # Errors
+    /// Rejects an account that has not been registered with the CA.
+    pub fn initial(
+        request: IssueRequest,
+        account: &AccountRecord,
+        operation_id: String,
+        renewal_of: Option<RenewalPredecessor>,
+        now: time::OffsetDateTime,
+    ) -> Result<Self, IssueError> {
+        Ok(Self {
+            challenge: request.challenge,
+            solver_config: request.solver_config,
+            renewal_of,
+            solver_id: request.solver_id,
+            operation_id,
+            name: request.name,
+            created_at: now,
+            account_name: request.account_name,
+            account_id: account.account_id.clone(),
+            directory: account.directory_url.clone(),
+            account_url: account.account_url.clone().ok_or(IssueError::InvalidInput(
+                "registered account URL is missing",
+            ))?,
+            account_thumbprint: account.key_thumbprint.clone(),
+            key_algorithm: request.key_algorithm,
+            profile: request.profile,
+            chain_selection: request.chain_selection,
+            selected_chain: None,
+            chain_fallback: None,
+            identifiers: request.identifiers,
+            phase: IssuancePhase::CreatingOrder,
+            new_order_intent_saved: false,
+            creation_failure: None,
+            submitted_replaces: None,
+            order_url: None,
+            order: None,
+            authorizations: Vec::new(),
+            finalize_submitted: SubmissionState::NotSubmitted,
+            finalize_rejection: None,
+            next_poll_at: None,
+            poll_wait_source: None,
+            revocation: crate::revocation::RevocationRecord::default(),
+            renewal: None,
+            renewal_retry: None,
+        })
+    }
+
+    /// The definition fields this generation must share with its certificate.
+    #[must_use]
+    pub fn definition_identity(&self) -> DefinitionIdentity<'_> {
+        DefinitionIdentity {
+            name: &self.name,
+            identifiers: &self.identifiers,
+            profile: self.profile.as_deref(),
+            account_name: &self.account_name,
+            account_id: &self.account_id,
+            directory: &self.directory,
+            challenge: self.challenge,
+            solver_id: &self.solver_id,
+            solver_config: &self.solver_config,
+        }
+    }
+
+    /// The fields fixed when this generation was created.
+    #[must_use]
+    pub fn generation_identity(&self) -> GenerationIdentity<'_> {
+        GenerationIdentity {
+            definition: self.definition_identity(),
+            operation_id: &self.operation_id,
+            created_at: self.created_at,
+            account_url: &self.account_url,
+            account_thumbprint: &self.account_thumbprint,
+            renewal_of: self.renewal_of.as_ref(),
+            key_algorithm: self.key_algorithm,
+        }
+    }
+
     /// Long-lived publication carried forward from the confirmed generation.
     /// Current observations replace the same method-owned publication scope;
     /// unrefreshed scopes survive CA authorization reuse without history growth.

@@ -85,12 +85,12 @@ fn cli_overrides_config_and_missing_config_uses_defaults() {
         config_path: "config.toml".into(),
         data_dir: ".".into(),
     };
-    let defaults = parse(&[]).options(&settings);
+    let defaults = parse(&[]).options(&settings).unwrap();
     assert_eq!(defaults.transport.request_timeout.as_secs(), 30);
     assert_eq!(defaults.certificate_timeout.as_secs(), 600);
     settings.config.request_timeout = Some(12);
     settings.config.operation_timeout = Some(45);
-    let configured = parse(&[]).options(&settings);
+    let configured = parse(&[]).options(&settings).unwrap();
     assert_eq!(configured.transport.request_timeout.as_secs(), 12);
     assert_eq!(configured.certificate_timeout.as_secs(), 45);
     let overridden = parse(&[
@@ -105,7 +105,8 @@ fn cli_overrides_config_and_missing_config_uses_defaults() {
         "--user-agent",
         "host/1",
     ])
-    .options(&settings);
+    .options(&settings)
+    .unwrap();
     assert_eq!(overridden.transport.request_timeout.as_secs(), 1);
     assert_eq!(overridden.certificate_timeout.as_secs(), 86400);
     assert_eq!(
@@ -362,5 +363,44 @@ fn streamed_report_matches_standalone_document_for_every_ari_outcome() {
         assert_eq!(streamed["report"], standalone);
         assert_eq!(streamed["cycle"], 42);
         assert_eq!(stderr.text(), "");
+    }
+}
+
+#[test]
+fn daemon_http_settings_are_refused_like_every_foreground_command() {
+    let settings = CliSettings {
+        config: Config::default(),
+        config_path: "config.toml".into(),
+        data_dir: ".".into(),
+    };
+    let Err(daemon) = parse(&["--user-agent", "bad\u{1}agent"]).options(&settings) else {
+        panic!("the daemon accepted an invalid User-Agent");
+    };
+    let foreground = crate::common::context::http_options(
+        &settings.config,
+        &crate::common::args::HttpArgs {
+            user_agent: Some("bad\u{1}agent".into()),
+            request_timeout: None,
+        },
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(daemon.to_string(), foreground.to_string());
+    let daemon: &[&str] = &["aster-acme", "daemon", "run-once", "--request-timeout", "0"];
+    let renew: &[&str] = &[
+        "aster-acme",
+        "cert",
+        "renew",
+        "--all",
+        "--request-timeout",
+        "0",
+    ];
+    for command in [daemon, renew] {
+        assert_eq!(
+            Args::try_parse_from(command)
+                .err()
+                .map(|error| error.kind()),
+            Some(clap::error::ErrorKind::ValueValidation)
+        );
     }
 }

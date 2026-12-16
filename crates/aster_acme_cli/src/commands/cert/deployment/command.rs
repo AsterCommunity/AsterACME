@@ -1,6 +1,5 @@
 //! Deployment command stage.
 
-use crate::commands::account::args::AccountArgs;
 use crate::commands::cert::deployment::automatic::run_selected;
 use crate::commands::cert::deployment::configuration::{
     binding_id, complete_add, definition, remove_id, select_certificate, select_targets, update,
@@ -31,17 +30,12 @@ pub(in crate::commands::cert) async fn execute(
     execute_inner(args, cli, &execution).await
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Keep deployment subcommand dispatch together"
-)]
 pub(super) async fn execute_inner(
     args: DeployArgs,
     cli: &crate::common::context::CommandContext,
     execution: &Execution,
 ) -> CliResult<crate::commands::cert::report::CertificateReport> {
-    let options: AccountArgs = args.local().clone().into();
-    let settings = CliSettings::load(&options).await?;
+    let settings = CliSettings::load(args.local().data_dir.as_deref()).await?;
     let store = CliIssueStore::new(settings.data_dir);
     let managing = matches!(
         args.command,

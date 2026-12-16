@@ -1,21 +1,18 @@
 //! Host adapter for finite and resident, noninteractive maintenance cycles.
+use crate::config::LimitOverrides;
 use crate::{
-    commands::account::args::AccountArgs,
-    commands::cert::args::RunArgs,
+    commands::cert::execute::RunInput,
     common::{
         args::{HttpArgs, LocalArgs},
-        context::{CliSettings, CommandContext},
+        context::{CliSettings, CommandContext, http_options},
         error::CliResult,
         output::MessageKind,
         session::{ExitStatus, OutputSession},
         signal::InterruptGuard,
     },
 };
-use aster_acme::{
-    maintenance::{self, Observer, Options, Outcome, Report},
-    renewal::refresh::RefreshStatus,
-    transport::TransportOptions,
-};
+use aster_acme::maintenance::{self, Observer, Options, Outcome, Report};
+use aster_acme::renewal::refresh::RefreshStatus;
 use aster_acme_cli_storage::issuance::CliIssueStore;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -70,24 +67,30 @@ pub(crate) struct RunOnceArgs {
     pub(crate) max_polls: Option<u32>,
 }
 impl RunOnceArgs {
-    fn options(&self, settings: &CliSettings) -> Options {
-        Options {
-            transport: TransportOptions {
-                request_timeout: Duration::from_secs(
-                    self.http
-                        .request_timeout
-                        .or(settings.config.request_timeout)
-                        .unwrap_or(30),
-                ),
-                user_agent: self.http.user_agent.clone(),
-                ..TransportOptions::default()
+    /// Renewals reuse the certificate transaction; the daemon never prompts.
+    fn input(&self) -> RunInput {
+        RunInput {
+            http: self.http.clone(),
+            limits: LimitOverrides {
+                request_timeout: self.http.request_timeout,
+                operation_timeout: self.operation_timeout,
+                max_polls: self.max_polls,
+                poll_interval: self.poll_interval,
             },
-            certificate_timeout: Duration::from_secs(
-                self.operation_timeout
-                    .or(settings.config.operation_timeout)
-                    .unwrap_or(600),
-            ),
+            json: self.local.json,
+            yes: true,
         }
+    }
+
+    /// The ARI pass uses the same HTTP policy and validation as every command.
+    fn options(&self, settings: &CliSettings) -> CliResult<Options> {
+        Ok(Options {
+            transport: http_options(&settings.config, &self.http, None)?,
+            certificate_timeout: settings
+                .config
+                .limits(&self.input().limits)
+                .operation_timeout,
+        })
     }
 }
 
@@ -123,12 +126,7 @@ pub(crate) async fn execute(
 }
 
 async fn execute_once(args: RunOnceArgs, cli: &CommandContext) -> CliResult<DaemonReport> {
-    let settings = CliSettings::load(&AccountArgs {
-        data_dir: args.local.data_dir.clone(),
-        json: args.local.json,
-        ..AccountArgs::default()
-    })
-    .await?;
+    let settings = CliSettings::load(args.local.data_dir.as_deref()).await?;
     let store = CliIssueStore::new(settings.data_dir.clone());
     let cancellation = CancellationToken::new();
     let _signal = InterruptGuard::daemon(cancellation.clone());
@@ -142,15 +140,8 @@ async fn execute_cycle(
     cli: &CommandContext,
     cancellation: &CancellationToken,
 ) -> CliResult<DaemonReport> {
-    let options = args.options(settings);
-    let renewal_run = RunArgs {
-        poll_interval: args.poll_interval,
-        max_polls: args.max_polls,
-        yes: true,
-        operation_timeout: args.operation_timeout,
-        http: args.http.clone(),
-        local: args.local.clone(),
-    };
+    let options = args.options(settings)?;
+    let renewal_run = args.input();
     let tasks = CliAutomaticTasks {
         settings: settings.clone(),
         store,
@@ -185,7 +176,7 @@ async fn execute_cycle(
 struct CliAutomaticTasks<'a> {
     settings: CliSettings,
     store: &'a CliIssueStore,
-    run: &'a RunArgs,
+    run: &'a RunInput,
     timeout: Duration,
     cli: &'a CommandContext,
 }

@@ -2,6 +2,7 @@
 use aster_acme::storage::account::{
     AccountKeyStore, AccountLease, AccountStore, AccountStoreError, AccountStoreErrorKind,
 };
+use aster_acme_core::local_name::AccountName;
 use aster_acme_protocol::url::AcmeUrl;
 
 use aster_acme::{
@@ -38,7 +39,7 @@ impl CliAccountStore {
     /// # Errors
     /// Rejects invalid names, symlinks, non-directories and I/O failures.
     pub fn open(root: impl Into<PathBuf>, name: &str) -> Result<Self, AccountStoreError> {
-        if !valid_account_name(name) {
+        if name.parse::<AccountName>().is_err() {
             return Err(store_error("invalid account name"));
         }
         let root = root.into();
@@ -217,17 +218,7 @@ impl AccountKeyStore for CliAccountStore {
                 Err(FileError::NotFound) if create && previous.is_none() => {
                     let key = SoftwareSigningKey::generate(requested.unwrap_or_default()).map_err(|_| store_error("cannot generate account key"))?;
                     let thumbprint = key.jwk().and_then(|jwk| jwk.thumbprint()).map_err(|_| store_error("cannot identify account key"))?;
-                    let record = AccountRecord {
-            key_algorithm: key.algorithm(),
-            user_agent: None, times: aster_acme::account::AccountTimes::default(),                        account_id: AccountRecord::stable_id(&directory, &thumbprint), directory_url: directory,
-                        key_thumbprint: thumbprint, account_url: None, contacts: Vec::new(),
-                        server_contacts: None,
-last_status: None,
-deactivation: aster_acme_core::account::DeactivationState::NotRequested, key_rotation: None, accepted_terms_url: None,
-                        preferred_profile: None,
-                        auto_accept_terms_updates: false,
-                        state: aster_acme_core::account::AccountRecordState::RegistrationPending,
-                    };
+                    let record = AccountRecord::pending(directory, key.algorithm(), thumbprint);
                     // The record replaces a separate initialization marker. A crash after
                     // this write leaves a missing-key error, never a silently new identity.
                     write_record(&metadata, &record)?;
@@ -295,17 +286,6 @@ pub(crate) fn store_error(message: &str) -> AccountStoreError {
 /// Name the account file or step in a typed file failure.
 pub(crate) fn file_error(context: &'static str) -> impl Fn(FileError) -> AccountStoreError {
     move |error| store_error(&format!("{context}: {error}"))
-}
-
-/// Account names are 1–64 ASCII letters, digits, hyphens or underscores.
-/// Shared by the file adapter and CLI prompts so path validation has one owner.
-#[must_use]
-pub fn valid_account_name(name: &str) -> bool {
-    aster_acme_core::local_name::valid_component(name)
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
 #[cfg(test)]

@@ -85,10 +85,13 @@ mod tests {
         use aster_acme_protocol::problem::Problem;
         use std::mem::size_of;
         println!(
-            "AccountReport={} CertificateReport={} CommandReport={} IssueRecord={} IssueOutcome={} Problem={} TransportError={} RenewalPreparation={}",
+            "AccountReport={} CertificateReport={} CommandReport={} DaemonReport={} ProviderReport={} ProfileView={} IssueRecord={} IssueOutcome={} Problem={} TransportError={} RenewalPreparation={}",
             size_of::<account::report::AccountReport>(),
             size_of::<cert::report::CertificateReport>(),
             size_of::<CommandReport>(),
+            size_of::<daemon::DaemonReport>(),
+            size_of::<provider::report::ProviderReport>(),
+            size_of::<provider::report::ProfileView>(),
             size_of::<IssueRecord>(),
             size_of::<IssueOutcome>(),
             size_of::<Problem>(),
@@ -96,6 +99,19 @@ mod tests {
             size_of::<RenewalPreparation>()
         );
         assert!(size_of::<CommandReport>() < size_of::<account::report::AccountReport>() / 2);
+        // Platform-independent form of the same intent: no inline variant may
+        // outgrow the certificate and maintenance reports, and a provider
+        // report keeps its profile snapshot behind a pointer. Path buffers are
+        // wider on Windows, so a ratio against another snapshot alone can pass
+        // on Unix and fail there.
+        let inline = size_of::<cert::report::CertificateReport>()
+            .max(size_of::<daemon::DaemonReport>())
+            .max(size_of::<daemon::DaemonStopped>());
+        assert!(size_of::<CommandReport>() <= inline + size_of::<usize>());
+        assert!(
+            size_of::<provider::report::ProviderReport>()
+                < size_of::<provider::report::ProfileView>() / 2
+        );
         assert!(size_of::<cert::report::CertificateReport>() < size_of::<IssueRecord>() / 2);
         assert!(size_of::<IssueOutcome>() < size_of::<IssueRecord>() / 2);
         assert!(size_of::<RenewalPreparation>() < size_of::<IssueRecord>() / 2);

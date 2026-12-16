@@ -11,19 +11,46 @@ pub enum RenewalAction {
     Query,
 }
 
+/// Whether ARI can be queried for a certificate at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AriEndpoint {
+    /// The CA advertises `renewalInfo` and the certificate has an ARI identifier.
+    Advertised,
+    /// No endpoint or no certificate identifier; the fallback schedule stays.
+    Unavailable,
+}
+
 /// Decide from persisted observations without performing I/O or consulting a clock.
 /// Both times must use the same ordered representation; callers retain their precision.
 #[must_use]
 pub fn renewal_action<T: Ord + Copy>(
-    available: bool,
+    endpoint: AriEndpoint,
     next_check: Option<T>,
     now: T,
 ) -> RenewalAction {
-    match (available, next_check) {
-        (false, _) => RenewalAction::Unavailable,
-        (true, Some(at)) if at > now => RenewalAction::Wait,
-        (true, Some(_) | None) => RenewalAction::Query,
+    match (endpoint, next_check) {
+        (AriEndpoint::Unavailable, _) => RenewalAction::Unavailable,
+        (AriEndpoint::Advertised, Some(at)) if at > now => RenewalAction::Wait,
+        (AriEndpoint::Advertised, Some(_) | None) => RenewalAction::Query,
     }
+}
+
+/// Whether a durable renewal of this certificate is already in progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingRenewal {
+    /// No unfinished renewal generation exists.
+    Absent,
+    /// An unfinished renewal generation can be resumed.
+    Exists,
+}
+
+/// What the last renewal attempt left behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryEvidence {
+    /// Its outcome is known; ordinary delays apply.
+    Clear,
+    /// A mutation outcome is unknown and must not be replayed automatically.
+    Uncertain,
 }
 
 /// Decision for one explicit renewal invocation; I/O and clocks stay outside core.
@@ -66,7 +93,7 @@ pub const fn renewal_retry_delay_seconds(failure_count: u32) -> i64 {
 /// uncertain revocation. Confirmed revoked certificates require an explicit early request.
 #[must_use]
 pub fn renewal_decision<T: Ord + Copy>(
-    pending: bool,
+    pending: PendingRenewal,
     revocation: crate::revocation::RevocationState,
     renew_at: T,
     now: T,
@@ -76,7 +103,9 @@ pub fn renewal_decision<T: Ord + Copy>(
     let immediate = timing == RenewalTiming::Now;
     match revocation {
         RevocationState::Pending => RenewalDecision::RevocationUncertain,
-        RevocationState::NotRequested | RevocationState::Confirmed if pending => {
+        RevocationState::NotRequested | RevocationState::Confirmed
+            if pending == PendingRenewal::Exists =>
+        {
             RenewalDecision::Resume
         }
         RevocationState::Confirmed if !immediate => RenewalDecision::NotDue,
@@ -105,13 +134,13 @@ pub enum RetryAdmission {
 /// An explicit early request bypasses only the local delay, never CA or uncertainty barriers.
 #[must_use]
 pub fn retry_admission<T: Ord + Copy>(
-    uncertain: bool,
+    evidence: RetryEvidence,
     local_deadline: Option<T>,
     ca_deadline: Option<T>,
     now: T,
     timing: RenewalTiming,
 ) -> RetryAdmission {
-    if uncertain {
+    if evidence == RetryEvidence::Uncertain {
         RetryAdmission::Uncertain
     } else if ca_deadline.is_some_and(|at| at > now) {
         RetryAdmission::CaBackoff
@@ -123,101 +152,4 @@ pub fn retry_admission<T: Ord + Copy>(
 }
 
 #[cfg(test)]
-mod tests {
-    use crate::renewal::*;
-
-    #[test]
-    fn query_deadline_and_unavailable_boundaries() {
-        assert_eq!(renewal_action(false, None, 0), RenewalAction::Unavailable);
-        assert_eq!(
-            renewal_action(false, Some(-1), 0),
-            RenewalAction::Unavailable
-        );
-        assert_eq!(renewal_action(true, None, 0), RenewalAction::Query);
-        assert_eq!(renewal_action(true, Some(0), 0), RenewalAction::Query);
-        assert_eq!(renewal_action(true, Some(-1), 0), RenewalAction::Query);
-        assert_eq!(renewal_action(true, Some(1), 0), RenewalAction::Wait);
-    }
-    #[test]
-    fn renewal_boundaries_keep_now_dns_and_uncertain_revocation_independent() {
-        use crate::revocation::RevocationState;
-        assert_eq!(
-            renewal_decision(
-                false,
-                RevocationState::NotRequested,
-                100,
-                99,
-                RenewalTiming::Scheduled
-            ),
-            RenewalDecision::NotDue
-        );
-        assert_eq!(
-            renewal_decision(
-                false,
-                RevocationState::NotRequested,
-                100,
-                100,
-                RenewalTiming::Scheduled
-            ),
-            RenewalDecision::Start
-        );
-        assert_eq!(
-            renewal_decision(
-                false,
-                RevocationState::NotRequested,
-                100,
-                99,
-                RenewalTiming::Now
-            ),
-            RenewalDecision::Start
-        );
-        assert_eq!(
-            renewal_decision(
-                true,
-                RevocationState::NotRequested,
-                100,
-                99,
-                RenewalTiming::Scheduled
-            ),
-            RenewalDecision::Resume
-        );
-        for pending in [false, true] {
-            for now in [RenewalTiming::Scheduled, RenewalTiming::Now] {
-                assert_eq!(
-                    renewal_decision(pending, RevocationState::Pending, 0, 100, now),
-                    RenewalDecision::RevocationUncertain
-                );
-            }
-        }
-        assert_eq!(
-            renewal_decision(
-                false,
-                RevocationState::Confirmed,
-                0,
-                100,
-                RenewalTiming::Scheduled
-            ),
-            RenewalDecision::NotDue
-        );
-        assert_eq!(
-            renewal_decision(
-                false,
-                RevocationState::Confirmed,
-                0,
-                100,
-                RenewalTiming::Now
-            ),
-            RenewalDecision::Start
-        );
-    }
-
-    #[test]
-    fn renewal_retry_schedule_grows_then_caps_at_one_day() {
-        assert_eq!(renewal_retry_delay_seconds(0), 60);
-        assert_eq!(renewal_retry_delay_seconds(1), 60);
-        assert_eq!(renewal_retry_delay_seconds(2), 600);
-        assert_eq!(renewal_retry_delay_seconds(3), 6000);
-        assert_eq!(renewal_retry_delay_seconds(4), 86400);
-        assert_eq!(renewal_retry_delay_seconds(u32::MAX), 86400);
-    }
-}
+mod tests;

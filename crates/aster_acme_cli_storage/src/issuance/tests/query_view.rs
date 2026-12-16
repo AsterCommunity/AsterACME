@@ -1,15 +1,30 @@
 use crate::issuance::tests::*;
 
 #[test]
-fn provider_solver_ids_classify_current_and_unknown_categories() {
+fn saved_solvers_name_their_provider_profile_and_keep_unknown_values_readable() {
+    let config = serde_json::json!({"provider_instance_id": "prod"});
+    let saved = SavedSolver::of("dns_provider", &config);
     assert_eq!(
-        ProviderSolverId::from_saved_id("dns_provider"),
-        ProviderSolverId::Current
+        saved,
+        SavedSolver::DnsProvider(Some("prod".parse().unwrap()))
     );
-    assert_eq!(
-        ProviderSolverId::from_saved_id("manual_dns"),
-        ProviderSolverId::Other
-    );
+    assert!(saved.uses_profile("prod"));
+    assert!(!saved.uses_profile("staging"));
+    // A malformed profile name still marks a provider record, referencing nothing.
+    for config in [
+        serde_json::json!({}),
+        serde_json::json!({"provider_instance_id": "CON"}),
+        serde_json::json!({"provider_instance_id": 7}),
+    ] {
+        let saved = SavedSolver::of("dns_provider", &config);
+        assert_eq!(saved, SavedSolver::DnsProvider(None));
+        assert!(!saved.uses_profile("CON"));
+    }
+    for id in ["manual_dns", "webroot", "dns_external", "future"] {
+        let saved = SavedSolver::of(id, &config);
+        assert_eq!(saved, SavedSolver::Other);
+        assert!(!saved.uses_profile("prod"));
+    }
 }
 
 #[tokio::test]

@@ -19,38 +19,30 @@ mod standalone;
 mod tls_alpn;
 mod webroot;
 
-/// Stable user-facing implementation IDs; protocol method choices remain in ACME.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
-pub(crate) enum ValidationMethod {
-    /// Publish DNS-01 records through a configured native or external backend profile.
-    #[value(name = "dns_provider")]
-    #[serde(rename = "dns_provider")]
-    DnsProvider,
-    /// Publish DNS TXT values yourself.
-    #[value(name = "manual_dns")]
-    #[serde(rename = "manual_dns")]
-    ManualDns,
-    /// Provision persistent DNS TXT records once, then reuse them for renewals (draft-02).
-    #[value(name = "dns_persist")]
-    #[serde(rename = "dns_persist")]
-    DnsPersist,
-    /// Publish HTTP challenge files yourself using your existing HTTP server.
-    #[value(name = "manual_http")]
-    #[serde(rename = "manual_http")]
-    ManualHttp,
-    /// Write HTTP challenge files below the document root of your existing server.
-    #[value(name = "webroot")]
-    #[serde(rename = "webroot")]
-    Webroot,
-    /// Temporarily serve HTTP-01 challenges without an existing web server.
-    #[value(name = "standalone")]
-    #[serde(rename = "standalone")]
-    Standalone,
-    /// Temporarily serve TLS-ALPN-01 challenge certificates on a TLS listener.
-    #[value(name = "tls_alpn")]
-    #[serde(rename = "tls_alpn")]
-    TlsAlpn,
+aster_forge_macros::str_enum! {
+    /// Stable user-facing implementation IDs, saved as `cert.toml` `solver_id`;
+    /// protocol method choices remain in ACME. The doc comments are the
+    /// interactive menu's descriptions.
+    #[derive(ValueEnum)]
+    #[value(rename_all = "snake_case")]
+    pub(crate) enum ValidationMethod {
+        /// Publish DNS-01 records through a configured native or external backend profile.
+        DnsProvider => "dns_provider",
+        /// Publish DNS TXT values yourself.
+        ManualDns => "manual_dns",
+        /// Provision persistent DNS TXT records once, then reuse them for renewals (draft-02).
+        DnsPersist => "dns_persist",
+        /// Publish HTTP challenge files yourself using your existing HTTP server.
+        ManualHttp => "manual_http",
+        /// Write HTTP challenge files below the document root of your existing server.
+        Webroot => "webroot",
+        /// Temporarily serve HTTP-01 challenges without an existing web server.
+        Standalone => "standalone",
+        /// Temporarily serve TLS-ALPN-01 challenge certificates on a TLS listener.
+        TlsAlpn => "tls_alpn",
+    }
 }
+
 impl ValidationMethod {
     pub(super) const fn automatic(self) -> bool {
         matches!(
@@ -67,19 +59,9 @@ impl ValidationMethod {
             Self::TlsAlpn => ChallengeKind::TlsAlpn01,
         }
     }
-    pub(super) const fn id(self) -> &'static str {
-        match self {
-            Self::ManualDns => "manual_dns",
-            Self::DnsPersist => "dns_persist",
-            Self::DnsProvider => "dns_provider",
-            Self::ManualHttp => "manual_http",
-            Self::Webroot => "webroot",
-            Self::Standalone => "standalone",
-            Self::TlsAlpn => "tls_alpn",
-        }
-    }
-    pub(crate) fn from_id(id: &str) -> Result<Self, IssueError> {
-        serde_json::from_value(serde_json::Value::String(id.to_owned())).map_err(|_| {
+    /// Read a saved `solver_id`.
+    pub(crate) fn from_saved(id: &str) -> Result<Self, IssueError> {
+        id.parse().map_err(|_| {
             IssueError::from(PublicationError::Configuration {
                 detail: "saved validation implementation is not supported",
             })
@@ -87,7 +69,7 @@ impl ValidationMethod {
     }
 
     pub(super) fn from_record(record: &IssueRecord) -> Result<Self, IssueError> {
-        let method = Self::from_id(&record.solver_id)?;
+        let method = Self::from_saved(&record.solver_id)?;
         if method.kind() != record.challenge {
             return Err(IssueError::from(PublicationError::Configuration {
                 detail: "saved implementation does not match its ACME method",

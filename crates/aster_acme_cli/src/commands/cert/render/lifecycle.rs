@@ -129,7 +129,7 @@ pub(in crate::commands::cert) fn revoked(
     )];
     if let Some(binding) = record.revocation.binding() {
         let signer = &binding.signer;
-        lines.push(field("Sign with:", signer.method().name(), color));
+        lines.push(field("Sign with:", signer.method().as_str(), color));
     }
     lines.extend(renewal_lines(
         record,

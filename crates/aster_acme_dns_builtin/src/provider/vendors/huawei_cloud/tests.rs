@@ -26,7 +26,7 @@ fn config() -> Config {
 }
 fn record() -> DnsRecord {
     DnsRecord {
-        publication_id: "publication-1".into(),
+        publication_id: "publication-1".parse().unwrap(),
         challenge_name: "_acme-challenge.example.com.".into(),
         cname_chain: vec![
             "_acme-challenge.example.com.".into(),
@@ -824,7 +824,7 @@ fn cleanup_rejects_changed_id_tuple_marker_or_receipt_without_a_mutation() {
             .is_err()
     );
     let mut changed = request;
-    changed.publication_id = "different".into();
+    changed.publication_id = "different".parse().unwrap();
     assert!(
         factory()
             .start(ProviderAction::Cleanup(changed), Some(state))
@@ -837,7 +837,7 @@ fn root_and_wildcard_can_share_rrset_with_separate_markers_and_cleanup_preserves
     let first_marker = marker("publication-1", "our-value");
     let other_marker = marker("publication-2", "wildcard-value");
     let mut wildcard = record();
-    wildcard.publication_id = "publication-2".into();
+    wildcard.publication_id = "publication-2".parse().unwrap();
     wildcard.value = "wildcard-value".into();
     let mut op = factory()
         .start(ProviderAction::Present(wildcard), None)

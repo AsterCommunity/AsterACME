@@ -179,7 +179,10 @@ fn windows_sample_in_range_keep_identical_selection_and_reject_invalid_intervals
         start: at(1),
         end: at(1) + time::Duration::nanoseconds(1),
     };
-    assert_eq!(sample(&tiny).unwrap(), at(1));
+    assert_eq!(
+        sample_in(tiny.start, tiny.end, Bounds::StartInclusive).unwrap(),
+        Some(at(1))
+    );
     let roundtrip: RenewalPlan = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
     assert_eq!(roundtrip.renew_at, chosen);
 }
@@ -451,10 +454,9 @@ async fn cancellation_and_deadline_keep_persisted_plan_without_requery() {
 #[test]
 fn rfc9773_appendix_certificate_retains_serial_leading_zero() {
     let pem = b"-----BEGIN CERTIFICATE-----\nMIIBQzCB66ADAgECAgUAh2VDITAKBggqhkjOPQQDAjAVMRMwEQYDVQQDEwpFeGFt\ncGxlIENBMCIYDzAwMDEwMTAxMDAwMDAwWhgPMDAwMTAxMDEwMDAwMDBaMBYxFDAS\nBgNVBAMTC2V4YW1wbGUuY29tMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeBZu\n7cbpAYNXZLbbh8rNIzuOoqOOtmxA1v7cRm//AwyMwWxyHz4zfwmBhcSrf47NUAFf\nqzLQ2PPQxdTXREYEnKMjMCEwHwYDVR0jBBgwFoAUaYhba4dGQEHhs3uEe6CuLN4B\nyNQwCgYIKoZIzj0EAwIDRwAwRAIge09+S5TZAlw5tgtiVvuERV6cT4mfutXIlwTb\n+FYN/8oCIClDsqBklhB9KAelFiYt9+6FDj3z4KGVelYM5MdsO3pK\n-----END CERTIFICATE-----\n";
-    let (_, pem) = parse_x509_pem(pem).unwrap();
-    let (_, cert) = x509_parser::certificate::X509Certificate::from_der(&pem.contents).unwrap();
+    let der = leaf_der(pem).unwrap();
     assert_eq!(
-        certificate_identifier(&cert).as_deref(),
+        certificate_identifier(&parse_leaf(&der).unwrap()).as_deref(),
         Some("aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE")
     );
 }

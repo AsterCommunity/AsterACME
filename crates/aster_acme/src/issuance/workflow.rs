@@ -119,11 +119,15 @@ impl Workflow {
         if let Some(observer) = &self.observer {
             observer.discovering();
         }
-        let client = tokio::select! {
-            biased;
-            () = execution.context.cancellation.cancelled() => return Err(IssueError::Cancelled),
-            result = tokio::time::timeout_at(execution.context.deadline.into(), self.pool.discover(self.directory.clone(), self.transport.clone())) => Arc::new(result.map_err(|_| IssueError::TimedOut)??),
-        };
+        let client = Arc::new(
+            execution
+                .context
+                .run(
+                    self.pool
+                        .discover(self.directory.clone(), self.transport.clone()),
+                )
+                .await??,
+        );
         let mut service = IssueService::new(client.clone(), identity)?;
         service.check_execution(&saved, execution)?;
         if let Some(observer) = &self.observer {
@@ -139,11 +143,10 @@ impl Workflow {
             && !saved.new_order_intent_saved
             && saved.order_url.is_none()
         {
-            tokio::select! {
-                biased;
-                () = execution.context.cancellation.cancelled() => return Err(IssueError::Cancelled),
-                result = tokio::time::timeout_at(execution.context.deadline.into(), advice.advise(client.directory(), &saved, &execution.context)) => result.map_err(|_| IssueError::TimedOut)??,
-            };
+            execution
+                .context
+                .run(advice.advise(client.directory(), &saved, &execution.context))
+                .await??;
         }
         execution.context.check().map_err(IssueError::from)?;
         service.run_active(session, solver, execution).await

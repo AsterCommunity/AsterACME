@@ -32,7 +32,7 @@ pub(crate) fn fallback_renew_at(
         .unwrap_or(not_before)
         .max(not_before)
         .max(issued_at);
-    match sample_exclusive(window_start, target)? {
+    match sample_in(window_start, target, Bounds::Exclusive)? {
         Some(renew_at) => Ok(renew_at),
         None => Ok(issued_at),
     }
@@ -60,28 +60,46 @@ fn renewal_target(
         ))
 }
 
-/// Uniformly sample nanosecond precision in `(start, end)` without modulo bias.
-fn sample_exclusive(
+/// Which ends of a sampling interval may be chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Bounds {
+    /// `[start, end)`: an ARI window starts at its first permitted instant.
+    StartInclusive,
+    /// `(start, end)`: a fallback must precede its target and follow its start.
+    Exclusive,
+}
+
+/// Uniformly sample a nanosecond inside `start..end` without modulo bias; `None`
+/// when the bounds leave no instant to choose.
+///
+/// Rejection sampling also covers subsecond windows. Randomness failure is an
+/// error rather than a fixed point, so clients never collapse onto one instant.
+pub(crate) fn sample_in(
     start: OffsetDateTime,
     end: OffsetDateTime,
+    bounds: Bounds,
 ) -> Result<Option<OffsetDateTime>, IssueError> {
     let width = (end - start).whole_nanoseconds();
-    if width <= 1 {
+    let (first, count) = match bounds {
+        Bounds::StartInclusive => (0, width),
+        Bounds::Exclusive => (1, width - 1),
+    };
+    let Ok(count) = u128::try_from(count) else {
+        return Ok(None);
+    };
+    if count == 0 {
         return Ok(None);
     }
-    let width = u128::try_from(width - 1)
-        .map_err(|_| IssueError::InvalidInput("invalid renewal window"))?;
-    let threshold = width.wrapping_neg() % width;
+    let threshold = count.wrapping_neg() % count;
     loop {
         let mut bytes = [0_u8; 16];
-        rand::fill(&mut bytes)
-            .map_err(|_| IssueError::InvalidInput("renewal randomness unavailable"))?;
+        rand::fill(&mut bytes).map_err(|_| crate::crypto::CryptoError::Randomness)?;
         let value = u128::from_be_bytes(bytes);
         if value >= threshold {
-            let offset = i128::try_from(value % width)
+            let offset = i128::try_from(value % count)
                 .map_err(|_| IssueError::InvalidInput("invalid renewal window"))?;
-            return end
-                .checked_sub(Duration::nanoseconds_i128(offset + 1))
+            return start
+                .checked_add(Duration::nanoseconds_i128(first + offset))
                 .map(Some)
                 .ok_or(IssueError::InvalidInput("renewal time is out of range"));
         }

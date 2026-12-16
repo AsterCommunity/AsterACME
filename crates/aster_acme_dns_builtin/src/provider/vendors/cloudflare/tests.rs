@@ -19,7 +19,7 @@ fn factory() -> Cloudflare {
 }
 fn record() -> DnsRecord {
     DnsRecord {
-        publication_id: "publication-1".into(),
+        publication_id: "publication-1".parse().unwrap(),
         challenge_name: "_acme-challenge.example.com.".into(),
         cname_chain: vec!["_acme-challenge.example.com.".into()],
         name: "_acme-challenge.example.com.".into(),
@@ -182,13 +182,14 @@ fn api_errors_report_status_and_safe_provider_code_without_raw_messages() {
 #[test]
 fn publication_id_respects_cloudflare_comment_length_limit() {
     let mut publication = record();
-    publication.publication_id = "a".repeat(90);
+    // "asteracme-" plus 90 characters is exactly the 100-character comment cap.
+    publication.publication_id = "a".repeat(90).parse().unwrap();
     assert!(
         factory()
             .start(ProviderAction::Present(publication.clone()), None)
             .is_ok()
     );
-    publication.publication_id.push('a');
+    publication.publication_id = "a".repeat(91).parse().unwrap();
     assert!(
         factory()
             .start(ProviderAction::Present(publication), None)
@@ -295,7 +296,7 @@ fn changed_record_or_publication_tag_never_authorizes_delete_or_create() {
         );
     }
 }
-fn record_for_id() -> String {
+fn record_for_id() -> aster_acme_dns::PublicationId {
     record().publication_id
 }
 

@@ -106,14 +106,27 @@ fn wire_identifiers_preserve_unknown_types_and_handle_authorization_wildcards() 
         serde_json::to_value(&unknown).unwrap(),
         json!({"type":"future", "value":"opaque"})
     );
-    assert!(matches!(
+    assert_eq!(
         Identifier::try_from(unknown),
-        Err(IdentifierError::UnsupportedType(_))
-    ));
+        Err(IdentifierError::UnsupportedType("future".into()))
+    );
+    for (wire, kind) in [
+        ("dns", aster_acme_protocol::order::IdentifierType::Dns),
+        ("ip", aster_acme_protocol::order::IdentifierType::Ip),
+        (
+            "future",
+            aster_acme_protocol::order::IdentifierType::Unknown("future".into()),
+        ),
+    ] {
+        let parsed: WireIdentifier =
+            serde_json::from_value(json!({"type": wire, "value": "x"})).unwrap();
+        assert_eq!(parsed.kind, kind);
+        assert_eq!(serde_json::to_value(&parsed).unwrap()["type"], wire);
+    }
     for wildcard in [false, true] {
         let identifier = authorization_identifier(
             WireIdentifier {
-                kind: "dns".into(),
+                kind: aster_acme_protocol::order::IdentifierType::Dns,
                 value: "Example.COM".into(),
                 extensions: std::collections::BTreeMap::new(),
             },
@@ -134,7 +147,7 @@ fn wire_identifiers_preserve_unknown_types_and_handle_authorization_wildcards() 
         assert_eq!(
             authorization_identifier(
                 WireIdentifier {
-                    kind: "dns".into(),
+                    kind: aster_acme_protocol::order::IdentifierType::Dns,
                     value: "*.example.com".into(),
                     extensions: std::collections::BTreeMap::new(),
                 },
@@ -497,14 +510,14 @@ fn parsed_identifiers_route_ip_literals_first_and_keep_dns_semantics() {
     assert!(Identifier::new("not a name").is_err());
     // Wire identifiers keep exact kind strings.
     let wire = WireIdentifier::from(&Identifier::Ip(IpIdentifier::new("2001:db8::1").unwrap()));
-    assert_eq!(wire.kind, "ip");
+    assert_eq!(wire.kind.as_str(), "ip");
     assert_eq!(wire.value, "2001:db8::1");
     let parsed = Identifier::try_from(wire).unwrap();
     assert_eq!(parsed.value(), "2001:db8::1");
     let wire = WireIdentifier::from(&Identifier::Dns(
         DnsIdentifier::new("Example.COM.").unwrap(),
     ));
-    assert_eq!(wire.kind, "dns");
+    assert_eq!(wire.kind.as_str(), "dns");
     assert_eq!(wire.value, "example.com");
 }
 
@@ -513,7 +526,7 @@ fn ip_authorizations_reject_wildcard_flags_and_dns_keep_base_semantics() {
     assert_eq!(
         authorization_identifier(
             WireIdentifier {
-                kind: "ip".into(),
+                kind: aster_acme_protocol::order::IdentifierType::Ip,
                 value: "192.0.2.1".into(),
                 extensions: std::collections::BTreeMap::new(),
             },
@@ -524,7 +537,7 @@ fn ip_authorizations_reject_wildcard_flags_and_dns_keep_base_semantics() {
     assert_eq!(
         authorization_identifier(
             WireIdentifier {
-                kind: "ip".into(),
+                kind: aster_acme_protocol::order::IdentifierType::Ip,
                 value: "2001:db8::1".into(),
                 extensions: std::collections::BTreeMap::new(),
             },
@@ -538,7 +551,7 @@ fn ip_authorizations_reject_wildcard_flags_and_dns_keep_base_semantics() {
     assert_eq!(
         authorization_identifier(
             WireIdentifier {
-                kind: "ip".into(),
+                kind: aster_acme_protocol::order::IdentifierType::Ip,
                 value: "2001:0db8:0000::1".into(),
                 extensions: std::collections::BTreeMap::new(),
             },
@@ -553,7 +566,7 @@ fn ip_authorizations_reject_wildcard_flags_and_dns_keep_base_semantics() {
         assert!(
             authorization_identifier(
                 WireIdentifier {
-                    kind: "ip".into(),
+                    kind: aster_acme_protocol::order::IdentifierType::Ip,
                     value: value.into(),
                     extensions: std::collections::BTreeMap::new(),
                 },

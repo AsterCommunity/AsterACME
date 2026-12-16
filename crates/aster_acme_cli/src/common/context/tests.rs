@@ -1,3 +1,4 @@
+use crate::commands::account::args::AccountArgs;
 use crate::commands::account::{
     args::{AccountCommand, CaArgs, NameArgs, RegisterArgs},
     execute,
@@ -7,6 +8,10 @@ use crate::common::context::*;
 use aster_acme::storage::account::{AccountKeyStore, AccountStore};
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One restart scenario: register, reload, override, then reject"
+)]
 async fn explicit_account_user_agent_survives_restart_and_temporary_override() {
     let temp = tempfile::tempdir().unwrap();
     let ca = "http://127.0.0.1:1/directory";
@@ -45,41 +50,53 @@ async fn explicit_account_user_agent_survives_restart_and_temporary_override() {
     assert!(!config.contains("user_agent"));
     assert!(!config.contains("one-command"));
     let options = AccountArgs {
-        data_dir: Some(temp.path().into()),
-        name: Some("work".into()),
+        local: crate::common::args::LocalArgs {
+            data_dir: Some(temp.path().into()),
+            ..Default::default()
+        },
+        selection: crate::common::context::AccountSelection {
+            name: Some("work".into()),
+            ..Default::default()
+        },
         ..AccountArgs::default()
     };
-    let context = CliSettings::load(&options)
+    let context = CliSettings::load(options.local.data_dir.as_deref())
         .await
         .unwrap()
-        .account(&options)
+        .account(&options.selection)
         .await
         .unwrap();
     assert_eq!(
         context
-            .transport_options(&options)
+            .transport_options(&options.http)
             .unwrap()
             .user_agent
             .as_deref(),
         Some("AsterDrive/0.3.7")
     );
     let override_options = AccountArgs {
-        user_agent: Some("temporary/2".into()),
+        http: crate::common::args::HttpArgs {
+            user_agent: Some("temporary/2".into()),
+            ..Default::default()
+        },
         ..AccountArgs::default()
     };
     assert_eq!(
         context
-            .transport_options(&override_options)
+            .transport_options(&override_options.http)
             .unwrap()
             .user_agent
             .as_deref(),
         Some("temporary/2")
     );
     let invalid = AccountArgs {
-        user_agent: Some("bad\nagent".into()),
+        http: crate::common::args::HttpArgs {
+            user_agent: Some("bad\nagent".into()),
+            ..Default::default()
+        },
         ..AccountArgs::default()
     };
-    assert!(context.transport_options(&invalid).is_err());
+    assert!(context.transport_options(&invalid.http).is_err());
     let key = context
         .store
         .signer(
@@ -106,15 +123,20 @@ async fn explicit_account_user_agent_survives_restart_and_temporary_override() {
 async fn default_user_agent_is_not_written_to_account_metadata() {
     let temp = tempfile::tempdir().unwrap();
     let default_options = AccountArgs {
-        data_dir: Some(temp.path().into()),
-        name: Some("plain".into()),
-        ca_directory: Some("http://127.0.0.1:1/directory".into()),
+        local: crate::common::args::LocalArgs {
+            data_dir: Some(temp.path().into()),
+            ..Default::default()
+        },
+        selection: crate::common::context::AccountSelection {
+            name: Some("plain".into()),
+            ca_directory: Some("http://127.0.0.1:1/directory".into()),
+        },
         ..AccountArgs::default()
     };
-    let plain = CliSettings::load(&default_options)
+    let plain = CliSettings::load(default_options.local.data_dir.as_deref())
         .await
         .unwrap()
-        .account(&default_options)
+        .account(&default_options.selection)
         .await
         .unwrap();
     plain
@@ -128,7 +150,7 @@ async fn default_user_agent_is_not_written_to_account_metadata() {
         .unwrap();
     assert_eq!(
         plain
-            .transport_options(&default_options)
+            .transport_options(&default_options.http)
             .unwrap()
             .user_agent,
         None
