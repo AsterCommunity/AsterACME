@@ -25,11 +25,11 @@ AsterACME 提供可嵌入的 Rust ACME 客户端与 CLI。本文只说明层次�
 ```text
 CLI app / dispatch
   → commands/<account|cert|daemon>/{args,execute,report,render}
-  → AccountService / IssueService / RenewalService / RevocationService
+  → AccountService / Workflow / RefreshCycle / RevocationService
   → core动作 + protocol模型 + transport / signer / store / solver
 ```
 
-执行返回类型化报告，render不执行存储、HTTP或进程。`CommandContext`拥有本次输出与共享HTTP池；`ExecutionContext`显式携带取消令牌与单调deadline，CA发现、签发和自动部署共用剩余预算。
+执行返回类型化报告，render不执行存储、HTTP或进程。`CommandContext`拥有本次输出与共享HTTP池；`ExecutionContext`显式携带取消令牌与期限`Deadline`（`At`单调时刻或`Unbounded`），CA发现、签发和自动部署共用剩余预算；只有手动部署使用`Unbounded`，仅靠取消结束。DNS provider solver拒绝无期限上下文。
 
 账户写入显式接收当前 `Arc<dyn AccountLease>`，后台写任务克隆并持有到结束；独立本地编辑由文件适配器新获取租约。换钥与签发会话分别串行化自身IO，不通过全局状态推断租约归属。
 

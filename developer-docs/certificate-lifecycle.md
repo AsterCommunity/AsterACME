@@ -8,7 +8,7 @@
 
 cert.toml 保存稳定的域名集合、账户名称/ID、CA directory、验证实现和 in_use。每个 operation 是一次签发版本，拥有自己的订单观察、固定密钥/CSR 与产物。IssueStore::create 原子声明新身份；IssueStore::renew 只为已有定义准备新版本，不接收新的域名/账户配置，也不会发起 CA 请求。调用方再使用 IssueService 推进该版本。cert renew 和由外部调度器触发的 `daemon run-once` 已提供。
 
-每份托管证书只有一个 in_use；成功提交新版本后才切换，失败保留旧 in_use。只有 in_use 的续期计划可作为活跃任务；历史日期只是过去的观察。is_in_use 从本地选择读取，不写入版本 journal。预发布operation journal保持version=1，字段改为准确的新订单意图和授权发布要求，并从RenewalPlan获取证书到期时间；旧字段布局不提供兼容读取或自动迁移。
+每份托管证书只有一个 in_use；成功提交新版本后才切换，失败保留旧 in_use。只有 in_use 的续期计划可作为活跃任务；历史日期只是过去的观察。是否 in_use 由存储按本地选择投影为 `Generation.selection`，不写入版本 journal。预发布operation journal保持version=1，字段改为准确的新订单意图和授权发布要求，并从RenewalPlan获取证书到期时间；旧字段布局不提供兼容读取或自动迁移。
 
 cert list 默认每份托管证书一行，优先当前版本；没有 in_use 时仅显示未完成/历史库存摘要，不激活旧版本。cert list --history 展开全部版本。cert show NAME 默认当前版本，尚无 in_use 时允许查看唯一未完成申请；不会默认选择历史证书。cert show NAME --history 引导选择具体版本，脚本使用 --operation 精确定位。列表和选择器显示最多三个 SAN 域名，更多的用 +N 提示；详情/JSON 保留完整域名。列表区分 ORDER STATUS 和 CERT EXPIRES，避免将订单期限当作证书到期时间。
 
@@ -24,7 +24,7 @@ cert list 默认每份托管证书一行，优先当前版本；没有 in_use �
 
 `RenewalPlan` 保存在每个版本的 `operation.toml` 内，包含证书标识、notBefore/notAfter、renew_at、来源 ari/fallback、建议窗口、说明 URL、最近查询及下次查询时间、失败标记。它不包含私钥。`cert issue` 完成后在产物路径下显示 Next renewal 和来源；`cert list` 的 NEXT RENEWAL 列与 `cert show` 使用相同计划。吊销后显示 disabled，未确认时显示 suspended，不把旧计划当成下一次续期。`cert list/show` 默认离线；`cert show --verify` 成功查询订单后刷新到期的 ARI 观察，未到期不额外查询。
 
-`RenewalService::refresh` 接受 `dyn IssueSession` 和调用方的 `ExecutionContext`。这提供嵌入式调度入口，不启动全局任务。CLI退出后不会自行唤醒；`maintenance::run_cycle`按持久化`next_check_at`刷新ARI，并统一查询到期续期和已配置部署重试候选。宿主注入续期事务和部署执行器，库控制阶段顺序、候选查询及取消边界；cert renew按发现的renewalInfo支持情况选择是否提交newOrder.replaces。
+`RefreshCycle::refresh` 接受 `dyn ObservationSession` 和调用方的 `ExecutionContext`，是唯一的 ARI 刷新入口。这提供嵌入式调度入口，不启动全局任务。CLI退出后不会自行唤醒；`maintenance::run_cycle`按持久化`next_check_at`刷新ARI，并统一查询到期续期和已配置部署重试候选。宿主注入续期事务和部署执行器，库控制阶段顺序、候选查询及取消边界；cert renew按发现的renewalInfo支持情况选择是否提交newOrder.replaces。
 
 ## 单次维护周期
 
@@ -36,9 +36,9 @@ aster-acme daemon run-once --request-timeout 30 --operation-timeout 600 --poll-i
 
 ARI刷新只扫描当前 in_use、已完成、未吊销、未过期且有ARI标识且`next_check_at`已到期的证书；这一阶段不需要账户密钥。随后自动续期独立筛选当前 in_use、已完成、未吊销且`renew_at`已到期的证书，不要求该轮先完成ARI刷新。两个阶段分别调用各自期限，不注册账户、不创建订单直到续期事务通过准入检查。最后重新查询当前证书及部署绑定，对到期的已知部署失败执行重试；续期成功仍通过既有自动部署/reload hook立即部署。
 
-可嵌入入口`aster_acme::maintenance::run_cycle`协调ARI、续期与部署重试阶段；ARI资格判断、目录缓存与发现、延期重查和更新归`renewal::refresh::RefreshCycle`，实际GET及持久化复用`RenewalService`的同一实现。续期退避与部署重试准入属于库策略；租约及持锁快照重验由`IssueStore`实现，文件适配器用跨进程锁执行。ARI使用类型化`IssueQuery::ari_due_at`筛选，每项调用`IssueStore::open_observation`获取与前台执行共用的证书锁，锁内重验选用世代、到期与吊销状态。正常元数据会话不加载固定key/CSR，执行会话`open`仍做原有材料验证；Windows视图恢复仍遵循存储契约。查询快照过期则跳过，重叠进程不会基于旧快照重复更新。锁失败记录为该项失败，不跳过为成功。单证书 refresh 或本地 record 读取失败记录该项 Failed 并继续后续证书；refresh 失败后持锁读回也失败时保留两个错误，并把最新续期/查询时间标为未知，不用库存旧快照冒充最新状态。
+可嵌入入口`aster_acme::maintenance::run_cycle`协调ARI、续期与部署重试阶段；ARI资格判断、目录缓存与发现、延期重查和更新归`renewal::refresh::RefreshCycle`，实际GET及持久化由同一个`RefreshCycle`实现，签发完成时的续期计划也走这条路径。续期退避与部署重试准入属于库策略；租约及持锁快照重验由`IssueStore`实现，文件适配器用跨进程锁执行。ARI使用类型化`IssueQuery::ari_due_at`筛选，每项调用`IssueStore::observe`获取与前台执行共用的证书锁，锁内重验选用世代、到期与吊销状态。正常元数据会话不加载固定key/CSR，执行会话`open`仍做原有材料验证；Windows视图恢复仍遵循存储契约。查询快照过期则跳过，重叠进程不会基于旧快照重复更新。锁失败记录为该项失败，不跳过为成功。单证书 refresh 或本地 record 读取失败记录该项 Failed 并继续后续证书；refresh 失败后持锁读回也失败时保留两个错误，并把最新续期/查询时间标为未知，不用库存旧快照冒充最新状态。
 
-同一轮共用HTTP池，每个CA成功发现的directory复用一次。发现失败或无 `renewalInfo` 时保留原续期计划，将下一次发现延后六小时，避免频繁cron请求；这不冒充一次成功ARI GET，`last_checked_at`保持不变。实际ARI查询复用 `RenewalService` 的持久化意图、窗口、Retry-After和重试策略。缺少/非法Retry-After仍可应用有效窗口，结果为 `retry scheduled`。全部时间写回对应版本的现有计划，不增加独立任务状态文件。查询前保存一次重试意图；失败或响应没有新信息时不重复写journal，只有计划变化才保存响应结果。成功路径直接返回已保存记录，失败路径仍在锁内重读以报告真实持久化状态。
+同一轮共用HTTP池，每个CA成功发现的directory复用一次。发现失败或无 `renewalInfo` 时保留原续期计划，将下一次发现延后六小时，避免频繁cron请求；这不冒充一次成功ARI GET，`last_checked_at`保持不变。实际ARI查询复用 `RefreshCycle` 的持久化意图、窗口、Retry-After和重试策略。缺少/非法Retry-After仍可应用有效窗口，结果为 `retry scheduled`。全部时间写回对应版本的现有计划，不增加独立任务状态文件。查询前保存一次重试意图；失败或响应没有新信息时不重复写journal，只有计划变化才保存响应结果。成功路径直接返回已保存记录，失败路径仍在锁内重读以报告真实持久化状态。
 
 参数覆盖config.toml的`[config].request_timeout`（单请求，默认30秒）、`operation_timeout`（每张证书每个ARI/续期阶段，默认600秒）、`poll_interval`（默认5秒）和`max_polls`（默认30轮）；缺省配置回退默认，不设置整批超时。预算包含发现、锁等待和查询，但不强行丢弃已开始的存储IO；存储租约等待自身有界，超时/取消后必须等写入完成才释放租约。单项失败继续其他证书；Ctrl-C停止后续项，保留已完成和本项持久化结果。人类表格或一次JSON报告携带ARI和续期结果。成功/空库存/跳过人工验证退出0，查询失败或续期失败退出1，用户取消退出130。
 

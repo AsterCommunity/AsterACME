@@ -10,8 +10,9 @@ use aster_acme::{
     challenge::ChallengeMaterial,
     issuance::IssueError,
     solver::{
-        ChallengePublication, ChallengeSolver, CleanupOutcome, DnsPublication, ExecutionContext,
-        PublicationPlanUpdate, PublicationReceiptUpdate, PublicationReport, ReadyOutcome,
+        ChallengePublication, ChallengeSolver, CleanupOutcome, Deadline, DnsPublication,
+        ExecutionContext, PublicationPlanUpdate, PublicationReceiptUpdate, PublicationReport,
+        ReadyOutcome,
     },
 };
 use aster_acme_dns::{
@@ -33,19 +34,21 @@ pub(super) struct ProviderDns {
     pub(super) propagation: PropagationPolicy,
     pub(super) progress: Arc<Progress>,
 }
-/// DNS provider calls need a finite instant. Every request and propagation step
-/// is already bounded by its own timeout, so an unbounded invocation only needs
-/// an outer ceiling. It equals the `operation_timeout` maximum (86400 s), so a
-/// bounded CLI invocation is never shortened.
-const UNBOUNDED_PROVIDER_CEILING: std::time::Duration = std::time::Duration::from_hours(24);
-
-fn scope(execution: &ExecutionContext) -> ProviderExecution {
-    ProviderExecution {
+/// Provider processes and propagation waits need a finite instant. Every CLI
+/// path that reaches a DNS provider (issuance, renewal, resume and provider
+/// cleanup) builds a bounded context; only manual deployment is unbounded and
+/// never publishes DNS records. An unbounded context here is a host bug, so it
+/// is rejected instead of being given an invented limit.
+fn scope(execution: &ExecutionContext) -> Result<ProviderExecution, IssueError> {
+    let Deadline::At(deadline) = execution.deadline else {
+        return Err(IssueError::SolverContract(
+            "DNS provider operations require a bounded execution deadline",
+        ));
+    };
+    Ok(ProviderExecution {
         cancellation: execution.cancellation.clone(),
-        deadline: execution
-            .deadline
-            .at_most(std::time::Instant::now() + UNBOUNDED_PROVIDER_CEILING),
-    }
+        deadline,
+    })
 }
 
 fn interrupted(execution: &ExecutionContext) -> IssueError {
@@ -172,7 +175,7 @@ impl ProviderDns {
         );
         let results = match self
             .provider
-            .present(&self.context, &records, &scope(execution))
+            .present(&self.context, &records, &scope(execution)?)
             .await
         {
             Ok(results) => results,
@@ -235,7 +238,7 @@ impl ChallengeSolver for ProviderDns {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let visible = self.propagation
-            .wait(self.lookup.as_ref(), &records, &scope(execution), |event| {
+            .wait(self.lookup.as_ref(), &records, &scope(execution)?, |event| {
                 let (kind, message) = match event {
                     PropagationEvent::WaitingToCheck(delay) => (MessageKind::Wait,
                         format!("DNS provider records published; waiting {:.1}s before the advisory TXT check", delay.as_secs_f64())),
@@ -338,7 +341,7 @@ impl ChallengeSolver for ProviderDns {
         if !records.is_empty() {
             match self
                 .provider
-                .cleanup(&self.context, &records, &scope(execution))
+                .cleanup(&self.context, &records, &scope(execution)?)
                 .await
             {
                 Err(error) => {
@@ -423,7 +426,7 @@ impl DnsPublication for ProviderDns {
                         self.lookup.as_ref(),
                         record.record_name.as_str(),
                         &self.allowed_zones,
-                        &scope(execution),
+                        &scope(execution)?,
                     )
                     .await
                     .map_err(|error| match error {
@@ -465,7 +468,7 @@ fn retry_at(error: &aster_acme_dns::ProviderError) -> Option<time::OffsetDateTim
 
 #[cfg(test)]
 mod tests {
-    use crate::commands::cert::validation::dns_provider::{interrupted, provider_failure};
+    use crate::commands::cert::validation::dns_provider::{interrupted, provider_failure, scope};
     use aster_acme::issuance::IssueError;
     use aster_acme::solver::ExecutionContext;
     use aster_acme_dns::{ProviderError, ProviderErrorCode, ProviderFailure, SideEffect};
@@ -486,6 +489,26 @@ mod tests {
             deadline: aster_acme::solver::Deadline::At(Instant::now()),
         };
         assert!(matches!(interrupted(&timed_out), IssueError::TimedOut));
+    }
+
+    // Provider processes need a finite instant; an unbounded context is
+    // refused rather than given an invented limit.
+    #[test]
+    fn provider_scope_keeps_a_bounded_deadline_and_refuses_an_unbounded_one() {
+        let at = Instant::now() + Duration::from_secs(1);
+        let bounded = ExecutionContext {
+            cancellation: CancellationToken::new(),
+            deadline: aster_acme::solver::Deadline::At(at),
+        };
+        assert_eq!(scope(&bounded).unwrap().deadline, at);
+        let unbounded = ExecutionContext {
+            cancellation: CancellationToken::new(),
+            deadline: aster_acme::solver::Deadline::Unbounded,
+        };
+        assert!(matches!(
+            scope(&unbounded),
+            Err(IssueError::SolverContract(_))
+        ));
     }
 
     fn provider_error(code: ProviderErrorCode) -> ProviderFailure {

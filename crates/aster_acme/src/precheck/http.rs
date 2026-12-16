@@ -6,10 +6,6 @@ use crate::{
     transport::HttpPool,
 };
 use async_trait::async_trait;
-use std::time::Duration;
-
-/// Ceiling for one HTTP observation when the invocation has no deadline.
-const UNBOUNDED_CEILING: Duration = Duration::from_hours(24);
 
 /// The caller supplies its reusable pool; construction performs no network IO.
 pub struct Http<'a> {
@@ -34,19 +30,11 @@ impl Check for Http<'_> {
         let ChallengeMaterial::Http01(response) = input else {
             return Err(Failure::UnsupportedInput);
         };
-        // The precheck runner already bounds each observation by its stage
-        // budget; the client only needs a finite ceiling when the invocation
-        // itself is unbounded.
-        let now = std::time::Instant::now();
-        let remaining = execution
-            .deadline
-            .at_most(now + UNBOUNDED_CEILING)
-            .saturating_duration_since(now);
         self.pool
             .check_http_challenge(
                 &response.url(),
                 response.key_authorization.as_str().as_bytes(),
-                remaining,
+                execution.deadline,
             )
             .await
             .map_err(|error| Failure::LookupFailed {

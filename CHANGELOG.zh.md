@@ -31,6 +31,24 @@
   - 续期时间取随机数失败报 `CryptoError::Randomness`；续期证书元数据改由签发的叶证书解析器读取，`issuance::certificate::leaf_der` 拒绝重复扩展。
   - `aster_acme_cli_storage::issuance::ProviderSolverId` 由携带所引用 provider profile 的 `SavedSolver` 取代。
 
+- **续期准入、各操作入口与同一概念的类型各只保留一份（#81、#88、#89）** — 续期准入、签发与存储入口、ARI 刷新和执行期限各只有一处实现。可见变化：
+  - CA 目录未通告 `renewalInfo` 时，签发或续期完成时保存的下一次 ARI 检查时间（`next_check_at`）推迟六小时，与 daemon 的 ARI 阶段一致，不再在下次运行时立即重查。`last_checked_at` 不变，不会被当成一次成功的 ARI 查询。
+  - 已保存请求的 solver 属于其他挑战方法，或验证材料指向其他标识符时，在任何 CA 请求之前拒绝，不再等到目录发现之后。
+  - 手动 `cert deploy` 仍然没有时间期限，只有取消能结束它。签发、续期、恢复、provider cleanup 与 daemon 部署重试仍受 `operation_timeout` 限制。
+  - journal 字节不变：已保存的 `validation_requirement` 表与 v0.1.0-alpha.4 写出的完全相同，alpha.4 journal 直接读取。已保存的 HTTP-01 条目若 URL 或路径与其 token、标识符不符，现在按损坏的 journal 拒绝，不再拿去发布。
+  - 续期失败是否计入退避改由库判定，不再由 CLI 判定，结果与之前相同：用户取消、租约争用和被拒绝的换算法请求不计入；其余失败（包括本地账户缺失）计一次。
+
+  库 API 破坏性变更：
+  - `aster_acme_core::renewal::RenewalTiming { Scheduled, Now }` 取代 `renewal_decision`、`retry_admission`、存储重试检查点与 `RenewalRequest` 中的 `immediate: bool`。
+  - `renewal::admission::evaluate(&Generation, &[IssueRecord], RenewalTiming, Option<KeyAlgorithm>, now) -> Result<RenewalAdmission, IssueError>` 是唯一的准入规则，删除 `admission::request` 与 `admission::existing`。`renewal_due(&Generation, now)` 恰好在按计划调用 `evaluate` 会开始或恢复续期时为真，`refresh_due` 改为接收 `&Generation`。新增 `AdmissionError::NotInUse`、`admission::preparation_failure`、`AttemptOutcome { Counted, NotCounted }` 与 `IssueError::attempt_outcome()`。
+  - `issuance::Generation { record, selection: Selection, deployments }` 取代 `IssueRecord::is_in_use` 与 `IssueRecord::deployment_count` 快照（二者从不写入 journal）。`IssueStore::query` 返回 `Vec<Generation>`，`IssueQuery::matches` 与 `IssueView::project` 接收世代。
+  - `Workflow::run(identity, session, solver, execution, advice: Option<&dyn OrderAdvice>)` 是唯一的签发入口；删除 `IssueService::run` 与 `run_with_precheck`，预检阶段实现 `OrderAdvice`。
+  - `IssueStore::renew(name, &RenewalRequest, account) -> RenewalPreparation` 取代 `prepare_renewal`；返回 `Box<dyn ObservationSession>` 的 `IssueStore::observe` 取代 `open_observation`，`IssueSession` 继承 `ObservationSession`。
+  - `renewal::refresh::RefreshCycle::refresh(&dyn ObservationSession, execution)` 是唯一的 ARI 刷新入口，删除 `RenewalService`。`maintenance::Outcome` 为 `Refresh(RefreshStatus) | Failed | Cancelled | NotStarted`，`maintenance::run_once` 改为私有（使用 `run_cycle`），`AutomaticTasks` 接收 `Vec<Generation>`。
+  - 删除 `ValidationRequirement`：`ChallengeMaterial` 即保存的验证材料，新增 `ChallengeError::InvalidHttp01Url`。`RemovalScope::preview_query` 给出准备好的删除操作会删除的查询。
+  - solver 结果统一为 `PublicationReport<T> { outcome, receipts, retry_at }`，配合 `ReadyOutcome` 与 `CleanupOutcome { completed, failure }`（取代 `ReadyResult`、`RestoreResult` 与 `solver::CleanupResult`）。DNS 发布移到通过 `ChallengeSolver::dns_publication()` 取得的 `DnsPublication` 子 trait；提供它的 solver 必须返回回执，因此不再单设回执策略。
+  - `ExecutionContext::deadline` 由 `Instant` 改为 `solver::Deadline { At(Instant), Unbounded }`，提供 `expired`、`at_most` 与 `reached`。`Unbounded` 表示只有取消能停止本次调用。`HttpPool::check_http_challenge` 改为接收 `Deadline` 而非 `Duration`；无期限检查依赖调用方自己的预算，例如预检 runner 的阶段超时。CLI 的 DNS provider solver 收到无期限上下文时以 `IssueError::SolverContract` 拒绝，因为 provider 进程需要有限的期限。
+
 - **AsterForge 改为锁定 git revision（#68、#69、#70）** — 全部共享 Forge crate（`aster_forge_http`、`aster_forge_utils`、`aster_forge_panic`、`aster_forge_macros`、`aster_forge_process`）改为来自同一个 AsterForge git revision，不再使用已发布的 alpha 版本；AsterForge 0.1.0-beta.1 发布到 crates.io 后改回精确版本。HTTP 客户端不再在运行时选择 TLS 后端：rustls 与 AWS-LC provider 由 workspace 中 `aster_forge_http` 的 feature 在编译期选定，依赖图中只保留一个 rustls crypto provider。reload 输出流读取失败时报告 I/O 错误类别（例如 `[output read failed: broken pipe]`），不再输出错误全文。代码中不再直接读取 `std::time::SystemTime::now`：CA 轮询调度用同一次墙钟读数计算 `Retry-After` 日期的等待时间，DNS provider 的 `Retry-After` 日期按 `time` 时钟计算。`chrono` 经由 `aster_forge_utils` 重新进入依赖树；AsterACME 自身代码仍只使用 `time`。库 API 破坏性变更：HTTP 客户端配置被拒绝时报 `TransportError::ClientConfiguration`，不再是 `TransportError::Network`；`wire_enum!` 协议枚举（`ProblemKind`、`AccountStatus`、`OrderStatus`、`AuthorizationStatus`、`ChallengeStatus`、`WireChallengeKind`）不再能转换为 `String`，改为提供借用的 `as_str()` 与 `Display`。
 
 - **所有变更类请求统一一种结果分类（#82）** — 换钥、吊销、联系人更新、停用账户、newOrder、挑战确认和 finalize 现在用同一张表判断 CA 的答复：任意 2xx 为接受；带 ACME problem 文档的 4xx(408/429 除外)为明确拒绝；408 和 429 表示"稍后再试";不带 problem 的 4xx、3xx、5xx 以及发送后连接中断为结果未知；什么都没发出去的失败不改变任何状态。行为变化：

@@ -63,11 +63,10 @@ pub(crate) async fn retry_due(
         if selected.is_empty() {
             continue;
         }
+        // run_cycle already rejected a timeout that cannot be added to now.
         let execution = ExecutionContext {
             cancellation: cancellation.clone(),
-            deadline: std::time::Instant::now()
-                .checked_add(timeout)
-                .map_or(Deadline::Unbounded, Deadline::At),
+            deadline: Deadline::At(std::time::Instant::now() + timeout),
         };
         let mut events = Vec::new();
         let entries = run_selected(
