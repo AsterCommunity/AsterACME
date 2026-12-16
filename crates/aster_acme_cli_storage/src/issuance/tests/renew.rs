@@ -341,7 +341,7 @@ async fn scheduled_renewal_keeps_name_definition_and_promotes_new_key_with_and_w
         assert!(matches!(
             fixture
                 .store
-                .renew(name, &renewal(&id, false, None), &fixture.account)
+                .renew(name, &renewal(id, false, None), &fixture.account)
                 .await,
             Ok(RenewalPreparation::NotDue(_))
         ));
@@ -356,7 +356,7 @@ async fn scheduled_renewal_keeps_name_definition_and_promotes_new_key_with_and_w
         );
         let RenewalPreparation::Ready(session) = fixture
             .store
-            .renew(name, &renewal(&id, true, None), &fixture.account)
+            .renew(name, &renewal(id, true, None), &fixture.account)
             .await
             .unwrap()
         else {
@@ -381,7 +381,7 @@ async fn scheduled_renewal_keeps_name_definition_and_promotes_new_key_with_and_w
         // A subsequent command, even without --now, resumes the same durable operation.
         let RenewalPreparation::Ready(mut resumed) = fixture
             .store
-            .renew(name, &renewal(&id, false, None), &fixture.account)
+            .renew(name, &renewal(id, false, None), &fixture.account)
             .await
             .unwrap()
         else {

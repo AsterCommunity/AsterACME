@@ -5,7 +5,7 @@ use crate::commands::cert::execute::issuance::allocate_certificate;
 use crate::commands::cert::execute::transaction::{attach_deployment_results, report_material};
 use crate::commands::cert::execute::*;
 use crate::commands::cert::progress::Progress;
-use crate::commands::cert::test_support::RenewNow as _;
+use crate::commands::cert::test_support::{RenewNow as _, renewal};
 use crate::common::args::{HttpArgs, LocalArgs};
 use crate::{commands::account::args::AccountArgs, common::context::CliSettings};
 use aster_acme::storage::account::{AccountKeyStore, AccountStore};
@@ -229,11 +229,7 @@ async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_cou
                 let error = store
                     .renew(
                         &current.name,
-                        &crate::commands::cert::test_support::renewal(
-                            &current.operation_id,
-                            true,
-                            None,
-                        ),
+                        &renewal(&current.operation_id, true, None),
                         &account,
                     )
                     .await
@@ -502,7 +498,7 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
     let RenewalPreparation::Ready(same) = store
         .renew(
             &record.name,
-            &crate::commands::cert::test_support::renewal(&record.operation_id, true, None),
+            &renewal(&record.operation_id, true, None),
             &account,
         )
         .await
@@ -546,7 +542,7 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
     let RenewalPreparation::Ready(rekeyed) = store
         .renew(
             &record.name,
-            &crate::commands::cert::test_support::renewal(
+            &renewal(
                 &same_record.operation_id,
                 false,
                 Some(KeyAlgorithm::EcdsaP384),

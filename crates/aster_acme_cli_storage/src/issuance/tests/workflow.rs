@@ -24,16 +24,11 @@ async fn composed_workflow_discovers_resumes_and_commits_the_original_material()
         },
     )
     .unwrap();
+    let exec = execution();
     let mut session = f.store.create(&request(), &f.account).await.unwrap();
     assert!(matches!(
         workflow
-            .run(
-                identity(),
-                session.as_mut(),
-                &Dns(false),
-                &execution(),
-                None
-            )
+            .run(identity(), session.as_mut(), &Dns(false), &exec, None)
             .await
             .unwrap(),
         IssueOutcome::ActionRequired { .. }
@@ -80,7 +75,7 @@ async fn composed_workflow_discovers_resumes_and_commits_the_original_material()
         .unwrap();
     assert!(matches!(
         workflow
-            .run(identity(), resumed.as_mut(), &Dns(true), &execution(), None)
+            .run(identity(), resumed.as_mut(), &Dns(true), &exec, None)
             .await
             .unwrap(),
         IssueOutcome::Completed { .. }

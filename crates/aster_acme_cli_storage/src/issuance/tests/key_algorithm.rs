@@ -12,10 +12,6 @@ use aster_acme::storage::issuance::RenewalPreparation;
 use aster_acme::storage::query::IssueQuery;
 use std::fs;
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "One scenario asserts immediate rekey, history preservation and resume"
-)]
 #[tokio::test]
 async fn explicit_key_change_issues_a_new_generation_immediately_and_keeps_old_history() {
     let fixture = fixture().await;

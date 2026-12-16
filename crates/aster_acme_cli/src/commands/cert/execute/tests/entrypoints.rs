@@ -70,13 +70,11 @@ async fn issue_resume_and_show_entrypoints_preserve_fixed_material_on_transport_
         .await
         .unwrap()
         .pop()
-        .unwrap();
-    assert_eq!(record.record.name.as_str(), "web");
-    assert!(!record.record.new_order_intent_saved);
-    let generation = temp
-        .path()
-        .join("certs/web")
-        .join(record.record.generation_name());
+        .unwrap()
+        .record;
+    assert_eq!(record.name.as_str(), "web");
+    assert!(!record.new_order_intent_saved);
+    let generation = temp.path().join("certs/web").join(record.generation_name());
     let before = ["private-key.pk8", "request.der", "operation.toml"]
         .map(|file| std::fs::read(generation.join(file)).unwrap());
     assert!(
@@ -88,7 +86,7 @@ async fn issue_resume_and_show_entrypoints_preserve_fixed_material_on_transport_
                     "--resume",
                     "web",
                     "--operation",
-                    &record.record.operation_id
+                    &record.operation_id
                 ]
             ),
             &cli
@@ -106,7 +104,7 @@ async fn issue_resume_and_show_entrypoints_preserve_fixed_material_on_transport_
     for extra in [
         vec!["show", "web"],
         vec!["show", "web", "--history"],
-        vec!["show", "web", "--operation", &record.record.operation_id],
+        vec!["show", "web", "--operation", &record.operation_id],
     ] {
         let CertificateReport::Show {
             record: shown,
@@ -118,7 +116,7 @@ async fn issue_resume_and_show_entrypoints_preserve_fixed_material_on_transport_
         else {
             panic!("expected show");
         };
-        assert_eq!(shown.record.operation_id, record.record.operation_id);
+        assert_eq!(shown.record.operation_id, record.operation_id);
         assert!(!verified);
     }
     assert!(
@@ -134,7 +132,7 @@ async fn issue_resume_and_show_entrypoints_preserve_fixed_material_on_transport_
             panic!("expected list");
         };
         assert_eq!(records.len(), 1);
-        assert_eq!(records[0].record.operation_id, record.record.operation_id);
+        assert_eq!(records[0].record.operation_id, record.operation_id);
     }
     assert!(
         execute::execute(

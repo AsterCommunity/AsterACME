@@ -71,7 +71,7 @@ struct Issuance {
 
 impl Issuance {
     fn new(
-        client: Arc<aster_acme::transport::AcmeClient>,
+        client: &aster_acme::transport::AcmeClient,
         identity: aster_acme::issuance::IssueIdentity,
     ) -> Self {
         let workflow = aster_acme::issuance::workflow::Workflow::new(
@@ -169,7 +169,7 @@ impl Fixture {
             .await
             .unwrap();
         let service = Issuance::new(
-            Arc::new(client),
+            &client,
             aster_acme::issuance::IssueIdentity {
                 account: account.clone(),
                 signer,
