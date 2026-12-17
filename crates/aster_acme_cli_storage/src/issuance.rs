@@ -41,6 +41,7 @@ pub use deployment::{
     validate_id as validate_deployment_id,
 };
 pub mod removal;
+pub use generation::RenewalPreview;
 
 const MAX_JOURNAL: usize = 1024 * 1024;
 const JOURNAL_VERSION: u32 = 1;

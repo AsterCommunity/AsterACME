@@ -100,9 +100,9 @@ pub(crate) async fn execute(
             let settings = CliSettings::load(local.data_dir.as_deref()).await?;
             let store = CliIssueStore::new(settings.data_dir);
             let filter = name.as_deref().map(CertificateName::new).transpose()?;
-            let records = store
+            let generations = store
                 .query(IssueQuery {
-                    name: filter,
+                    name: filter.clone(),
                     view: if history {
                         IssueView::All
                     } else {
@@ -111,9 +111,16 @@ pub(crate) async fn execute(
                     ..IssueQuery::default()
                 })
                 .await?;
-            Ok(crate::commands::cert::report::CertificateReport::List(
-                records,
-            ))
+            let saved = store
+                .query(IssueQuery {
+                    name: filter,
+                    ..IssueQuery::default()
+                })
+                .await?
+                .into_iter()
+                .map(|generation| generation.record)
+                .collect();
+            Ok(crate::commands::cert::report::CertificateReport::List { generations, saved })
         }
         CertCommand::Show {
             target,

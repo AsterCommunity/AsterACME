@@ -136,20 +136,27 @@ async fn real_transactions_keep_not_due_material_unchanged_skip_unissued_and_con
         .project(fixture.store.query(IssueQuery::default()).await.unwrap())
         .unwrap();
     records[0].record.account_name = "missing".into();
-    let work = crate::commands::cert::report::RenewalWork::from_records(
-        &records,
-        RenewalTiming::Scheduled,
-        time::OffsetDateTime::now_utc(),
+    // The announcement comes from the same checks as the run: the missing
+    // account fails in both, and the preview writes nothing.
+    let host = fixture.host();
+    let work = preview(&host, RenewalTiming::Scheduled, &records).await;
+    assert_eq!(
+        work,
+        crate::commands::cert::report::RenewalWork {
+            scheduled: 0,
+            not_due: 1,
+            failed: 1
+        }
     );
-    assert_eq!(work.scheduled, 0);
-    assert_eq!(work.not_due, 2);
-    let early = crate::commands::cert::report::RenewalWork::from_records(
-        &records,
-        RenewalTiming::Now,
-        time::OffsetDateTime::now_utc(),
+    let early = preview(&host, RenewalTiming::Now, &records).await;
+    assert_eq!(
+        early,
+        crate::commands::cert::report::RenewalWork {
+            scheduled: 1,
+            not_due: 0,
+            failed: 1
+        }
     );
-    assert_eq!(early.scheduled, 2);
-    assert_eq!(early.not_due, 0);
     let before = records
         .iter()
         .map(|record| {
@@ -167,17 +174,13 @@ async fn real_transactions_keep_not_due_material_unchanged_skip_unissued_and_con
         })
         .collect::<Vec<_>>();
     let token = CancellationToken::new();
-    let transaction = Transaction {
-        settings: &fixture.settings,
-        store: &fixture.store,
-        run: &fixture.run,
-        renewal: RenewalRun::Batch {
-            timing: RenewalTiming::Scheduled,
-            cancellation: &token,
-        },
-        cli: &fixture.cli,
+    let batch = BatchRun {
+        mode: BatchMode::Manual(RenewalTiming::Scheduled),
+        cancellation: &token,
     };
-    let report = run_batch(records, &transaction, &token).await;
+    let report = run_batch(&host, batch, records).await;
+    assert_eq!(report.summary().failed, work.failed);
+    assert_eq!(report.summary().not_due, work.not_due);
     assert_eq!(report.summary().failed, 1);
     assert_eq!(report.summary().not_due, 1);
     assert_eq!(report.summary().skipped, 1);
@@ -223,20 +226,15 @@ async fn now_failure_is_reported_per_item_and_preserves_the_previous_in_use_cert
     let fixture = LocalFixture::create().await;
     let old = fixture.seed("web", true).await;
     let token = CancellationToken::new();
-    let transaction = Transaction {
-        settings: &fixture.settings,
-        store: &fixture.store,
-        run: &fixture.run,
-        renewal: RenewalRun::Batch {
-            timing: RenewalTiming::Now,
-            cancellation: &token,
-        },
-        cli: &fixture.cli,
+    let host = fixture.host();
+    let batch = BatchRun {
+        mode: BatchMode::Manual(RenewalTiming::Now),
+        cancellation: &token,
     };
     let report = run_batch(
+        &host,
+        batch,
         fixture.store.query(IssueQuery::default()).await.unwrap(),
-        &transaction,
-        &token,
     )
     .await;
     assert_eq!(report.summary().failed, 1);
@@ -272,17 +270,12 @@ async fn certificate_lock_timeout_is_one_failure_and_does_not_stop_the_next_due_
         .project(fixture.store.query(IssueQuery::default()).await.unwrap())
         .unwrap();
     let token = CancellationToken::new();
-    let transaction = Transaction {
-        settings: &fixture.settings,
-        store: &fixture.store,
-        run: &fixture.run,
-        renewal: RenewalRun::Batch {
-            timing: RenewalTiming::Scheduled,
-            cancellation: &token,
-        },
-        cli: &fixture.cli,
+    let host = fixture.host();
+    let batch = BatchRun {
+        mode: BatchMode::Manual(RenewalTiming::Scheduled),
+        cancellation: &token,
     };
-    let report = run_batch(records, &transaction, &token).await;
+    let report = run_batch(&host, batch, records).await;
     assert_eq!(report.summary().failed, 1);
     assert_eq!(report.summary().not_due, 1);
     assert_eq!(
@@ -324,15 +317,14 @@ async fn missing_account_before_session_creation_gets_one_persisted_backoff() {
     )
     .unwrap();
     let token = CancellationToken::new();
+    let host = fixture.host();
+    let batch = BatchRun {
+        mode: BatchMode::Manual(RenewalTiming::Now),
+        cancellation: &token,
+    };
     let transaction = Transaction {
-        settings: &fixture.settings,
-        store: &fixture.store,
-        run: &fixture.run,
-        renewal: RenewalRun::Batch {
-            timing: RenewalTiming::Now,
-            cancellation: &token,
-        },
-        cli: &fixture.cli,
+        host: &host,
+        renewal: RenewalRun::Batch(batch),
     };
     assert!(transaction.run(&current).await.is_err());
     let saved = fixture
@@ -410,15 +402,14 @@ async fn unreadable_account_key_and_fixed_csr_failures_are_checkpointed_before_s
             .unwrap();
         }
         let token = CancellationToken::new();
+        let host = fixture.host();
+        let batch = BatchRun {
+            mode: BatchMode::Manual(RenewalTiming::Now),
+            cancellation: &token,
+        };
         let transaction = Transaction {
-            settings: &fixture.settings,
-            store: &fixture.store,
-            run: &fixture.run,
-            renewal: RenewalRun::Batch {
-                timing: RenewalTiming::Now,
-                cancellation: &token,
-            },
-            cli: &fixture.cli,
+            host: &host,
+            renewal: RenewalRun::Batch(batch),
         };
         assert!(transaction.run(&current).await.is_err());
         let saved = fixture
@@ -591,6 +582,16 @@ impl LocalFixture {
 }
 
 impl LocalFixture {
+    /// What this fixture's renewal transactions share.
+    fn host(&self) -> Host<'_> {
+        Host {
+            settings: &self.settings,
+            store: &self.store,
+            run: &self.run,
+            cli: &self.cli,
+        }
+    }
+
     /// Move the renewal time into the past, as time passing would.
     async fn make_due(&self, record: &IssueRecord) {
         let session = self

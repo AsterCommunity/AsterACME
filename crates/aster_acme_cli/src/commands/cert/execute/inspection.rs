@@ -64,8 +64,18 @@ pub(super) async fn show(
     } else {
         render::inspection::DetailView::InUse
     };
+    let saved = store
+        .query(IssueQuery {
+            name: Some(generation.record.name.clone()),
+            ..IssueQuery::default()
+        })
+        .await?
+        .into_iter()
+        .map(|saved| saved.record)
+        .collect();
     Ok(crate::commands::cert::report::CertificateReport::Show {
         record: Box::new(generation),
+        saved,
         verified: verify,
         view,
     })

@@ -57,12 +57,15 @@ impl RevocationSource {
     }
 }
 
+/// `saved` holds every saved generation of the listed certificates, so
+/// "renewal due" follows unfinished renewals exactly like the scheduler.
 pub(in crate::commands::cert) fn list(
     generations: &[Generation],
+    saved: &[IssueRecord],
     format: Format,
 ) -> CliResult<String> {
     if format.json {
-        return show(generations, format, false, DetailView::InUse);
+        return show(generations, saved, format, false, DetailView::InUse);
     }
     if generations.is_empty() {
         return Ok("No saved certificate requests.".into());
@@ -172,6 +175,7 @@ pub(crate) enum DetailView {
 
 pub(in crate::commands::cert) fn show(
     generations: &[Generation],
+    saved: &[IssueRecord],
     format: Format,
     verified: bool,
     view: DetailView,
@@ -184,12 +188,8 @@ pub(in crate::commands::cert) fn show(
             .map(|(generation, operation)| OrderView {
                 operation,
                 expired_locally: operation.expired(now),
-                renewal_due: generation.in_use()
-                    && matches!(operation.revocation.state(), RevocationState::NotRequested)
-                    && operation
-                        .renewal
-                        .as_ref()
-                        .is_some_and(|plan| plan.renew_at <= now),
+                // The library's meaning, including backoff and unfinished renewals.
+                renewal_due: aster_acme::renewal::renewal_due(generation, saved, now),
                 in_use: generation.in_use(),
                 ca_query: CaQuery {
                     order_refreshed: verified,

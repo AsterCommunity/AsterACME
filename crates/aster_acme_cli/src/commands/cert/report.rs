@@ -12,9 +12,15 @@ pub(crate) enum CertificateReport {
         report: RenewalBatch,
         data_dir: std::path::PathBuf,
     },
-    List(Vec<Generation>),
+    List {
+        generations: Vec<Generation>,
+        /// Every saved generation of the listed certificates.
+        saved: Vec<IssueRecord>,
+    },
     Show {
         record: Box<Generation>,
+        /// Every saved generation of this certificate.
+        saved: Vec<IssueRecord>,
         verified: bool,
         view: crate::commands::cert::render::inspection::DetailView,
     },
@@ -133,7 +139,7 @@ impl CertificateReport {
             | Self::DeploymentDetails { .. }
             | Self::DeploymentUpdated { .. }
             | Self::DeploymentRemoved { .. }
-            | Self::List(_)
+            | Self::List { .. }
             | Self::Show { .. }
             | Self::Revoked(_)
             | Self::Removed { .. } => ExitStatus::Success,
@@ -198,37 +204,29 @@ pub(super) struct RenewalSummary {
     pub(super) cancelled: usize,
 }
 
-/// Snapshot counts for one concise progress announcement; transactions still
-/// recheck the live selection and due time under their certificate lease.
+/// Snapshot counts for one concise progress announcement, from the same
+/// checks the run repeats under its certificate lease.
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct RenewalWork {
     pub(super) scheduled: usize,
     pub(super) not_due: usize,
+    /// Certificates whose renewal fails before any CA request.
+    pub(super) failed: usize,
 }
 
 impl RenewalWork {
-    pub(super) fn from_records(
-        generations: &[Generation],
-        timing: aster_acme_core::renewal::RenewalTiming,
-        now: time::OffsetDateTime,
-    ) -> Self {
-        use aster_acme::renewal::admission::RenewalAdmission;
-        let mut work = Self {
-            scheduled: 0,
-            not_due: 0,
-        };
-        let records = generations
-            .iter()
-            .map(|generation| generation.record.clone())
-            .collect::<Vec<_>>();
-        for generation in generations.iter().filter(|generation| generation.in_use()) {
-            match aster_acme::renewal::admission::evaluate(generation, &records, timing, None, now)
-            {
-                Ok(RenewalAdmission::Start | RenewalAdmission::Resume(_)) => work.scheduled += 1,
-                Ok(RenewalAdmission::NotDue) => work.not_due += 1,
-                Err(_) => {}
-            }
+    pub(super) fn announcement(&self) -> String {
+        if self.failed > 0 {
+            format!(
+                "Renewing {} certificates; {} not due; {} cannot be renewed (see results).",
+                self.scheduled, self.not_due, self.failed
+            )
+        } else {
+            format!(
+                "Renewing {} certificates; {} not due.",
+                self.scheduled, self.not_due
+            )
         }
-        work
     }
 }
 

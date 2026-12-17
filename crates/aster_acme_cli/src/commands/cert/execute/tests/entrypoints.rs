@@ -125,14 +125,12 @@ async fn issue_resume_and_show_entrypoints_preserve_fixed_material_on_transport_
             .is_err()
     );
     for extra in [vec!["list"], vec!["list", "-n", "web", "--history"]] {
-        let CertificateReport::List(records) = execute::execute(command(temp.path(), &extra), &cli)
-            .await
-            .unwrap()
-        else {
+        let report = execute::execute(command(temp.path(), &extra), &cli).await;
+        let Ok(CertificateReport::List { generations, .. }) = report else {
             panic!("expected list");
         };
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].record.operation_id, record.operation_id);
+        assert_eq!(generations.len(), 1);
+        assert_eq!(generations[0].record.operation_id, record.operation_id);
     }
     assert!(
         execute::execute(

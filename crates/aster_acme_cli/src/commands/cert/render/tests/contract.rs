@@ -55,13 +55,23 @@ fn certificate_reports_match_pre_split_bytes_and_exit_statuses() {
     let mut reports = vec![
         (
             "list",
-            CertificateReport::List(vec![crate::commands::cert::render::tests::in_use(&record)]),
+            CertificateReport::List {
+                generations: vec![crate::commands::cert::render::tests::in_use(&record)],
+                saved: vec![],
+            },
         ),
-        ("empty-list", CertificateReport::List(vec![])),
+        (
+            "empty-list",
+            CertificateReport::List {
+                generations: vec![],
+                saved: vec![],
+            },
+        ),
         (
             "show",
             CertificateReport::Show {
                 record: Box::new(crate::commands::cert::render::tests::in_use(&record)),
+                saved: vec![],
                 verified: false,
                 view: DetailView::InUse,
             },
@@ -70,6 +80,7 @@ fn certificate_reports_match_pre_split_bytes_and_exit_statuses() {
             "verified-version",
             CertificateReport::Show {
                 record: Box::new(crate::commands::cert::render::tests::in_use(&record)),
+                saved: vec![],
                 verified: true,
                 view: DetailView::Version,
             },

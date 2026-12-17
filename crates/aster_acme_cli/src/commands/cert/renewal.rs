@@ -41,33 +41,30 @@ pub(super) async fn execute(
                     ..IssueQuery::default()
                 })
                 .await?;
-            let work = RenewalWork::from_records(
-                &records,
-                timing(args.now),
-                time::OffsetDateTime::now_utc(),
-            );
-            if work.scheduled > 0 {
+            let host = Host {
+                settings: &settings,
+                store: &store,
+                run: &run,
+                cli,
+            };
+            let work = preview(&host, timing(args.now), &records).await;
+            if work.scheduled > 0 || work.failed > 0 {
                 cli.output.progress(
                     crate::common::output::MessageKind::Info,
-                    &format!(
-                        "Renewing {} certificates; {} not due.",
-                        work.scheduled, work.not_due
-                    ),
+                    &work.announcement(),
                 );
             }
             let cancellation = CancellationToken::new();
             let _signal = crate::common::signal::InterruptGuard::new(cancellation.clone());
-            let transaction = Transaction {
-                settings: &settings,
-                store: &store,
-                run: &run,
-                renewal: RenewalRun::Batch {
-                    timing: timing(args.now),
+            let report = run_batch(
+                &host,
+                BatchRun {
+                    mode: BatchMode::Manual(timing(args.now)),
                     cancellation: &cancellation,
                 },
-                cli,
-            };
-            let report = run_batch(records, &transaction, &cancellation).await;
+                records,
+            )
+            .await;
             Ok(crate::commands::cert::report::CertificateReport::Batch {
                 report,
                 data_dir: settings.data_dir,
@@ -97,14 +94,16 @@ pub(super) async fn execute(
                 "No in-use certificate is selected. Complete an initial issuance before renewing.",
             )?;
             let transaction = Transaction {
-                settings: &settings,
-                store: &store,
-                run: &run,
+                host: &Host {
+                    settings: &settings,
+                    store: &store,
+                    run: &run,
+                    cli,
+                },
                 renewal: RenewalRun::Single {
                     timing: timing(args.now),
                     key_algorithm: args.key_algorithm,
                 },
-                cli,
             };
             let result = transaction.run(&selected.record).await?;
             Ok(crate::commands::cert::report::CertificateReport::Result {
@@ -115,7 +114,15 @@ pub(super) async fn execute(
     }
 }
 
-/// The three ways a renewal runs; each carries exactly what it may use.
+/// What every renewal transaction of one command shares.
+pub(crate) struct Host<'a> {
+    pub(crate) settings: &'a CliSettings,
+    pub(crate) store: &'a CliIssueStore,
+    pub(crate) run: &'a RunInput,
+    pub(crate) cli: &'a crate::common::context::CommandContext,
+}
+
+/// The ways a renewal runs; each carries exactly what it may use.
 pub(crate) enum RenewalRun<'a> {
     /// `cert renew NAME`: in the foreground with its own interrupt handling,
     /// optionally changing the key algorithm.
@@ -123,31 +130,46 @@ pub(crate) enum RenewalRun<'a> {
         timing: RenewalTiming,
         key_algorithm: Option<aster_acme::crypto::key_algorithm::KeyAlgorithm>,
     },
-    /// `cert renew --all`: every certificate shares one cancellation.
-    Batch {
-        timing: RenewalTiming,
-        cancellation: &'a CancellationToken,
-    },
+    /// One certificate of a batch; the batch owns the only cancellation.
+    Batch(BatchRun<'a>),
+}
+
+/// A batch run: `cert renew --all` or the daemon, with one cancellation.
+#[derive(Clone, Copy)]
+pub(crate) struct BatchRun<'a> {
+    pub(crate) mode: BatchMode,
+    pub(crate) cancellation: &'a CancellationToken,
+}
+
+/// Who started a batch.
+#[derive(Clone, Copy)]
+pub(crate) enum BatchMode {
+    /// `cert renew --all`, at the saved time or now.
+    Manual(RenewalTiming),
     /// The daemon: scheduled renewals of automatic validation methods only.
-    Automatic { cancellation: &'a CancellationToken },
+    Automatic,
 }
 
 impl RenewalRun<'_> {
     const fn timing(&self) -> RenewalTiming {
         match self {
-            Self::Single { timing, .. } | Self::Batch { timing, .. } => *timing,
-            Self::Automatic { .. } => RenewalTiming::Scheduled,
+            Self::Single { timing, .. }
+            | Self::Batch(BatchRun {
+                mode: BatchMode::Manual(timing),
+                ..
+            }) => *timing,
+            Self::Batch(BatchRun {
+                mode: BatchMode::Automatic,
+                ..
+            }) => RenewalTiming::Scheduled,
         }
     }
 }
 
-/// One renewal transaction per certificate, sharing the command's settings.
+/// One renewal transaction.
 pub(crate) struct Transaction<'a> {
-    pub(crate) settings: &'a CliSettings,
-    pub(crate) store: &'a CliIssueStore,
-    pub(crate) run: &'a RunInput,
+    pub(crate) host: &'a Host<'a>,
     pub(crate) renewal: RenewalRun<'a>,
-    pub(crate) cli: &'a crate::common::context::CommandContext,
 }
 
 impl Transaction<'_> {
@@ -156,10 +178,9 @@ impl Transaction<'_> {
             RenewalRun::Single { key_algorithm, .. } => {
                 (RunMode::Single(CancellationToken::new()), *key_algorithm)
             }
-            RenewalRun::Batch { cancellation, .. } | RenewalRun::Automatic { cancellation } => {
-                (RunMode::Batch((*cancellation).clone()), None)
-            }
+            RenewalRun::Batch(batch) => (RunMode::Batch(batch.cancellation.clone()), None),
         };
+        let host = self.host;
         let cancellation = match &mode {
             RunMode::Single(token) | RunMode::Batch(token) => token.clone(),
         };
@@ -169,19 +190,19 @@ impl Transaction<'_> {
             key_algorithm,
         };
         let result = transact(
-            self.settings.clone(),
+            host.settings.clone(),
             AccountSelection {
                 name: Some(record.account_name.clone()),
                 ca_directory: None,
             },
-            self.store,
+            host.store,
             Start::Renew(crate::commands::cert::execute::RenewStart {
                 name: record.name.clone(),
                 request: request.clone(),
             }),
-            self.run,
+            host.run,
             mode,
-            self.cli,
+            host.cli,
         )
         .await;
         if let Err(error) = &result
@@ -191,14 +212,14 @@ impl Transaction<'_> {
             // The generation path already checkpoints protocol failures while
             // holding its lease. This compare-and-update covers preparation errors
             // and becomes a no-op if another worker has since changed that state.
-            match self.store.record_renewal_preparation_failure(
+            match host.store.record_renewal_preparation_failure(
                 record, &request, time::OffsetDateTime::now_utc(),
             ).await {
                 Ok(Some(retry)) => crate::commands::cert::execute::failure::report_renewal_retry(
-                    &crate::commands::cert::progress::Progress::new(self.cli.output.clone()), record, &retry,
+                    &crate::commands::cert::progress::Progress::new(host.cli.output.clone()), record, &retry,
                 ),
                 Ok(None) => {},
-                Err(checkpoint_error) => self.cli.output.progress(
+                Err(checkpoint_error) => host.cli.output.progress(
                     crate::common::output::MessageKind::Warning,
                     &format!("Renewal failure retained for {} but retry checkpoint could not be saved: {checkpoint_error}", record.name),
                 ),
@@ -208,7 +229,13 @@ impl Transaction<'_> {
     }
 
     fn skip_reason(&self, record: &IssueRecord) -> Option<SkipReason> {
-        if !matches!(self.renewal, RenewalRun::Automatic { .. }) {
+        if !matches!(
+            self.renewal,
+            RenewalRun::Batch(BatchRun {
+                mode: BatchMode::Automatic,
+                ..
+            })
+        ) {
             return None;
         }
         match crate::commands::cert::validation::ValidationMethod::from_record(record) {
@@ -221,10 +248,15 @@ impl Transaction<'_> {
 // Input is an inventory snapshot of stable managed identities, not all historical
 // orders. The transaction rechecks in_use under lease before creating any material.
 pub(crate) async fn run_batch(
+    host: &Host<'_>,
+    batch: BatchRun<'_>,
     generations: Vec<Generation>,
-    transaction: &Transaction<'_>,
-    cancellation: &CancellationToken,
 ) -> RenewalBatch {
+    let cancellation = batch.cancellation;
+    let transaction = Transaction {
+        host,
+        renewal: RenewalRun::Batch(batch),
+    };
     let mut entries = Vec::with_capacity(generations.len());
     for generation in generations {
         let record = generation.record;
@@ -281,20 +313,79 @@ const fn timing(now: bool) -> RenewalTiming {
 
 /// The library decides which failures count toward backoff. The terminal's
 /// own interrupt is a cancellation; any other host failure (missing local
-/// account, unreadable configuration) is a counted local failure.
-fn attempt_outcome(mut error: &(dyn std::error::Error + 'static)) -> AttemptOutcome {
-    loop {
-        if let Some(issue) = error.downcast_ref::<IssueError>() {
-            return issue.attempt_outcome();
+/// account, unreadable configuration) is a counted local failure. Renewal
+/// errors reach here unwrapped, so only the top-level error is inspected.
+fn attempt_outcome(error: &(dyn std::error::Error + 'static)) -> AttemptOutcome {
+    if let Some(issue) = error.downcast_ref::<IssueError>() {
+        issue.attempt_outcome()
+    } else if error.is::<crate::common::terminal::Canceled>() {
+        IssueError::Cancelled.attempt_outcome()
+    } else {
+        AttemptOutcome::Counted
+    }
+}
+
+/// What `cert renew --all` will do, with the same checks as the run: the
+/// local account is resolved like the transaction does, and storage repeats
+/// its renewal checks without taking any lease or writing anything.
+async fn preview(
+    host: &Host<'_>,
+    timing: RenewalTiming,
+    generations: &[Generation],
+) -> RenewalWork {
+    use aster_acme_cli_storage::issuance::RenewalPreview;
+    let mut work = RenewalWork::default();
+    let mut accounts = std::collections::HashMap::new();
+    for generation in generations.iter().filter(|generation| generation.in_use()) {
+        let record = &generation.record;
+        if !accounts.contains_key(&record.account_name) {
+            let account = preview_account(host.settings, &record.account_name).await;
+            accounts.insert(record.account_name.clone(), account);
         }
-        if error.is::<crate::common::terminal::Canceled>() {
-            return IssueError::Cancelled.attempt_outcome();
-        }
-        match error.source() {
-            Some(source) => error = source,
-            None => return AttemptOutcome::Counted,
+        let Some(Some(account)) = accounts.get(&record.account_name) else {
+            work.failed += 1;
+            continue;
+        };
+        let request = RenewalRequest {
+            expected_in_use: record.operation_id.clone(),
+            timing,
+            key_algorithm: None,
+        };
+        match host
+            .store
+            .renewal_preview(&record.name, &request, account)
+            .await
+        {
+            Ok(RenewalPreview::Due) => work.scheduled += 1,
+            Ok(RenewalPreview::NotDue) => work.not_due += 1,
+            Err(_) => work.failed += 1,
         }
     }
+    work
+}
+
+/// The account a renewal of this certificate would sign with, or `None` when
+/// the run would fail before reaching storage.
+async fn preview_account(
+    settings: &CliSettings,
+    account_name: &str,
+) -> Option<aster_acme::account::AccountRecord> {
+    use aster_acme::storage::account::AccountStore as _;
+    let (context, _, thumbprint) = crate::commands::cert::execute::transaction::account_key(
+        settings,
+        &AccountSelection {
+            name: Some(account_name.to_owned()),
+            ca_directory: None,
+        },
+    )
+    .await
+    .ok()?;
+    context
+        .store
+        .load(&context.directory, &thumbprint)
+        .await
+        .ok()
+        .flatten()
 }
 
 #[cfg(test)]

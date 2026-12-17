@@ -2,7 +2,7 @@
 use crate::config::LimitOverrides;
 use crate::{
     commands::cert::execute::RunInput,
-    commands::cert::renewal::{RenewalRun, Transaction, run_batch},
+    commands::cert::renewal::{BatchMode, BatchRun, Host, run_batch},
     common::{
         args::{HttpArgs, LocalArgs},
         context::{CliSettings, CommandContext, http_options},
@@ -194,14 +194,20 @@ impl maintenance::AutomaticTasks for CliAutomaticTasks<'_> {
     ) -> Self::Renewals {
         // Method eligibility is checked before the transaction, which still
         // revalidates under the certificate lease.
-        let transaction = Transaction {
-            settings: &self.settings,
-            store: self.store,
-            run: self.run,
-            renewal: RenewalRun::Automatic { cancellation },
-            cli: self.cli,
-        };
-        run_batch(candidates, &transaction, cancellation).await
+        run_batch(
+            &Host {
+                settings: &self.settings,
+                store: self.store,
+                run: self.run,
+                cli: self.cli,
+            },
+            BatchRun {
+                mode: BatchMode::Automatic,
+                cancellation,
+            },
+            candidates,
+        )
+        .await
     }
 
     async fn deploy(

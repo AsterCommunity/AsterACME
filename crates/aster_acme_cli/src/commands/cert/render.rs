@@ -35,13 +35,15 @@ pub(crate) fn render(
             data_dir,
         } => result(report, format, data_dir),
         CertificateReport::Batch { report, data_dir } => batch(report, format, data_dir),
-        CertificateReport::List(records) => list(records, format),
+        CertificateReport::List { generations, saved } => list(generations, saved, format),
         CertificateReport::Show {
             record,
+            saved,
             verified,
             view,
         } => show(
             std::slice::from_ref(record.as_ref()),
+            saved,
             format,
             *verified,
             *view,

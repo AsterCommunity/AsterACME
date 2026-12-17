@@ -797,3 +797,57 @@ async fn renewing_an_expired_predecessor_does_not_try_to_reschedule_the_old_cert
         record.operation_id
     );
 }
+
+// Renewal checks the definition and account before admission: an account
+// recreated under the same name fails the renewal even before it is due, and
+// the read-only preview reports the same refusal.
+#[tokio::test]
+async fn a_recreated_account_fails_renewal_and_its_preview_before_the_certificate_is_due() {
+    let fixture = fixture().await;
+    let current = completed_generation(&fixture).await;
+    let request = renewal(&current.operation_id, false, None);
+    assert_eq!(
+        fixture
+            .store
+            .renewal_preview(&current.name, &request, &fixture.account)
+            .await
+            .unwrap(),
+        crate::issuance::RenewalPreview::NotDue
+    );
+    let mut recreated = fixture.account.clone();
+    recreated.account_url = Some(
+        aster_acme_protocol::url::AcmeUrl::new(&format!("{}/account/2", fixture.server.uri()))
+            .unwrap(),
+    );
+    let stale = |result: Result<_, IssueError>| {
+        matches!(
+            result,
+            Err(IssueError::Store(CertStoreError::Stale(
+                StaleState::RenewalPredecessor
+            )))
+        )
+    };
+    assert!(stale(
+        fixture
+            .store
+            .renewal_preview(&current.name, &request, &recreated)
+            .await
+            .map(|_| ())
+    ));
+    assert!(stale(
+        fixture
+            .store
+            .renew(&current.name, &request, &recreated)
+            .await
+            .map(|_| ())
+    ));
+    assert_eq!(
+        fixture
+            .store
+            .query(IssueQuery::default())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}

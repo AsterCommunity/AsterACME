@@ -4,7 +4,7 @@
 
 use crate::commands::cert::render;
 use crate::commands::cert::renewal::tests::LocalFixture;
-use crate::commands::cert::renewal::{RenewalRun, Transaction, classify, run_batch};
+use crate::commands::cert::renewal::{BatchMode, BatchRun, attempt_outcome, classify, run_batch};
 use crate::commands::cert::report::{
     CertificateResult, RenewalBatch, RenewalEntry, RenewalResult, RenewalSummary, SkipReason,
 };
@@ -181,15 +181,10 @@ async fn cancellation_stops_in_flight_work_and_marks_remaining_items_unattempted
     fixture.seed("a-blocked", true).await;
     fixture.seed("b-later", true).await;
     let token = CancellationToken::new();
-    let transaction = Transaction {
-        settings: &fixture.settings,
-        store: &fixture.store,
-        run: &fixture.run,
-        renewal: RenewalRun::Batch {
-            timing: RenewalTiming::Now,
-            cancellation: &token,
-        },
-        cli: &fixture.cli,
+    let host = fixture.host();
+    let batch = BatchRun {
+        mode: BatchMode::Manual(RenewalTiming::Now),
+        cancellation: &token,
     };
     let mut records = fixture.store.query(IssueQuery::default()).await.unwrap();
     records.sort_by(|left, right| left.record.name.as_str().cmp(right.record.name.as_str()));
@@ -199,7 +194,7 @@ async fn cancellation_stops_in_flight_work_and_marks_remaining_items_unattempted
     };
     // The request budget is one second; cancellation must win well before it.
     let (report, ()) = tokio::time::timeout(Duration::from_secs(30), async {
-        tokio::join!(run_batch(records, &transaction, &token), cancel)
+        tokio::join!(run_batch(&host, batch, records), cancel)
     })
     .await
     .expect("a cancelled batch must return");
@@ -226,17 +221,12 @@ async fn cancellation_stops_in_flight_work_and_marks_remaining_items_unattempted
 async fn empty_inventory_and_pre_cancelled_batches_do_not_execute() {
     let fixture = LocalFixture::create().await;
     let token = CancellationToken::new();
-    let transaction = Transaction {
-        settings: &fixture.settings,
-        store: &fixture.store,
-        run: &fixture.run,
-        renewal: RenewalRun::Batch {
-            timing: RenewalTiming::Now,
-            cancellation: &token,
-        },
-        cli: &fixture.cli,
+    let host = fixture.host();
+    let batch = BatchRun {
+        mode: BatchMode::Manual(RenewalTiming::Now),
+        cancellation: &token,
     };
-    let empty = run_batch(vec![], &transaction, &token).await;
+    let empty = run_batch(&host, batch, vec![]).await;
     assert_eq!(empty.summary(), RenewalSummary::default());
     let text = human(&empty);
     assert_eq!(text, "[INFO] No managed certificates to check.");
@@ -244,7 +234,7 @@ async fn empty_inventory_and_pre_cancelled_batches_do_not_execute() {
     fixture.seed("later", true).await;
     token.cancel();
     let records = fixture.store.query(IssueQuery::default()).await.unwrap();
-    let report = run_batch(records, &transaction, &token).await;
+    let report = run_batch(&host, batch, records).await;
     assert_eq!(report.summary().skipped, 1);
     let json = json(&report);
     assert_eq!(json["status"], "cancelled");
@@ -267,18 +257,13 @@ async fn all_not_due_report_has_one_table_and_one_sentence_without_zero_counters
     fixture.seed("first", true).await;
     fixture.seed("second", true).await;
     let token = CancellationToken::new();
-    let transaction = Transaction {
-        settings: &fixture.settings,
-        store: &fixture.store,
-        run: &fixture.run,
-        renewal: RenewalRun::Batch {
-            timing: RenewalTiming::Scheduled,
-            cancellation: &token,
-        },
-        cli: &fixture.cli,
+    let host = fixture.host();
+    let batch = BatchRun {
+        mode: BatchMode::Manual(RenewalTiming::Scheduled),
+        cancellation: &token,
     };
     let records = fixture.store.query(IssueQuery::default()).await.unwrap();
-    let report = run_batch(records, &transaction, &token).await;
+    let report = run_batch(&host, batch, records).await;
     let text = human(&report);
     assert!(text.contains("2 certificates checked; none due for renewal."));
     assert_eq!(text.matches("Batch renewal results:").count(), 1);
@@ -288,4 +273,58 @@ async fn all_not_due_report_has_one_table_and_one_sentence_without_zero_counters
     assert_eq!(machine["summary"]["not_due"], 2);
     assert_eq!(machine["summary"]["failed"], 0);
     assert_eq!(machine["results"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn only_the_top_level_error_decides_whether_a_renewal_failure_counts() {
+    use aster_acme::issuance::{IssueError, LeaseKind};
+    use aster_acme::renewal::admission::AttemptOutcome::{Counted, NotCounted};
+    let lease: Box<dyn std::error::Error> =
+        Box::new(IssueError::LeaseUnavailable(LeaseKind::Certificate));
+    assert_eq!(attempt_outcome(lease.as_ref()), NotCounted);
+    let interrupted: Box<dyn std::error::Error> = Box::new(crate::common::terminal::Canceled);
+    assert_eq!(attempt_outcome(interrupted.as_ref()), NotCounted);
+    let local: Box<dyn std::error::Error> = "local account is unreadable".into();
+    assert_eq!(attempt_outcome(local.as_ref()), Counted);
+}
+
+// An account recreated under the same name fails renewal before the
+// certificate is due; the announcement counts it the same way.
+#[tokio::test]
+async fn preview_and_run_both_fail_a_certificate_whose_account_was_recreated() {
+    let fixture = LocalFixture::create().await;
+    fixture.seed("web", true).await;
+    let accounts = aster_acme_cli_storage::account::CliAccountStore::open(
+        &fixture.settings.data_dir,
+        "default",
+    )
+    .unwrap();
+    let mut recreated = fixture.account.clone();
+    recreated.account_url =
+        Some(aster_acme_protocol::url::AcmeUrl::new("https://127.0.0.1:1/account/2").unwrap());
+    accounts.save(&recreated).await.unwrap();
+    let records = fixture.store.query(IssueQuery::default()).await.unwrap();
+    let host = fixture.host();
+    let work =
+        crate::commands::cert::renewal::preview(&host, RenewalTiming::Scheduled, &records).await;
+    assert_eq!(
+        work,
+        crate::commands::cert::report::RenewalWork {
+            scheduled: 0,
+            not_due: 0,
+            failed: 1
+        }
+    );
+    let token = CancellationToken::new();
+    let report = run_batch(
+        &host,
+        BatchRun {
+            mode: BatchMode::Manual(RenewalTiming::Scheduled),
+            cancellation: &token,
+        },
+        records,
+    )
+    .await;
+    assert_eq!(report.summary().failed, 1);
+    assert_eq!(json(&report)["status"], "partial_failure");
 }

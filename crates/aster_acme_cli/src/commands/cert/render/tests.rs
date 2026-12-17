@@ -164,6 +164,7 @@ fn details_style_statuses_and_keep_human_times_fixed_without_altering_json() {
     assert!(
         list(
             std::slice::from_ref(&in_use(&record)),
+            &[],
             crate::common::session::Format::plain(false)
         )
         .unwrap()
@@ -176,6 +177,7 @@ fn details_style_statuses_and_keep_human_times_fixed_without_altering_json() {
     assert!(
         list(
             std::slice::from_ref(&in_use(&record)),
+            &[],
             crate::common::session::Format::plain(false)
         )
         .unwrap()
@@ -183,6 +185,7 @@ fn details_style_statuses_and_keep_human_times_fixed_without_altering_json() {
     );
     let machine = show(
         std::slice::from_ref(&in_use(&record)),
+        &[],
         crate::common::session::Format::plain(true),
         false,
         DetailView::InUse,
@@ -250,6 +253,7 @@ fn revoked_and_pending_records_suspend_scheduling_without_claiming_fresh_verific
         let json: serde_json::Value = serde_json::from_str(
             &show(
                 std::slice::from_ref(&in_use(&record)),
+                &[],
                 crate::common::session::Format::plain(true),
                 false,
                 DetailView::InUse,
@@ -271,6 +275,51 @@ fn revoked_and_pending_records_suspend_scheduling_without_claiming_fresh_verific
             );
         }
     }
+}
+
+// `renewal_due` in JSON uses the library's meaning: local backoff postpones a
+// certificate past renew_at, and a resumable renewal makes it due early.
+#[test]
+fn renewal_due_follows_backoff_and_unfinished_renewals_like_the_scheduler() {
+    let due = |record: &IssueRecord, saved: &[IssueRecord]| {
+        let json: serde_json::Value = serde_json::from_str(
+            &show(
+                std::slice::from_ref(&in_use(record)),
+                saved,
+                Format::plain(true),
+                false,
+                DetailView::InUse,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        json[0]["renewal_due"].as_bool().unwrap()
+    };
+    let mut record = detailed_record();
+    assert!(due(&record, &[]));
+    record.renewal_retry = Some(aster_acme::issuance::RenewalRetryState {
+        failures: 1,
+        retry_at: Some(time::OffsetDateTime::now_utc() + time::Duration::hours(1)),
+        ca_retry_at: None,
+        blocked_reason: None,
+    });
+    assert!(!due(&record, &[]));
+    let mut current = detailed_record();
+    current.renewal.as_mut().unwrap().renew_at =
+        time::OffsetDateTime::now_utc() + time::Duration::days(30);
+    assert!(!due(&current, &[]));
+    let mut child = current.clone();
+    child.operation_id = "b".repeat(43);
+    child.phase = aster_acme_core::workflow::IssuancePhase::CreatingOrder;
+    child.order = None;
+    child.order_url = None;
+    child.new_order_intent_saved = false;
+    child.renewal_of = Some(aster_acme::issuance::RenewalPredecessor {
+        operation_id: current.operation_id.clone(),
+        certificate_id: None,
+        retained_validation: vec![],
+    });
+    assert!(due(&current, &[current.clone(), child]));
 }
 
 #[test]
@@ -334,6 +383,7 @@ fn rejected_csr_local_failure_keeps_ready_order_status_and_distinct_colors() {
     );
     let table = list(
         std::slice::from_ref(&in_use(&record)),
+        &[],
         crate::common::session::Format::plain(false),
     )
     .unwrap();
@@ -347,6 +397,7 @@ fn rejected_csr_local_failure_keeps_ready_order_status_and_distinct_colors() {
     let json: serde_json::Value = serde_json::from_str(
         &show(
             &[in_use(&record)],
+            &[],
             crate::common::session::Format::plain(true),
             false,
             DetailView::InUse,
@@ -448,6 +499,7 @@ fn authorizing_status_and_order_status_keep_their_own_aligned_columns_with_or_wi
     for color in [false, true] {
         let rendered = list(
             std::slice::from_ref(&in_use(&record)),
+            &[],
             Format { json: false, color },
         )
         .unwrap();
@@ -510,6 +562,7 @@ fn new_order_errors_have_local_status_without_inventing_a_ca_order() {
         }
         let human = show(
             std::slice::from_ref(&in_use(&record)),
+            &[],
             crate::common::session::Format::plain(false),
             false,
             DetailView::InUse,
@@ -522,6 +575,7 @@ fn new_order_errors_have_local_status_without_inventing_a_ca_order() {
         let json: serde_json::Value = serde_json::from_str(
             &show(
                 &[in_use(&record)],
+                &[],
                 crate::common::session::Format::plain(true),
                 false,
                 DetailView::InUse,

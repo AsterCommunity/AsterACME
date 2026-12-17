@@ -67,49 +67,9 @@ impl CliIssueStore {
             crate::state_file::prepare_directory(&slot).map_err(file_error(StoreFile::Catalog))?;
             removal::ensure_idle(&slot)?;
             let config = selection(&slot)?;
-            if config.cert.name != name
-                || config.cert.account_id != account.account_id
-                || config.cert.directory != account.directory_url
-            {
-                return Err(corrupt(
-                    StoreFile::Configuration,
-                    "the certificate definition does not match the selected account",
-                ));
-            }
-            if config.cert.in_use.as_deref() != Some(request.expected_in_use.as_str()) {
-                return Err(IssueError::from(CertStoreError::Stale(StaleState::InUse)));
-            }
             let generations = read_generations(&slot, &name)?;
-            if generations
-                .iter()
-                .any(|record| config.cert.identity() != record.definition_identity())
-            {
-                return Err(corrupt(
-                    StoreFile::Configuration,
-                    "saved generations do not match the certificate definition",
-                ));
-            }
-            let current = generations
-                .iter()
-                .find(|record| record.operation_id == request.expected_in_use)
-                .cloned()
-                .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::InUse)))?;
-            if current.unfinished() || !publication::NATIVE.matches(&slot, &current)? {
-                return Err(corrupt(
-                    StoreFile::Configuration,
-                    "the in_use selection is inconsistent",
-                ));
-            }
-            if Some(&current.account_url) != account.account_url.as_ref() {
-                return Err(IssueError::from(CertStoreError::Stale(
-                    StaleState::RenewalPredecessor,
-                )));
-            }
-            let live = Generation {
-                record: current,
-                selection: Selection::InUse,
-                deployments: config.cert.deployments.len(),
-            };
+            let live =
+                renewal_preconditions(&slot, &name, &config, &generations, &account, &request)?;
             match evaluate(
                 &live,
                 &generations,
@@ -145,6 +105,114 @@ impl CliIssueStore {
         .await
         .map_err(|_| IssueError::from(CertStoreError::Worker))?
     }
+}
+
+/// Outcome of the read-only renewal preview: the same checks as `renew`,
+/// without leases, writes or key material.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenewalPreview {
+    /// `renew` would start or resume a generation.
+    Due,
+    /// `renew` would keep the current certificate.
+    NotDue,
+}
+
+impl CliIssueStore {
+    /// Preview what [`IssueStore::renew`](aster_acme::storage::issuance::IssueStore::renew)
+    /// decides for this request, so a batch announcement matches the run. It
+    /// takes no lease and writes nothing; `renew` repeats every check under
+    /// its lease.
+    ///
+    /// # Errors
+    /// Returns the same refusal `renew` would return for this snapshot.
+    pub async fn renewal_preview(
+        &self,
+        name: &CertificateName,
+        request: &RenewalRequest,
+        account: &AccountRecord,
+    ) -> Result<RenewalPreview, IssueError> {
+        if !account.is_usable() {
+            return Err(IssueError::from(CertStoreError::InactiveAccount));
+        }
+        let slot = self.slot(name);
+        let name = name.clone();
+        let request = request.clone();
+        let account = account.clone();
+        tokio::task::spawn_blocking(move || {
+            removal::ensure_idle(&slot)?;
+            let config = selection(&slot)?;
+            let generations = read_generations(&slot, &name)?;
+            let live =
+                renewal_preconditions(&slot, &name, &config, &generations, &account, &request)?;
+            match evaluate(
+                &live,
+                &generations,
+                request.timing,
+                request.key_algorithm,
+                time::OffsetDateTime::now_utc(),
+            )? {
+                RenewalAdmission::NotDue => Ok(RenewalPreview::NotDue),
+                RenewalAdmission::Start | RenewalAdmission::Resume(_) => Ok(RenewalPreview::Due),
+            }
+        })
+        .await
+        .map_err(|_| IssueError::from(CertStoreError::Worker))?
+    }
+}
+
+/// The definition, selection and account a renewal must match before
+/// admission is evaluated. A mismatch fails the renewal even when the
+/// certificate is not due: running would fail the same way once it is.
+fn renewal_preconditions(
+    slot: &Path,
+    name: &CertificateName,
+    config: &CertificateConfig,
+    generations: &[IssueRecord],
+    account: &AccountRecord,
+    request: &RenewalRequest,
+) -> Result<Generation, IssueError> {
+    if config.cert.name != *name
+        || config.cert.account_id != account.account_id
+        || config.cert.directory != account.directory_url
+    {
+        return Err(corrupt(
+            StoreFile::Configuration,
+            "the certificate definition does not match the selected account",
+        ));
+    }
+    if config.cert.in_use.as_deref() != Some(request.expected_in_use.as_str()) {
+        return Err(IssueError::from(CertStoreError::Stale(StaleState::InUse)));
+    }
+    if generations
+        .iter()
+        .any(|record| config.cert.identity() != record.definition_identity())
+    {
+        return Err(corrupt(
+            StoreFile::Configuration,
+            "saved generations do not match the certificate definition",
+        ));
+    }
+    let current = generations
+        .iter()
+        .find(|record| record.operation_id == request.expected_in_use)
+        .cloned()
+        .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::InUse)))?;
+    if current.unfinished() || !publication::NATIVE.matches(slot, &current)? {
+        return Err(corrupt(
+            StoreFile::Configuration,
+            "the in_use selection is inconsistent",
+        ));
+    }
+    if Some(&current.account_url) != account.account_url.as_ref() {
+        return Err(IssueError::from(CertStoreError::Stale(
+            StaleState::RenewalPredecessor,
+        )));
+    }
+    Ok(Generation {
+        record: current,
+        selection: Selection::InUse,
+        deployments: config.cert.deployments.len(),
+    })
 }
 
 // Write a fresh fixed key/CSR generation while the caller holds the certificate lease.

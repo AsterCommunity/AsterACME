@@ -144,6 +144,7 @@ fn recovery_uses_exact_request_when_ambiguous_and_does_not_guess_newest() {
     );
     let text = crate::commands::cert::render::inspection::show(
         std::slice::from_ref(&first),
+        &[],
         crate::common::session::Format::plain(false),
         false,
         crate::commands::cert::render::inspection::DetailView::InUse,
@@ -159,6 +160,7 @@ fn recovery_uses_exact_request_when_ambiguous_and_does_not_guess_newest() {
         serde_json::from_str::<serde_json::Value>(
             &crate::commands::cert::render::inspection::show(
                 &[first],
+                &[],
                 crate::common::session::Format::plain(true),
                 false,
                 crate::commands::cert::render::inspection::DetailView::InUse
@@ -297,6 +299,7 @@ fn order_list_is_a_compact_aligned_table_and_show_keeps_full_details() {
     first.record.name = aster_acme::issuance::CertificateName::new("long.example.com").unwrap();
     let text = crate::commands::cert::render::inspection::list(
         &[first.clone(), second.clone()],
+        &[],
         crate::common::session::Format::plain(false),
     )
     .unwrap();
@@ -309,6 +312,7 @@ fn order_list_is_a_compact_aligned_table_and_show_keeps_full_details() {
     assert!(
         crate::commands::cert::render::inspection::show(
             std::slice::from_ref(&first),
+            &[],
             crate::common::session::Format::plain(false),
             false,
             crate::commands::cert::render::inspection::DetailView::InUse
@@ -318,6 +322,7 @@ fn order_list_is_a_compact_aligned_table_and_show_keeps_full_details() {
     );
     let json = crate::commands::cert::render::inspection::list(
         &[first, second],
+        &[],
         crate::common::session::Format::plain(true),
     )
     .unwrap();
@@ -328,6 +333,7 @@ fn order_list_is_a_compact_aligned_table_and_show_keeps_full_details() {
     );
     assert_eq!(
         crate::commands::cert::render::inspection::list(
+            &[],
             &[],
             crate::common::session::Format::plain(false)
         )
@@ -502,6 +508,7 @@ fn verification_source_is_explicit_in_text_and_json() {
         for verified in [false, true] {
             let text = crate::commands::cert::render::inspection::show(
                 std::slice::from_ref(&record),
+                &[],
                 crate::common::session::Format::plain(false),
                 verified,
                 crate::commands::cert::render::inspection::DetailView::InUse,
@@ -525,6 +532,7 @@ fn verification_source_is_explicit_in_text_and_json() {
             assert!(!text.contains("verified with CA"));
             let json = crate::commands::cert::render::inspection::show(
                 std::slice::from_ref(&record),
+                &[],
                 crate::common::session::Format::plain(true),
                 verified,
                 crate::commands::cert::render::inspection::DetailView::InUse,
@@ -605,6 +613,7 @@ fn selectors_and_table_share_san_summary_and_in_use_marker_with_full_details_ret
     assert!(!label.contains("unrelated.example.net"));
     let table = crate::commands::cert::render::inspection::list(
         std::slice::from_ref(&request),
+        &[],
         crate::common::session::Format::plain(false),
     )
     .unwrap();
@@ -613,6 +622,7 @@ fn selectors_and_table_share_san_summary_and_in_use_marker_with_full_details_ret
     assert!(table.contains("example.com, *.example.com, api.example.com, +2"));
     let details = crate::commands::cert::render::inspection::show(
         std::slice::from_ref(&request),
+        &[],
         crate::common::session::Format::plain(false),
         false,
         crate::commands::cert::render::inspection::DetailView::InUse,
@@ -623,6 +633,7 @@ fn selectors_and_table_share_san_summary_and_in_use_marker_with_full_details_ret
     let machine: serde_json::Value = serde_json::from_str(
         &crate::commands::cert::render::inspection::show(
             &[request],
+            &[],
             crate::common::session::Format::plain(true),
             false,
             crate::commands::cert::render::inspection::DetailView::InUse,
@@ -756,6 +767,7 @@ fn stored_csr_rejection_stays_visible_even_when_order_observation_later_becomes_
     });
     let text = crate::commands::cert::render::inspection::show(
         std::slice::from_ref(&request),
+        &[],
         crate::common::session::Format::plain(false),
         true,
         crate::commands::cert::render::inspection::DetailView::InUse,
@@ -767,6 +779,7 @@ fn stored_csr_rejection_stays_visible_even_when_order_observation_later_becomes_
     let json: serde_json::Value = serde_json::from_str(
         &crate::commands::cert::render::inspection::show(
             &[request],
+            &[],
             crate::common::session::Format::plain(true),
             true,
             crate::commands::cert::render::inspection::DetailView::InUse,
@@ -791,6 +804,7 @@ fn selected_version_details_show_in_use_only_when_explicitly_requested() {
         };
         let ordinary = crate::commands::cert::render::inspection::show(
             std::slice::from_ref(&saved),
+            &[],
             crate::common::session::Format::plain(false),
             false,
             crate::commands::cert::render::inspection::DetailView::InUse,
@@ -799,6 +813,7 @@ fn selected_version_details_show_in_use_only_when_explicitly_requested() {
         assert!(!ordinary.contains("In use:"));
         let history = crate::commands::cert::render::inspection::show(
             std::slice::from_ref(&saved),
+            &[],
             crate::common::session::Format::plain(false),
             false,
             crate::commands::cert::render::inspection::DetailView::Version,
