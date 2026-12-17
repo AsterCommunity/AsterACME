@@ -1,4 +1,4 @@
-//! `cert list` and `cert show` report renewal_due with the scheduler's meaning.
+//! `cert list` and `cert show` report `renewal_due` with the scheduler's meaning.
 use crate::commands::cert::renewal::tests::LocalFixture;
 use crate::commands::cert::report::CertificateReport;
 use crate::commands::cert::test_support::RenewNow as _;

@@ -58,7 +58,7 @@ pub(super) enum RunMode {
 }
 
 /// The generations `cert list` shows and, for JSON, every saved generation of
-/// those certificates. "renewal_due" needs a certificate's unfinished
+/// those certificates. `renewal_due` needs a certificate's unfinished
 /// renewals, so JSON rereads each listed certificate once and shows its
 /// generation from that same snapshot; a history listing already holds them.
 /// The text table does not report due-ness and keeps the single narrow read.
