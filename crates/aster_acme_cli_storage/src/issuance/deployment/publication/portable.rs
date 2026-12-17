@@ -14,13 +14,7 @@ impl Published {
         path: &Path,
         expected: &ExpectedFile,
     ) -> Result<(), CertStoreError> {
-        inspect_destination(path).map_err(|error| {
-            path_error(
-                DeploymentStage::Verify,
-                path,
-                &format_args!("verification: {error}"),
-            )
-        })?;
+        inspect_destination(DeploymentStage::Verify, path)?;
         let file = self.reopen_same(path)?;
         verify_contents(file, expected, path)?;
         self.reopen_same(path).map(|_| ())
@@ -80,7 +74,7 @@ impl Temporary {
                 &"the temporary and destination directories differ",
             ));
         }
-        inspect_destination(path)
+        inspect_destination(DeploymentStage::Prepare, path)
     }
     pub(super) fn persist(self, path: &Path) -> Result<Published, CertStoreError> {
         let file = self.0.persist(path).map_err(|error| {

@@ -63,19 +63,25 @@ async fn names_generations_locks_and_material_tampering_have_explicit_boundaries
         record.name.as_str(),
     )
     .unwrap();
+    // Exclusive: even a shared reader cannot take it.
     assert_eq!(
         toml_file::round(
             &toml_file::open_lock(&lock).unwrap(),
-            toml_file::LockMode::Exclusive
+            toml_file::LockMode::Shared
         ),
         Ok(toml_file::Round::Held)
     );
+    // A renewal waits for the open session's lease and proceeds once it is dropped.
+    let name = request().name;
+    let mut renewal = Box::pin(fixture.store.renew(&name, &fixture.account));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut renewal)
+            .await
+            .is_err(),
+        "a renewal must wait for the open session"
+    );
     drop(first);
-    let second = fixture
-        .store
-        .renew(&request().name, &fixture.account)
-        .await
-        .unwrap();
+    let second = renewal.await.unwrap();
     assert_ne!(
         record.operation_id,
         second.record().await.unwrap().operation_id

@@ -24,7 +24,7 @@ pub(super) fn publication_hint(error: &PublicationError) -> String {
         PublicationError::Material { target, .. } => format!("The selected validation method cannot publish the challenge material for {target}. Choose another -c method for these identifiers and start a new request."),
         PublicationError::Webroot { path, .. } => format!("Inspect {} and the webroot file state. Retain any isolated cleanup entry until ownership can be verified, then correct the webroot state and retry/resume.", path.display()),
         PublicationError::Provider { profile, .. } => format!(
-            "Inspect provider show '{profile}' and the permissions of its private TOML file, then resume the saved request with cert issue --resume <CERTIFICATE>. Publication receipts are retained."
+            "Inspect provider show '{profile}' and the permissions of its private TOML file, or create the profile with provider add '{profile}'. Then run the command again; a request that was already saved continues with cert issue --resume <CERTIFICATE>."
         ),
     }
 }

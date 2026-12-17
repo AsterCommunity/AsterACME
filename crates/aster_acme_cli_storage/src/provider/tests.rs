@@ -130,21 +130,19 @@ async fn registry_lease_blocks_removal_and_invalid_updates_keep_previous_secret(
     assert!(!format!("{value:?}").contains("secret-sentinel"));
     assert!(store.add("prod".into(), value.clone()).await.is_err());
     let lease = store.lease().await.unwrap();
-    // Removal needs the registry exclusively; the shared certificate lease blocks it.
-    let registry = crate::toml_file::object_lock(
-        temp.path(),
-        crate::toml_file::ObjectKind::Provider,
-        ".registry",
-    )
-    .unwrap();
-    assert_eq!(
-        crate::toml_file::round(
-            &crate::toml_file::open_lock(&registry).unwrap(),
-            crate::toml_file::LockMode::Exclusive
-        ),
-        Ok(crate::toml_file::Round::Held)
+    // Removal needs the registry exclusively; the shared certificate lease
+    // makes it wait, and it removes nothing until the lease is released.
+    let mut removal = Box::pin(store.remove("prod".into()));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut removal)
+            .await
+            .is_err(),
+        "removal must wait for the shared registry lease"
     );
+    assert_eq!(store.get("prod".into()).await.unwrap(), value);
     drop(lease);
+    removal.await.unwrap();
+    store.add("prod".into(), value.clone()).await.unwrap();
     assert!(
         store
             .edit("prod".into(), |profile| {

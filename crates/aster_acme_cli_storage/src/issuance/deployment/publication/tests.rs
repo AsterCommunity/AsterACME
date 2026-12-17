@@ -319,6 +319,51 @@ fn post_commit_verification_rejects_changed_missing_and_replaced_files() {
     }
 }
 
+/// A destination replaced by a directory after commit is reported once, at the
+/// verification stage, naming the path a single time.
+#[test]
+fn a_destination_replaced_by_a_directory_fails_verification_naming_it_once() {
+    let root = tempfile::tempdir().unwrap();
+    let prepared = PreparedPublication::prepare(
+        "web",
+        &DeploymentTarget::Directory {
+            path: root.path().into(),
+        },
+        &artifacts(),
+        &DeploymentPermissions::default(),
+    )
+    .unwrap();
+    let replaced = root.path().join("cert.pem");
+    let replacements = std::cell::Cell::new(0);
+    let error = prepared
+        .commit_observed(|| {
+            replacements.set(replacements.get() + 1);
+            if replacements.get() == 4 {
+                fs::remove_file(&replaced).unwrap();
+                fs::create_dir(&replaced).unwrap();
+            }
+        })
+        .unwrap_err();
+    let (_, cause) = partial(error);
+    let message = cause.to_string();
+    assert!(
+        matches!(
+            &cause,
+            CertStoreError::Destination {
+                path,
+                stage: DeploymentStage::Verify,
+                detail,
+            } if *path == replaced && detail == "not a regular file"
+        ),
+        "{cause:?}"
+    );
+    assert_eq!(
+        message.matches(&replaced.display().to_string()).count(),
+        1,
+        "{message}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn post_commit_verification_rejects_permissions_and_link_replacements() {

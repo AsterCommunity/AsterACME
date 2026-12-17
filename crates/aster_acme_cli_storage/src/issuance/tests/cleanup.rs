@@ -164,14 +164,22 @@ async fn removal_drop_missing_target_and_lease_exclusion_leave_saved_material_un
             toml_file::LockMode::Exclusive,
         )
     };
-    // Removal and an open session exclude each other through the certificate lease.
+    // Removal and an open session exclude each other through the certificate
+    // lease: removal waits for the session and proceeds once it is dropped.
     assert_eq!(held(), Ok(toml_file::Round::Held));
+    let mut pending = Box::pin(
+        fixture
+            .store
+            .prepare_removal(&record.name, removal::RemovalScope::All),
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut pending)
+            .await
+            .is_err(),
+        "removal must wait for the open session"
+    );
     drop(session);
-    let removal = fixture
-        .store
-        .prepare_removal(&record.name, removal::RemovalScope::All)
-        .await
-        .unwrap();
+    let removal = pending.await.unwrap();
     assert_eq!(held(), Ok(toml_file::Round::Held));
     drop(removal); // Rejected/cancelled confirmation only releases the lease.
     assert_eq!(fs::read(generation.join("private-key.pk8")).unwrap(), key);

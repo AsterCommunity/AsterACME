@@ -10,7 +10,7 @@ use aster_acme::issuance::LeaseKind;
 use aster_acme::storage::issuance::DeploymentStage;
 use aster_acme::storage::issuance::{CertStoreError, StoreFile, StoreLimit};
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -130,27 +130,33 @@ fn password_path(path: &Path) -> Result<PathBuf, IssueError> {
     }
 }
 
-fn overlaps(left: &Path, right: &Path) -> Result<bool, IssueError> {
+/// A path resolved for comparison, with the path as configured for messages.
+type Located<'a> = (&'a Path, &'a Path);
+
+fn overlaps(
+    (left, left_shown): Located<'_>,
+    (right, right_shown): Located<'_>,
+) -> Result<bool, IssueError> {
     if left == right {
         return Ok(true);
     }
-    let identify = |path: &Path| match crate::state_file::entry_identity(path) {
+    let identify = |path: &Path, shown: &Path| match crate::state_file::entry_identity(path) {
         Ok(identity) => Ok(Some(identity)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(prepare_error(
-            path,
+            shown,
             "cannot inspect deployment or password file identity".into(),
         )),
     };
-    match (identify(left)?, identify(right)?) {
+    match (identify(left, left_shown)?, identify(right, right_shown)?) {
         (Some(left), Some(right)) => Ok(left == right),
         _ => Ok(false),
     }
 }
 
-fn overlaps_any(path: &Path, others: &HashSet<PathBuf>) -> Result<bool, IssueError> {
-    for other in others {
-        if overlaps(path, other)? {
+fn overlaps_any(path: Located<'_>, wanted: &HashMap<PathBuf, PathBuf>) -> Result<bool, IssueError> {
+    for (resolved, configured) in wanted {
+        if overlaps(path, (resolved, configured))? {
             return Ok(true);
         }
     }
@@ -167,8 +173,13 @@ fn managed_state(root: &Path, path: &Path) -> bool {
             .any(|file| path == root.join(file))
 }
 
-/// The binding's resolved destinations, refusing duplicates and managed state.
-fn wanted_paths(root: &Path, binding: &DeploymentBinding) -> Result<HashSet<PathBuf>, IssueError> {
+/// The binding's destinations keyed by their resolved path, each with the path
+/// as configured, refusing duplicates and managed state. Comparisons use the
+/// resolved path; messages show the configured one.
+fn wanted_paths(
+    root: &Path,
+    binding: &DeploymentBinding,
+) -> Result<HashMap<PathBuf, PathBuf>, IssueError> {
     let invalid = |detail: String| super::invalid(&binding.id, detail);
     let root_path = fs::canonicalize(root).map_err(|_| {
         io_error(
@@ -178,17 +189,21 @@ fn wanted_paths(root: &Path, binding: &DeploymentBinding) -> Result<HashSet<Path
             "cannot resolve the data directory",
         )
     })?;
-    let mut wanted = HashSet::new();
-    for path in paths(&binding.target) {
-        let path = normalized(&path)?;
+    let mut wanted = HashMap::new();
+    for configured in paths(&binding.target) {
+        let path = normalized(&configured)?;
         if managed_state(&root_path, &path) {
             return Err(invalid(format!(
                 "destination {} overlaps managed account/certificate state",
-                path.display()
+                configured.display()
             )));
         }
-        if !wanted.insert(path.clone()) {
-            return Err(invalid(format!("duplicate destination {}", path.display())));
+        if let Some(first) = wanted.insert(path, configured.clone()) {
+            return Err(invalid(format!(
+                "destinations {} and {} are the same file",
+                first.display(),
+                configured.display()
+            )));
         }
     }
     Ok(wanted)
@@ -205,15 +220,15 @@ pub(super) fn check_conflicts(
         DeploymentTarget::Files {
             pkcs12_password_file: Some(path),
             ..
-        } => Some(password_path(path)?),
+        } => Some((password_path(path)?, path)),
         _ => None,
     };
-    if let Some(path) = &password_file
-        && overlaps_any(path, &wanted)?
+    if let Some((resolved, configured)) = &password_file
+        && overlaps_any((resolved, configured), &wanted)?
     {
         return Err(invalid(format!(
             "a destination overlaps its PKCS#12 password file {}",
-            path.display()
+            configured.display()
         )));
     }
     let catalog = root.join("certs");
@@ -260,27 +275,27 @@ pub(super) fn check_conflicts(
                 pkcs12_password_file: Some(path),
                 ..
             } = &existing.target
-                && overlaps_any(&password_path(path)?, &wanted)?
+                && overlaps_any((&password_path(path)?, path), &wanted)?
             {
                 return Err(invalid(format!(
                     "a destination overlaps the PKCS#12 password file of certificate '{}' deployment '{}'",
                     config.cert.name, existing.id
                 )));
             }
-            for path in paths(&existing.target) {
-                let path = normalized(&path)?;
-                if let Some(password) = &password_file
-                    && overlaps(password, &path)?
+            for configured_path in paths(&existing.target) {
+                let path = normalized(&configured_path)?;
+                if let Some((password, configured)) = &password_file
+                    && overlaps((password, configured), (&path, &configured_path))?
                 {
                     return Err(invalid(format!(
                         "its PKCS#12 password file overlaps certificate '{}' deployment '{}'",
                         config.cert.name, existing.id
                     )));
                 }
-                if wanted.contains(&path) {
+                if let Some(configured) = wanted.get(&path) {
                     return Err(invalid(format!(
                         "destination {} conflicts with certificate '{}' deployment '{}'",
-                        path.display(),
+                        configured.display(),
                         config.cert.name,
                         existing.id
                     )));

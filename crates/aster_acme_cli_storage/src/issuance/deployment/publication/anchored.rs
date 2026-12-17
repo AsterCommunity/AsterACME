@@ -48,8 +48,7 @@ impl Published {
     }
 
     fn check_identity(&self, path: &Path) -> Result<(), CertStoreError> {
-        inspect_destination(path)
-            .map_err(|error| path_error(DeploymentStage::Verify, path, &error))?;
+        inspect_destination(DeploymentStage::Verify, path)?;
         let parent_metadata = fs::metadata(parent(path)?)
             .map_err(|error| path_error(DeploymentStage::Verify, path, &error))?;
         let opened = self
@@ -139,7 +138,7 @@ impl Temporary {
     pub(super) fn inspect(&self, path: &Path) -> Result<(), CertStoreError> {
         // Rechecking the configured path catches visible replacements early;
         // security comes from the retained descriptor, not this path check.
-        inspect_destination(path)?;
+        inspect_destination(DeploymentStage::Prepare, path)?;
         let current = fs::metadata(parent(path)?)
             .map_err(|error| path_error(DeploymentStage::Prepare, path, &error))?;
         let opened = self

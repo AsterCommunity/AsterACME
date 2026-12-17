@@ -132,10 +132,7 @@ fn read_identity(
             .iter()
             .any(|record| &record.operation_id == selected)
     {
-        return Err(IssueError::from(CertStoreError::Missing {
-            file: StoreFile::Generation,
-            path: shown(data, slot),
-        }));
+        return Err(crate::issuance::generation::missing_in_use(slot, selected));
     }
     Ok(query
         .view

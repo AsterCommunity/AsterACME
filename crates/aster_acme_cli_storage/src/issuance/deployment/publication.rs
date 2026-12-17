@@ -286,7 +286,7 @@ fn stage_all(
                 &"is listed more than once",
             ));
         }
-        inspect_destination(&file.path)?;
+        inspect_destination(DeploymentStage::Prepare, &file.path)?;
     }
     let mut prepared = Vec::with_capacity(files.len());
     for file in files {
@@ -374,30 +374,27 @@ fn stage_file(file: &Destination<'_>) -> Result<Temporary, CertStoreError> {
     Ok(temporary)
 }
 
-fn inspect_destination(path: &Path) -> Result<(), CertStoreError> {
+/// Check a destination before replacing it (`Prepare`) or after (`Verify`).
+fn inspect_destination(stage: DeploymentStage, path: &Path) -> Result<(), CertStoreError> {
     if !path.is_absolute() {
-        return Err(path_error(
-            DeploymentStage::Prepare,
-            path,
-            &"is not an absolute path",
-        ));
+        return Err(path_error(stage, path, &"is not an absolute path"));
     }
     let parent = parent(path)?;
     crate::state_file::ensure_directory(parent).map_err(|error| {
         path_error(
-            DeploymentStage::Prepare,
+            stage,
             parent,
             &format_args!("inspect parent directory: {error}"),
         )
     })?;
     match fs::symlink_metadata(path) {
-        Ok(metadata) if !metadata.is_file() || metadata.file_type().is_symlink() => Err(
-            path_error(DeploymentStage::Prepare, path, &"not a regular file"),
-        ),
+        Ok(metadata) if !metadata.is_file() || metadata.file_type().is_symlink() => {
+            Err(path_error(stage, path, &"not a regular file"))
+        }
         Ok(_) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(path_error(
-            DeploymentStage::Prepare,
+            stage,
             path,
             &format_args!("inspect destination: {error}"),
         )),

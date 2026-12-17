@@ -84,13 +84,13 @@ pub(crate) fn styled(text: &str, style: Style, enabled: bool) -> String {
     }
 }
 
-/// CA details and configured names are untrusted terminal text, including on errors.
 /// Human spelling of a challenge method (`DNS-01`); the library and saved
 /// files keep the lowercase wire label.
 pub(crate) fn challenge_label(kind: aster_acme::challenge::ChallengeKind) -> String {
     kind.as_str().to_ascii_uppercase()
 }
 
+/// CA details and configured names are untrusted terminal text, including on errors.
 pub(crate) fn safe(value: &str) -> String {
     value
         .chars()

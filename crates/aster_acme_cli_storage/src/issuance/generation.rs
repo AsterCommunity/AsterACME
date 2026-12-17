@@ -178,7 +178,7 @@ fn live_in_use(
         .iter()
         .find(|record| record.operation_id == expected_in_use)
         .cloned()
-        .ok_or_else(|| missing_in_use(slot))?;
+        .ok_or_else(|| missing_in_use(slot, expected_in_use))?;
     if in_use.unfinished() || !publication::NATIVE.matches(slot, &in_use)? {
         return Err(corrupt(
             data_dir(slot),
@@ -192,10 +192,10 @@ fn live_in_use(
 }
 
 /// `cert.toml` selects an `in_use` generation that is not on disk.
-fn missing_in_use(slot: &Path) -> IssueError {
-    CertStoreError::Missing {
-        file: StoreFile::Generation,
-        path: shown(data_dir(slot), slot),
+pub(super) fn missing_in_use(slot: &Path, operation: &str) -> IssueError {
+    CertStoreError::InUseMissing {
+        path: shown(data_dir(slot), slot.join("cert.toml")),
+        operation: operation.to_owned(),
     }
     .into()
 }
@@ -270,7 +270,7 @@ fn predecessor(
     let record = read_generations(slot, &config.cert.name)?
         .into_iter()
         .find(|record| record.operation_id == in_use)
-        .ok_or_else(|| missing_in_use(slot))?;
+        .ok_or_else(|| missing_in_use(slot, &in_use))?;
     if Some(&record.account_url) != account.account_url.as_ref() {
         return Err(corrupt(
             data_dir(slot),

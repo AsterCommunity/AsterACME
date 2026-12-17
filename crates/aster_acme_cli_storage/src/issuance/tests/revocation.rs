@@ -203,7 +203,8 @@ async fn cross_process_revocation_child() {
     let operation = std::env::var("ASTER_REVOCATION_TEST_OPERATION").unwrap();
     let held = std::env::var("ASTER_REVOCATION_TEST_HELD").unwrap() == "yes";
     if held {
-        // The parent process holds the certificate lease; one look, no waiting.
+        // The parent process holds the certificate lease: opening the
+        // revocation here waits for it instead of proceeding.
         let lock = toml_file::object_lock(
             &store.root,
             toml_file::ObjectKind::Certificate,
@@ -217,9 +218,19 @@ async fn cross_process_revocation_child() {
             ),
             Ok(toml_file::Round::Held)
         );
-    } else {
-        assert!(store.open_revocation(&name, &operation).await.is_ok());
+        let mut pending = Box::pin(store.open_revocation(&name, &operation));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(200), &mut pending)
+                .await
+                .is_err(),
+            "revocation must wait for the parent process lease"
+        );
+        // Exit while the parent still holds the lease; nothing was opened.
+        // Exiting directly skips the runtime shutdown, which would otherwise
+        // wait out the abandoned lease attempt.
+        std::process::exit(0);
     }
+    assert!(store.open_revocation(&name, &operation).await.is_ok());
 }
 
 /// The `revocation` table exactly as v0.1.0-alpha.4 declared it

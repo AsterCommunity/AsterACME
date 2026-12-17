@@ -48,6 +48,10 @@ pub(super) fn certificate_hint(error: &CertStoreError) -> String {
             entry: StoreEntry::InUse,
             ..
         } => "This certificate has no in_use version. Select an exact request with --operation <ID>, or use --all.".into(),
+        CertStoreError::InUseMissing { path, operation } => format!(
+            "{} selects generation {operation}, but its directory is gone. Restore that generation directory beside it from a backup of --data-dir; until then the certificate cannot be renewed, deployed or removed.",
+            path.display()
+        ),
         CertStoreError::Unsafe { path, .. } => format!(
             "Managed files must be regular, single-linked and private to this user (directories 0700, files 0600). Fix ownership and permissions of {}; nothing was replaced.",
             path.display()

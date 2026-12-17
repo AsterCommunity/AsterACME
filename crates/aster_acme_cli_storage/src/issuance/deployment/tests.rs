@@ -497,8 +497,16 @@ async fn deployment_ownership_lease_is_exclusive_and_released_on_drop() {
         ),
         Ok(crate::toml_file::Round::Held)
     );
+    // Another configuration change waits for the held lease.
+    let mut second = Box::pin(store.deployment_config_lease());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut second)
+            .await
+            .is_err(),
+        "a second configuration change must wait for the lease"
+    );
     drop(held);
-    store.deployment_config_lease().await.unwrap();
+    second.await.unwrap();
 }
 
 #[test]

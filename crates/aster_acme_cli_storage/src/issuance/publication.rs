@@ -50,12 +50,7 @@ pub(super) fn recover_selection(slot: &Path) -> Result<(), IssueError> {
         .into_iter()
         .find(|record| &record.operation_id == id)
         .map(|record| record.generation_name())
-        .ok_or_else(|| {
-            IssueError::from(CertStoreError::Missing {
-                file: StoreFile::Generation,
-                path: shown(data_dir(slot), slot),
-            })
-        })
+        .ok_or_else(|| crate::issuance::generation::missing_in_use(slot, id))
         .map(Some)?,
         None => None,
     };
