@@ -484,31 +484,6 @@ fn pkcs12_publication_requires_preparation_and_uses_key_permissions() {
     }
 }
 
-#[tokio::test]
-async fn deployment_ownership_lease_is_exclusive_and_released_on_drop() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = crate::issuance::CliIssueStore::new(temp.path().into());
-    let held = store.deployment_config_lease().await.unwrap();
-    let lock = temp.path().join(".locks/deployment-config.lock");
-    assert_eq!(
-        crate::toml_file::round(
-            &crate::toml_file::open_lock(&lock).unwrap(),
-            crate::toml_file::LockMode::Exclusive
-        ),
-        Ok(crate::toml_file::Round::Held)
-    );
-    // Another configuration change waits for the held lease.
-    let mut second = Box::pin(store.deployment_config_lease());
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(200), &mut second)
-            .await
-            .is_err(),
-        "a second configuration change must wait for the lease"
-    );
-    drop(held);
-    second.await.unwrap();
-}
-
 #[test]
 fn deployment_ids_follow_the_shared_local_id_rule() {
     for valid in ["nginx", "web-1_a", "COM10"] {

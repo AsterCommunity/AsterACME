@@ -129,27 +129,19 @@ async fn deployment_session_holds_the_certificate_lease_and_releases_after_drop(
         .open_deployment(&fixture.name, "nginx", None)
         .await
         .unwrap();
-    // Removal and renewal take this certificate lease; one look shows it held.
-    let lock = fixture
-        .temp
-        .path()
-        .join(".locks/certificates")
-        .join(format!("{}.lock", fixture.name.as_str()));
-    let contender = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&lock)
-        .unwrap();
-    assert!(matches!(
-        contender.try_lock(),
-        Err(std::fs::TryLockError::WouldBlock)
-    ));
+    let definition = fixture.temp.path().join("certs/web/cert.toml");
+    let before = std::fs::read(&definition).unwrap();
+    // Removing the binding waits for the open session and changes nothing meanwhile.
+    let mut removal = Box::pin(fixture.store.remove_deployment(&fixture.name, "nginx"));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut removal)
+            .await
+            .is_err(),
+        "a removal must wait for the open deployment session"
+    );
+    assert_eq!(std::fs::read(&definition).unwrap(), before);
     drop(session);
-    fixture
-        .store
-        .remove_deployment(&fixture.name, "nginx")
-        .await
-        .unwrap();
+    removal.await.unwrap();
     assert_eq!(fixture.store.deployments(&fixture.name).await.unwrap(), []);
 }
 

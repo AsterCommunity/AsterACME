@@ -175,7 +175,8 @@ fn managed_state(root: &Path, path: &Path) -> bool {
 
 /// The binding's destinations keyed by their resolved path, each with the path
 /// as configured, refusing duplicates and managed state. Comparisons use the
-/// resolved path; messages show the configured one.
+/// resolved path; messages show the configured one, relative to the data
+/// directory when it lies inside it.
 fn wanted_paths(
     root: &Path,
     binding: &DeploymentBinding,
@@ -195,7 +196,7 @@ fn wanted_paths(
         if managed_state(&root_path, &path) {
             return Err(invalid(format!(
                 "destination {} overlaps managed account/certificate state",
-                configured.display()
+                shown(&root_path, &configured).display()
             )));
         }
         if let Some(first) = wanted.insert(path, configured.clone()) {
