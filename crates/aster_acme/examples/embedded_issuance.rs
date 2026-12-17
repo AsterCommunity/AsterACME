@@ -575,22 +575,26 @@ impl ChallengeSolver for EmbeddedWebroot {
             execution.check().map_err(IssueError::from)?;
             let Some((target, content)) = self.target(&publication.requirement) else {
                 return Err(PublicationError::Material {
+                    target: publication.requirement.target().to_owned(),
                     detail: "webroot solver received non-HTTP-01 material",
                 }
                 .into());
             };
             let directory = target.parent().ok_or_else(|| PublicationError::Webroot {
-                detail: format!("{} has no parent directory", target.display()),
+                path: target.clone(),
+                detail: "has no parent directory".into(),
             })?;
             tokio::fs::create_dir_all(directory)
                 .await
                 .map_err(|error| PublicationError::Webroot {
-                    detail: format!("{}: {error}", directory.display()),
+                    path: directory.to_path_buf(),
+                    detail: error.to_string(),
                 })?;
             tokio::fs::write(&target, content.as_bytes())
                 .await
                 .map_err(|error| PublicationError::Webroot {
-                    detail: format!("{}: {error}", target.display()),
+                    path: target.clone(),
+                    detail: error.to_string(),
                 })?;
             println!("published challenge file: {}", target.display());
             newly.push((target, content));
@@ -630,7 +634,8 @@ impl ChallengeSolver for EmbeddedWebroot {
                 Ok(bytes) if bytes == content.as_bytes() => {
                     if let Err(error) = tokio::fs::remove_file(&target).await {
                         return Err(PublicationError::Webroot {
-                            detail: format!("{}: {error}", target.display()),
+                            path: target.clone(),
+                            detail: error.to_string(),
                         }
                         .into());
                     }

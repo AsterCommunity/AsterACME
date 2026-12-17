@@ -18,29 +18,38 @@ pub enum PublicationError {
         failure: ListenerFailure,
     },
     /// A challenge file under the webroot could not be written, verified or removed.
-    #[error("webroot challenge file failed: {detail}")]
+    #[error("webroot challenge file failed: {}: {detail}", path.display())]
     Webroot {
+        /// File or directory under the webroot that failed.
+        path: std::path::PathBuf,
         /// Sanitized cause, including any retained cleanup path.
         detail: String,
     },
     /// The solver's saved or requested configuration cannot be used.
-    #[error("validation configuration is invalid: {detail}")]
+    #[error("validation configuration {field} is invalid: {detail}")]
     Configuration {
+        /// Saved or requested setting that failed, such as `solver_config.root`.
+        field: &'static str,
         /// Sanitized description of the failed check.
         detail: &'static str,
     },
     /// Challenge material handed to the solver cannot be published by it,
     /// including deriving a TLS-ALPN-01 validation certificate.
-    #[error("challenge material cannot be published: {detail}")]
+    #[error("challenge material for {target} cannot be published: {detail}")]
     Material {
+        /// Where the material is published: DNS record name, HTTP-01 URL or
+        /// TLS-ALPN-01 identifier ([`ValidationRequirement::target`](crate::issuance::ValidationRequirement::target)).
+        target: String,
         /// Sanitized description of the failed check.
         detail: &'static str,
     },
     /// A local runtime failure, such as generating a TLS-ALPN-01 key or
     /// configuring the TLS listener, stopped publication; the material itself
     /// is publishable and the saved request is unchanged.
-    #[error("validation publication failed locally: {detail}")]
+    #[error("validation publication for {target} failed locally: {detail}")]
     Runtime {
+        /// Identifier whose material was being prepared, or the listener address.
+        target: String,
         /// Sanitized description of the failed step.
         detail: &'static str,
     },

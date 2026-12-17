@@ -76,6 +76,8 @@ impl TlsAlpn {
             .with_safe_default_protocol_versions()
             .map_err(|_| {
                 IssueError::from(PublicationError::Runtime {
+                    target: self.address.to_string(),
+
                     detail: "cannot configure TLS protocol versions",
                 })
             })?
@@ -218,6 +220,8 @@ impl SniResolver {
             if let Some(entry) = entries.get(&sni) {
                 if entry.digest != digest {
                     return Err(IssueError::from(PublicationError::Material {
+                        target: identifier.value(),
+
                         detail: "TLS-ALPN challenge digest changed",
                     }));
                 }
@@ -233,6 +237,8 @@ impl SniResolver {
         }
         if entries.len() + additions.len() > 100 {
             return Err(IssueError::from(PublicationError::Material {
+                target: additions.keys().next().cloned().unwrap_or_default(),
+
                 detail: "too many TLS-ALPN identifiers",
             }));
         }
@@ -271,9 +277,15 @@ impl rustls::server::ResolvesServerCert for SniResolver {
 fn validated_requirements(
     requirements: &[ValidationRequirement],
 ) -> Result<BTreeMap<String, ([u8; 32], aster_acme::identifier::Identifier)>, IssueError> {
-    if requirements.is_empty() || requirements.len() > 100 {
+    if requirements.is_empty() {
+        return Err(IssueError::SolverContract(
+            "TLS-ALPN received no challenge material",
+        ));
+    }
+    if let Some(excess) = requirements.get(100) {
         return Err(IssueError::from(PublicationError::Material {
-            detail: "TLS-ALPN requires 1 to 100 challenge requirements",
+            target: excess.target().to_owned(),
+            detail: "TLS-ALPN publishes at most 100 identifiers at once",
         }));
     }
     let mut result = BTreeMap::new();
@@ -284,12 +296,16 @@ fn validated_requirements(
         } = requirement
         else {
             return Err(IssueError::from(PublicationError::Material {
+                target: requirement.target().to_owned(),
+
                 detail: "TLS-ALPN received another validation method",
             }));
         };
         let identifier = aster_acme::identifier::Identifier::new(value)?;
         if identifier.is_wildcard() {
             return Err(IssueError::from(PublicationError::Material {
+                target: value.clone(),
+
                 detail: "TLS-ALPN does not support wildcard identifiers",
             }));
         }
@@ -301,6 +317,8 @@ fn validated_requirements(
         };
         if result.insert(sni, (*digest, identifier)).is_some() {
             return Err(IssueError::from(PublicationError::Material {
+                target: value.clone(),
+
                 detail: "duplicate TLS-ALPN identifier",
             }));
         }
@@ -315,6 +333,8 @@ fn certificate(
 ) -> Result<Arc<CertifiedKey>, IssueError> {
     let mut params = CertificateParams::new(Vec::new()).map_err(|_| {
         IssueError::from(PublicationError::Material {
+            target: identifier.value(),
+
             detail: "invalid TLS-ALPN identifier",
         })
     })?;
@@ -322,6 +342,8 @@ fn certificate(
         aster_acme::identifier::Identifier::Dns(dns) => {
             let name = dns.value().as_str().try_into().map_err(|_: rcgen::Error| {
                 IssueError::from(PublicationError::Material {
+                    target: identifier.value(),
+
                     detail: "invalid TLS-ALPN DNS identifier",
                 })
             })?;
@@ -340,11 +362,15 @@ fn certificate(
         .push(CustomExtension::new_acme_identifier(digest));
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|_| {
         IssueError::from(PublicationError::Runtime {
+            target: identifier.value(),
+
             detail: "TLS-ALPN key generation failed",
         })
     })?;
     let certificate = params.self_signed(&key).map_err(|_| {
         IssueError::from(PublicationError::Runtime {
+            target: identifier.value(),
+
             detail: "TLS-ALPN certificate generation failed",
         })
     })?;
@@ -355,6 +381,8 @@ fn certificate(
         )))
         .map_err(|_| {
             IssueError::from(PublicationError::Runtime {
+                target: identifier.value(),
+
                 detail: "TLS-ALPN private key generation failed",
             })
         })?;

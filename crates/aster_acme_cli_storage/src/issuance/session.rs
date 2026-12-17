@@ -309,21 +309,17 @@ fn promote_generation(
 
 /// A catalog commit can survive a crash before the final journal phase write.
 /// Renewal execution uses this before applying admission to the catalog target.
+/// The certificate lease already proved that `in_use` names a saved generation
+/// (see `publication::recover_selection`); only a committed download needs work.
 pub(super) fn recover_catalog_download(slot: &Path) -> Result<(), IssueError> {
     let config = selection(slot)?;
     let Some(id) = &config.cert.in_use else {
         return Ok(());
     };
-    let mut committed = read_generations(slot, &config.cert.name)?
+    let committed = read_generations(slot, &config.cert.name)?
         .into_iter()
-        .find(|record| &record.operation_id == id)
-        .ok_or_else(|| {
-            IssueError::from(CertStoreError::Missing {
-                file: StoreFile::Generation,
-                path: slot.to_path_buf(),
-            })
-        })?;
-    if committed.phase == IssuancePhase::Downloading {
+        .find(|record| &record.operation_id == id && record.phase == IssuancePhase::Downloading);
+    if let Some(mut committed) = committed {
         let generation = slot.join(committed.generation_name());
         recover_committed_download(slot, &generation, &mut committed)?;
     }

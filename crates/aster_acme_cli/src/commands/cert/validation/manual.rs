@@ -63,6 +63,12 @@ impl ChallengeSolver for Manual {
             .any(|requirement| requirement.kind() != self.method)
         {
             return Err(IssueError::from(PublicationError::Material {
+                target: requirements
+                    .iter()
+                    .map(ValidationRequirement::target)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+
                 detail: "manual solver received another method's material",
             }));
         }
@@ -96,6 +102,12 @@ impl ChallengeSolver for Manual {
                 }
                 ChallengeKind::TlsAlpn01 => {
                     return Err(IssueError::from(PublicationError::Material {
+                        target: requirements
+                            .iter()
+                            .map(ValidationRequirement::target)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+
                         detail: "manual TLS-ALPN is not implemented",
                     }));
                 }
@@ -107,6 +119,12 @@ impl ChallengeSolver for Manual {
                 ChallengeKind::Http01 => "Are these HTTP challenge files publicly available?",
                 ChallengeKind::TlsAlpn01 => {
                     return Err(IssueError::from(PublicationError::Material {
+                        target: requirements
+                            .iter()
+                            .map(ValidationRequirement::target)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+
                         detail: "manual TLS-ALPN is not implemented",
                     }));
                 }
@@ -148,6 +166,12 @@ impl ChallengeSolver for Manual {
                 })
             }
             ChallengeKind::TlsAlpn01 => Err(IssueError::from(PublicationError::Material {
+                target: requirements
+                    .iter()
+                    .map(ValidationRequirement::target)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+
                 detail: "manual TLS-ALPN is not implemented",
             })),
         }

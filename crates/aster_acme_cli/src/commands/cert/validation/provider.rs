@@ -118,6 +118,7 @@ pub(in crate::commands::cert) async fn validate_provider_binding(
 ) -> crate::common::error::CliResult<()> {
     let mut config: DnsProviderConfig = serde_json::from_value(saved.clone()).map_err(|_| {
         IssueError::from(PublicationError::Configuration {
+            field: "solver_config",
             detail: "invalid saved DNS provider profile reference",
         })
     })?;
@@ -125,17 +126,20 @@ pub(in crate::commands::cert) async fn validate_provider_binding(
     let expected = bound_provider_configuration(Some(&config.provider_instance_id), root).await?;
     config = serde_json::from_value(expected).map_err(|_| {
         IssueError::from(PublicationError::Configuration {
+            field: "solver_config.provider_instance_id",
             detail: "cannot validate DNS provider binding",
         })
     })?;
     config.dns_targets = mappings;
     let expected = serde_json::to_value(config).map_err(|_| {
         IssueError::from(PublicationError::Configuration {
+            field: "solver_config.provider_instance_id",
             detail: "cannot validate DNS provider binding",
         })
     })?;
     if &expected != saved {
         return Err(IssueError::from(PublicationError::Configuration {
+            field: "solver_config.backend_binding",
             detail: "DNS provider backend or remote scope changed before request creation",
         })
         .into());
@@ -152,6 +156,7 @@ pub(in crate::commands::cert) async fn provider_adapter(
     let config: DnsProviderConfig =
         serde_json::from_value(record.solver_config.clone()).map_err(|_| {
             IssueError::from(PublicationError::Configuration {
+                field: "solver_config",
                 detail: "invalid saved DNS provider profile reference",
             })
         })?;
@@ -169,6 +174,7 @@ pub(in crate::commands::cert) async fn provider_adapter(
         })
     {
         return Err(IssueError::from(PublicationError::Configuration {
+            field: "solver_config.dns_targets",
             detail: "invalid saved DNS target mapping",
         }));
     }
@@ -181,12 +187,14 @@ pub(in crate::commands::cert) async fn provider_adapter(
             detail: error.to_string(),
         })?;
     profile.validate().map_err(|_| {
-        IssueError::from(PublicationError::Configuration {
-            detail: "saved DNS provider profile is invalid",
+        IssueError::from(PublicationError::Provider {
+            profile: config.provider_instance_id.clone(),
+            detail: "the saved profile is invalid".into(),
         })
     })?;
     if profile.provider_profile_version != config.provider_profile_version {
         return Err(IssueError::from(PublicationError::Configuration {
+            field: "solver_config.provider_profile_version",
             detail: "provider profile version differs from saved certificate definition",
         }));
     }
@@ -204,6 +212,7 @@ pub(in crate::commands::cert) async fn provider_adapter(
                 .map_err(aster_acme_dns::ProviderFailure::from)?
     {
         return Err(IssueError::from(PublicationError::Configuration {
+            field: "solver_config.backend_binding",
             detail: "DNS provider backend or remote scope differs from saved certificate definition",
         }));
     }
@@ -257,6 +266,7 @@ pub(crate) async fn cleanup_provider(
     let saved = session.record().await?;
     if ValidationMethod::from_record(&saved)? != ValidationMethod::DnsProvider {
         return Err(IssueError::from(PublicationError::Configuration {
+            field: "solver_id",
             detail: "provider cleanup requires DNS provider validation",
         }));
     }
