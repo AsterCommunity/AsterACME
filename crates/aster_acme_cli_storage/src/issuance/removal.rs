@@ -1,8 +1,8 @@
 //! Scoped local certificate removal under the same lease used by issuance and revocation.
 use crate::issuance::read_private;
 use crate::issuance::{
-    CertificateName, CliIssueStore, IssueError, IssueRecord, publication, read_generations,
-    selection, write_selection,
+    CertificateName, CertificateSelection, CliIssueStore, IssueError, IssueRecord, publication,
+    read_generations, selection, write_selection,
 };
 use crate::issuance::{corrupt, file_error, io_error};
 use crate::issuance::{data_dir, journal_data_dir, shown};
@@ -11,17 +11,40 @@ use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile};
 use aster_acme::storage::query::{IssueQuery, IssueView};
 use std::{
     fs,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+mod history;
+
+pub use history::{RetainedGeneration, RetainedReason};
+
+/// Every file this store writes into a generation directory. Removal deletes
+/// these and nothing else.
+const GENERATION_FILES: [&str; 8] = [
+    "operation.toml",
+    "private-key.pk8",
+    "request.der",
+    "material.sha256",
+    "fullchain.pem",
+    "cert.pem",
+    "ca.pem",
+    "private-key.pem",
+];
 
 /// Explicit deletion scope; names group independent requests, not one CA order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemovalScope {
     /// One exact local request and its artifacts.
     Operation(String),
-    /// Completed historical versions only; retain `in_use` and unfinished requests.
-    History,
+    /// Issued versions older than the newest `keep`, counting `in_use` as one
+    /// of them. `in_use`, unfinished requests and every version listed in
+    /// [`CertificateRemoval::retained`] stay.
+    History {
+        /// Issued versions to keep; 1 keeps only `in_use`.
+        keep: NonZeroUsize,
+    },
     /// Versions whose revocation was confirmed by a saved CA response, including `in_use`.
     Revoked,
     /// All requests and artifacts under this local name.
@@ -46,7 +69,7 @@ impl RemovalScope {
                 operation_id: Some(id.clone()),
                 ..base
             },
-            Self::History => IssueQuery {
+            Self::History { .. } => IssueQuery {
                 in_use: Some(false),
                 unfinished: Some(false),
                 ..base
@@ -85,6 +108,7 @@ pub struct CertificateRemoval {
     name: CertificateName,
     slot: PathBuf,
     records: Vec<IssueRecord>,
+    retained: Vec<RetainedGeneration>,
     files: Vec<PathBuf>,
     links: Vec<PathBuf>,
     effect: CatalogEffect,
@@ -129,7 +153,8 @@ impl CliIssueStore {
                 ));
             }
             let inventory = read_generations(&slot, &name)?;
-            let records = select_records(&slot, &inventory, config.cert.in_use.as_deref(), &scope)?;
+            let Selected { records, retained } =
+                select_records(&slot, &inventory, &config.cert, &scope)?;
             let links = managed_links(&slot, &inventory, &records)?;
             let removes_in_use = config
                 .cert
@@ -154,6 +179,7 @@ impl CliIssueStore {
                 name,
                 slot,
                 records,
+                retained,
                 files,
                 links,
                 effect,
@@ -192,6 +218,14 @@ impl CertificateRemoval {
         &self.records
     }
 
+    /// Old issued versions a [`RemovalScope::History`] removal leaves in place
+    /// although they are older than the kept ones, newest first. Empty for
+    /// every other scope.
+    #[must_use]
+    pub fn retained(&self) -> &[RetainedGeneration] {
+        &self.retained
+    }
+
     /// Number of requests which will be removed.
     #[must_use]
     pub fn generations(&self) -> usize {
@@ -210,6 +244,7 @@ impl CertificateRemoval {
     ///
     /// # Errors
     /// Failed cleanup keeps `.removing` to prevent reusing partial material after restart.
+    /// A failed [`RemovalScope::History`] cleanup blocks nothing; the next one finishes it.
     pub async fn remove(self) -> Result<(), IssueError> {
         if let Some(pending) = self
             .records
@@ -227,6 +262,12 @@ impl CertificateRemoval {
         tokio::task::spawn_blocking(move || {
             let _lease = self.lease;
             let data = data_dir(&self.slot);
+            if matches!(self.scope, RemovalScope::History { .. }) {
+                for link in self.links {
+                    publication::NATIVE.remove(&link)?;
+                }
+                return history::remove(&self.slot, &self.records);
+            }
             if self.records.is_empty() && self.effect != CatalogEffect::RemoveCatalog {
                 return Ok(());
             }
@@ -277,6 +318,10 @@ impl CertificateRemoval {
                 })?;
             }
             remove_generations(&self.slot, &self.records)?;
+            if self.effect == CatalogEffect::RemoveCatalog {
+                // An interrupted history cleanup may still hold private keys.
+                history::finish(&self.slot)?;
+            }
             sync_directory(data, &self.slot)?;
             fs::remove_dir(&marker).map_err(|_| {
                 io_error(
@@ -354,25 +399,32 @@ fn has_pending_dns_cleanup(record: &IssueRecord) -> bool {
     }
 }
 
+/// What a scope removes, with the old versions a history cleanup leaves.
+struct Selected {
+    records: Vec<IssueRecord>,
+    retained: Vec<RetainedGeneration>,
+}
+
 fn select_records(
     slot: &Path,
     records: &[IssueRecord],
-    in_use: Option<&str>,
+    definition: &CertificateSelection,
     scope: &RemovalScope,
-) -> Result<Vec<IssueRecord>, IssueError> {
-    match scope {
-        RemovalScope::All => Ok(records.to_vec()),
+) -> Result<Selected, IssueError> {
+    let in_use = definition.in_use.as_deref();
+    let records = match scope {
+        RemovalScope::All => records.to_vec(),
         RemovalScope::Failed => {
             let now = time::OffsetDateTime::now_utc();
-            Ok(records
+            records
                 .iter()
                 .filter(|record| {
                     in_use != Some(record.operation_id.as_str()) && record.failed_unresumable(now)
                 })
                 .cloned()
-                .collect())
+                .collect()
         }
-        RemovalScope::Revoked => Ok(records
+        RemovalScope::Revoked => records
             .iter()
             .filter(|record| {
                 matches!(
@@ -381,7 +433,7 @@ fn select_records(
                 )
             })
             .cloned()
-            .collect()),
+            .collect(),
         RemovalScope::Operation(id) => records
             .iter()
             .find(|r| &r.operation_id == id)
@@ -392,31 +444,15 @@ fn select_records(
                     entry: StoreEntry::Request(id.escape_debug().to_string()),
                     path: shown(data_dir(slot), slot),
                 })
-            }),
-        RemovalScope::History => {
-            let in_use = in_use
-                .and_then(|id| records.iter().find(|r| r.operation_id == id))
-                .ok_or_else(|| {
-                    IssueError::from(CertStoreError::NotFound {
-                        entry: StoreEntry::InUse,
-                        path: shown(data_dir(slot), slot.join("cert.toml")),
-                    })
-                })?;
-            if in_use.unfinished() || !publication::NATIVE.matches(slot, in_use)? {
-                return Err(corrupt(
-                    data_dir(slot),
-                    slot.join("cert.toml"),
-                    StoreFile::Configuration,
-                    "the in_use selection is inconsistent",
-                ));
-            }
-            Ok(records
-                .iter()
-                .filter(|r| r.operation_id != in_use.operation_id && !r.unfinished())
-                .cloned()
-                .collect())
+            })?,
+        RemovalScope::History { keep } => {
+            return history::select(slot, records, definition, *keep);
         }
-    }
+    };
+    Ok(Selected {
+        records,
+        retained: Vec::new(),
+    })
 }
 
 fn artifact_paths(slot: &Path, records: &[IssueRecord]) -> Result<Vec<PathBuf>, IssueError> {
@@ -444,19 +480,11 @@ fn artifact_paths(slot: &Path, records: &[IssueRecord]) -> Result<Vec<PathBuf>, 
                     "cannot inspect an artifact",
                 )
             })?;
-            if matches!(
-                entry.file_name().to_str(),
-                Some(
-                    "operation.toml"
-                        | "private-key.pk8"
-                        | "request.der"
-                        | "material.sha256"
-                        | "fullchain.pem"
-                        | "cert.pem"
-                        | "ca.pem"
-                        | "private-key.pem"
-                )
-            ) {
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| GENERATION_FILES.contains(&name))
+            {
                 files.push(entry.path());
             }
         }

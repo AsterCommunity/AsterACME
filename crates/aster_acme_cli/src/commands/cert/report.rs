@@ -23,6 +23,8 @@ pub(crate) enum CertificateReport {
         name: String,
         scope: aster_acme_cli_storage::issuance::removal::RemovalScope,
         ids: Vec<String>,
+        /// Old versions a history removal left in place.
+        retained: Vec<aster_acme_cli_storage::issuance::removal::RetainedGeneration>,
         in_use_removed: bool,
     },
     Deployment(DeploymentReport),
@@ -313,6 +315,33 @@ impl RenewalBatch {
                     RenewalResult::Cancelled | RenewalResult::Skipped(SkipReason::BatchCancelled)
                 )
             })
+    }
+
+    /// Certificates that got a new version in this batch.
+    pub(crate) fn promoted(&self) -> Vec<aster_acme::issuance::CertificateName> {
+        self.entries
+            .iter()
+            .filter_map(|entry| match &entry.result {
+                RenewalResult::Outcome(
+                    CertificateResult::Issuance(IssueOutcome::Completed { record, .. })
+                    | CertificateResult::Issued {
+                        outcome: IssueOutcome::Completed { record, .. },
+                        ..
+                    },
+                ) => Some(record.name.clone()),
+                RenewalResult::Outcome(
+                    CertificateResult::Issuance(IssueOutcome::ActionRequired { .. })
+                    | CertificateResult::Issued {
+                        outcome: IssueOutcome::ActionRequired { .. },
+                        ..
+                    }
+                    | CertificateResult::NotDue(_),
+                )
+                | RenewalResult::Skipped(_)
+                | RenewalResult::Failed { .. }
+                | RenewalResult::Cancelled => None,
+            })
+            .collect()
     }
 
     pub(super) fn disposition(&self) -> BatchDisposition {

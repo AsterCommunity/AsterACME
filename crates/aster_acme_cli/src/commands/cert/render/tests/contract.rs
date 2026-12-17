@@ -9,7 +9,8 @@ use crate::commands::cert::report::{
 use crate::common::{output::MessageKind, session::Format};
 use aster_acme::issuance::IssueOutcome;
 use aster_acme_cli_storage::issuance::{
-    DeploymentBinding, DeploymentPermissions, DeploymentTarget, removal::RemovalScope,
+    DeploymentBinding, DeploymentPermissions, DeploymentTarget,
+    removal::{RemovalScope, RetainedGeneration, RetainedReason},
 };
 use aster_acme_core::revocation::RevocationState;
 
@@ -169,7 +170,12 @@ fn certificate_reports_match_pre_split_bytes_and_exit_statuses() {
             "removed-request",
             RemovalScope::Operation("operation".into()),
         ),
-        ("removed-history", RemovalScope::History),
+        (
+            "removed-history",
+            RemovalScope::History {
+                keep: std::num::NonZeroUsize::MIN,
+            },
+        ),
         ("removed-all", RemovalScope::All),
         ("removed-revoked", RemovalScope::Revoked),
         ("removed-failed", RemovalScope::Failed),
@@ -178,6 +184,21 @@ fn certificate_reports_match_pre_split_bytes_and_exit_statuses() {
             label,
             CertificateReport::Removed {
                 name: "example.com".into(),
+                retained: if matches!(scope, RemovalScope::History { .. }) {
+                    [
+                        RetainedReason::RevocationUnconfirmed,
+                        RetainedReason::Deployment,
+                        RetainedReason::UnfinishedRenewal,
+                        RetainedReason::DnsCleanup,
+                    ]
+                    .map(|reason| RetainedGeneration {
+                        operation_id: "older".into(),
+                        reason,
+                    })
+                    .into()
+                } else {
+                    Vec::new()
+                },
                 scope,
                 ids: vec!["operation".into()],
                 in_use_removed: true,

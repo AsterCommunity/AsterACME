@@ -492,3 +492,34 @@ fn missing_issue_inputs_defer_to_completion_and_resume_cannot_override_method() 
         Args::try_parse_from(["aster-acme", "cert", "renew", "web", "-c", "manual_dns"]).is_err()
     );
 }
+
+#[test]
+fn keep_counts_issued_versions_and_only_applies_to_history() {
+    let parse = |args: &[&str]| {
+        Args::try_parse_from(
+            ["aster-acme", "cert", "remove", "web"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+    };
+    for (args, expected) in [
+        (["--history"].as_slice(), 1),
+        (&["--history", "--keep", "3"], 3),
+    ] {
+        let Command::Cert {
+            command: CertCommand::Remove { keep, .. },
+        } = parse(args).unwrap().command
+        else {
+            panic!("expected cert remove")
+        };
+        assert_eq!(keep.get(), expected);
+    }
+    for args in [
+        ["--history", "--keep", "0"].as_slice(),
+        &["--keep", "3"],
+        &["--all", "--keep", "3"],
+        &["--failed", "--keep", "3"],
+    ] {
+        assert!(parse(args).is_err(), "{args:?}");
+    }
+}

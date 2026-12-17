@@ -4,6 +4,7 @@ use crate::common::args::{HttpArgs, LocalArgs, key_algorithm_parser, parse_accou
 use aster_acme::crypto::key_algorithm::KeyAlgorithm;
 use aster_acme_protocol::revocation::RevocationReason;
 use clap::{Args, Subcommand, builder::TypedValueParser as _};
+use std::num::NonZeroUsize;
 
 pub(crate) mod deployment;
 
@@ -54,9 +55,20 @@ pub(crate) enum CertCommand {
         /// Remove every local request and key under this certificate name.
         #[arg(long, conflicts_with_all = ["operation", "history", "revoked", "failed"])]
         all: bool,
-        /// Remove issued historical versions; retain `in_use` and unfinished requests.
+        /// Remove old issued versions; retain `in_use`, unfinished requests and versions still needed.
         #[arg(long, conflicts_with_all = ["operation", "all", "revoked", "failed"])]
         history: bool,
+        /// With --history, keep the newest N issued versions, counting `in_use`.
+        // clap waives `requires` when the required option conflicts with a given
+        // one, so every other scope is excluded by name.
+        #[arg(
+            long,
+            value_name = "N",
+            requires = "history",
+            conflicts_with_all = ["operation", "all", "revoked", "failed"],
+            default_value_t = NonZeroUsize::MIN
+        )]
+        keep: NonZeroUsize,
         /// Remove versions with a saved CA revocation confirmation, including `in_use` if matched.
         #[arg(long, conflicts_with_all = ["operation", "all", "history", "failed"])]
         revoked: bool,

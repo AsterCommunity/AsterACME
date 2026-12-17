@@ -235,7 +235,12 @@ async fn an_unfinished_in_use_generation_is_not_treated_as_issued() {
         corruption(
             fixture
                 .store
-                .prepare_removal(&current.name, removal::RemovalScope::History)
+                .prepare_removal(
+                    &current.name,
+                    removal::RemovalScope::History {
+                        keep: NonZeroUsize::MIN
+                    }
+                )
                 .await
         ),
         inconsistent

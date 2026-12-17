@@ -387,3 +387,68 @@ fn limits_take_the_argument_then_the_config_then_the_default() {
         }
     );
 }
+
+/// `config.toml` as 0.1.0-alpha.4 generates it.
+const ALPHA4: &str = r#"# Managed by aster-acme. DO NOT EDIT version.
+version = 1
+
+[config]
+# Public CA preset: letsencrypt, zerossl or google.
+# For a custom CA, replace ca with ca_directory = "https://ca.example/directory".
+ca = "letsencrypt"
+
+# Default local account; changed by account default.
+default_account = "default"
+
+# Single HTTP request timeout in seconds (1-300).
+request_timeout = 30
+
+# Total seconds for each certificate issue/resume/renew invocation (1-86400).
+operation_timeout = 600
+
+# Local CA polling interval in seconds (1-300); valid Retry-After takes precedence.
+poll_interval = 5
+
+# Maximum order-poll rounds per certificate invocation (1-1000).
+max_polls = 30
+
+# Delay between resident daemon maintenance cycles in seconds (1-86400).
+daemon_interval = 60
+
+# Optional default contacts, e.g. ["you@example.com"].
+# Terms acceptance is supplied explicitly with --accept-terms, never stored here.
+contact = []
+"#;
+
+#[tokio::test]
+async fn kept_generations_default_to_five_and_out_of_range_values_stop_the_start() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.toml");
+    let generated = config::load(temp.path()).await.unwrap();
+    assert_eq!(generated.keep_generations(), NonZeroUsize::new(5));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(
+        "\n# Issued versions the daemon keeps per certificate, counting the one in use (0-1024); 0 disables cleanup.\nkeep_generations = 5\n"
+    ), "{text}");
+    std::fs::write(&path, ALPHA4).unwrap();
+    let alpha4 = config::load(temp.path()).await.unwrap();
+    assert_eq!(alpha4.keep_generations(), NonZeroUsize::new(5));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), ALPHA4);
+    for (value, kept) in [("0", None), ("1", Some(1)), ("1024", Some(1024))] {
+        let config = parse(&format!("version=1\n[config]\nkeep_generations={value}\n")).unwrap();
+        assert_eq!(config.keep_generations().map(NonZeroUsize::get), kept);
+    }
+    for value in ["-1", "1025", "'five'"] {
+        std::fs::write(
+            &path,
+            format!("version=1\n[config]\nkeep_generations={value}\n"),
+        )
+        .unwrap();
+        assert!(
+            crate::common::context::CliSettings::load(Some(temp.path()))
+                .await
+                .is_err(),
+            "{value}"
+        );
+    }
+}

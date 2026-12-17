@@ -157,15 +157,15 @@
   },
   "removed-history/color": {
     "exit_status": "Success",
-    "output": "\u001b[1;32m[OK]\u001b[0m Removed 1 historical certificate version(s) for example.com.\n  \u001b[36mIn use:\u001b[0m                    cleared; no historical version selected"
+    "output": "\u001b[1;32m[OK]\u001b[0m Removed 1 historical certificate version(s) for example.com.\nRetained: older (the CA has not confirmed its revocation)\nRetained: older (a deployment still refers to it)\nRetained: older (an unfinished request renews it; cert remove --failed deletes failed requests)\nRetained: older (its DNS records are not cleaned up; run provider cleanup)\n  \u001b[36mIn use:\u001b[0m                    cleared; no historical version selected"
   },
   "removed-history/json": {
     "exit_status": "Success",
-    "output": "{\n  \"name\": \"example.com\",\n  \"scope\": \"history\",\n  \"operation_ids\": [\n    \"operation\"\n  ],\n  \"removed_locally\": true,\n  \"generations\": 1,\n  \"in_use_removed\": true,\n  \"ca_request_performed\": false\n}"
+    "output": "{\n  \"name\": \"example.com\",\n  \"scope\": \"history\",\n  \"operation_ids\": [\n    \"operation\"\n  ],\n  \"retained\": [\n    {\n      \"operation_id\": \"older\",\n      \"reason\": \"revocation_unconfirmed\"\n    },\n    {\n      \"operation_id\": \"older\",\n      \"reason\": \"deployment\"\n    },\n    {\n      \"operation_id\": \"older\",\n      \"reason\": \"unfinished_renewal\"\n    },\n    {\n      \"operation_id\": \"older\",\n      \"reason\": \"dns_cleanup\"\n    }\n  ],\n  \"removed_locally\": true,\n  \"generations\": 1,\n  \"in_use_removed\": true,\n  \"ca_request_performed\": false\n}"
   },
   "removed-history/text": {
     "exit_status": "Success",
-    "output": "[OK] Removed 1 historical certificate version(s) for example.com.\n  In use:                    cleared; no historical version selected"
+    "output": "[OK] Removed 1 historical certificate version(s) for example.com.\nRetained: older (the CA has not confirmed its revocation)\nRetained: older (a deployment still refers to it)\nRetained: older (an unfinished request renews it; cert remove --failed deletes failed requests)\nRetained: older (its DNS records are not cleaned up; run provider cleanup)\n  In use:                    cleared; no historical version selected"
   },
   "removed-request/color": {
     "exit_status": "Success",

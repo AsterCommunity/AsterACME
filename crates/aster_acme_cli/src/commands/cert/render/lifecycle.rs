@@ -13,15 +13,23 @@ pub(in crate::commands::cert) fn removed(
     name: &str,
     scope: &aster_acme_cli_storage::issuance::removal::RemovalScope,
     ids: &[String],
+    retained: &[aster_acme_cli_storage::issuance::removal::RetainedGeneration],
     in_use_removed: bool,
     format: Format,
 ) -> CliResult<String> {
-    use aster_acme_cli_storage::issuance::removal::RemovalScope;
+    use aster_acme_cli_storage::issuance::removal::{RemovalScope, RetainedReason};
+    #[derive(Serialize)]
+    struct RetainedOutput<'a> {
+        operation_id: &'a str,
+        reason: &'static str,
+    }
     #[derive(Serialize)]
     struct CertificateDeletionOutput<'a> {
         name: &'a str,
         scope: &'static str,
         operation_ids: &'a [String],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        retained: Option<Vec<RetainedOutput<'a>>>,
         removed_locally: bool,
         generations: usize,
         in_use_removed: bool,
@@ -29,7 +37,7 @@ pub(in crate::commands::cert) fn removed(
     }
     let scope_label = match scope {
         RemovalScope::Operation(_) => "request",
-        RemovalScope::History => "history",
+        RemovalScope::History { .. } => "history",
         RemovalScope::Revoked => "revoked",
         RemovalScope::All => "all",
         RemovalScope::Failed => "failed",
@@ -39,6 +47,20 @@ pub(in crate::commands::cert) fn removed(
             name,
             scope: scope_label,
             operation_ids: ids,
+            retained: matches!(scope, RemovalScope::History { .. }).then(|| {
+                retained
+                    .iter()
+                    .map(|version| RetainedOutput {
+                        operation_id: &version.operation_id,
+                        reason: match version.reason {
+                            RetainedReason::RevocationUnconfirmed => "revocation_unconfirmed",
+                            RetainedReason::Deployment => "deployment",
+                            RetainedReason::UnfinishedRenewal => "unfinished_renewal",
+                            RetainedReason::DnsCleanup => "dns_cleanup",
+                        },
+                    })
+                    .collect()
+            }),
             removed_locally: !ids.is_empty() || matches!(scope, RemovalScope::All),
             generations: ids.len(),
             in_use_removed,
@@ -64,11 +86,11 @@ pub(in crate::commands::cert) fn removed(
             "Removed all local certificate requests for {}.",
             output::safe(name)
         ),
-        RemovalScope::History if ids.is_empty() => format!(
+        RemovalScope::History { .. } if ids.is_empty() => format!(
             "No historical issued versions to remove for {}.",
             output::safe(name)
         ),
-        RemovalScope::History => format!(
+        RemovalScope::History { .. } => format!(
             "Removed {} historical certificate version(s) for {}.",
             ids.len(),
             output::safe(name)
@@ -87,6 +109,11 @@ pub(in crate::commands::cert) fn removed(
         "{} {message}",
         crate::common::output::MessageKind::Success.badge(color)
     )];
+    lines.extend(
+        retained
+            .iter()
+            .map(crate::commands::cert::removal::retained_line),
+    );
     if in_use_removed {
         lines.push(field(
             "In use:",

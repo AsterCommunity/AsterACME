@@ -1,6 +1,6 @@
 //! Foreground, serial maintenance loop. No scheduler state is duplicated in memory.
 use crate::{
-    commands::daemon::{DaemonStopped, RunOnceArgs, execute_cycle, render},
+    commands::daemon::{DaemonStopped, RunOnceArgs, cleanup::CleanupScope, execute_cycle, render},
     common::{
         context::{CliSettings, CommandContext},
         error::CliResult,
@@ -63,12 +63,16 @@ async fn run_loop(
     cancellation: &CancellationToken,
 ) -> CliResult<Statistics> {
     let mut statistics = Statistics::default();
+    let mut cleanup = CleanupScope::All;
     while !cancellation.is_cancelled() {
         cli.output.check_health()?;
         statistics.cycles = statistics.cycles.saturating_add(1);
         // Await the whole transaction. Selecting cancellation around this future
         // would drop started issuance/publication and lose committed reports.
-        let result = execute_cycle(args, settings, store, cli, cancellation).await;
+        let result = execute_cycle(args, settings, store, cli, cancellation, cleanup).await;
+        if result.is_ok() {
+            cleanup = CleanupScope::Renewed;
+        }
         let failed = render::cycle(&cli.output, statistics.cycles, &result)?;
         if failed {
             statistics.failed_cycles = statistics.failed_cycles.saturating_add(1);

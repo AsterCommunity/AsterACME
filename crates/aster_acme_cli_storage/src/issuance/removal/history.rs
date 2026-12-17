@@ -1,0 +1,229 @@
+//! Cleanup of old issued versions, shared by `cert remove --history` and the
+//! daemon: which versions go, and a deletion that blocks nothing when it is
+//! interrupted.
+//!
+//! Every other scope marks the certificate `.removing` and stays blocked until
+//! an operator finishes it. A cleanup nobody asked for must not stop renewals
+//! that way, so each version first leaves the certificate in one rename, into
+//! [`REMOVED`]. Nothing looks for generations there: every scan reads only the
+//! direct children of the certificate directory that hold an `operation.toml`.
+use crate::issuance::removal::{GENERATION_FILES, Selected, has_pending_dns_cleanup};
+use crate::issuance::{CertificateSelection, IssueError, IssueRecord, publication};
+use crate::issuance::{corrupt, data_dir, file_error, io_error, shown};
+use crate::state_file::FileError;
+use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile};
+use aster_acme_core::revocation::RevocationState;
+use std::{fs, io, num::NonZeroUsize, path::Path};
+
+/// Directory for versions that are no longer part of the certificate but whose
+/// files are not all deleted yet.
+const REMOVED: &str = ".removed";
+
+/// Why a history cleanup leaves an old issued version in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetainedReason {
+    /// Its revocation was submitted and the CA has not confirmed it.
+    RevocationUnconfirmed,
+    /// A deployment last published it, or is waiting to.
+    Deployment,
+    /// An unfinished request renews it.
+    UnfinishedRenewal,
+    /// Its DNS provider records are not cleaned up, and its journal is the only
+    /// record of what to delete.
+    DnsCleanup,
+}
+
+/// An old issued version that a history cleanup leaves in place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetainedGeneration {
+    /// Its exact local request.
+    pub operation_id: String,
+    /// The first reason that applies.
+    pub reason: RetainedReason,
+}
+
+/// Select the issued versions older than the newest `keep`. `in_use` is always
+/// one of the kept ones, whatever its age.
+pub(super) fn select(
+    slot: &Path,
+    records: &[IssueRecord],
+    definition: &CertificateSelection,
+    keep: NonZeroUsize,
+) -> Result<Selected, IssueError> {
+    let in_use = definition
+        .in_use
+        .as_deref()
+        .and_then(|id| records.iter().find(|r| r.operation_id == id))
+        .ok_or_else(|| {
+            IssueError::from(CertStoreError::NotFound {
+                entry: StoreEntry::InUse,
+                path: shown(data_dir(slot), slot.join("cert.toml")),
+            })
+        })?;
+    if in_use.unfinished() || !publication::NATIVE.matches(slot, in_use)? {
+        return Err(corrupt(
+            data_dir(slot),
+            slot.join("cert.toml"),
+            StoreFile::Configuration,
+            "the in_use selection is inconsistent",
+        ));
+    }
+    let mut old = records
+        .iter()
+        .filter(|record| record.operation_id != in_use.operation_id && !record.unfinished())
+        .collect::<Vec<_>>();
+    old.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then(a.operation_id.cmp(&b.operation_id))
+    });
+    let mut selected = Selected {
+        records: Vec::new(),
+        retained: Vec::new(),
+    };
+    for record in old.into_iter().skip(keep.get() - 1) {
+        match retained_reason(record, records, definition) {
+            Some(reason) => selected.retained.push(RetainedGeneration {
+                operation_id: record.operation_id.clone(),
+                reason,
+            }),
+            None => selected.records.push(record.clone()),
+        }
+    }
+    Ok(selected)
+}
+
+fn retained_reason(
+    record: &IssueRecord,
+    records: &[IssueRecord],
+    definition: &CertificateSelection,
+) -> Option<RetainedReason> {
+    let generation = record.generation_name();
+    if record.revocation.state() == RevocationState::Pending {
+        Some(RetainedReason::RevocationUnconfirmed)
+    } else if definition.deployments.iter().any(|binding| {
+        [&binding.generation, &binding.pending_generation]
+            .into_iter()
+            .any(|used| used.as_deref() == Some(generation.as_str()))
+    }) {
+        Some(RetainedReason::Deployment)
+    } else if records.iter().any(|other| {
+        other.unfinished()
+            && other
+                .renewal_of
+                .as_ref()
+                .is_some_and(|previous| previous.operation_id == record.operation_id)
+    }) {
+        Some(RetainedReason::UnfinishedRenewal)
+    } else if has_pending_dns_cleanup(record) {
+        Some(RetainedReason::DnsCleanup)
+    } else {
+        None
+    }
+}
+
+/// Take the versions out of the certificate, then delete their files together
+/// with whatever an earlier cleanup left.
+pub(super) fn remove(slot: &Path, records: &[IssueRecord]) -> Result<(), IssueError> {
+    if !records.is_empty() {
+        let removed = slot.join(REMOVED);
+        crate::toml_file::durable_private_dir(&removed).map_err(file_error(
+            data_dir(slot),
+            &removed,
+            StoreFile::Catalog,
+        ))?;
+        for record in records {
+            let generation = slot.join(record.generation_name());
+            fs::rename(&generation, removed.join(record.generation_name())).map_err(|_| {
+                io_error(
+                    data_dir(slot),
+                    &generation,
+                    StoreFile::Generation,
+                    "cannot take it out of the certificate",
+                )
+            })?;
+        }
+        sync(slot, &removed)?;
+        sync(slot, slot)?;
+    }
+    finish(slot)
+}
+
+/// Delete the files of every version already taken out of the certificate.
+/// One that cannot be deleted does not stop the others.
+pub(super) fn finish(slot: &Path) -> Result<(), IssueError> {
+    let removed = slot.join(REMOVED);
+    match crate::state_file::ensure_directory(&removed) {
+        Ok(()) => {}
+        Err(FileError::NotFound) => return Ok(()),
+        Err(error) => {
+            return Err(file_error(data_dir(slot), &removed, StoreFile::Catalog)(
+                error,
+            ));
+        }
+    }
+    let unreadable = |_| {
+        io_error(
+            data_dir(slot),
+            &removed,
+            StoreFile::Catalog,
+            "cannot enumerate removed versions",
+        )
+    };
+    let mut first_failure = Ok(());
+    for entry in fs::read_dir(&removed).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
+        if !entry.file_type().map_err(unreadable)?.is_dir() {
+            continue;
+        }
+        let result = delete(slot, &entry.path(), &slot.join(entry.file_name()));
+        first_failure = first_failure.and(result);
+    }
+    first_failure?;
+    remove_empty(slot, &removed, StoreFile::Catalog)?;
+    sync(slot, slot)
+}
+
+/// Delete one removed version. A directory that still holds files this store
+/// does not manage returns to its place, where it is no longer a generation.
+fn delete(slot: &Path, version: &Path, original: &Path) -> Result<(), IssueError> {
+    let incomplete = |path: &Path| {
+        io_error(
+            data_dir(slot),
+            path,
+            StoreFile::Generation,
+            "cannot delete a removed version; the next history cleanup tries again",
+        )
+    };
+    for name in GENERATION_FILES {
+        let file = version.join(name);
+        match fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(incomplete(&file)),
+        }
+    }
+    if remove_empty(slot, version, StoreFile::Generation)? {
+        Ok(())
+    } else {
+        fs::rename(version, original).map_err(|_| incomplete(version))
+    }
+}
+
+/// Whether the directory was empty and is gone.
+fn remove_empty(slot: &Path, path: &Path, file: StoreFile) -> Result<bool, IssueError> {
+    match fs::remove_dir(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(false),
+        Err(_) => Err(io_error(
+            data_dir(slot),
+            path,
+            file,
+            "files were removed but the empty directory remains",
+        )),
+    }
+}
+
+fn sync(slot: &Path, path: &Path) -> Result<(), IssueError> {
+    crate::issuance::removal::sync_directory(data_dir(slot), path)
+}

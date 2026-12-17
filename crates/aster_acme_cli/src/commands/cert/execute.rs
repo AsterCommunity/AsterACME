@@ -140,6 +140,7 @@ pub(crate) async fn execute(
             target,
             all,
             history,
+            keep,
             revoked,
             failed,
             yes,
@@ -149,7 +150,7 @@ pub(crate) async fn execute(
             let scope = match (all, history, revoked, failed) {
                 (false, false, false, false) => None,
                 (true, false, false, false) => Some(RemovalScope::All),
-                (false, true, false, false) => Some(RemovalScope::History),
+                (false, true, false, false) => Some(RemovalScope::History { keep }),
                 (false, false, true, false) => Some(RemovalScope::Revoked),
                 (false, false, false, true) => Some(RemovalScope::Failed),
                 _ => {

@@ -5,7 +5,7 @@ use aster_acme::storage::issuance::IssueStore;
 use aster_acme::storage::query::IssueQuery;
 use aster_acme_cli_storage::issuance::{
     CliIssueStore,
-    removal::{CertificateRemoval, RemovalScope},
+    removal::{CertificateRemoval, RemovalScope, RetainedGeneration, RetainedReason},
 };
 
 /// Remove `scope`, or with `None` one request the operator selects by name
@@ -57,6 +57,7 @@ pub(super) async fn execute(
         .iter()
         .map(|record| record.operation_id.clone())
         .collect::<Vec<_>>();
+    let retained = removal.retained().to_vec();
     let in_use_removed = removal.removes_in_use();
     if !ids.is_empty() || matches!(scope, RemovalScope::All) {
         terminal::confirm_action(
@@ -71,6 +72,7 @@ pub(super) async fn execute(
         name: name.as_str().into(),
         scope,
         ids,
+        retained,
         in_use_removed,
     })
 }
@@ -90,9 +92,9 @@ fn confirmation_details(removal: &CertificateRemoval) -> String {
             "Remove local certificate request",
             "Only the selected request and its artifacts will be deleted.",
         ),
-        RemovalScope::History => (
+        RemovalScope::History { .. } => (
             "Remove historical certificate versions",
-            "Only issued non-selected versions will be deleted. InUse and unfinished requests are retained.",
+            "Only the issued versions listed above will be deleted. InUse and unfinished requests are retained.",
         ),
         RemovalScope::All => (
             "Remove all local certificate requests",
@@ -126,6 +128,22 @@ fn confirmation_details(removal: &CertificateRemoval) -> String {
             ));
         }
     }
+    if let RemovalScope::History { keep } = removal.scope() {
+        lines.push(format!("  Keep newest: {keep} (including in use)"));
+        lines.extend(removal.records().iter().map(|record| {
+            format!(
+                "  Delete: {} (requested {})",
+                record.operation_id,
+                timestamp(Some(record.created_at))
+            )
+        }));
+        lines.extend(
+            removal
+                .retained()
+                .iter()
+                .map(|version| format!("  {}", retained_line(version))),
+        );
+    }
     lines.extend([String::new(), scope.into()]);
     if removal.removes_in_use() {
         lines.push("In-use selection will be cleared; no old version will be selected automatically. Deployments using the in_use certificate paths will lose access to these files.".into());
@@ -137,6 +155,19 @@ fn confirmation_details(removal: &CertificateRemoval) -> String {
         "Files not managed by AsterACME will be kept.".into(),
     ]);
     lines.join("\n")
+}
+
+/// Why an old version stays, with what releases it.
+pub(super) fn retained_line(version: &RetainedGeneration) -> String {
+    let reason = match version.reason {
+        RetainedReason::RevocationUnconfirmed => "the CA has not confirmed its revocation",
+        RetainedReason::Deployment => "a deployment still refers to it",
+        RetainedReason::UnfinishedRenewal => {
+            "an unfinished request renews it; cert remove --failed deletes failed requests"
+        }
+        RetainedReason::DnsCleanup => "its DNS records are not cleaned up; run provider cleanup",
+    };
+    format!("Retained: {} ({reason})", version.operation_id)
 }
 
 #[cfg(test)]

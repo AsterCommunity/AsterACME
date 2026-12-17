@@ -466,7 +466,12 @@ async fn history_cleanup_preserves_in_use_pending_and_is_repeatable_without_side
     let in_use_key = fs::read(slot.join(in_use.generation_name()).join("private-key.pk8")).unwrap();
     let removal = fixture
         .store
-        .prepare_removal(&in_use.name, RemovalScope::History)
+        .prepare_removal(
+            &in_use.name,
+            RemovalScope::History {
+                keep: NonZeroUsize::MIN,
+            },
+        )
         .await
         .unwrap();
     assert_eq!(removal.generations(), 2);
@@ -487,7 +492,12 @@ async fn history_cleanup_preserves_in_use_pending_and_is_repeatable_without_side
     );
     let empty = fixture
         .store
-        .prepare_removal(&in_use.name, RemovalScope::History)
+        .prepare_removal(
+            &in_use.name,
+            RemovalScope::History {
+                keep: NonZeroUsize::MIN,
+            },
+        )
         .await
         .unwrap();
     assert_eq!(empty.generations(), 0);
@@ -518,7 +528,12 @@ async fn history_without_consistent_in_use_and_unknown_operation_delete_nothing(
     assert!(
         fixture
             .store
-            .prepare_removal(&pending.name, RemovalScope::History)
+            .prepare_removal(
+                &pending.name,
+                RemovalScope::History {
+                    keep: NonZeroUsize::MIN
+                }
+            )
             .await
             .is_err()
     );
@@ -558,7 +573,12 @@ async fn history_without_consistent_in_use_and_unknown_operation_delete_nothing(
         // as history just because their public view was temporarily absent.
         let history = fixture
             .store
-            .prepare_removal(&in_use.name, RemovalScope::History)
+            .prepare_removal(
+                &in_use.name,
+                RemovalScope::History {
+                    keep: NonZeroUsize::MIN,
+                },
+            )
             .await
             .unwrap();
         assert_eq!(history.generations(), 0);
@@ -570,7 +590,12 @@ async fn history_without_consistent_in_use_and_unknown_operation_delete_nothing(
     assert!(
         fixture
             .store
-            .prepare_removal(&in_use.name, RemovalScope::History)
+            .prepare_removal(
+                &in_use.name,
+                RemovalScope::History {
+                    keep: NonZeroUsize::MIN
+                }
+            )
             .await
             .is_err()
     );

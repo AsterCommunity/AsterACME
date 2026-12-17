@@ -126,6 +126,7 @@ fn daemon_report(report: Report) -> DaemonReport {
         renewals: crate::commands::cert::report::tests::empty_batch(),
         deployment_retries: Vec::new(),
         deployment_cancelled: false,
+        cleanup: Vec::new(),
         data_dir: ".".into(),
     }
 }

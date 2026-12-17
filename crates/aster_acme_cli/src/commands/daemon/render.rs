@@ -1,5 +1,6 @@
 //! One final maintenance document, using shared time/table/error policies.
 
+use crate::commands::daemon::cleanup::{CleanupEntry, CleanupOutcome};
 use crate::common::{
     error::{CliResult, diagnostic},
     output::{self, MessageKind, Style},
@@ -68,6 +69,10 @@ pub(crate) fn cycle(
                 );
                 for event in &logs {
                     output_session.progress_at(event.kind, &event.message, event.at);
+                }
+                for entry in &report.cleanup {
+                    let (kind, message) = cleanup_line(entry);
+                    output_session.progress_at(kind, &message, at);
                 }
                 let deployment_count = report
                     .deployment_retries
@@ -167,6 +172,26 @@ pub(crate) fn render_stopped(
     ))
 }
 
+fn cleanup_line(entry: &CleanupEntry) -> (MessageKind, String) {
+    let name = entry.name.as_deref().unwrap_or("all certificates");
+    match &entry.outcome {
+        CleanupOutcome::Removed(ids) => (
+            MessageKind::Info,
+            format!("{name}: deleted {} old certificate version(s)", ids.len()),
+        ),
+        CleanupOutcome::Busy => (
+            MessageKind::Info,
+            format!(
+                "{name}: old certificate versions not cleaned up; another command is using the certificate"
+            ),
+        ),
+        CleanupOutcome::Failed(message) => (
+            MessageKind::Warning,
+            format!("{name}: old certificate versions not cleaned up: {message}"),
+        ),
+    }
+}
+
 pub(crate) fn status(outcome: &Outcome) -> &'static str {
     match outcome {
         Outcome::Refresh(RefreshStatus::Refreshed) => "refreshed",
@@ -190,6 +215,7 @@ pub(crate) fn render(
     if report.ari.entries.is_empty()
         && report.renewals.is_empty()
         && report.deployment_retries.is_empty()
+        && report.cleanup.is_empty()
     {
         let (kind, message) = if report.ari.cancelled
             || report.renewals.was_cancelled()
@@ -221,6 +247,19 @@ pub(crate) fn render(
     for deployment in &report.deployment_retries {
         sections.push(
             crate::commands::cert::render::deployment::deployment_report(deployment, format)?,
+        );
+    }
+    if !report.cleanup.is_empty() {
+        sections.push(
+            report
+                .cleanup
+                .iter()
+                .map(|entry| {
+                    let (kind, message) = cleanup_line(entry);
+                    format!("{} {message}", kind.badge(format.color))
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
         );
     }
     Ok(sections.join("\n\n"))
@@ -303,6 +342,29 @@ struct MaintenanceOutput<'a> {
     ari: AriOutput<'a>,
     renewal: crate::commands::cert::render::batch::BatchOutput<'a>,
     deployment_retries: Vec<crate::commands::cert::render::deployment::DeploymentReportOutput<'a>>,
+    cleanup: Vec<CleanupOutput<'a>>,
+}
+
+#[derive(serde::Serialize)]
+struct CleanupOutput<'a> {
+    name: Option<&'a str>,
+    status: &'static str,
+    operation_ids: &'a [String],
+    error: Option<&'a str>,
+}
+
+fn cleanup_output(entry: &CleanupEntry) -> CleanupOutput<'_> {
+    let (status, operation_ids, error) = match &entry.outcome {
+        CleanupOutcome::Removed(ids) => ("removed", ids.as_slice(), None),
+        CleanupOutcome::Busy => ("busy", [].as_slice(), None),
+        CleanupOutcome::Failed(message) => ("failed", [].as_slice(), Some(message.as_str())),
+    };
+    CleanupOutput {
+        name: entry.name.as_deref(),
+        status,
+        operation_ids,
+        error,
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -328,6 +390,7 @@ fn report_output(
             .iter()
             .map(crate::commands::cert::render::deployment::deployment_output)
             .collect(),
+        cleanup: report.cleanup.iter().map(cleanup_output).collect(),
     })
 }
 
