@@ -157,7 +157,7 @@
   },
   "removed-history/color": {
     "exit_status": "Success",
-    "output": "\u001b[1;32m[OK]\u001b[0m Removed 1 historical certificate version(s) for example.com.\nRetained: older (the CA has not confirmed its revocation)\nRetained: older (a deployment still refers to it)\nRetained: older (an unfinished request renews it; cert remove --failed deletes failed requests)\nRetained: older (its DNS records are not cleaned up; run provider cleanup)\n  \u001b[36mIn use:\u001b[0m                    cleared; no historical version selected"
+    "output": "\u001b[1;32m[OK]\u001b[0m Removed 1 historical certificate version(s) for example.com.\nRetained: older (the CA has not confirmed its revocation)\nRetained: older (a deployment still refers to it)\nRetained: older (an unfinished request renews it)\nRetained: older (its DNS records are not cleaned up; run provider cleanup)\n  \u001b[36mIn use:\u001b[0m                    cleared; no historical version selected"
   },
   "removed-history/json": {
     "exit_status": "Success",
@@ -165,7 +165,7 @@
   },
   "removed-history/text": {
     "exit_status": "Success",
-    "output": "[OK] Removed 1 historical certificate version(s) for example.com.\nRetained: older (the CA has not confirmed its revocation)\nRetained: older (a deployment still refers to it)\nRetained: older (an unfinished request renews it; cert remove --failed deletes failed requests)\nRetained: older (its DNS records are not cleaned up; run provider cleanup)\n  In use:                    cleared; no historical version selected"
+    "output": "[OK] Removed 1 historical certificate version(s) for example.com.\nRetained: older (the CA has not confirmed its revocation)\nRetained: older (a deployment still refers to it)\nRetained: older (an unfinished request renews it)\nRetained: older (its DNS records are not cleaned up; run provider cleanup)\n  In use:                    cleared; no historical version selected"
   },
   "removed-request/color": {
     "exit_status": "Success",

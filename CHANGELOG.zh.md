@@ -9,7 +9,7 @@
 - **清理旧的证书版本（#100）** — 每次续期都会新建一个版本，此前不会自动删除，同名证书到 1024 个后无法再续期。
   - daemon 现在为每份证书保留最近 5 个已签发版本（当前版本算在内），**删除更旧的版本及其私钥**。`config.toml` 的 `keep_generations` 设置数量（0–1024），`0` 关闭自动清理；没有这个键的旧配置按 5 处理。`run-once` 每次检查全部证书；常驻 daemon 在第一个成功的周期检查全部证书，之后只清理本轮续期成功的证书和上次没有清理完的证书。清理失败只写入周期报告（JSON 为 `cleanup`），不影响续期结果、重试时间和退出码。
   - `cert remove NAME --history --keep N` 保留最近 N 个已签发版本。确认前逐个列出将要删除的版本。
-  - 行为变化：`--history` 不再删除仍被使用的旧版本，即吊销未得到确认、部署仍引用、未完成的申请正在续期，或 DNS 记录未清理的版本，并说明每个版本保留的原因（JSON 为 `retained`）。此前只要有一个版本的 DNS 记录未清理，整次 `--history` 都会被拒绝。
+  - 行为变化：`--history` 不再删除仍被使用的旧版本，即吊销未得到确认、部署仍引用、未完成且未明确失败的申请正在续期，或 DNS 记录未清理的版本，并说明每个版本保留的原因（JSON 为 `retained`）。此前只要有一个版本的 DNS 记录未清理，整次 `--history` 都会被拒绝。
   - 行为变化：`--history` 中断后不再用 `.removing` 锁住证书；续期照常，下一次清理删完剩余文件。
   - 库 API 破坏性变更：`RemovalScope::History` 改为 `RemovalScope::History { keep: NonZeroUsize }`；新增 `CertificateRemoval::retained()`、`RetainedGeneration` 和 `RetainedReason`。
 

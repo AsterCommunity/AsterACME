@@ -266,7 +266,7 @@ impl RenewalSnapshot {
 
 // The in_use generation as admission sees it: a committed download whose
 // journal and artifacts pass recovery's checks is what recovery completes.
-fn committed(
+pub(super) fn committed(
     slot: &Path,
     config: &CertificateConfig,
     mut record: IssueRecord,

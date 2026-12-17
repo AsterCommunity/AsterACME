@@ -2,6 +2,7 @@ use crate::commands::cert::renewal::tests::LocalFixture;
 use crate::commands::cert::renewal::tests::cleanup::{ids, removed};
 use crate::commands::daemon::cleanup::{CleanupEntry, CleanupOutcome, CleanupScope, run};
 use aster_acme::storage::issuance::IssueStore as _;
+use aster_acme_cli_storage::issuance::removal::RemovalScope;
 use std::num::NonZeroUsize;
 use tokio_util::sync::CancellationToken;
 
@@ -54,6 +55,25 @@ async fn after_the_first_cycle_only_renewed_certificates_are_cleaned_up_and_a_bu
     .await;
     assert_eq!(removed(&entries[0]), ("busy", ids(&busy[..1])));
     assert_eq!(fixture.saved(&other[0]).await, ids(&other));
+
+    // Removed by the command that kept it busy: nothing to report any more.
+    fixture
+        .store
+        .prepare_removal(&busy[0].name, RemovalScope::All)
+        .await
+        .unwrap()
+        .remove()
+        .await
+        .unwrap();
+    let entries = run(
+        &fixture.store,
+        &next,
+        Vec::new(),
+        Some(NonZeroUsize::MIN),
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(entries.is_empty());
 }
 
 #[test]

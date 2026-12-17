@@ -8,7 +8,10 @@
 //! [`REMOVED`]. Nothing looks for generations there: every scan reads only the
 //! direct children of the certificate directory that hold an `operation.toml`.
 use crate::issuance::removal::{GENERATION_FILES, Selected, has_pending_dns_cleanup};
-use crate::issuance::{CertificateSelection, IssueError, IssueRecord, publication};
+use crate::issuance::snapshot::committed;
+use crate::issuance::{
+    CertificateConfig, CertificateSelection, IssueError, IssueRecord, publication,
+};
 use crate::issuance::{corrupt, data_dir, file_error, io_error, shown};
 use crate::state_file::FileError;
 use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile};
@@ -26,7 +29,7 @@ pub enum RetainedReason {
     RevocationUnconfirmed,
     /// A deployment last published it, or is waiting to.
     Deployment,
-    /// An unfinished request renews it.
+    /// An unfinished request renews it, and nothing proves that request failed.
     UnfinishedRenewal,
     /// Its DNS provider records are not cleaned up, and its journal is the only
     /// record of what to delete.
@@ -47,9 +50,10 @@ pub struct RetainedGeneration {
 pub(super) fn select(
     slot: &Path,
     records: &[IssueRecord],
-    definition: &CertificateSelection,
+    config: &CertificateConfig,
     keep: NonZeroUsize,
 ) -> Result<Selected, IssueError> {
+    let definition = &config.cert;
     let Some(in_use) = definition
         .in_use
         .as_deref()
@@ -64,7 +68,11 @@ pub(super) fn select(
         }
         .into());
     };
-    if in_use.unfinished() || !publication::NATIVE.matches(slot, in_use)? {
+    // A promotion interrupted before its last journal write counts as done, as it
+    // does for renewals. Finishing it belongs to a resumed issuance, which also
+    // deploys the new version and cleans up its validation records.
+    let current = committed(slot, config, in_use.clone())?.record;
+    if current.unfinished() || !publication::NATIVE.matches(slot, &current)? {
         return Err(corrupt(
             data_dir(slot),
             slot.join("cert.toml"),
@@ -81,12 +89,13 @@ pub(super) fn select(
             .cmp(&a.created_at)
             .then(a.operation_id.cmp(&b.operation_id))
     });
+    let now = time::OffsetDateTime::now_utc();
     let mut selected = Selected {
         records: Vec::new(),
         retained: Vec::new(),
     };
     for record in old.into_iter().skip(keep.get() - 1) {
-        match retained_reason(record, records, definition) {
+        match retained_reason(record, records, definition, now) {
             Some(reason) => selected.retained.push(RetainedGeneration {
                 operation_id: record.operation_id.clone(),
                 reason,
@@ -101,6 +110,7 @@ fn retained_reason(
     record: &IssueRecord,
     records: &[IssueRecord],
     definition: &CertificateSelection,
+    now: time::OffsetDateTime,
 ) -> Option<RetainedReason> {
     let generation = record.generation_name();
     if record.revocation.state() == RevocationState::Pending {
@@ -112,7 +122,12 @@ fn retained_reason(
     }) {
         Some(RetainedReason::Deployment)
     } else if records.iter().any(|other| {
+        // A request with terminal failure evidence needs no predecessor: it is
+        // never resumed, and its promotion would be refused as `Stale` because
+        // `in_use` has moved on. Resumable requests and unknown results, such
+        // as a submitted finalize without an answer, still protect theirs.
         other.unfinished()
+            && !other.failed_unresumable(now)
             && other
                 .renewal_of
                 .as_ref()
@@ -207,10 +222,21 @@ fn delete(slot: &Path, version: &Path, original: &Path) -> Result<(), IssueError
             "cannot delete a removed version; the next history cleanup tries again",
         )
     };
-    for entry in fs::read_dir(version).map_err(|_| incomplete(version))? {
-        let entry = entry.map_err(|_| incomplete(version))?;
-        if entry.file_name().to_str().is_some_and(managed) {
-            fs::remove_file(entry.path()).map_err(|_| incomplete(&entry.path()))?;
+    // Enumerate first: deleting while reading a directory may skip entries.
+    let files = fs::read_dir(version)
+        .and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<io::Result<Vec<_>>>()
+        })
+        .map_err(|_| incomplete(version))?;
+    for file in files {
+        if file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(managed)
+        {
+            fs::remove_file(&file).map_err(|_| incomplete(&file))?;
         }
     }
     if remove_empty(slot, version, StoreFile::Generation)? {
@@ -221,13 +247,15 @@ fn delete(slot: &Path, version: &Path, original: &Path) -> Result<(), IssueError
 }
 
 /// Whether the store wrote this file: a generation file, or the temporary copy
-/// `.<file>.<nonce>.tmp` that a crash during an atomic write leaves behind.
+/// `.<file>.<nonce>.tmp` that a crash during an atomic write leaves behind. The
+/// nonce is a UUID on Unix and 16 random bytes in base64url elsewhere.
 fn managed(name: &str) -> bool {
     let written = name
         .strip_prefix('.')
         .and_then(|name| name.strip_suffix(".tmp"))
         .and_then(|name| name.rsplit_once('.'))
-        .map_or(name, |(file, _nonce)| file);
+        .filter(|(_, nonce)| matches!(nonce.len(), 22 | 36))
+        .map_or(name, |(file, _)| file);
     GENERATION_FILES.contains(&written)
 }
 

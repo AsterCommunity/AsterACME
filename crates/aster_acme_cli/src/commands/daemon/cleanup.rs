@@ -55,7 +55,7 @@ pub(crate) enum CleanupOutcome {
 pub(super) async fn run(
     store: &CliIssueStore,
     scope: &CleanupScope,
-    mut renewed: Vec<CertificateName>,
+    renewed: Vec<CertificateName>,
     keep: Option<NonZeroUsize>,
     cancellation: &CancellationToken,
 ) -> Vec<CleanupEntry> {
@@ -63,22 +63,22 @@ pub(super) async fn run(
         return Vec::new();
     };
     let names = match scope {
-        CleanupScope::All => match store.certificate_names().await {
-            Ok(names) => names,
-            Err(error) => {
-                return vec![CleanupEntry {
-                    name: None,
-                    outcome: failed(&error, Vec::new()),
-                }];
-            }
-        },
-        CleanupScope::Renewed { unfinished } => {
-            for name in unfinished {
-                if !renewed.contains(name) {
-                    renewed.push(name.clone());
+        CleanupScope::Renewed { unfinished } if unfinished.is_empty() => renewed,
+        CleanupScope::All | CleanupScope::Renewed { .. } => {
+            let mut names = match store.certificate_names().await {
+                Ok(names) => names,
+                Err(error) => {
+                    return vec![CleanupEntry {
+                        name: None,
+                        outcome: failed(&error, Vec::new()),
+                    }];
                 }
+            };
+            // Read from the catalog: an unfinished certificate may be removed by now.
+            if let CleanupScope::Renewed { unfinished } = scope {
+                names.retain(|name| renewed.contains(name) || unfinished.contains(name));
             }
-            renewed
+            names
         }
     };
     let mut entries = Vec::new();

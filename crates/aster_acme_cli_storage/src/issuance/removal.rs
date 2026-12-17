@@ -1,7 +1,7 @@
 //! Scoped local certificate removal under the same lease used by issuance and revocation.
 use crate::issuance::read_private;
 use crate::issuance::{
-    CertificateName, CertificateSelection, CliIssueStore, IssueError, IssueRecord, publication,
+    CertificateConfig, CertificateName, CliIssueStore, IssueError, IssueRecord, publication,
     read_generations, selection, write_selection,
 };
 use crate::issuance::{corrupt, file_error, io_error};
@@ -20,8 +20,8 @@ mod history;
 
 pub use history::{RetainedGeneration, RetainedReason};
 
-/// Every file this store writes into a generation directory. Removal deletes
-/// these and nothing else.
+/// Every file this store keeps in a generation directory. Removal leaves other
+/// files alone; a history cleanup also deletes their temporary copies.
 const GENERATION_FILES: [&str; 8] = [
     "operation.toml",
     "private-key.pk8",
@@ -143,11 +143,6 @@ impl CliIssueStore {
                 StoreFile::Catalog,
             ))?;
             ensure_idle(&slot)?;
-            if matches!(scope, RemovalScope::History { .. }) {
-                // A crash right after a promotion leaves the new version's last
-                // journal write open; finish it as a renewal would.
-                crate::issuance::session::recover_catalog_download(&slot)?;
-            }
             let config = selection(&slot)?;
             if config.cert.name != name {
                 return Err(corrupt(
@@ -159,7 +154,7 @@ impl CliIssueStore {
             }
             let inventory = read_generations(&slot, &name)?;
             let Selected { records, retained } =
-                select_records(&slot, &inventory, &config.cert, &scope)?;
+                select_records(&slot, &inventory, &config, &scope)?;
             let links = managed_links(&slot, &inventory, &records)?;
             let removes_in_use = config
                 .cert
@@ -421,10 +416,10 @@ struct Selected {
 fn select_records(
     slot: &Path,
     records: &[IssueRecord],
-    definition: &CertificateSelection,
+    config: &CertificateConfig,
     scope: &RemovalScope,
 ) -> Result<Selected, IssueError> {
-    let in_use = definition.in_use.as_deref();
+    let in_use = config.cert.in_use.as_deref();
     let records = match scope {
         RemovalScope::All => records.to_vec(),
         RemovalScope::Failed => {
@@ -459,7 +454,7 @@ fn select_records(
                 })
             })?,
         RemovalScope::History { keep } => {
-            return history::select(slot, records, definition, *keep);
+            return history::select(slot, records, config, *keep);
         }
     };
     Ok(Selected {

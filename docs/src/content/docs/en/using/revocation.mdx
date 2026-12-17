@@ -50,7 +50,7 @@ aster-acme cert remove example-cert --operation ID --yes
 
 - `--history`/`--revoked`/`--all` and `--operation` are mutually exclusive
 - `--keep N` (N ≥ 1) only works with `--history` and keeps the newest N issued generations, counting the current one; without it, `--history` means `--keep 1`. The confirmation lists every generation that will be deleted
-- `--history` always keeps an old generation that is still needed and says why: its revocation is not confirmed by the CA, a deployment refers to it, an unfinished request renews it, or its DNS records are not cleaned up
+- `--history` always keeps an old generation that is still needed and says why: its revocation is not confirmed by the CA, a deployment refers to it, an unfinished request renews it (unless that request has definitively failed), or its DNS records are not cleaned up
 - Removing the current generation clears the in-use selection without falling back to an older certificate
 - The confirmation dialog states clearly that keys have no backup and removal is unrecoverable
 - Failed-application cleanup uses `--failed` (see [Issuance and Recovery](/en/using/issuance/)) and is a separate scope from issued generations

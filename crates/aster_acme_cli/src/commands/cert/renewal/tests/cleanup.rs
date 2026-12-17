@@ -220,6 +220,7 @@ async fn needed_version(fixture: &LocalFixture, reason: &str) -> (IssueRecord, V
                 .unwrap();
         }
         "unfinished_renewal" => {
+            // Refused for now, so the later versions start instead of resuming it.
             let session = fixture
                 .store
                 .renew_now(&record.name, &fixture.account)
@@ -236,6 +237,9 @@ async fn needed_version(fixture: &LocalFixture, reason: &str) -> (IssueRecord, V
         _ => {}
     }
     let newer = fixture.issue_more(&record, 3).await;
+    if reason == "unfinished_renewal" {
+        make_resumable(fixture).await;
+    }
     if matches!(reason, "dns_cleanup" | "revocation_unconfirmed") {
         let mut saved = serde_json::to_value(&record).unwrap();
         if reason == "dns_cleanup" {
@@ -272,6 +276,27 @@ async fn needed_version(fixture: &LocalFixture, reason: &str) -> (IssueRecord, V
         session.save(&saved).await.unwrap();
     }
     (record, newer)
+}
+
+/// Take the refusal back from the one unfinished renewal.
+async fn make_resumable(fixture: &LocalFixture) {
+    let mut saved = fixture
+        .store
+        .query(IssueQuery {
+            unfinished: Some(true),
+            ..IssueQuery::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved.len(), 1);
+    let mut request = saved.remove(0).record;
+    request.finalize_rejection = None;
+    let session = fixture
+        .store
+        .open(&request.name, &request.operation_id)
+        .await
+        .unwrap();
+    session.save(&request).await.unwrap();
 }
 
 #[tokio::test]
@@ -367,6 +392,17 @@ async fn a_failed_cleanup_is_reported_and_changes_no_renewal_result_or_backoff()
                 serde_json::json!([first.operation_id])
             );
             assert!(json["cleanup"][0]["error"].is_string());
+            // A permanent failure repeats every cycle, so it stays one line.
+            let mut lines = human
+                .lines()
+                .skip_while(|line| !line.contains("web: cleanup"));
+            assert!(
+                lines
+                    .next()
+                    .unwrap()
+                    .contains("the next history cleanup tries again")
+            );
+            assert_eq!(lines.next(), None, "{human}");
         } else {
             assert!(
                 human.contains("web: deleted 1 old certificate version(s)"),

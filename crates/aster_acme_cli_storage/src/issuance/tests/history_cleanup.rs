@@ -206,14 +206,16 @@ async fn versions_something_still_needs_outlive_every_retention_count() {
         let fixture = fixture().await;
         let mut versions = issued(&fixture, 1).await;
         let slot = fixture.store.slot(&versions[0].name);
-        if reason == RetainedReason::UnfinishedRenewal {
-            refused_renewal(&fixture).await;
-        }
+        // A refused renewal alone protects nothing and weakens no other reason.
+        let mut renewal = refused_renewal(&fixture).await;
         for _ in 0..3 {
             versions.push(completed_generation(&fixture).await);
         }
         match reason {
-            RetainedReason::UnfinishedRenewal => {}
+            RetainedReason::UnfinishedRenewal => {
+                renewal.finalize_rejection = None;
+                rewrite(&fixture, &renewal);
+            }
             RetainedReason::RevocationUnconfirmed => {
                 versions[0].revocation = revocation_in(RevocationState::Pending);
                 rewrite(&fixture, &versions[0]);
@@ -298,6 +300,84 @@ async fn versions_something_still_needs_outlive_every_retention_count() {
                 "{reason:?}"
             );
         }
+    }
+}
+
+/// How a renewal ended, whether it protects its predecessor, and its record.
+type End<'a> = (&'a str, bool, &'a dyn Fn(&mut IssueRecord));
+
+#[tokio::test]
+async fn only_a_proven_failure_stops_a_renewal_from_protecting_its_predecessor() {
+    let failure = |status| aster_acme::issuance::RequestFailure {
+        status,
+        problem: Some(
+            serde_json::from_value(
+                serde_json::json!({"type": "urn:ietf:params:acme:error:malformed"}),
+            )
+            .unwrap(),
+        ),
+        retry_at: None,
+    };
+    let order = |expires: &str| {
+        Some(
+            serde_json::from_value(serde_json::json!({
+                "status": "ready", "expires": expires,
+                "identifiers": [{"type": "dns", "value": "example.com"}],
+                "authorizations": [], "finalize": "https://ca.example/finalize"
+            }))
+            .unwrap(),
+        )
+    };
+    let (past, future) = ("2000-01-01T00:00:00Z", "2099-01-01T00:00:00Z");
+    let ends: [End<'_>; 8] = [
+        ("order refused", false, &|r| {
+            r.creation_failure = Some(failure(400));
+        }),
+        ("csr refused", false, &|r| {
+            r.finalize_rejection = Some(failure(403));
+        }),
+        ("order expired", false, &|r| r.order = order(past)),
+        ("resumable", true, &|r| r.order = order(future)),
+        ("newOrder without an answer", true, &|r| {
+            r.new_order_intent_saved = true;
+        }),
+        ("newOrder answered 500", true, &|r| {
+            r.creation_failure = Some(failure(500));
+        }),
+        ("newOrder answered 429", true, &|r| {
+            r.creation_failure = Some(failure(429));
+        }),
+        ("finalize without an answer", true, &|r| {
+            r.order = order(past);
+            r.finalize_submitted = SubmissionState::Submitted;
+        }),
+    ];
+    let fixture = fixture().await;
+    let old = issued(&fixture, 1).await.remove(0);
+    let mut renewal = refused_renewal(&fixture).await;
+    completed_generation(&fixture).await;
+    renewal.finalize_rejection = None;
+    for (end, protects, apply) in ends {
+        let mut renewal = renewal.clone();
+        apply(&mut renewal);
+        rewrite(&fixture, &renewal);
+        let removal = cleanup(&fixture, 1).await;
+        let old = old.operation_id.as_str();
+        let (removed, retained) = if protects {
+            (vec![], vec![(old, RetainedReason::UnfinishedRenewal)])
+        } else {
+            (vec![old], vec![])
+        };
+        assert_eq!(ids(removal.records()), removed, "{end}");
+        assert_eq!(
+            removal
+                .retained()
+                .iter()
+                .map(|version| (version.operation_id.as_str(), version.reason))
+                .collect::<Vec<_>>(),
+            retained,
+            "{end}"
+        );
     }
 }
 
@@ -495,21 +575,33 @@ async fn temporary_files_of_an_interrupted_write_are_deleted_with_their_version(
     ] {
         fs::write(old.join(format!(".private-key.pem.{nonce}.tmp")), "key").unwrap();
     }
+    fs::write(old.join(".cert.pem.old.tmp"), "user file").unwrap();
     cleanup(&fixture, 1).await.remove().await.unwrap();
-    assert!(!old.exists());
+    let left = fs::read_dir(&old)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(left, [".cert.pem.old.tmp"]);
 }
 
 #[tokio::test]
-async fn a_promotion_interrupted_before_its_last_write_is_finished_first() {
+async fn a_promotion_interrupted_before_its_last_write_is_current_and_stays_resumable() {
     let fixture = fixture().await;
-    let mut versions = issued(&fixture, 2).await;
-    versions[1].phase = IssuancePhase::Downloading;
-    rewrite(&fixture, &versions[1]);
-    cleanup(&fixture, 1).await.remove().await.unwrap();
-    let saved = fixture.store.query(IssueQuery::default()).await.unwrap();
-    assert_eq!(saved.len(), 1);
-    assert_eq!(saved[0].record.operation_id, versions[1].operation_id);
-    assert!(!saved[0].record.unfinished());
+    let mut versions = issued(&fixture, 3).await;
+    versions[2].phase = IssuancePhase::Downloading;
+    rewrite(&fixture, &versions[2]);
+    let removal = cleanup(&fixture, 1).await;
+    assert_eq!(ids(removal.records()), [&versions[0].operation_id]);
+    // Still unfinished, so it protects the version it replaced.
+    assert_eq!(removal.retained()[0].operation_id, versions[1].operation_id);
+    removal.remove().await.unwrap();
+    let journal = fixture
+        .store
+        .slot(&versions[2].name)
+        .join(versions[2].generation_name())
+        .join("operation.toml");
+    // Resuming it deploys it and cleans up its validation records.
+    assert!(read_journal(&journal).unwrap().unfinished());
 }
 
 #[cfg(unix)]
