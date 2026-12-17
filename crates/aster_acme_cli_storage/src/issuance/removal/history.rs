@@ -170,13 +170,18 @@ pub(super) fn finish(slot: &Path) -> Result<(), IssueError> {
             "cannot enumerate removed versions",
         )
     };
-    let mut first_failure = Ok(());
+    let mut versions = Vec::new();
     for entry in fs::read_dir(&removed).map_err(unreadable)? {
         let entry = entry.map_err(unreadable)?;
-        if !entry.file_type().map_err(unreadable)?.is_dir() {
-            continue;
+        if entry.file_type().map_err(unreadable)?.is_dir() {
+            versions.push(entry.file_name());
         }
-        let result = delete(slot, &entry.path(), &slot.join(entry.file_name()));
+    }
+    // Oldest first, so the reported failure does not depend on directory order.
+    versions.sort();
+    let mut first_failure = Ok(());
+    for version in versions {
+        let result = delete(slot, &removed.join(&version), &slot.join(&version));
         first_failure = first_failure.and(result);
     }
     first_failure?;
