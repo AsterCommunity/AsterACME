@@ -408,6 +408,130 @@ async fn removing_everything_can_run_again_after_it_failed_on_a_leftover() {
     assert!(!slot.exists());
 }
 
+#[tokio::test]
+async fn a_version_that_cannot_be_taken_out_does_not_keep_the_others() {
+    let fixture = fixture().await;
+    let versions = issued(&fixture, 3).await;
+    let slot = fixture.store.slot(&versions[0].name);
+    // The newer old version is taken out first; its place is occupied.
+    let occupied = slot.join(".removed").join(versions[1].generation_name());
+    fs::create_dir_all(&occupied).unwrap();
+    fs::write(occupied.join("notes.txt"), "keep").unwrap();
+    let removal = cleanup(&fixture, 1).await;
+    assert_eq!(removal.generations(), 2);
+    let error = removal.remove().await.unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            IssueError::Store(CertStoreError::Io { path, .. })
+                if *path == shown(&fixture, slot.join(versions[1].generation_name()))
+        ),
+        "{error:?}"
+    );
+    let mut remaining = ids(&versions[1..]);
+    remaining.sort_unstable();
+    assert_eq!(saved_ids(&fixture).await, remaining);
+    assert!(
+        !slot
+            .join(".removed")
+            .join(versions[0].generation_name())
+            .exists()
+    );
+    assert!(occupied.join("notes.txt").exists());
+}
+
+#[tokio::test]
+async fn leftovers_are_deleted_without_an_in_use_version() {
+    let fixture = fixture().await;
+    let versions = issued(&fixture, 3).await;
+    let slot = fixture.store.slot(&versions[0].name);
+    let left = interrupted(&fixture, &versions[0]).await;
+    fs::remove_dir(left.join("private-key.pk8")).unwrap();
+    // An unfinished request keeps the certificate once in_use is gone.
+    refused_renewal(&fixture).await;
+    fixture
+        .store
+        .prepare_removal(
+            &versions[2].name,
+            RemovalScope::Operation(versions[2].operation_id.clone()),
+        )
+        .await
+        .unwrap()
+        .remove()
+        .await
+        .unwrap();
+    assert!(left.exists());
+    let refused = fixture
+        .store
+        .prepare_removal(
+            &versions[2].name,
+            RemovalScope::History {
+                keep: NonZeroUsize::MIN,
+            },
+        )
+        .await
+        .err();
+    assert!(
+        matches!(
+            refused,
+            Some(IssueError::Store(CertStoreError::NotFound { .. }))
+        ),
+        "{refused:?}"
+    );
+    assert!(!slot.join(".removed").exists());
+}
+
+#[tokio::test]
+async fn temporary_files_of_an_interrupted_write_are_deleted_with_their_version() {
+    let fixture = fixture().await;
+    let versions = issued(&fixture, 2).await;
+    let old = fixture
+        .store
+        .slot(&versions[0].name)
+        .join(versions[0].generation_name());
+    for nonce in [
+        "3b241101-e2bb-4255-8caf-4136c566a962",
+        "AAECAwQFBgcICQoLDA0ODw",
+    ] {
+        fs::write(old.join(format!(".private-key.pem.{nonce}.tmp")), "key").unwrap();
+    }
+    cleanup(&fixture, 1).await.remove().await.unwrap();
+    assert!(!old.exists());
+}
+
+#[tokio::test]
+async fn a_promotion_interrupted_before_its_last_write_is_finished_first() {
+    let fixture = fixture().await;
+    let mut versions = issued(&fixture, 2).await;
+    versions[1].phase = IssuancePhase::Downloading;
+    rewrite(&fixture, &versions[1]);
+    cleanup(&fixture, 1).await.remove().await.unwrap();
+    let saved = fixture.store.query(IssueQuery::default()).await.unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].record.operation_id, versions[1].operation_id);
+    assert!(!saved[0].record.unfinished());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_old_version_with_changed_permissions_is_deleted_like_the_others() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fixture = fixture().await;
+    let versions = issued(&fixture, 3).await;
+    let generation = fixture
+        .store
+        .slot(&versions[0].name)
+        .join(versions[0].generation_name());
+    fs::set_permissions(
+        generation.join("fullchain.pem"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    cleanup(&fixture, 1).await.remove().await.unwrap();
+    assert!(!generation.exists());
+    assert_eq!(saved_ids(&fixture).await, ids(&versions[2..]));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn removed_versions_are_as_private_as_generations() {

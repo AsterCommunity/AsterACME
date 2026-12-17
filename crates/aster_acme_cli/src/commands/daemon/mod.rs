@@ -140,7 +140,7 @@ async fn execute_once(args: RunOnceArgs, cli: &CommandContext) -> CliResult<Daem
         &store,
         cli,
         &cancellation,
-        CleanupScope::All,
+        &CleanupScope::All,
     )
     .await
 }
@@ -151,7 +151,7 @@ async fn execute_cycle(
     store: &CliIssueStore,
     cli: &CommandContext,
     cancellation: &CancellationToken,
-    cleanup: CleanupScope,
+    cleanup: &CleanupScope,
 ) -> CliResult<DaemonReport> {
     let options = args.options(settings)?;
     let renewal_run = args.input();

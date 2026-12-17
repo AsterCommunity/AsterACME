@@ -143,6 +143,11 @@ impl CliIssueStore {
                 StoreFile::Catalog,
             ))?;
             ensure_idle(&slot)?;
+            if matches!(scope, RemovalScope::History { .. }) {
+                // A crash right after a promotion leaves the new version's last
+                // journal write open; finish it as a renewal would.
+                crate::issuance::session::recover_catalog_download(&slot)?;
+            }
             let config = selection(&slot)?;
             if config.cert.name != name {
                 return Err(corrupt(
@@ -174,7 +179,13 @@ impl CliIssueStore {
                 CatalogEffect::Retain
             };
             validate_file(&slot.join("cert.toml"))?;
-            let files = artifact_paths(&slot, &records)?;
+            // A history cleanup takes whole directories away, so one unexpected
+            // file must not refuse the other versions; deleting it reports it.
+            let files = if matches!(scope, RemovalScope::History { .. }) {
+                Vec::new()
+            } else {
+                artifact_paths(&slot, &records)?
+            };
             Ok(CertificateRemoval {
                 name,
                 slot,

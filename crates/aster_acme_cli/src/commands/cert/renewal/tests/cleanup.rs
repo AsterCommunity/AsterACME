@@ -96,7 +96,7 @@ pub(crate) fn removed(entry: &CleanupEntry) -> (&str, Vec<String>) {
     };
     let mut ids = ids.clone();
     ids.sort();
-    (entry.name.as_deref().unwrap(), ids)
+    (entry.name.as_ref().unwrap().as_str(), ids)
 }
 
 #[tokio::test]
@@ -344,7 +344,7 @@ async fn a_failed_cleanup_is_reported_and_changes_no_renewal_result_or_backoff()
             panic!("the old version must be reported");
         };
         assert_eq!(
-            matches!(entry.outcome, CleanupOutcome::Failed(_)),
+            matches!(entry.outcome, CleanupOutcome::Failed { .. }),
             broken,
             "broken: {broken}"
         );
@@ -355,10 +355,18 @@ async fn a_failed_cleanup_is_reported_and_changes_no_renewal_result_or_backoff()
         .unwrap();
         if broken {
             assert!(
-                human.contains("web: old certificate versions not cleaned up: "),
+                human.contains(
+                    "web: cleanup of old certificate versions did not finish, 1 removed so far: "
+                ),
                 "{human}"
             );
+            // The version is out of the certificate although its key is not deleted yet.
             assert_eq!(json["cleanup"][0]["status"], "failed");
+            assert_eq!(
+                json["cleanup"][0]["operation_ids"],
+                serde_json::json!([first.operation_id])
+            );
+            assert!(json["cleanup"][0]["error"].is_string());
         } else {
             assert!(
                 human.contains("web: deleted 1 old certificate version(s)"),

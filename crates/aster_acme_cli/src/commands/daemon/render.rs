@@ -8,6 +8,7 @@ use crate::common::{
     table,
     time::timestamp,
 };
+use aster_acme::issuance::CertificateName;
 use aster_acme::maintenance::Outcome;
 use aster_acme::renewal::refresh::RefreshStatus;
 
@@ -173,7 +174,10 @@ pub(crate) fn render_stopped(
 }
 
 fn cleanup_line(entry: &CleanupEntry) -> (MessageKind, String) {
-    let name = entry.name.as_deref().unwrap_or("all certificates");
+    let name = entry
+        .name
+        .as_ref()
+        .map_or("all certificates", CertificateName::as_str);
     match &entry.outcome {
         CleanupOutcome::Removed(ids) => (
             MessageKind::Info,
@@ -185,9 +189,12 @@ fn cleanup_line(entry: &CleanupEntry) -> (MessageKind, String) {
                 "{name}: old certificate versions not cleaned up; another command is using the certificate"
             ),
         ),
-        CleanupOutcome::Failed(message) => (
+        CleanupOutcome::Failed { removed, message } => (
             MessageKind::Warning,
-            format!("{name}: old certificate versions not cleaned up: {message}"),
+            format!(
+                "{name}: cleanup of old certificate versions did not finish, {} removed so far: {message}",
+                removed.len()
+            ),
         ),
     }
 }
@@ -357,10 +364,12 @@ fn cleanup_output(entry: &CleanupEntry) -> CleanupOutput<'_> {
     let (status, operation_ids, error) = match &entry.outcome {
         CleanupOutcome::Removed(ids) => ("removed", ids.as_slice(), None),
         CleanupOutcome::Busy => ("busy", [].as_slice(), None),
-        CleanupOutcome::Failed(message) => ("failed", [].as_slice(), Some(message.as_str())),
+        CleanupOutcome::Failed { removed, message } => {
+            ("failed", removed.as_slice(), Some(message.as_str()))
+        }
     };
     CleanupOutput {
-        name: entry.name.as_deref(),
+        name: entry.name.as_ref().map(CertificateName::as_str),
         status,
         operation_ids,
         error,

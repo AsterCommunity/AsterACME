@@ -6,8 +6,8 @@
 
 ### 新增
 
-- **清理旧的证书版本（#100）** — 每次续期都会新建一个版本，此前只增不减，同名证书到 1024 个后无法再续期。
-  - daemon 现在为每份证书保留最近 5 个已签发版本（当前版本算在内），**删除更旧的版本及其私钥**。`config.toml` 的 `keep_generations` 设置数量（0–1024），`0` 关闭自动清理；没有这个键的旧配置按 5 处理。`run-once` 每次检查全部证书；常驻 daemon 第一轮检查全部证书，之后只清理本轮续期成功的证书。清理失败只写入周期报告（JSON 为 `cleanup`），不影响续期结果、重试时间和退出码。
+- **清理旧的证书版本（#100）** — 每次续期都会新建一个版本，此前不会自动删除，同名证书到 1024 个后无法再续期。
+  - daemon 现在为每份证书保留最近 5 个已签发版本（当前版本算在内），**删除更旧的版本及其私钥**。`config.toml` 的 `keep_generations` 设置数量（0–1024），`0` 关闭自动清理；没有这个键的旧配置按 5 处理。`run-once` 每次检查全部证书；常驻 daemon 在第一个成功的周期检查全部证书，之后只清理本轮续期成功的证书和上次没有清理完的证书。清理失败只写入周期报告（JSON 为 `cleanup`），不影响续期结果、重试时间和退出码。
   - `cert remove NAME --history --keep N` 保留最近 N 个已签发版本。确认前逐个列出将要删除的版本。
   - 行为变化：`--history` 不再删除仍被使用的旧版本，即吊销未得到确认、部署仍引用、未完成的申请正在续期，或 DNS 记录未清理的版本，并说明每个版本保留的原因（JSON 为 `retained`）。此前只要有一个版本的 DNS 记录未清理，整次 `--history` 都会被拒绝。
   - 行为变化：`--history` 中断后不再用 `.removing` 锁住证书；续期照常，下一次清理删完剩余文件。
@@ -17,7 +17,7 @@
 
 ### 变更
 
-- **新签发证书默认使用 ECDSA P-384 密钥（#67）** — `cert issue` 不带 `-k/--key-type` 时，生成 `ecdsa-p384` 密钥，不再是 `ecdsa-p256`，依据是 Let's Encrypt 2026-12-03 的建议。只影响新签发：已保存的证书按原算法续期，未完成的请求用原有固定密钥恢复，所有显式 `-k` 取值照旧可用，账户密钥仍默认 `ecdsa-p256`。
+- **新签发证书默认使用 ECDSA P-384 密钥（#67）** — `cert issue` 不带 `-k/--key-type` 时，生成 `ecdsa-p384` 密钥，不再是 `ecdsa-p256`，依据是 Let's Encrypt 2026-12-03 的建议。只影响新签发：已保存的证书按原算法续期，未完成的请求用原有固定密钥恢复，所有显式 `-k` 取值照旧可用，账户密钥仍默认 `ecdsa-p256`。未完成的 `ecdsa-p256` 请求不再匹配不带 `-k` 的同一条 `cert issue` 命令，因此 `--if-similar-order` 找不到它；请用 `cert issue --resume NAME` 继续，或加上 `-k ecdsa-p256`。
 
 - **续期时说明之前没有完成的换算法（#101）** — `cert renew NAME -k <算法>` 没有签出证书且已无法恢复时，之后的续期会回到原算法。`cert renew` 和 daemon 现在都会在 `Renewing <名称> with <算法>` 旁边输出一行，例如 `web: key change to ecdsa-p384 was not completed (order expired); renewing with ecdsa-p256. Run 'cert renew web -k ecdsa-p384' to retry.`。库破坏性变更：`RenewalPreparation::Ready(session)` 改为 `RenewalPreparation::Ready { session, keys }`，新增 `renewal::key_history::{KeyHistory, AbandonedKeyChange}`；`IssueRecord::not_resumable` 返回新增的 `issuance::NotResumable`，说明请求为什么不再恢复。
 
@@ -106,7 +106,7 @@
 
 ### 修复
 
-- **终端里的验证选项冲突报同样的错误（#128）** — 在交互终端运行 `cert issue -c dns_provider` 并带 `--webroot` 时，原来提示 `dns_provider requires its provider profile configuration`，现在与非交互一致，提示 `DNS provider validation does not use --webroot or --listen-address.`；属于其他方法的选项会在任何提问之前被拒绝。
+- **终端里的验证选项冲突报同样的错误（#128）** — 在交互终端运行 `cert issue -c dns_provider` 并带 `--webroot` 时，原来提示 `dns_provider requires its provider profile configuration`，现在与非交互一致，提示 `DNS provider validation does not use --webroot or --listen-address.`，并且在任何提问之前就拒绝；其他方法带 `--provider` 或 `--dns-target` 也是如此。
 - **Provider registry 锁争用不再推进续期退避（#76）** — 另一个进程（例如 `provider add/edit/remove`）在锁超时内一直持有 DNS provider registry 时，`cert renew` 与 daemon 改为报告 `provider registry execution lock is unavailable: lock wait timed out` 并给出锁争用提示，已保存的失败次数和重试时间保持不变，与其他租约争用的既有承诺一致。registry 锁路径不安全时仍是计入退避的存储错误，报告改为 `certificate storage failed: <原因>` 加存储提示，不再与超时合并为 `provider registry is busy or unsafe`（或裸露的 `provider registry is busy`）。所有租约的锁等待消息结尾统一为 `: lock wait timed out`，不再附带内部锁错误文本。库 API 破坏性变更：`IssueError::LeaseUnavailable(&'static str, String)` 改为 `IssueError::LeaseUnavailable(LeaseKind)`，`LeaseKind { Account, Certificate, Daemon, ProviderRegistry }`；`ProviderProfileStore::lease` 返回 `Result<ProviderLease, IssueError>`。
 - **验证发布错误与修复提示类型化（#75）** — standalone 或 TLS-ALPN 监听器停止、绑定失败或无法读取地址时，报告 `validation publication failed: <HTTP-01 standalone|TLS-ALPN-01> listener on <地址> <原因>`，提示给出该地址、端口和公网 80/443 端口，不再像 `HTTP challenge listener stopped unexpectedly` 那样拿到 webroot 提示。webroot 失败报告 `validation publication failed: webroot challenge file failed: <路径>: <原因>`，始终点名出错的文件或目录并给出 webroot 提示，包括此前拿到通用提示的权限错误。DNS provider profile 无法加载时消息不变，提示改为点名该 profile。手动验证确认与证书链选择的终端提示失败不再算作发布失败，分别报告 `validation confirmation prompt failed: <原因>` 与 `certificate chain selection prompt failed: <原因>`，提示先用 `cert show` 查看已保存的验证要求再用 `--yes` 恢复，或用 `--chain`/`--default-chain` 恢复。删除通用的 "Check the selected validation implementation…" 提示；CLI 按错误类型而不是消息文本选择提示，JSON `error.hint` 同样变化。库 API 破坏性变更：`IssueError::Publication(String)` 改为 `IssueError::Publication(PublicationError)`，`PublicationError { Listener { kind: ListenerKind, address, failure: ListenerFailure }, Webroot { detail }, Provider { profile, detail } }`，`ListenerFailure { Bind, Address, Stopped }`；新增 `IssueError::Interaction { purpose: InteractionPurpose, detail }`（`ValidationConfirmation`、`ChainSelection`），用于报告 challenge solver 与 chain selector 中的提示失败。
 

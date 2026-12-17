@@ -128,7 +128,7 @@ aster-acme cert renew example-cert
 aster-acme cert renew --all
 ```
 
-`daemon run` 在前台常驻，启动后立即检查，之后按配置间隔（默认 60 秒）开始下一轮维护。它刷新 ARI 建议、自动续期使用`webroot`、`standalone`、`tls_alpn`、`dns_provider`或已配置`dns_persist`的到期证书，并重试已配置部署；人工验证方式会跳过。按 `Ctrl-C` 或 Unix `SIGTERM` 后停止新周期并保留已启动工作的结果。建议通过系统服务管理器启动和重启；`daemon run-once` 仍可供 cron 使用。
+`daemon run` 在前台常驻，启动后立即检查，之后按配置间隔（默认 60 秒）开始下一轮维护。它刷新 ARI 建议、自动续期使用`webroot`、`standalone`、`tls_alpn`、`dns_provider`或已配置`dns_persist`的到期证书，并重试已配置部署；人工验证方式会跳过。之后删除旧的证书版本及其私钥，每份证书保留最近 5 个（`config.toml` 的 `keep_generations`，`0` 表示不删除）。按 `Ctrl-C` 或 Unix `SIGTERM` 后停止新周期并保留已启动工作的结果。建议通过系统服务管理器启动和重启；`daemon run-once` 仍可供 cron 使用。
 
 常驻 daemon 会独占对应的 data-dir。可在 `config.toml` 设置 `daemon_interval = 60`，或用 `daemon run --interval 60` 覆盖。人类日志与签发使用相同的时间戳和级别格式；`--json` 逐行输出 JSON 对象。
 

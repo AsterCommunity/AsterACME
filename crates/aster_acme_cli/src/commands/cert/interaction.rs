@@ -131,7 +131,7 @@ pub(super) async fn complete(
     if args.resume.is_some() {
         return Ok(());
     }
-    // Both paths refuse options of another method before anything is asked.
+    // With and without a terminal, before anything is asked.
     if let Some(method) = args.challenge {
         reject_foreign_options(args, method)?;
     }
@@ -214,8 +214,9 @@ pub(super) async fn complete(
     Ok(())
 }
 
-/// Refuse options that belong to another validation method. A method chosen at
-/// the prompt cannot conflict: only methods that fit the options are offered.
+/// Refuse `dns_provider` with options of other methods, and the reverse.
+/// [`configuration`] refuses conflicts among the other methods. A method chosen
+/// at the prompt cannot conflict: only methods that fit the options are offered.
 fn reject_foreign_options(args: &IssueArgs, method: ValidationMethod) -> CliResult<()> {
     if method == ValidationMethod::DnsProvider {
         if args.webroot.is_some() || args.listen_address.is_some() {

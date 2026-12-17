@@ -44,7 +44,7 @@ Cron frequency only decides when saved deadlines are checked; it never bypasses 
 
 Every renewal creates a generation. The daemon keeps the newest 5 issued generations of each certificate, counting the current one, and deletes older ones with their keys. `keep_generations` in `config.toml` sets the number (0–1024); `0` disables automatic cleanup.
 
-- `run-once` checks every certificate each time. A resident daemon checks every certificate in its first cycle, then only the certificates it renewed. Cleanup runs after the renewals and deployments of the cycle
+- `run-once` checks every certificate each time. A resident daemon checks every certificate in its first successful cycle, then only the certificates it renewed and those whose last cleanup did not finish. Cleanup runs after the renewals and deployments of the cycle
 - Old generations that are still needed are kept, by the same rules as [`cert remove --history`](/en/using/revocation/#local-removal)
 - A failed cleanup, or a certificate another command is using, is only mentioned in the cycle report; renewal results, retry times and the exit code do not change
 - An interrupted cleanup does not affect renewals; the next cleanup, automatic or manual, deletes the remaining files

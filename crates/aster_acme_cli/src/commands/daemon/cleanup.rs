@@ -2,25 +2,40 @@
 //! deployments. It selects like `cert remove --history`, and nothing it
 //! reports changes a renewal result, its backoff or the cycle's status.
 use aster_acme::issuance::{CertificateName, IssueError};
-use aster_acme::storage::issuance::{CertStoreError, StoreEntry};
+use aster_acme::storage::issuance::{CertStoreError, IssueStore as _, StoreEntry};
+use aster_acme::storage::query::IssueQuery;
 use aster_acme_cli_storage::issuance::{CliIssueStore, removal::RemovalScope};
 use std::num::NonZeroUsize;
 use tokio_util::sync::CancellationToken;
 
 /// Which certificates a cycle cleans up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum CleanupScope {
     /// Every managed certificate: `run-once`, and a resident daemon's first
     /// completed cycle, so an upgrade or a lower `keep_generations` applies.
     All,
-    /// Only certificates that got a new version in this cycle.
-    Renewed,
+    /// Certificates that got a new version in this cycle, and these, whose
+    /// previous cleanup did not finish.
+    Renewed { unfinished: Vec<CertificateName> },
+}
+
+impl CleanupScope {
+    /// What the next cycle of a resident daemon cleans up after `entries`.
+    pub(super) fn after(entries: &[CleanupEntry]) -> Self {
+        let unfinished = entries
+            .iter()
+            .filter(|entry| !matches!(entry.outcome, CleanupOutcome::Removed(_)))
+            .map(|entry| entry.name.clone())
+            .collect::<Option<Vec<_>>>();
+        // `None`: the certificates could not even be listed.
+        unfinished.map_or(Self::All, |unfinished| Self::Renewed { unfinished })
+    }
 }
 
 /// Cleanup of one certificate; one with nothing to delete has no entry.
 pub(crate) struct CleanupEntry {
     /// `None` when the certificates themselves could not be listed.
-    pub(crate) name: Option<String>,
+    pub(crate) name: Option<CertificateName>,
     pub(crate) outcome: CleanupOutcome,
 }
 
@@ -29,14 +44,18 @@ pub(crate) enum CleanupOutcome {
     Removed(Vec<String>),
     /// Another command holds the certificate; a later cleanup tries again.
     Busy,
-    Failed(String),
+    Failed {
+        /// Versions that are no longer part of the certificate all the same.
+        removed: Vec<String>,
+        message: String,
+    },
 }
 
 /// Keep the newest `keep` issued versions of each certificate in scope.
 pub(super) async fn run(
     store: &CliIssueStore,
-    scope: CleanupScope,
-    renewed: Vec<CertificateName>,
+    scope: &CleanupScope,
+    mut renewed: Vec<CertificateName>,
     keep: Option<NonZeroUsize>,
     cancellation: &CancellationToken,
 ) -> Vec<CleanupEntry> {
@@ -49,55 +68,85 @@ pub(super) async fn run(
             Err(error) => {
                 return vec![CleanupEntry {
                     name: None,
-                    outcome: failed(&error),
+                    outcome: failed(&error, Vec::new()),
                 }];
             }
         },
-        CleanupScope::Renewed => renewed,
+        CleanupScope::Renewed { unfinished } => {
+            for name in unfinished {
+                if !renewed.contains(name) {
+                    renewed.push(name.clone());
+                }
+            }
+            renewed
+        }
     };
     let mut entries = Vec::new();
     for name in names {
         if cancellation.is_cancelled() {
             break;
         }
-        let outcome = match clean(store, &name, keep).await {
-            Ok(removed) if removed.is_empty() => continue,
-            Ok(removed) => CleanupOutcome::Removed(removed),
-            // Nothing is issued yet, so there is nothing old either.
-            Err(IssueError::Store(CertStoreError::NotFound {
-                entry: StoreEntry::InUse,
-                ..
-            })) => continue,
-            Err(IssueError::LeaseUnavailable(_)) => CleanupOutcome::Busy,
-            Err(error) => failed(&error),
-        };
-        entries.push(CleanupEntry {
-            name: Some(name.as_str().into()),
-            outcome,
-        });
+        if let Some(outcome) = clean(store, &name, keep).await {
+            entries.push(CleanupEntry {
+                name: Some(name),
+                outcome,
+            });
+        }
     }
     entries
 }
 
-fn failed(error: &IssueError) -> CleanupOutcome {
-    CleanupOutcome::Failed(crate::common::error::diagnostic(error).0)
+fn failed(error: &IssueError, removed: Vec<String>) -> CleanupOutcome {
+    CleanupOutcome::Failed {
+        removed,
+        message: crate::common::error::diagnostic(error).0,
+    }
 }
 
+/// `None` when there was nothing to delete.
 async fn clean(
     store: &CliIssueStore,
     name: &CertificateName,
     keep: NonZeroUsize,
-) -> Result<Vec<String>, IssueError> {
-    let removal = store
+) -> Option<CleanupOutcome> {
+    let removal = match store
         .prepare_removal(name, RemovalScope::History { keep })
-        .await?;
-    let ids = removal
+        .await
+    {
+        Ok(removal) => removal,
+        // No current version to count from.
+        Err(IssueError::Store(CertStoreError::NotFound {
+            entry: StoreEntry::InUse,
+            ..
+        })) => return None,
+        Err(IssueError::LeaseUnavailable(_)) => return Some(CleanupOutcome::Busy),
+        Err(error) => return Some(failed(&error, Vec::new())),
+    };
+    let mut ids = removal
         .records()
         .iter()
         .map(|record| record.operation_id.clone())
-        .collect();
-    removal.remove().await?;
-    Ok(ids)
+        .collect::<Vec<_>>();
+    match removal.remove().await {
+        Ok(()) if ids.is_empty() => None,
+        Ok(()) => Some(CleanupOutcome::Removed(ids)),
+        Err(error) => {
+            let query = IssueQuery {
+                name: Some(name.clone()),
+                ..IssueQuery::default()
+            };
+            match store.query(query).await {
+                Ok(saved) => ids.retain(|id| {
+                    saved
+                        .iter()
+                        .all(|generation| generation.record.operation_id != *id)
+                }),
+                // Unknown which ones are gone; the message names the failure.
+                Err(_) => ids.clear(),
+            }
+            Some(failed(&error, ids))
+        }
+    }
 }
 
 #[cfg(test)]

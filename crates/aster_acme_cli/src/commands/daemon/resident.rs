@@ -69,9 +69,9 @@ async fn run_loop(
         statistics.cycles = statistics.cycles.saturating_add(1);
         // Await the whole transaction. Selecting cancellation around this future
         // would drop started issuance/publication and lose committed reports.
-        let result = execute_cycle(args, settings, store, cli, cancellation, cleanup).await;
-        if result.is_ok() {
-            cleanup = CleanupScope::Renewed;
+        let result = execute_cycle(args, settings, store, cli, cancellation, &cleanup).await;
+        if let Ok(report) = &result {
+            cleanup = CleanupScope::after(&report.cleanup);
         }
         let failed = render::cycle(&cli.output, statistics.cycles, &result)?;
         if failed {

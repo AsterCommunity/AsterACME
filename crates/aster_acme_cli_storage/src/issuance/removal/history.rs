@@ -50,16 +50,20 @@ pub(super) fn select(
     definition: &CertificateSelection,
     keep: NonZeroUsize,
 ) -> Result<Selected, IssueError> {
-    let in_use = definition
+    let Some(in_use) = definition
         .in_use
         .as_deref()
         .and_then(|id| records.iter().find(|r| r.operation_id == id))
-        .ok_or_else(|| {
-            IssueError::from(CertStoreError::NotFound {
-                entry: StoreEntry::InUse,
-                path: shown(data_dir(slot), slot.join("cert.toml")),
-            })
-        })?;
+    else {
+        // Without a current version nothing is selected, but what an earlier
+        // cleanup already took out of the certificate still has to go.
+        finish(slot)?;
+        return Err(CertStoreError::NotFound {
+            entry: StoreEntry::InUse,
+            path: shown(data_dir(slot), slot.join("cert.toml")),
+        }
+        .into());
+    };
     if in_use.unfinished() || !publication::NATIVE.matches(slot, in_use)? {
         return Err(corrupt(
             data_dir(slot),
@@ -123,8 +127,10 @@ fn retained_reason(
 }
 
 /// Take the versions out of the certificate, then delete their files together
-/// with whatever an earlier cleanup left.
+/// with whatever an earlier cleanup left. A version that fails stops neither
+/// the others nor the deletion; the first failure is returned.
 pub(super) fn remove(slot: &Path, records: &[IssueRecord]) -> Result<(), IssueError> {
+    let mut first_failure = Ok(());
     if !records.is_empty() {
         let removed = slot.join(REMOVED);
         crate::toml_file::durable_private_dir(&removed).map_err(file_error(
@@ -134,19 +140,20 @@ pub(super) fn remove(slot: &Path, records: &[IssueRecord]) -> Result<(), IssueEr
         ))?;
         for record in records {
             let generation = slot.join(record.generation_name());
-            fs::rename(&generation, removed.join(record.generation_name())).map_err(|_| {
+            let result = fs::rename(&generation, removed.join(record.generation_name()));
+            first_failure = first_failure.and(result.map_err(|_| {
                 io_error(
                     data_dir(slot),
                     &generation,
                     StoreFile::Generation,
                     "cannot take it out of the certificate",
                 )
-            })?;
+            }));
         }
         sync(slot, &removed)?;
         sync(slot, slot)?;
     }
-    finish(slot)
+    first_failure.and(finish(slot))
 }
 
 /// Delete the files of every version already taken out of the certificate.
@@ -200,12 +207,10 @@ fn delete(slot: &Path, version: &Path, original: &Path) -> Result<(), IssueError
             "cannot delete a removed version; the next history cleanup tries again",
         )
     };
-    for name in GENERATION_FILES {
-        let file = version.join(name);
-        match fs::remove_file(&file) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return Err(incomplete(&file)),
+    for entry in fs::read_dir(version).map_err(|_| incomplete(version))? {
+        let entry = entry.map_err(|_| incomplete(version))?;
+        if entry.file_name().to_str().is_some_and(managed) {
+            fs::remove_file(entry.path()).map_err(|_| incomplete(&entry.path()))?;
         }
     }
     if remove_empty(slot, version, StoreFile::Generation)? {
@@ -213,6 +218,17 @@ fn delete(slot: &Path, version: &Path, original: &Path) -> Result<(), IssueError
     } else {
         fs::rename(version, original).map_err(|_| incomplete(version))
     }
+}
+
+/// Whether the store wrote this file: a generation file, or the temporary copy
+/// `.<file>.<nonce>.tmp` that a crash during an atomic write leaves behind.
+fn managed(name: &str) -> bool {
+    let written = name
+        .strip_prefix('.')
+        .and_then(|name| name.strip_suffix(".tmp"))
+        .and_then(|name| name.rsplit_once('.'))
+        .map_or(name, |(file, _nonce)| file);
+    GENERATION_FILES.contains(&written)
 }
 
 /// Whether the directory was empty and is gone.

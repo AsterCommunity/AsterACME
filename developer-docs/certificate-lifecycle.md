@@ -102,9 +102,9 @@ aster-acme cert revoke --operation <FULL-ID> --yes --json
 
 ### 旧版本清理
 
-`cert remove --history` 与 daemon 由同一个存储函数选择版本（`RemovalScope::History { keep }`）。删除分两步：先把每个版本目录原子改名到证书目录下的 `.removed/`，再逐个删除其中的托管文件。改名后该版本不再属于证书：所有扫描只认证书目录的直接子目录中含 operation.toml 的目录。中断后的残留不阻止证书租约、续期或发布，由下一次历史清理删完；`--all` 在打 .removing 标记、删除 cert.toml 之前先删完它们，这一步失败时其余内容未动，可直接重跑；某个残留删不掉不影响其他残留，错误给出路径。含用户文件的目录在托管文件删除后改名回原位。
+`cert remove --history` 与 daemon 由同一个存储函数选择版本（`RemovalScope::History { keep }`）。删除分两步：先把每个版本目录原子改名到证书目录下的 `.removed/`，再逐个删除其中的托管文件。改名后该版本不再属于证书：所有扫描只认证书目录的直接子目录中含 operation.toml 的目录。中断后的残留不阻止证书租约、续期或发布，由下一次历史清理删完；`--all` 在打 .removing 标记、删除 cert.toml 之前先删完它们，这一步失败时其余内容未动，可直接重跑；某个版本改名失败或残留删不掉都不影响其他版本，错误给出路径。原子写入中断留下的临时文件（`.<文件名>.<随机值>.tmp`）一并删除。证书没有 in_use 时不选择任何版本，但仍会删完残留。含用户文件的目录在托管文件删除后改名回原位。
 
-daemon 在一轮的续期和部署都结束后重新取得证书租约再清理，因此新版本部署成功后旧版本不再被检查点引用。`run-once` 每次覆盖全部证书；常驻 daemon 第一个成功的周期覆盖全部证书，之后只覆盖本轮晋升了新版本的证书。没有 in_use 的证书跳过；租约被占用记为 busy；失败记为 failed。三者都不影响续期结果、退避和周期状态。
+daemon 在一轮的续期和部署都结束后重新取得证书租约再清理，因此新版本部署成功后旧版本不再被检查点引用。`run-once` 每次覆盖全部证书；常驻 daemon 第一个成功的周期覆盖全部证书，之后只覆盖本轮晋升了新版本的证书，以及上一轮记为 busy 或 failed 的证书。没有 in_use 的证书跳过；租约被占用记为 busy；失败记为 failed。三者都不影响续期结果、退避和周期状态。
 
 account show 的核验输出统一为 CA query: account refreshed / not performed (local data only)，JSON 为 ca_query.account_refreshed。证书查询范围为 order_refreshed/authorizations_refreshed，吊销依据单列 saved CA response，不将整条记录笼统标为 verified。
 
