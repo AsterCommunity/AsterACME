@@ -40,6 +40,17 @@ async fn seed_account(root: &Path) {
     store.save(&record).await.unwrap();
 }
 
+/// The operation ID of the one generation a list report shows.
+fn only_listed(report: crate::common::error::CliResult<CertificateReport>) -> String {
+    let Ok(CertificateReport::List(listing)) = report else {
+        panic!("expected list");
+    };
+    let ([row], 0) = (listing.generations.as_slice(), listing.unreadable.len()) else {
+        panic!("expected one listed generation");
+    };
+    row.generation.record.operation_id.clone()
+}
+
 #[tokio::test]
 async fn issue_resume_and_show_entrypoints_preserve_fixed_material_on_transport_rejection() {
     let temp = tempfile::tempdir().unwrap();
@@ -125,17 +136,10 @@ async fn issue_resume_and_show_entrypoints_preserve_fixed_material_on_transport_
             .is_err()
     );
     for extra in [vec!["list"], vec!["list", "-n", "web", "--history"]] {
-        let report = execute::execute(command(temp.path(), &extra), &cli).await;
-        let Ok(CertificateReport::List(listing)) = report else {
-            panic!("expected list");
-        };
-        let ([row], []) = (
-            listing.generations.as_slice(),
-            listing.unreadable.as_slice(),
-        ) else {
-            panic!("expected one listed generation");
-        };
-        assert_eq!(row.generation.record.operation_id, record.operation_id);
+        assert_eq!(
+            only_listed(execute::execute(command(temp.path(), &extra), &cli).await),
+            record.operation_id
+        );
     }
     assert!(
         execute::execute(
