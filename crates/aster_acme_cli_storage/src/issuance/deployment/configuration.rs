@@ -4,6 +4,7 @@ use crate::issuance::deployment::{
     DeploymentBinding, DeploymentDefinition, DeploymentTarget, permissions, targets, validate_id,
 };
 use crate::issuance::{CertificateName, CliIssueStore, IssueError, selection, write_selection};
+use crate::issuance::{data_dir, shown};
 use aster_acme::deployment::DeploymentPhase;
 use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile, StoreLimit};
 use std::path::Path;
@@ -34,6 +35,7 @@ impl CliIssueStore {
             let current = selected_record(&slot, &name)?;
             if config.cert.name != name {
                 return Err(crate::issuance::corrupt(
+                    data_dir(&slot),
                     slot.join("cert.toml"),
                     StoreFile::Configuration,
                     "the certificate name does not match its directory",
@@ -41,13 +43,13 @@ impl CliIssueStore {
             }
             if !current.deployment_eligible() {
                 return Err(IssueError::from(CertStoreError::NotDeployable {
-                    path: slot,
+                    path: shown(data_dir(&slot), &slot),
                 }));
             }
             if config.cert.deployments.len() >= MAX_DEPLOYMENTS {
                 return Err(IssueError::from(CertStoreError::Limit {
                     limit: StoreLimit::Deployments,
-                    path: slot.join("cert.toml"),
+                    path: shown(data_dir(&slot), slot.join("cert.toml")),
                 }));
             }
             let id = allocate_name(&slot, definition.name, &config.cert.deployments, || {
@@ -76,7 +78,7 @@ impl CliIssueStore {
             Ok(binding)
         })
         .await
-        .map_err(|_| crate::issuance::worker(&task_slot))?
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
     }
 
     /// List deployment bindings without reading certificate keys or executing commands.
@@ -92,7 +94,7 @@ impl CliIssueStore {
         let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || Ok(selection(&slot)?.cert.deployments))
             .await
-            .map_err(|_| crate::issuance::worker(&task_slot))?
+            .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
     }
 
     /// Read one exact binding's local configuration and saved state, without key reads or reload.
@@ -119,12 +121,12 @@ impl CliIssueStore {
                 .ok_or_else(|| {
                     IssueError::from(CertStoreError::NotFound {
                         entry: StoreEntry::Deployment(id.clone()),
-                        path: slot.join("cert.toml"),
+                        path: shown(data_dir(&slot), slot.join("cert.toml")),
                     })
                 })
         })
         .await
-        .map_err(|_| crate::issuance::worker(&task_slot))?
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
     }
 
     /// Remove a binding but leave files it published untouched.
@@ -149,13 +151,13 @@ impl CliIssueStore {
             if count == config.cert.deployments.len() {
                 return Err(IssueError::from(CertStoreError::NotFound {
                     entry: StoreEntry::Deployment(id),
-                    path: slot.join("cert.toml"),
+                    path: shown(data_dir(&slot), slot.join("cert.toml")),
                 }));
             }
             write_selection(&slot, &config)
         })
         .await
-        .map_err(|_| crate::issuance::worker(&task_slot))??;
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))??;
         Ok(())
     }
 }
@@ -275,6 +277,6 @@ pub(super) fn allocate_name(
     }
     Err(IssueError::from(CertStoreError::Limit {
         limit: StoreLimit::NameAllocation,
-        path: slot.join("cert.toml"),
+        path: shown(data_dir(slot), slot.join("cert.toml")),
     }))
 }

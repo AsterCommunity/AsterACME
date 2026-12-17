@@ -1,6 +1,7 @@
 //! Deployment checkpoint: leased file operations, not business policy.
 use crate::issuance::deployment::{DeploymentBinding, DeploymentSession};
 use crate::issuance::{CertificateName, CliIssueStore, IssueError, selection, write_selection};
+use crate::issuance::{data_dir, shown};
 use aster_acme::deployment::DeploymentPhase;
 use aster_acme::storage::issuance::{CertStoreError, StaleState};
 
@@ -33,7 +34,7 @@ impl CliIssueStore {
             {
                 return Err(IssueError::from(CertStoreError::Stale {
                     state: StaleState::InUse,
-                    path: slot.join("cert.toml"),
+                    path: shown(data_dir(&slot), slot.join("cert.toml")),
                 }));
             }
             let binding = config
@@ -44,7 +45,7 @@ impl CliIssueStore {
                 .ok_or_else(|| {
                     IssueError::from(CertStoreError::Stale {
                         state: StaleState::DeploymentBinding,
-                        path: slot.join("cert.toml"),
+                        path: shown(data_dir(&slot), slot.join("cert.toml")),
                     })
                 })?;
             crate::issuance::deployment::configuration::validate_binding(binding)?;
@@ -57,7 +58,7 @@ impl CliIssueStore {
             Ok(updated)
         })
         .await
-        .map_err(|_| crate::issuance::worker(&task_slot))?
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
     }
 }
 
@@ -123,7 +124,7 @@ impl DeploymentSession {
         if configuration != self.definition {
             return Err(IssueError::from(CertStoreError::Stale {
                 state: StaleState::DeploymentCheckpoint,
-                path: self.slot.join("cert.toml"),
+                path: shown(data_dir(&self.slot), self.slot.join("cert.toml")),
             }));
         }
         self.persist_binding(previous.clone()).await
@@ -148,7 +149,7 @@ impl DeploymentSession {
             {
                 return Err(IssueError::from(CertStoreError::Stale {
                     state: StaleState::InUse,
-                    path: slot.join("cert.toml"),
+                    path: shown(data_dir(&slot), slot.join("cert.toml")),
                 }));
             }
             let binding = config
@@ -159,20 +160,20 @@ impl DeploymentSession {
                 .ok_or_else(|| {
                     IssueError::from(CertStoreError::Stale {
                         state: StaleState::DeploymentBinding,
-                        path: slot.join("cert.toml"),
+                        path: shown(data_dir(&slot), slot.join("cert.toml")),
                     })
                 })?;
             if *binding != expected {
                 return Err(IssueError::from(CertStoreError::Stale {
                     state: StaleState::DeploymentCheckpoint,
-                    path: slot.join("cert.toml"),
+                    path: shown(data_dir(&slot), slot.join("cert.toml")),
                 }));
             }
             *binding = stored;
             write_selection(&slot, &config)
         })
         .await
-        .map_err(|_| crate::issuance::worker(&task_slot))??;
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))??;
         self.definition = updated;
         Ok(())
     }
@@ -219,7 +220,7 @@ impl DeploymentSession {
         if self.definition.generation.as_deref() != Some(self.artifacts.generation.as_str()) {
             return Err(IssueError::from(CertStoreError::Stale {
                 state: StaleState::DeploymentCheckpoint,
-                path: self.slot.join("cert.toml"),
+                path: shown(data_dir(&self.slot), self.slot.join("cert.toml")),
             }));
         }
         Ok(())

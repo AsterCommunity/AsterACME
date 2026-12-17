@@ -50,7 +50,7 @@ async fn an_unknown_operation_is_not_found_rather_than_a_storage_fault() {
             Some(IssueError::Store(CertStoreError::NotFound {
                 entry: StoreEntry::Request(operation),
                 path,
-            })) if *operation == "A".repeat(43) && *path == fixture.store.slot(&record.name)
+            })) if *operation == "A".repeat(43) && *path == shown(&fixture, fixture.store.slot(&record.name))
         ),
         "{error:?}"
     );
@@ -99,7 +99,7 @@ async fn a_session_holds_the_certificate_lease_and_an_unusable_lock_is_a_store_e
                 file: StoreFile::Lock,
                 path,
                 ..
-            })) if *path == lock
+            })) if *path == shown(&fixture, &lock)
         ),
         "{error:?}"
     );
@@ -139,7 +139,7 @@ async fn a_saved_chain_that_fails_its_checks_is_corrupt_artifacts() {
                 file: StoreFile::Artifacts,
                 path,
                 ..
-            })) if *path == generation.join("fullchain.pem")
+            })) if *path == shown(&fixture, generation.join("fullchain.pem"))
         ),
         "{error:?}"
     );

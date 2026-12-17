@@ -293,7 +293,7 @@ fn automatic_names_retry_collisions_with_a_bound_and_explicit_names_never_change
         path: temp.path().into(),
     })];
     let mut calls = 0;
-    let generated = allocate_name(temp.path(), None, &existing, || {
+    let generated = allocate_name(&temp.path().join("certs/web"), None, &existing, || {
         calls += 1;
         Ok(if calls == 1 { "nginx" } else { "deploy-new" }.into())
     })
@@ -302,26 +302,32 @@ fn automatic_names_retry_collisions_with_a_bound_and_explicit_names_never_change
     assert_eq!(calls, 2);
     calls = 0;
     assert!(matches!(
-        allocate_name(temp.path(), None, &existing, || {
+        allocate_name(&temp.path().join("certs/web"), None, &existing, || {
             calls += 1;
             Ok("nginx".into())
         }),
         Err(IssueError::Store(aster_acme::storage::issuance::CertStoreError::Limit {
             limit: aster_acme::storage::issuance::StoreLimit::NameAllocation,
             path,
-        })) if path == temp.path().join("cert.toml")
+        })) if path == std::path::Path::new("certs/web/cert.toml")
     ));
     assert_eq!(calls, 16);
     assert!(
-        allocate_name(temp.path(), Some("nginx".into()), &existing, || panic!(
-            "explicit name must not generate"
-        ))
+        allocate_name(
+            &temp.path().join("certs/web"),
+            Some("nginx".into()),
+            &existing,
+            || panic!("explicit name must not generate")
+        )
         .is_err()
     );
     assert_eq!(
-        allocate_name(temp.path(), Some("service".into()), &existing, || panic!(
-            "explicit name must not generate"
-        ))
+        allocate_name(
+            &temp.path().join("certs/web"),
+            Some("service".into()),
+            &existing,
+            || panic!("explicit name must not generate")
+        )
         .unwrap(),
         "service"
     );
@@ -335,7 +341,7 @@ fn automatic_names_retry_collisions_with_a_bound_and_explicit_names_never_change
         .is_err()
     );
     assert!(
-        allocate_name(temp.path(), None, &existing, || Err(
+        allocate_name(&temp.path().join("certs/web"), None, &existing, || Err(
             aster_acme::issuance::IssueError::from(
                 aster_acme::storage::issuance::CertStoreError::Worker {
                     path: temp.path().into(),

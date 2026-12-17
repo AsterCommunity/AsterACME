@@ -34,10 +34,11 @@ pub(in crate::commands::cert::validation) mod workers;
 
 /// Every webroot filesystem failure shares one recovery: inspect the named
 /// path and keep isolated cleanup entries until ownership is verified, so
-/// the detail always starts with the path that failed.
+/// every failure names the path that failed.
 fn failure(path: &Path, error: impl std::fmt::Display) -> IssueError {
     PublicationError::Webroot {
-        detail: format!("{}: {error}", path.display()),
+        path: path.to_path_buf(),
+        detail: error.to_string(),
     }
     .into()
 }
@@ -95,7 +96,7 @@ impl ChallengeSolver for Webroot {
             .collect::<Vec<_>>();
         let execution = execution.clone();
         let progress = self.progress.clone();
-        self.workers.run(move || {
+        self.workers.run(&self.root, move || {
             for requirement in &requirements {
                 execution.check().map_err(IssueError::from)?;
                 let (target, _, _) = paths(&root, &operation, requirement, true)?;
@@ -130,7 +131,7 @@ impl ChallengeSolver for Webroot {
         let execution = execution.clone();
         let progress = self.progress.clone();
         self.workers
-            .run(move || {
+            .run(&self.root, move || {
                 for requirement in &requirements {
                     execution.check().map_err(IssueError::from)?;
                     let (target, _, _) = paths(&root, &operation, requirement, false)?;
@@ -161,27 +162,24 @@ fn paths(
     create: bool,
 ) -> Result<(PathBuf, PathBuf, String), IssueError> {
     if !aster_acme_cli_storage::issuance::valid_operation_id(operation) {
-        return Err(IssueError::from(PublicationError::Webroot {
-            detail: "invalid webroot publication identity".into(),
-        }));
+        return Err(failure(root, "invalid webroot publication identity"));
     }
     let ChallengeMaterial::Http01(response) = requirement else {
         return Err(IssueError::from(PublicationError::Material {
+            target: requirement.target(),
             detail: "webroot received another validation method",
         }));
     };
     let token = response.token.as_str();
     // One path component; the token has no protocol length limit.
     if token.len() > 255 {
-        return Err(IssueError::from(PublicationError::Webroot {
-            detail: "HTTP challenge file exceeds supported bounds".into(),
-        }));
+        return Err(failure(
+            root,
+            "HTTP challenge file exceeds supported bounds",
+        ));
     }
-    state_file::ensure_directory(root).map_err(|_| {
-        IssueError::from(PublicationError::Webroot {
-            detail: "webroot is missing or linked".into(),
-        })
-    })?;
+    state_file::ensure_directory(root)
+        .map_err(|_| failure(root, "webroot is missing or linked"))?;
     #[cfg(unix)]
     if create {
         anchored::prepare(root)?;
@@ -212,20 +210,17 @@ fn prepare_paths(root: &Path, create: bool) -> Result<(), IssueError> {
             match fs::create_dir(&directory) {
                 Ok(()) => {
                     state_file::expose_public_directory(&directory).map_err(|_| {
-                        IssueError::from(PublicationError::Webroot {
-                            detail: "cannot prepare public HTTP directory permissions".into(),
-                        })
+                        failure(
+                            &directory,
+                            "cannot prepare public HTTP directory permissions",
+                        )
                     })?;
-                    state_file::sync_directory(directory.parent().ok_or(IssueError::from(
-                        PublicationError::Webroot {
-                            detail: "missing HTTP directory parent".into(),
-                        },
-                    ))?)
-                    .map_err(|_| {
-                        IssueError::from(PublicationError::Webroot {
-                            detail: "cannot sync HTTP directory creation".into(),
-                        })
-                    })?;
+                    state_file::sync_directory(
+                        directory
+                            .parent()
+                            .ok_or(failure(&directory, "missing HTTP directory parent"))?,
+                    )
+                    .map_err(|_| failure(&directory, "cannot sync HTTP directory creation"))?;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                     // Existing directories may belong to the operator; do not chmod them.
@@ -233,16 +228,18 @@ fn prepare_paths(root: &Path, create: bool) -> Result<(), IssueError> {
                     let _ = error;
                 }
                 Err(_) => {
-                    return Err(IssueError::from(PublicationError::Webroot {
-                        detail: "cannot create HTTP challenge directory".into(),
-                    }));
+                    return Err(failure(
+                        &directory,
+                        "cannot create HTTP challenge directory",
+                    ));
                 }
             }
         }
         state_file::ensure_directory(&directory).map_err(|_| {
-            IssueError::from(PublicationError::Webroot {
-                detail: "HTTP challenge directory is missing, linked or unsafe".into(),
-            })
+            failure(
+                &directory,
+                "HTTP challenge directory is missing, linked or unsafe",
+            )
         })?;
         #[cfg(windows)]
         guard
@@ -258,34 +255,24 @@ fn read(path: &Path) -> Result<Option<(File, Vec<u8>)>, IssueError> {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => {
-            return Err(IssueError::from(PublicationError::Webroot {
-                detail: "cannot inspect HTTP challenge file".into(),
-            }));
+            return Err(failure(path, "cannot inspect HTTP challenge file"));
         }
     };
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 4096 {
-        return Err(IssueError::from(PublicationError::Webroot {
-            detail: "HTTP challenge file is linked, oversized or not regular".into(),
-        }));
+        return Err(failure(
+            path,
+            "HTTP challenge file is linked, oversized or not regular",
+        ));
     }
-    let mut file = state_file::open_regular(path).map_err(|_| {
-        IssueError::from(PublicationError::Webroot {
-            detail: "cannot read HTTP challenge file".into(),
-        })
-    })?;
+    let mut file = state_file::open_regular(path)
+        .map_err(|_| failure(path, "cannot read HTTP challenge file"))?;
     let mut bytes = Vec::new();
     (&mut file)
         .take(4097)
         .read_to_end(&mut bytes)
-        .map_err(|_| {
-            IssueError::from(PublicationError::Webroot {
-                detail: "cannot read HTTP challenge content".into(),
-            })
-        })?;
+        .map_err(|_| failure(path, "cannot read HTTP challenge content"))?;
     if bytes.len() > 4096 {
-        return Err(IssueError::from(PublicationError::Webroot {
-            detail: "HTTP challenge file exceeds size limit".into(),
-        }));
+        return Err(failure(path, "HTTP challenge file exceeds size limit"));
     }
     Ok(Some((file, bytes)))
 }
@@ -335,73 +322,58 @@ fn publish(
         .open(&receipt)
     {
         Ok(mut file) => {
-            state_file::expose_public_file(&file).map_err(|_| {
-                IssueError::from(PublicationError::Webroot {
-                    detail: "cannot prepare public HTTP file permissions".into(),
-                })
-            })?;
+            state_file::expose_public_file(&file)
+                .map_err(|_| failure(&receipt, "cannot prepare public HTTP file permissions"))?;
             file.write_all(content.as_bytes())
                 .and_then(|()| file.sync_all())
-                .map_err(|_| {
-                    IssueError::from(PublicationError::Webroot {
-                        detail: "cannot save HTTP publication ownership".into(),
-                    })
-                })?;
+                .map_err(|_| failure(&receipt, "cannot save HTTP publication ownership"))?;
             file
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             let (file, bytes) =
-                read(&receipt)?.ok_or(IssueError::from(PublicationError::Webroot {
-                    detail: "HTTP ownership record disappeared".into(),
-                }))?;
+                read(&receipt)?.ok_or(failure(&receipt, "HTTP ownership record disappeared"))?;
             if bytes != content.as_bytes() {
-                return Err(IssueError::from(PublicationError::Webroot {
-                    detail: "HTTP ownership file changed; retain it for inspection".into(),
-                }));
+                return Err(failure(
+                    &receipt,
+                    "HTTP ownership file changed; retain it for inspection",
+                ));
             }
             file
         }
         Err(_) => {
-            return Err(IssueError::from(PublicationError::Webroot {
-                detail: "cannot create HTTP publication ownership file".into(),
-            }));
+            return Err(failure(
+                &receipt,
+                "cannot create HTTP publication ownership file",
+            ));
         }
     };
     let created = match fs::hard_link(&receipt, &target) {
         Ok(()) => true,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
         Err(_) => {
-            return Err(IssueError::from(PublicationError::Webroot {
-                detail: "cannot publish HTTP file exclusively; webroot must support hard links"
-                    .into(),
-            }));
+            return Err(failure(
+                &target,
+                "cannot publish HTTP file exclusively; webroot must support hard links",
+            ));
         }
     };
-    state_file::sync_directory(target.parent().ok_or(IssueError::from(
-        PublicationError::Webroot {
-            detail: "missing challenge directory".into(),
-        },
-    ))?)
-    .map_err(|_| {
-        IssueError::from(PublicationError::Webroot {
-            detail: "cannot sync HTTP publication directory".into(),
-        })
-    })?;
-    let (file, bytes) = read(&target)?.ok_or(IssueError::from(PublicationError::Webroot {
-        detail: "published HTTP challenge disappeared".into(),
-    }))?;
+    state_file::sync_directory(
+        target
+            .parent()
+            .ok_or(failure(&target, "missing challenge directory"))?,
+    )
+    .map_err(|_| failure(&target, "cannot sync HTTP publication directory"))?;
+    let (file, bytes) =
+        read(&target)?.ok_or(failure(&target, "published HTTP challenge disappeared"))?;
     if bytes != content.as_bytes() {
-        return Err(IssueError::from(PublicationError::Webroot {
-            detail:
-                "HTTP challenge path already contains different content; it was not overwritten"
-                    .into(),
-        }));
+        return Err(failure(
+            &target,
+            "HTTP challenge path already contains different content; it was not overwritten",
+        ));
     }
-    if !state_file::same_file(&stage, &file).map_err(|_| {
-        IssueError::from(PublicationError::Webroot {
-            detail: "cannot verify HTTP file ownership".into(),
-        })
-    })? {
+    if !state_file::same_file(&stage, &file)
+        .map_err(|_| failure(&target, "cannot verify HTTP file ownership"))?
+    {
         // Identical preexisting content is borrowed. Delete only our private receipt,
         // retaining the user's independently owned file during later cleanup.
         unlink_owned(&receipt, &stage, content.as_bytes())?;
@@ -431,23 +403,23 @@ fn remove_owned(
         });
     };
     if bytes != content.as_bytes() {
-        return Err(IssueError::from(PublicationError::Webroot {
-            detail: "HTTP publication changed; cleanup retained the files".into(),
-        }));
+        return Err(failure(
+            &receipt,
+            "HTTP publication changed; cleanup retained the files",
+        ));
     }
     let mut action = FileAction::Missing;
     if let Some((file, bytes)) = read(&target)? {
         action = FileAction::Retained;
         if bytes != content.as_bytes() {
-            return Err(IssueError::from(PublicationError::Webroot {
-                detail: "HTTP challenge changed; cleanup retained the files".into(),
-            }));
+            return Err(failure(
+                &target,
+                "HTTP challenge changed; cleanup retained the files",
+            ));
         }
-        if state_file::same_file(&stage, &file).map_err(|_| {
-            IssueError::from(PublicationError::Webroot {
-                detail: "cannot verify cleanup ownership".into(),
-            })
-        })? && unlink_owned(&target, &file, content.as_bytes())?
+        if state_file::same_file(&stage, &file)
+            .map_err(|_| failure(&target, "cannot verify cleanup ownership"))?
+            && unlink_owned(&target, &file, content.as_bytes())?
         {
             action = FileAction::Removed;
         }
@@ -462,17 +434,11 @@ fn remove_owned(
 fn unlink_owned(path: &Path, expected: &File, content: &[u8]) -> Result<bool, IssueError> {
     let parent = path
         .parent()
-        .ok_or(IssueError::from(PublicationError::Webroot {
-            detail: "missing HTTP cleanup directory".into(),
-        }))?;
+        .ok_or(failure(path, "missing HTTP cleanup directory"))?;
     let quarantine = tempfile::Builder::new()
         .prefix(".aster-acme-cleanup-")
         .tempdir_in(parent)
-        .map_err(|_| {
-            IssueError::from(PublicationError::Webroot {
-                detail: "cannot isolate HTTP cleanup".into(),
-            })
-        })?;
+        .map_err(|_| failure(parent, "cannot isolate HTTP cleanup"))?;
     #[cfg(windows)]
     let _quarantine_guard = state_file::windows_guard::DirectoryGuard::open(quarantine.path())
         .map_err(|error| failure(quarantine.path(), error))?;
@@ -481,31 +447,20 @@ fn unlink_owned(path: &Path, expected: &File, content: &[u8]) -> Result<bool, Is
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(_) => {
-            return Err(IssueError::from(PublicationError::Webroot {
-                detail: "cannot isolate HTTP cleanup file".into(),
-            }));
+            return Err(failure(path, "cannot isolate HTTP cleanup file"));
         }
     }
     let owned = read(&moved).and_then(|actual| match actual {
         Some((actual, bytes)) => Ok(bytes == content
-            && state_file::same_file(expected, &actual).map_err(|_| {
-                IssueError::from(PublicationError::Webroot {
-                    detail: "cannot verify isolated cleanup identity".into(),
-                })
-            })?),
+            && state_file::same_file(expected, &actual)
+                .map_err(|_| failure(&moved, "cannot verify isolated cleanup identity"))?),
         None => Ok(false),
     });
     if matches!(owned, Ok(true)) {
-        fs::remove_file(&moved).map_err(|_| {
-            IssueError::from(PublicationError::Webroot {
-                detail: "cannot remove isolated owned HTTP file".into(),
-            })
-        })?;
-        state_file::sync_directory(parent).map_err(|_| {
-            IssueError::from(PublicationError::Webroot {
-                detail: "cannot sync HTTP cleanup directory".into(),
-            })
-        })?;
+        fs::remove_file(&moved)
+            .map_err(|_| failure(&moved, "cannot remove isolated owned HTTP file"))?;
+        state_file::sync_directory(parent)
+            .map_err(|_| failure(parent, "cannot sync HTTP cleanup directory"))?;
         return Ok(true);
     }
     // hard_link restores without ever overwriting a concurrently created entry.
@@ -528,16 +483,10 @@ fn unlink_owned(path: &Path, expected: &File, content: &[u8]) -> Result<bool, Is
     }
     #[cfg(windows)]
     drop(restore_guard);
-    fs::remove_file(&moved).map_err(|_| {
-        IssueError::from(PublicationError::Webroot {
-            detail: "cannot release restored HTTP cleanup entry".into(),
-        })
-    })?;
-    state_file::sync_directory(parent).map_err(|_| {
-        IssueError::from(PublicationError::Webroot {
-            detail: "cannot sync restored HTTP cleanup entry".into(),
-        })
-    })?;
+    fs::remove_file(&moved)
+        .map_err(|_| failure(&moved, "cannot release restored HTTP cleanup entry"))?;
+    state_file::sync_directory(parent)
+        .map_err(|_| failure(parent, "cannot sync restored HTTP cleanup entry"))?;
     owned.map(|_| false)
 }
 

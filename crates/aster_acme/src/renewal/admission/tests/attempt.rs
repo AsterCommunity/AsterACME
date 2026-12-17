@@ -98,6 +98,7 @@ fn samples() -> Vec<(IssueError, AttemptOutcome)> {
         ),
         (
             IssueError::Publication(PublicationError::Webroot {
+                path: ".well-known/acme-challenge".into(),
                 detail: "denied".into(),
             }),
             Counted,

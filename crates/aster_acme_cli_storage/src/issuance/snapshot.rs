@@ -3,8 +3,8 @@
 //! inspection all evaluate admission over this snapshot, never over a read of
 //! their own.
 use crate::issuance::{
-    CertificateConfig, CliIssueStore, IssueError, IssueRecord, corrupt, generation_of, publication,
-    read_generations, removal, selection, session,
+    CertificateConfig, CliIssueStore, IssueError, IssueRecord, corrupt, data_dir, generation_of,
+    publication, read_generations, removal, selection, session, shown,
 };
 use aster_acme::account::AccountRecord;
 use aster_acme::issuance::{CertificateName, Generation, Selection};
@@ -72,6 +72,7 @@ impl RenewalSnapshot {
         let config = selection(slot)?;
         if config.cert.name != *name {
             return Err(corrupt(
+                data_dir(slot),
                 slot.join("cert.toml"),
                 StoreFile::Configuration,
                 "the saved name does not match its directory",
@@ -190,7 +191,7 @@ impl RenewalSnapshot {
     ) -> Result<(), IssueError> {
         if self.removing {
             return Err(IssueError::from(CertStoreError::RemovalIncomplete {
-                path: self.slot.join(".removing"),
+                path: shown(data_dir(&self.slot), self.slot.join(".removing")),
             }));
         }
         let cert = &self.config.cert;
@@ -200,9 +201,11 @@ impl RenewalSnapshot {
             }
             .into());
         }
+        let data = data_dir(&self.slot);
         let definition = self.slot.join("cert.toml");
         if cert.account_id != account.account_id || cert.directory != account.directory_url {
             return Err(corrupt(
+                data,
                 &definition,
                 StoreFile::Configuration,
                 "the certificate definition does not match the selected account",
@@ -211,7 +214,7 @@ impl RenewalSnapshot {
         if cert.in_use.as_deref() != Some(request.expected_in_use.as_str()) {
             return Err(IssueError::from(CertStoreError::Stale {
                 state: StaleState::InUse,
-                path: definition,
+                path: shown(data, definition),
             }));
         }
         if self
@@ -220,6 +223,7 @@ impl RenewalSnapshot {
             .any(|record| cert.identity() != record.definition_identity())
         {
             return Err(corrupt(
+                data,
                 &definition,
                 StoreFile::Configuration,
                 "saved generations do not match the certificate definition",
@@ -228,6 +232,7 @@ impl RenewalSnapshot {
         let current = self.current.as_ref().ok_or_else(|| self.missing_in_use())?;
         if current.record.unfinished() || !self.view_matches {
             return Err(corrupt(
+                data,
                 &definition,
                 StoreFile::Configuration,
                 "the in_use selection is inconsistent",
@@ -235,6 +240,7 @@ impl RenewalSnapshot {
         }
         if Some(&current.record.account_url) != account.account_url.as_ref() {
             return Err(corrupt(
+                data,
                 self.slot
                     .join(current.record.generation_name())
                     .join("operation.toml"),
@@ -248,7 +254,7 @@ impl RenewalSnapshot {
     pub(super) fn missing_in_use(&self) -> IssueError {
         CertStoreError::Missing {
             file: StoreFile::Generation,
-            path: self.slot.clone(),
+            path: shown(data_dir(&self.slot), &self.slot),
         }
         .into()
     }
@@ -287,6 +293,6 @@ impl CliIssueStore {
         let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || RenewalSnapshot::read(&slot, &name))
             .await
-            .map_err(|_| crate::issuance::worker(&task_slot))?
+            .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
     }
 }

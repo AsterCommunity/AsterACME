@@ -1,6 +1,7 @@
 //! Atomic patch of binding configuration; updates never publish files or execute reload.
 use crate::issuance::deployment::{DeploymentBinding, DeploymentPatch, targets, validate_id};
 use crate::issuance::{CertificateName, CliIssueStore, IssueError, selection, write_selection};
+use crate::issuance::{data_dir, shown};
 use aster_acme::storage::issuance::{CertStoreError, StoreEntry};
 
 impl CliIssueStore {
@@ -34,7 +35,7 @@ impl CliIssueStore {
                 .ok_or_else(|| {
                     IssueError::from(CertStoreError::NotFound {
                         entry: StoreEntry::Deployment(id.clone()),
-                        path: slot.join("cert.toml"),
+                        path: shown(data_dir(&slot), slot.join("cert.toml")),
                     })
                 })?;
             let old = binding.clone();
@@ -66,7 +67,7 @@ impl CliIssueStore {
             Ok(updated)
         })
         .await
-        .map_err(|_| crate::issuance::worker(&task_slot))?
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
     }
 }
 

@@ -76,22 +76,80 @@ fn tls_alpn_listener_failures_name_port_443_and_their_cause() {
     }
 }
 
+/// Exhaustive: a new variant does not compile until it is named here, and the
+/// table test then requires a row for it.
+fn variant(error: &PublicationError) -> &'static str {
+    match error {
+        PublicationError::Listener { .. } => "Listener",
+        PublicationError::Webroot { .. } => "Webroot",
+        PublicationError::Configuration { .. } => "Configuration",
+        PublicationError::Material { .. } => "Material",
+        PublicationError::Runtime { .. } => "Runtime",
+        PublicationError::Provider { .. } => "Provider",
+    }
+}
+
 #[test]
-fn webroot_failures_keep_the_webroot_and_isolation_guidance() {
-    let (_, message, hint) = rendered(
-        &PublicationError::Webroot {
-            detail: "Permission denied (os error 13)".into(),
-        }
-        .into(),
-    );
-    assert_eq!(
-        message,
-        "validation publication failed: webroot challenge file failed: Permission denied (os error 13)"
-    );
-    assert_eq!(
-        hint,
-        "Inspect the webroot file state and the exact path reported in the error. Retain any isolated cleanup entry until ownership can be verified, then correct the webroot state and retry/resume."
-    );
+fn every_publication_failure_names_its_location_and_the_next_step() {
+    let rows = [
+        (
+            PublicationError::Listener {
+                kind: ListenerKind::Standalone,
+                address: ([127, 0, 0, 1], 8080).into(),
+                failure: ListenerFailure::Stopped,
+            },
+            "127.0.0.1:8080",
+            "no other process uses port 8080",
+        ),
+        (
+            PublicationError::Webroot {
+                path: "/srv/www/.well-known/acme-challenge/token".into(),
+                detail: "Permission denied (os error 13)".into(),
+            },
+            "/srv/www/.well-known/acme-challenge/token",
+            "Inspect /srv/www/.well-known/acme-challenge/token and the webroot file state",
+        ),
+        (
+            PublicationError::Configuration {
+                field: "solver_config.root",
+                detail: "saved webroot must be absolute",
+            },
+            "solver_config.root",
+            "saved validation setting solver_config.root",
+        ),
+        (
+            PublicationError::Material {
+                target: "*.example.com".into(),
+                detail: "TLS-ALPN does not support wildcard identifiers",
+            },
+            "*.example.com",
+            "challenge material for *.example.com. Choose another -c method",
+        ),
+        (
+            PublicationError::Runtime {
+                target: "example.com".into(),
+                detail: "TLS-ALPN key generation failed",
+            },
+            "example.com",
+            "cert issue --resume <CERTIFICATE>",
+        ),
+        (
+            PublicationError::Provider {
+                profile: "cloudflare-prod".into(),
+                detail: "not found".into(),
+            },
+            "'cloudflare-prod'",
+            "provider show 'cloudflare-prod'",
+        ),
+    ];
+    let covered: std::collections::HashSet<_> =
+        rows.iter().map(|(error, _, _)| variant(error)).collect();
+    assert_eq!(covered.len(), 6, "{covered:?}");
+    for (error, location, step) in rows {
+        let (_, message, hint) = rendered(&error.into());
+        assert!(message.contains(location), "{message}");
+        assert!(hint.contains(step), "{message}: {hint}");
+    }
 }
 
 #[test]

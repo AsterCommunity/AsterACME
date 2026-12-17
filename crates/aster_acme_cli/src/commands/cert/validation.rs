@@ -63,6 +63,7 @@ impl ValidationMethod {
     pub(crate) fn from_saved(id: &str) -> Result<Self, IssueError> {
         id.parse().map_err(|_| {
             IssueError::from(PublicationError::Configuration {
+                field: "solver_id",
                 detail: "saved validation implementation is not supported",
             })
         })
@@ -72,6 +73,7 @@ impl ValidationMethod {
         let method = Self::from_saved(&record.solver_id)?;
         if method.kind() != record.challenge {
             return Err(IssueError::from(PublicationError::Configuration {
+                field: "solver_id",
                 detail: "saved implementation does not match its ACME method",
             }));
         }
@@ -190,11 +192,13 @@ pub(super) fn adapter(
             let config: StandaloneConfig = serde_json::from_value(record.solver_config.clone())
                 .map_err(|_| {
                     IssueError::from(PublicationError::Configuration {
+                        field: "solver_config",
                         detail: "invalid saved standalone configuration",
                     })
                 })?;
             if config.listen_address.port() == 0 {
                 return Err(IssueError::from(PublicationError::Configuration {
+                    field: "solver_config.listen_address",
                     detail: "saved standalone listen port must be nonzero",
                 }));
             }
@@ -204,17 +208,20 @@ pub(super) fn adapter(
             )))
         }
         ValidationMethod::DnsProvider => Err(IssueError::from(PublicationError::Configuration {
+            field: "solver_id",
             detail: "dns_provider requires its saved provider profile to be loaded by the CLI",
         })),
         ValidationMethod::TlsAlpn => {
             let config: StandaloneConfig = serde_json::from_value(record.solver_config.clone())
                 .map_err(|_| {
                     IssueError::from(PublicationError::Configuration {
+                        field: "solver_config",
                         detail: "invalid saved TLS-ALPN configuration",
                     })
                 })?;
             if config.listen_address.port() == 0 {
                 return Err(IssueError::from(PublicationError::Configuration {
+                    field: "solver_config.listen_address",
                     detail: "saved TLS-ALPN listen port must be nonzero",
                 }));
             }
@@ -229,6 +236,7 @@ pub(super) fn adapter(
             let _: ManualConfig =
                 serde_json::from_value(record.solver_config.clone()).map_err(|_| {
                     IssueError::from(PublicationError::Configuration {
+                        field: "solver_config",
                         detail: "invalid saved manual validation configuration",
                     })
                 })?;
@@ -252,11 +260,13 @@ pub(super) fn adapter(
             let config: WebrootConfig = serde_json::from_value(record.solver_config.clone())
                 .map_err(|_| {
                     IssueError::from(PublicationError::Configuration {
+                        field: "solver_config",
                         detail: "invalid saved webroot configuration",
                     })
                 })?;
             if !config.root.is_absolute() {
                 return Err(IssueError::from(PublicationError::Configuration {
+                    field: "solver_config.root",
                     detail: "saved webroot must be absolute",
                 }));
             }

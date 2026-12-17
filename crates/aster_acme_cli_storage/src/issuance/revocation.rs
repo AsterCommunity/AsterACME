@@ -3,6 +3,7 @@ use crate::issuance::{
     CliIssueStore, OpenMode, Session, read_journal, read_private, write_journal,
 };
 use crate::issuance::{corrupt, file_error};
+use crate::issuance::{data_dir, entry_data_dir, shown};
 use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreFile};
 use aster_acme::{
     crypto::{JwsSigner, key::SoftwareSigningKey},
@@ -34,6 +35,7 @@ impl CliIssueStore {
             .await?;
         if session.initial.phase != IssuancePhase::Completed {
             return Err(corrupt(
+                data_dir(&session.slot),
                 session.generation.join("operation.toml"),
                 StoreFile::Journal,
                 "the revocation target is not issued",
@@ -67,6 +69,7 @@ impl ManagedRevocationSession {
             let bytes = zeroize::Zeroizing::new(
                 read_private(&session.generation.join("private-key.pk8"), 64 * 1024).map_err(
                     file_error(
+                        entry_data_dir(&session.generation),
                         &session.generation.join("private-key.pk8"),
                         StoreFile::CertificateKey,
                     ),
@@ -77,7 +80,12 @@ impl ManagedRevocationSession {
             Ok(signer)
         })
         .await
-        .map_err(|_| crate::issuance::worker(&self.session.generation))?
+        .map_err(|_| {
+            crate::issuance::worker(
+                entry_data_dir(&self.session.generation),
+                &self.session.generation,
+            )
+        })?
     }
 }
 
@@ -85,6 +93,7 @@ fn target(session: &Session, record: &IssueRecord) -> Result<RevocationTarget, I
     session.verify_identity(record)?;
     if record.phase != IssuancePhase::Completed {
         return Err(corrupt(
+            data_dir(&session.slot),
             session.generation.join("operation.toml"),
             StoreFile::Journal,
             "the revocation target is not issued",
@@ -92,6 +101,7 @@ fn target(session: &Session, record: &IssueRecord) -> Result<RevocationTarget, I
     }
     let chain = read_private(&session.generation.join("fullchain.pem"), 1024 * 1024).map_err(
         file_error(
+            entry_data_dir(&session.generation),
             &session.generation.join("fullchain.pem"),
             StoreFile::Artifacts,
         ),
@@ -99,6 +109,7 @@ fn target(session: &Session, record: &IssueRecord) -> Result<RevocationTarget, I
     Ok(RevocationTarget {
         directory: record.directory.clone(),
         certificate_der: certificate::leaf_der(&chain).map_err(crate::issuance::artifact_check(
+            entry_data_dir(&session.generation),
             &session.generation.join("fullchain.pem"),
         ))?,
         issuer: Some(RevocationIssuer {
@@ -117,7 +128,9 @@ async fn read_target(original: &Session) -> Result<RevocationTarget, IssueError>
         target(&session, &record)
     })
     .await
-    .map_err(|_| crate::issuance::worker(&original.generation))?
+    .map_err(|_| {
+        crate::issuance::worker(entry_data_dir(&original.generation), &original.generation)
+    })?
 }
 
 #[async_trait]
@@ -143,13 +156,17 @@ impl RevocationSession for ManagedRevocationSession {
             if target.check_saved(&checkpoint)? != expected_target {
                 return Err(IssueError::from(CertStoreError::Stale {
                     state: StaleState::RevocationTarget,
-                    path: session.generation.join("fullchain.pem"),
+                    path: shown(
+                        entry_data_dir(&session.generation),
+                        session.generation.join("fullchain.pem"),
+                    ),
                 }));
             }
             if record.revocation.state() == RevocationState::Confirmed
                 && record.revocation != checkpoint
             {
                 return Err(corrupt(
+                    entry_data_dir(&session.generation),
                     path,
                     StoreFile::Revocation,
                     "a confirmed revocation checkpoint cannot be replaced",
@@ -159,6 +176,11 @@ impl RevocationSession for ManagedRevocationSession {
             write_journal(&path, &record)
         })
         .await
-        .map_err(|_| crate::issuance::worker(&self.session.generation))?
+        .map_err(|_| {
+            crate::issuance::worker(
+                entry_data_dir(&self.session.generation),
+                &self.session.generation,
+            )
+        })?
     }
 }

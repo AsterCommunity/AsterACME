@@ -9,16 +9,18 @@ use aster_acme::storage::issuance::{CertStoreError, DeploymentStage, StaleState}
 use std::path::Path;
 use time::OffsetDateTime;
 
-/// A concurrent change is reported as stale state at the certificate's `cert.toml`.
+/// A concurrent change is reported as stale state at the certificate's
+/// `cert.toml`, named relative to the data directory.
 fn stale<T: std::fmt::Debug>(
     result: Result<T, IssueError>,
     expected: StaleState,
     slot: &Path,
 ) -> bool {
+    let name = slot.file_name().unwrap();
     matches!(
         result,
         Err(IssueError::Store(CertStoreError::Stale { state, path }))
-            if state == expected && path == slot.join("cert.toml")
+            if state == expected && path == Path::new("certs").join(name).join("cert.toml")
     )
 }
 

@@ -32,9 +32,9 @@ async fn a_missing_account_key_from_the_file_store_gets_the_register_hint() {
 type Row = (CertStoreError, &'static str, &'static str);
 
 fn rows() -> Vec<Row> {
-    let mut rows = selection_rows("/data/certs/web");
-    rows.extend(file_rows("/data/certs/web"));
-    rows.extend(deployment_rows("/data/certs/web"));
+    let mut rows = selection_rows("certs/web");
+    rows.extend(file_rows("certs/web"));
+    rows.extend(deployment_rows("certs/web"));
     rows
 }
 
@@ -46,7 +46,7 @@ fn selection_rows(slot: &'static str) -> Vec<Row> {
                 state: StaleState::InUse,
                 path: format!("{slot}/cert.toml").into(),
             },
-            "/data/certs/web/cert.toml",
+            "certs/web/cert.toml",
             "then retry",
         ),
         (
@@ -60,7 +60,7 @@ fn selection_rows(slot: &'static str) -> Vec<Row> {
             CertStoreError::CleanupPending {
                 path: format!("{slot}/20261217T000000Z-abcdefgh").into(),
             },
-            "/data/certs/web/20261217T000000Z-abcdefgh",
+            "certs/web/20261217T000000Z-abcdefgh",
             "provider cleanup <PROFILE>",
         ),
         (
@@ -76,23 +76,23 @@ fn selection_rows(slot: &'static str) -> Vec<Row> {
                 limit: StoreLimit::Deployments,
                 path: format!("{slot}/cert.toml").into(),
             },
-            "/data/certs/web/cert.toml",
+            "certs/web/cert.toml",
             "cert deploy remove",
         ),
         (
             CertStoreError::Limit {
                 limit: StoreLimit::Scan,
-                path: "/data/certs".into(),
+                path: "certs".into(),
             },
-            "/data/certs",
-            "Inspect /data/certs for unexpected entries",
+            "certs",
+            "Inspect certs for unexpected entries",
         ),
         (
             CertStoreError::Limit {
                 limit: StoreLimit::NameAllocation,
                 path: format!("{slot}/cert.toml").into(),
             },
-            "/data/certs/web/cert.toml",
+            "certs/web/cert.toml",
             "fixed bounds",
         ),
         (
@@ -100,7 +100,7 @@ fn selection_rows(slot: &'static str) -> Vec<Row> {
                 entry: StoreEntry::Request("op-1".into()),
                 path: slot.into(),
             },
-            "'op-1' not found in /data/certs/web",
+            "'op-1' not found in certs/web",
             "--operation <ID>",
         ),
         (
@@ -116,7 +116,7 @@ fn selection_rows(slot: &'static str) -> Vec<Row> {
                 entry: StoreEntry::InUse,
                 path: format!("{slot}/cert.toml").into(),
             },
-            "/data/certs/web/cert.toml",
+            "certs/web/cert.toml",
             "--all",
         ),
     ]
@@ -130,7 +130,7 @@ fn file_rows(slot: &'static str) -> Vec<Row> {
                 file: StoreFile::Csr,
                 path: format!("{slot}/g/request.der").into(),
             },
-            "/data/certs/web/g/request.der",
+            "certs/web/g/request.der",
             "Check --data-dir",
         ),
         (
@@ -138,8 +138,8 @@ fn file_rows(slot: &'static str) -> Vec<Row> {
                 file: StoreFile::Journal,
                 path: format!("{slot}/g/operation.toml").into(),
             },
-            "/data/certs/web/g/operation.toml",
-            "Fix ownership and permissions of /data/certs/web/g/operation.toml",
+            "certs/web/g/operation.toml",
+            "Fix ownership and permissions of certs/web/g/operation.toml",
         ),
         (
             CertStoreError::Corrupt {
@@ -147,21 +147,21 @@ fn file_rows(slot: &'static str) -> Vec<Row> {
                 path: format!("{slot}/g/operation.toml").into(),
                 detail: "cannot be parsed",
             },
-            "/data/certs/web/g/operation.toml",
+            "certs/web/g/operation.toml",
             "Check --data-dir",
         ),
         (
             CertStoreError::NullPublicationTtl {
                 path: format!("{slot}/g/operation.toml").into(),
             },
-            "/data/certs/web/g/operation.toml",
-            "Edit /data/certs/web/g/operation.toml and set each null ttl_seconds",
+            "certs/web/g/operation.toml",
+            "Edit certs/web/g/operation.toml and set each null ttl_seconds",
         ),
         (
             CertStoreError::RemovalIncomplete {
                 path: format!("{slot}/.removing").into(),
             },
-            "/data/certs/web/.removing",
+            "certs/web/.removing",
             "delete the .removing marker after checking them, then rerun cert remove",
         ),
         (
@@ -170,7 +170,7 @@ fn file_rows(slot: &'static str) -> Vec<Row> {
                 path: format!("{slot}/in_use").into(),
                 detail: "cannot publish the link",
             },
-            "/data/certs/web/in_use",
+            "certs/web/in_use",
             "Check --data-dir",
         ),
     ]
@@ -189,7 +189,7 @@ fn deployment_rows(slot: &'static str) -> Vec<Row> {
         ),
         (
             CertStoreError::NotDeployable { path: slot.into() },
-            "/data/certs/web",
+            "certs/web",
             "cert issue --resume <CERTIFICATE>",
         ),
         (
@@ -231,7 +231,7 @@ fn deployment_rows(slot: &'static str) -> Vec<Row> {
         ),
         (
             CertStoreError::Worker { path: slot.into() },
-            "/data/certs/web",
+            "certs/web",
             "Check --data-dir",
         ),
     ]

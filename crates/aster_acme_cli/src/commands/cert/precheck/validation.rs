@@ -85,6 +85,7 @@ impl ChallengeSolver for Checked {
                     .map_or_else(IssueError::from, |()| IssueError::Cancelled),
                 aster_acme::precheck::Error::InvalidBudget => {
                     IssueError::from(PublicationError::Configuration {
+                        field: "precheck timeout",
                         detail: "invalid HTTP precheck budget",
                     })
                 }

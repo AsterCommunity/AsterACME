@@ -154,11 +154,21 @@ pub(super) fn linked(metadata: &Metadata) -> bool {
 pub(super) fn linked(metadata: &Metadata) -> bool {
     metadata.file_type().is_symlink()
 }
-pub(super) fn prepare_directory(path: &Path) -> io::Result<()> {
-    crate::state_file::ensure_directory(path)
+/// The caller already verified the directory; this platform inherits its ACL.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "one signature for every platform; the Unix implementation can fail"
+)]
+pub(super) fn prepare_directory(_path: &Path) -> io::Result<()> {
+    Ok(())
 }
-pub(super) fn sync_directory(path: &Path) -> io::Result<()> {
-    crate::state_file::ensure_directory(path)
+/// The caller already verified the directory; this platform has no directory sync.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "one signature for every platform; the Unix implementation can fail"
+)]
+pub(super) fn sync_directory(_path: &Path) -> io::Result<()> {
+    Ok(())
 }
 pub(super) fn create_view_link(_target: &Path, _path: &Path) -> io::Result<()> {
     Err(io::Error::other(
@@ -216,6 +226,11 @@ pub(super) fn open_external_private(path: &Path) -> io::Result<File> {
 pub(super) fn expose_public_file(file: &File) -> io::Result<()> {
     check_private(&file.metadata()?)
 }
-pub(super) fn expose_public_directory(path: &Path) -> io::Result<()> {
-    crate::state_file::ensure_directory(path)
+/// The caller already verified the directory; this platform inherits its ACL.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "one signature for every platform; the Unix implementation can fail"
+)]
+pub(super) fn expose_public_directory(_path: &Path) -> io::Result<()> {
+    Ok(())
 }

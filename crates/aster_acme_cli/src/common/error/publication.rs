@@ -19,10 +19,10 @@ pub(super) fn publication_hint(error: &PublicationError) -> String {
                 address.port()
             )
         }
-        PublicationError::Configuration { .. } => "The saved validation settings of this certificate cannot be used. Inspect cert show <CERTIFICATE> and its -c method and options; start a new request with corrected options if needed.".into(),
+        PublicationError::Configuration { field, .. } => format!("The saved validation setting {field} of this certificate cannot be used. Inspect cert show <CERTIFICATE> and its -c method and options; start a new request with corrected options if needed."),
         PublicationError::Runtime { .. } => "A local failure stopped validation publication; the saved request is retained. Retry later or resume with cert issue --resume <CERTIFICATE>.".into(),
-        PublicationError::Material { .. } => "The selected validation method cannot publish this request's challenge material. Choose another -c method for these identifiers and start a new request.".into(),
-        PublicationError::Webroot { .. } => "Inspect the webroot file state and the exact path reported in the error. Retain any isolated cleanup entry until ownership can be verified, then correct the webroot state and retry/resume.".into(),
+        PublicationError::Material { target, .. } => format!("The selected validation method cannot publish the challenge material for {target}. Choose another -c method for these identifiers and start a new request."),
+        PublicationError::Webroot { path, .. } => format!("Inspect {} and the webroot file state. Retain any isolated cleanup entry until ownership can be verified, then correct the webroot state and retry/resume.", path.display()),
         PublicationError::Provider { profile, .. } => format!(
             "Inspect provider show '{profile}' and the permissions of its private TOML file, then resume the saved request with cert issue --resume <CERTIFICATE>. Publication receipts are retained."
         ),

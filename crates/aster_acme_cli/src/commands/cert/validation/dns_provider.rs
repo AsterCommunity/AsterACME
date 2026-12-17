@@ -107,6 +107,7 @@ impl ProviderDns {
             && self.dns_targets.get(&publication.identifier.value()) != Some(&plan.name)
         {
             return Err(IssueError::from(PublicationError::Configuration {
+                field: "solver_config.dns_targets",
                 detail: "explicit DNS target differs from saved configuration",
             }));
         }
@@ -116,6 +117,7 @@ impl ProviderDns {
                 .contains_key(&publication.identifier.value())
         {
             return Err(IssueError::from(PublicationError::Configuration {
+                field: "solver_config.dns_targets",
                 detail: "configured DNS target does not match saved route",
             }));
         }
@@ -157,6 +159,7 @@ impl ProviderDns {
         for publication in publications {
             let plan = publication.plan.as_ref().ok_or(IssueError::from(
                 PublicationError::Configuration {
+                    field: "authorizations_json[].publication_plan",
                     detail: "missing saved DNS publication route",
                 },
             ))?;
@@ -233,6 +236,7 @@ impl ChallengeSolver for ProviderDns {
                     .plan
                     .clone()
                     .ok_or(IssueError::from(PublicationError::Configuration {
+                        field: "authorizations_json[].publication_plan",
                         detail: "missing propagation route",
                     }))
             })
@@ -296,6 +300,7 @@ impl ChallengeSolver for ProviderDns {
                     continue;
                 }
                 report.failure = Some(IssueError::from(PublicationError::Configuration {
+                    field: "authorizations_json[].publication_receipt",
                     detail: "DNS publication has no recovered cleanup receipt",
                 }));
                 continue;
@@ -314,6 +319,7 @@ impl ChallengeSolver for ProviderDns {
             let Some(plan) = publication.plan.clone() else {
                 if report.failure.is_none() {
                     report.failure = Some(IssueError::from(PublicationError::Configuration {
+                        field: "authorizations_json[].publication_plan",
                         detail: "missing saved cleanup route",
                     }));
                 }
@@ -388,6 +394,7 @@ impl DnsPublication for ProviderDns {
             }
             let ChallengeMaterial::Dns01(record) = &publication.requirement else {
                 return Err(IssueError::from(PublicationError::Material {
+                    target: publication.requirement.target(),
                     detail: "external DNS solver received non-DNS material",
                 }));
             };
@@ -428,6 +435,7 @@ impl DnsPublication for ProviderDns {
                     })?;
                     let target = chain.last().cloned().ok_or(IssueError::from(
                         PublicationError::Configuration {
+                            field: "authorizations_json[].publication_plan.cname_chain",
                             detail: "empty DNS route",
                         },
                     ))?;

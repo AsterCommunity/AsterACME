@@ -6,7 +6,7 @@ use crate::issuance::{
     IssueRequest, Session, atomic_write, certificate, check_material, fs, material_digest,
     new_operation_id, read_generations, selection, write_journal, write_selection,
 };
-use crate::issuance::{file_error, io_error, read_private};
+use crate::issuance::{data_dir, entry_data_dir, file_error, io_error, read_private, shown};
 use crate::state_file::FileError;
 use aster_acme::issuance::CertificateName;
 use aster_acme::renewal::admission::{RenewalAdmission, RenewalRequest};
@@ -31,16 +31,22 @@ impl CliIssueStore {
         let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
             let _provider_registry = provider_registry;
-            crate::toml_file::durable_private_dir(&slot)
-                .map_err(file_error(&slot, StoreFile::Catalog))?;
-            crate::state_file::prepare_directory(&slot)
-                .map_err(file_error(&slot, StoreFile::Catalog))?;
+            crate::toml_file::durable_private_dir(&slot).map_err(file_error(
+                data_dir(&slot),
+                &slot,
+                StoreFile::Catalog,
+            ))?;
+            crate::state_file::prepare_directory(&slot).map_err(file_error(
+                data_dir(&slot),
+                &slot,
+                StoreFile::Catalog,
+            ))?;
             removal::ensure_idle(&slot)?;
             claim_definition(&slot, &request, &account)?;
             start_generation(slot, lease, request, &account, None, 0)
         })
         .await
-        .map_err(|_| crate::issuance::worker(&task_slot))?
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
     }
 
     /// Apply renewal admission to one live snapshot of the definition and its
@@ -64,8 +70,11 @@ impl CliIssueStore {
             let _provider_registry = provider_registry;
             // Recovery is an execution-side write, never part of the inventory query.
             crate::issuance::session::recover_catalog_download(&slot)?;
-            crate::state_file::prepare_directory(&slot)
-                .map_err(file_error(&slot, StoreFile::Catalog))?;
+            crate::state_file::prepare_directory(&slot).map_err(file_error(
+                data_dir(&slot),
+                &slot,
+                StoreFile::Catalog,
+            ))?;
             removal::ensure_idle(&slot)?;
             let snapshot = RenewalSnapshot::read(&slot, &name)?;
             match snapshot.admit(&request, &account, time::OffsetDateTime::now_utc())? {
@@ -105,7 +114,7 @@ impl CliIssueStore {
             }
         })
         .await
-        .map_err(|_| crate::issuance::worker(&task_slot))?
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
     }
 }
 
@@ -121,7 +130,7 @@ fn start_generation(
     if existing >= 1024 {
         return Err(CertStoreError::Limit {
             limit: StoreLimit::Generations,
-            path: slot,
+            path: shown(data_dir(&slot), &slot),
         }
         .into());
     }
@@ -135,16 +144,31 @@ fn start_generation(
         time::OffsetDateTime::now_utc(),
     )?;
     let generation = slot.join(record.generation_name());
-    fs::create_dir(&generation)
-        .map_err(|_| io_error(&generation, StoreFile::Generation, "cannot create it"))?;
-    crate::state_file::prepare_directory(&generation)
-        .map_err(file_error(&generation, StoreFile::Generation))?;
+    fs::create_dir(&generation).map_err(|_| {
+        io_error(
+            data_dir(&slot),
+            &generation,
+            StoreFile::Generation,
+            "cannot create it",
+        )
+    })?;
+    crate::state_file::prepare_directory(&generation).map_err(file_error(
+        data_dir(&slot),
+        &generation,
+        StoreFile::Generation,
+    ))?;
     // Make the generation visible before writing private material. An interrupted
     // initialization is listed and fails closed on resume, never generates a new key.
     write_journal(&generation.join("operation.toml"), &record)?;
     write_material(&generation, &material)?;
-    crate::state_file::sync_directory(&slot)
-        .map_err(|_| io_error(&slot, StoreFile::Catalog, "cannot sync a new generation"))?;
+    crate::state_file::sync_directory(&slot).map_err(|_| {
+        io_error(
+            data_dir(&slot),
+            &slot,
+            StoreFile::Catalog,
+            "cannot sync a new generation",
+        )
+    })?;
     write_journal(&generation.join("operation.toml"), &record)?;
     Ok(Session::new(slot, generation, lease, record))
 }
@@ -156,16 +180,21 @@ fn write_material(
     material: &certificate::CertificateMaterial,
 ) -> Result<(), IssueError> {
     atomic_write(&generation.join("private-key.pk8"), &material.key).map_err(file_error(
+        entry_data_dir(generation),
         generation.join("private-key.pk8"),
         StoreFile::CertificateKey,
     ))?;
-    atomic_write(&generation.join("request.der"), &material.csr)
-        .map_err(file_error(generation.join("request.der"), StoreFile::Csr))?;
+    atomic_write(&generation.join("request.der"), &material.csr).map_err(file_error(
+        entry_data_dir(generation),
+        generation.join("request.der"),
+        StoreFile::Csr,
+    ))?;
     atomic_write(
         &generation.join("material.sha256"),
         material_digest(&material.key, &material.csr).as_bytes(),
     )
     .map_err(file_error(
+        entry_data_dir(generation),
         generation.join("material.sha256"),
         StoreFile::Manifest,
     ))?;
@@ -179,8 +208,11 @@ fn predecessor(
     in_use: &IssueRecord,
 ) -> Result<aster_acme::issuance::RenewalPredecessor, IssueError> {
     let artifact = slot.join(in_use.generation_name()).join("fullchain.pem");
-    let chain = read_private(&artifact, 1024 * 1024)
-        .map_err(file_error(&artifact, StoreFile::Artifacts))?;
+    let chain = read_private(&artifact, 1024 * 1024).map_err(file_error(
+        data_dir(slot),
+        &artifact,
+        StoreFile::Artifacts,
+    ))?;
     Ok(aster_acme::issuance::RenewalPredecessor {
         retained_validation: in_use.retained_validation_requirements(),
         operation_id: in_use.operation_id.clone(),
@@ -213,7 +245,11 @@ fn claim_definition(
         }
         Err(FileError::NotFound) => {}
         Err(error) => {
-            return Err(file_error(slot.join("cert.toml"), StoreFile::Configuration)(error));
+            return Err(file_error(
+                data_dir(slot),
+                slot.join("cert.toml"),
+                StoreFile::Configuration,
+            )(error));
         }
     }
     if !read_generations(slot, &request.name)?.is_empty() {

@@ -53,6 +53,7 @@ impl Standalone {
         for (key, value) in &additions {
             if table.get(key).is_some_and(|previous| previous != value) {
                 return Err(IssueError::from(PublicationError::Material {
+                    target: format!("http://{}{}", key.0, key.1),
                     detail: "standalone challenge content changed",
                 }));
             }
@@ -176,21 +177,24 @@ fn normalize_host(host: &str) -> String {
 
 fn validate(requirements: &[ChallengeMaterial]) -> Result<Requirements, IssueError> {
     if requirements.is_empty() {
-        return Err(IssueError::from(PublicationError::Material {
-            detail: "standalone requires HTTP challenge material",
-        }));
+        return Err(IssueError::SolverContract(
+            "standalone received no HTTP challenge material",
+        ));
     }
     let mut table = Requirements::new();
     for requirement in requirements {
         let ChallengeMaterial::Http01(response) = requirement else {
             return Err(IssueError::from(PublicationError::Material {
+                target: requirement.target(),
                 detail: "standalone received another validation method",
             }));
         };
+        let url = response.url();
         let content = response.key_authorization.as_str();
         // The token has no protocol length limit; bound what one response holds.
         if content.len() > 8192 {
             return Err(IssueError::from(PublicationError::Material {
+                target: url.clone(),
                 detail: "invalid standalone HTTP challenge material",
             }));
         }
@@ -203,6 +207,7 @@ fn validate(requirements: &[ChallengeMaterial]) -> Result<Requirements, IssueErr
             .is_some_and(|previous| previous != *content)
         {
             return Err(IssueError::from(PublicationError::Material {
+                target: url,
                 detail: "conflicting standalone challenge material",
             }));
         }

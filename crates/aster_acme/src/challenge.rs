@@ -272,6 +272,18 @@ impl ChallengeMaterial {
         }
     }
 
+    /// Where this material is published: the DNS record name, the HTTP-01
+    /// URL or the TLS-ALPN-01 identifier.
+    #[must_use]
+    pub fn target(&self) -> String {
+        match self {
+            Self::Dns01(record) => record.record_name.as_str().to_owned(),
+            Self::DnsPersist01(record) => record.name.as_str().to_owned(),
+            Self::Http01(response) => response.url(),
+            Self::TlsAlpn01(response) => response.identifier.value(),
+        }
+    }
+
     pub(crate) fn same_publication_scope(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::DnsPersist01(record), Self::DnsPersist01(other)) => record.same_scope(other),

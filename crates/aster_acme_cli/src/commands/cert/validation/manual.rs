@@ -62,9 +62,10 @@ impl ChallengeSolver for Manual {
             .iter()
             .any(|requirement| requirement.kind() != self.method)
         {
-            return Err(IssueError::from(PublicationError::Material {
-                detail: "manual solver received another method's material",
-            }));
+            return Err(unpublishable(
+                &requirements,
+                "manual solver received another method's material",
+            ));
         }
         // Fresh scripted material must first be exposed to the caller. --yes only
         // confirms an operation; it does not mean newly issued files/TXT already exist.
@@ -95,9 +96,10 @@ impl ChallengeSolver for Manual {
                     "Action required: serve every HTTP file exactly as shown, reachable on public port 80"
                 }
                 ChallengeKind::TlsAlpn01 => {
-                    return Err(IssueError::from(PublicationError::Material {
-                        detail: "manual TLS-ALPN is not implemented",
-                    }));
+                    return Err(unpublishable(
+                        &requirements,
+                        "manual TLS-ALPN is not implemented",
+                    ));
                 }
             };
             let question = match self.method {
@@ -106,9 +108,10 @@ impl ChallengeSolver for Manual {
                 }
                 ChallengeKind::Http01 => "Are these HTTP challenge files publicly available?",
                 ChallengeKind::TlsAlpn01 => {
-                    return Err(IssueError::from(PublicationError::Material {
-                        detail: "manual TLS-ALPN is not implemented",
-                    }));
+                    return Err(unpublishable(
+                        &requirements,
+                        "manual TLS-ALPN is not implemented",
+                    ));
                 }
             };
             let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -144,9 +147,10 @@ impl ChallengeSolver for Manual {
             ChallengeKind::Dns01 | ChallengeKind::DnsPersist01 | ChallengeKind::Http01 => {
                 Ok(PublicationReport::new(ReadyOutcome::Ready))
             }
-            ChallengeKind::TlsAlpn01 => Err(IssueError::from(PublicationError::Material {
-                detail: "manual TLS-ALPN is not implemented",
-            })),
+            ChallengeKind::TlsAlpn01 => Err(unpublishable(
+                &requirements,
+                "manual TLS-ALPN is not implemented",
+            )),
         }
     }
 }
@@ -172,6 +176,19 @@ fn confirmation_failure(cause: impl std::fmt::Display) -> IssueError {
         purpose: aster_acme::issuance::InteractionPurpose::ValidationConfirmation,
         detail: cause.to_string(),
     }
+}
+
+/// Material this manual method cannot publish, named by where it would be published.
+fn unpublishable(requirements: &[ChallengeMaterial], detail: &'static str) -> IssueError {
+    PublicationError::Material {
+        target: requirements
+            .iter()
+            .map(ChallengeMaterial::target)
+            .collect::<Vec<_>>()
+            .join(", "),
+        detail,
+    }
+    .into()
 }
 
 #[cfg(test)]
