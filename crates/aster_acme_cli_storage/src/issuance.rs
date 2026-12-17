@@ -384,7 +384,7 @@ fn read_journal(path: &Path) -> Result<IssueRecord, IssueError> {
         })?);
     }
     if let Some(encoded) = stored.authorizations_json {
-        let snapshot: serde_json::Value = serde_json::from_str(&encoded).map_err(|_| {
+        let mut snapshot: serde_json::Value = serde_json::from_str(&encoded).map_err(|_| {
             corrupt(
                 journal_data_dir(path),
                 path,
@@ -392,6 +392,7 @@ fn read_journal(path: &Path) -> Result<IssueRecord, IssueError> {
                 "the authorization snapshot cannot be parsed",
             )
         })?;
+        upgrade_alpha4_receipts(path, &mut snapshot)?;
         if has_null_plan_ttl(&snapshot) {
             return Err(IssueError::from(CertStoreError::NullPublicationTtl {
                 path: crate::issuance::shown(journal_data_dir(path), path),
@@ -420,6 +421,43 @@ fn read_journal(path: &Path) -> Result<IssueRecord, IssueError> {
         ));
     }
     Ok(stored.operation)
+}
+
+/// Receipts written by v0.1.0-alpha.4 repeated the plan's route (`record_name`,
+/// `cname_chain`). The plan is frozen before any write, so check the copy still matches it
+/// and drop it.
+// TODO(v0.1.0-beta.1): remove with alpha.4 journal support.
+fn upgrade_alpha4_receipts(
+    path: &Path,
+    authorizations: &mut serde_json::Value,
+) -> Result<(), IssueError> {
+    let Some(authorizations) = authorizations.as_array_mut() else {
+        return Ok(());
+    };
+    for authorization in authorizations {
+        let plan = authorization.get("publication_plan").cloned();
+        let Some(receipt) = authorization
+            .get_mut("publication_receipt")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        match (receipt.remove("record_name"), receipt.remove("cname_chain")) {
+            (None, None) => {}
+            (Some(name), Some(chain))
+                if plan.as_ref().and_then(|plan| plan.get("name")) == Some(&name)
+                    && plan.as_ref().and_then(|plan| plan.get("cname_chain")) == Some(&chain) => {}
+            _ => {
+                return Err(corrupt(
+                    journal_data_dir(path),
+                    path,
+                    StoreFile::Journal,
+                    "authorizations_json[].publication_receipt record_name and cname_chain do not match publication_plan",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 // A requested TTL is an integer where 0 is the DNS service default; a null plan TTL was

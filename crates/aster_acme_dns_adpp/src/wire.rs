@@ -4,14 +4,38 @@ use aster_acme_dns::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Selected operation for one child invocation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Action {
-    /// Publish or reconcile requested records.
-    Present,
-    /// Remove records represented by saved receipts.
-    Cleanup,
+aster_forge_macros::str_enum! {
+    /// Selected operation for one child invocation.
+    pub enum Action {
+        /// Publish or reconcile requested records.
+        Present => "present",
+        /// Remove records represented by saved receipts.
+        Cleanup => "cleanup",
+    }
+}
+
+aster_forge_macros::str_enum! {
+    /// DNS record type; ADPP v1 permits TXT only.
+    pub enum RecordType {
+        /// A TXT record.
+        Txt => "TXT",
+    }
+}
+
+aster_forge_macros::str_enum! {
+    /// Per-record result state; `error` carries a [`WireError`].
+    pub enum RecordStatus {
+        /// `present` published or found the record.
+        Present => "present",
+        /// `cleanup` removed the owned record.
+        Removed => "removed",
+        /// `cleanup` kept a record this publication does not own.
+        Retained => "retained",
+        /// `cleanup` found the owned record already gone.
+        AlreadyAbsent => "already_absent",
+        /// The record failed; see `error`.
+        Error => "error",
+    }
 }
 
 /// ADPP request document.
@@ -53,9 +77,9 @@ pub struct RequestRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordData {
-    /// DNS type; ADPP v1 currently permits TXT only.
+    /// DNS type.
     #[serde(rename = "type")]
-    pub record_type: String,
+    pub record_type: RecordType,
     /// Absolute publication owner with trailing dot.
     pub name: String,
     /// Logical TXT value without presentation quotes.
@@ -97,7 +121,7 @@ pub struct RecordResult {
     /// Stable publication ID from the request.
     pub publication_id: aster_acme_dns::PublicationId,
     /// Action result state.
-    pub status: String,
+    pub status: RecordStatus,
     /// Provider record identity for a successful present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record_id: Option<String>,
@@ -129,13 +153,10 @@ pub struct WireError {
 
 impl From<WireError> for ProviderError {
     fn from(error: WireError) -> Self {
-        Self {
-            code: error.code,
-            message: error.message,
-            side_effect: error.side_effect,
-            retry_after_seconds: error.retry_after_seconds,
-            provider_code: error.provider_code,
-        }
+        let mut converted = Self::new(error.code, error.message, error.side_effect);
+        converted.retry_after_seconds = error.retry_after_seconds;
+        converted.provider_code = error.provider_code;
+        converted
     }
 }
 

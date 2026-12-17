@@ -220,7 +220,7 @@ async fn bad_csr_external_publication_must_be_cleaned_before_certificate_removal
         "validation_requirement":{"method":"dns-01","name":"_acme-challenge.example.com","value":"expected"},
         "publication_id":"publication-1",
         "publication_plan":{"publication_id":"publication-1","challenge_name":"_acme-challenge.example.com.","cname_chain":["_acme-challenge.example.com."],"name":"_acme-challenge.example.com.","value":"expected","ttl_seconds":120},
-        "publication_receipt":{"record_id":"receipt-1","ownership":"created","record_name":"_acme-challenge.example.com.","cname_chain":["_acme-challenge.example.com."]},
+        "publication_receipt":{"record_id":"receipt-1","ownership":"created"},
         "cleanup_pending":true,
         "acknowledgement":"not_submitted"
     }]);
@@ -289,7 +289,7 @@ async fn non_provider_cleanup_checkpoint_does_not_block_removal() {
         "validation_requirement":{"method":"dns-01","name":"_acme-challenge.example.com","value":"expected"},
         "publication_id":"publication-1",
         "publication_plan":{"publication_id":"publication-1","challenge_name":"_acme-challenge.example.com.","cname_chain":["_acme-challenge.example.com."],"name":"_acme-challenge.example.com.","value":"expected","ttl_seconds":120},
-        "publication_receipt":{"record_id":"receipt-1","ownership":"created","record_name":"_acme-challenge.example.com.","cname_chain":["_acme-challenge.example.com."]},
+        "publication_receipt":{"record_id":"receipt-1","ownership":"created"},
         "cleanup_pending":true,
         "acknowledgement":"not_submitted"
     }]);

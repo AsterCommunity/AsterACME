@@ -2,8 +2,8 @@
 use aster_acme_dns::{
     ProviderError,
     backend::{
-        ADPP_BACKEND_ID, BackendConfig, BackendDescriptor, BackendImplementation,
-        BackendRegistration, DnsBackend, configuration_error,
+        ADPP_BACKEND_ID, BackendDescriptor, BackendImplementation, BackendRegistration,
+        BackendSettings, Configured, DnsBackend, configuration_error,
     },
 };
 use std::{sync::Arc, time::Duration};
@@ -20,36 +20,31 @@ impl DnsBackend for AdppBackend {
             id: ADPP_BACKEND_ID,
             label: "External ADPP executable",
             config_version: 1,
-            executable: true,
             mutation_model: aster_acme_dns::backend::MutationModel::ExternalProtocol,
             fields: &[],
         }
     }
-    fn validate(&self, config: &BackendConfig) -> Result<(), ProviderError> {
-        if config.version != 1 {
+    fn configure(&self, config: &BackendSettings) -> Result<Configured, ProviderError> {
+        let BackendSettings::External { executable, args } = config else {
             return Err(configuration_error(
-                "unsupported ADPP backend configuration version",
+                "ADPP requires an absolute executable and valid arguments",
             ));
-        }
-        if !config.executable.is_absolute() || config.args.iter().any(|arg| arg.contains('\0')) {
+        };
+        if !executable.is_absolute() || args.iter().any(|arg| arg.contains('\0')) {
             return Err(configuration_error(
                 "ADPP requires an absolute executable and valid arguments",
             ));
         }
-        Ok(())
-    }
-    fn binding(&self, config: &BackendConfig) -> Result<String, ProviderError> {
-        serde_json::to_string(&(config.executable.as_os_str(), &config.args))
-            .map_err(|_| configuration_error("invalid ADPP executable identity"))
-    }
-    fn create(&self, config: &BackendConfig) -> Result<BackendImplementation, ProviderError> {
-        self.validate(config)?;
-        Ok(BackendImplementation::External(Arc::new(
-            crate::AdppProvider::new(crate::Executable {
-                program: config.executable.clone(),
-                args: config.args.iter().map(Into::into).collect(),
-                timeout: Duration::from_secs(300),
-            }),
-        )))
+        Ok(Configured {
+            binding: serde_json::to_string(&(executable.as_os_str(), args))
+                .map_err(|_| configuration_error("invalid ADPP executable identity"))?,
+            implementation: BackendImplementation::External(Arc::new(crate::AdppProvider::new(
+                crate::Executable {
+                    program: executable.clone(),
+                    args: args.iter().map(Into::into).collect(),
+                    timeout: Duration::from_secs(300),
+                },
+            ))),
+        })
     }
 }

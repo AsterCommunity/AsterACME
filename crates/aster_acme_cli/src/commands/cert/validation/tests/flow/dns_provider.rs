@@ -47,6 +47,8 @@ struct Dns {
     timeout_cleanup: AtomicBool,
     per_record_timeout: AtomicBool,
     received_ttls: Mutex<Vec<aster_acme_dns::RequestedTtl>>,
+    /// Owner of every cleanup request, as the host sent it.
+    cleaned_owners: Mutex<Vec<String>>,
 }
 #[async_trait]
 impl DnsLookup for Dns {
@@ -94,14 +96,13 @@ impl DnsProvider for Dns {
             }
         }
         if self.rate_limited.load(Ordering::SeqCst) {
-            return Err(ProviderError {
-                code: ProviderErrorCode::RateLimited,
-                message: "throttled".into(),
-                side_effect: SideEffect::None,
-                retry_after_seconds: Some(60),
-                provider_code: None,
-            }
-            .into());
+            let mut throttled = ProviderError::new(
+                ProviderErrorCode::RateLimited,
+                "throttled",
+                SideEffect::None,
+            );
+            throttled.retry_after_seconds = Some(60);
+            return Err(throttled.into());
         }
         let mut remote = self.records.lock().unwrap();
         let mut output = Vec::new();
@@ -127,8 +128,6 @@ impl DnsProvider for Dns {
                             } else {
                                 RecordOwnership::Created
                             },
-                            record_name: record.name.clone(),
-                            cname_chain: record.cname_chain.clone(),
                         },
                     )
                 });
@@ -162,6 +161,10 @@ impl DnsProvider for Dns {
             }
         }
         self.cleanups.fetch_add(1, Ordering::SeqCst);
+        self.cleaned_owners
+            .lock()
+            .unwrap()
+            .extend(records.iter().map(|request| request.record.name.clone()));
         let mut remote = self.records.lock().unwrap();
         Ok(records
             .iter()
@@ -169,30 +172,28 @@ impl DnsProvider for Dns {
             .map(|(index, record)| {
                 if timed_out && index == records.len() - 1 {
                     return CleanupResult {
-                        publication_id: record.publication_id.clone(),
+                        publication_id: record.record.publication_id.clone(),
                         result: Err(timeout_error()),
                     };
                 }
                 if self.fail_cleanup.load(Ordering::SeqCst) {
                     return CleanupResult {
-                        publication_id: record.publication_id.clone(),
-                        result: Err(ProviderError {
-                            code: ProviderErrorCode::ProviderUnavailable,
-                            message: "API unavailable".into(),
-                            side_effect: SideEffect::None,
-                            retry_after_seconds: None,
-                            provider_code: None,
-                        }),
+                        publication_id: record.record.publication_id.clone(),
+                        result: Err(ProviderError::new(
+                            ProviderErrorCode::ProviderUnavailable,
+                            "API unavailable",
+                            SideEffect::None,
+                        )),
                     };
                 }
-                let saved = remote.remove(record.publication_id.as_str());
+                let saved = remote.remove(record.record.publication_id.as_str());
                 assert!(
                     saved
                         .as_ref()
                         .is_none_or(|(_, receipt)| receipt == &record.receipt)
                 );
                 CleanupResult {
-                    publication_id: record.publication_id.clone(),
+                    publication_id: record.record.publication_id.clone(),
                     result: Ok(if saved.is_some() {
                         CleanupStatus::Removed
                     } else {
@@ -205,13 +206,11 @@ impl DnsProvider for Dns {
 }
 
 fn timeout_error() -> ProviderError {
-    ProviderError {
-        code: ProviderErrorCode::ProviderTimeout,
-        message: "provider operation timed out".into(),
-        side_effect: SideEffect::Unknown,
-        retry_after_seconds: None,
-        provider_code: None,
-    }
+    ProviderError::new(
+        ProviderErrorCode::ProviderTimeout,
+        "provider operation timed out",
+        SideEffect::Unknown,
+    )
 }
 
 fn solver(dns: Arc<Dns>) -> ProviderDns {

@@ -1,23 +1,46 @@
-use crate::provider::vendors::cloudflare::{BACKEND_ID, Cloudflare, CloudflareConfig};
+use crate::provider::{
+    common::tests::{fail, invariant, refused, saved_zone},
+    vendors::cloudflare::{BACKEND_ID, CloudflareBackend},
+};
 use aster_acme_dns::{
-    CleanupRequest, CleanupStatus, DnsRecord, ProviderErrorCode, RecordOwnership, SideEffect,
+    CleanupRequest, CleanupStatus, DnsRecord, ProviderErrorCode, PublicationReceipt,
+    RecordOwnership, SideEffect,
+    backend::{BackendImplementation, BackendSettings, DnsBackend, MutationModel},
     operation::{
-        HttpFailure, HttpResponse, OperationFactory, ProviderAction, ProviderEffect, ProviderEvent,
-        ProviderOperation, ProviderOutcome, RecoveryState,
+        HttpFailure, HttpRequest, HttpResponse, OperationError, OperationFactory, ProviderAction,
+        ProviderEffect, ProviderEvent, ProviderOperation, ProviderOutcome, RecoveryState,
+        RequestKind,
     },
 };
 use serde_json::{Value, json};
+use std::sync::Arc;
 
-const ZONE: &str = "0123456789abcdef0123456789abcdef";
-fn factory() -> Cloudflare {
-    Cloudflare::new(CloudflareConfig {
-        zone_id: ZONE.into(),
-        api_token: Some("sensitive-sentinel".into()),
-        token_file: None,
-    })
-    .unwrap()
+mod legacy;
+
+pub(super) const ZONE: &str = "0123456789abcdef0123456789abcdef";
+pub(super) const REC: &str = "11111111111111111111111111111111";
+const TOKEN: &str = "sensitive-sentinel";
+
+pub(super) fn settings(custom: Value) -> BackendSettings {
+    let Value::Object(custom) = custom else {
+        panic!("settings are a JSON object")
+    };
+    BackendSettings::Native { custom }
 }
-fn record() -> DnsRecord {
+
+pub(super) fn factory(zone: Option<&str>) -> Arc<dyn OperationFactory> {
+    let mut custom = json!({"api_token": TOKEN});
+    if let Some(zone) = zone {
+        custom["zone_id"] = json!(zone);
+    }
+    let configured = CloudflareBackend.configure(&settings(custom)).unwrap();
+    let BackendImplementation::Native(factory) = configured.implementation else {
+        panic!("Cloudflare is a native backend")
+    };
+    factory
+}
+
+pub(super) fn record() -> DnsRecord {
     DnsRecord {
         publication_id: "publication-1".parse().unwrap(),
         challenge_name: "_acme-challenge.example.com.".into(),
@@ -27,653 +50,643 @@ fn record() -> DnsRecord {
         ttl_seconds: 120.into(),
     }
 }
-fn response(result: Value) -> ProviderEvent {
-    let mut body = json!({"success":true,"result_info":{"page":1,"total_pages":1}});
-    body["result"] = result;
+
+fn respond(status: u16, body: &Value) -> ProviderEvent {
     ProviderEvent::Http(Ok(HttpResponse {
-        status: 200,
-        headers: vec![],
-        body: serde_json::to_vec(&body).unwrap(),
+        status,
+        headers: vec![("CF-Ray".into(), b"8f1a2b3c4d5e6f70-SJC".to_vec())],
+        body: serde_json::to_vec(body).unwrap(),
     }))
 }
 
-fn zone() -> ProviderEvent {
-    response(json!({"id":ZONE,"name":"example.com"}))
+pub(super) fn ok(result: Value) -> ProviderEvent {
+    let mut body = json!({"success": true, "errors": []});
+    body["result"] = result;
+    respond(200, &body)
 }
-fn remote(comment: Option<&str>, value: &str) -> Value {
-    json!({"id":"11111111111111111111111111111111","name":"_acme-challenge.example.com","type":"TXT","content":value,"comment":comment})
+
+pub(super) fn page(result: Value, page: u32, total: u32) -> ProviderEvent {
+    let mut body = json!({"success": true, "errors": [],
+        "result_info": {"page": page, "per_page": 50, "total_count": total}});
+    body["result"] = result;
+    respond(200, &body)
 }
-fn absolute_token_path() -> std::path::PathBuf {
-    #[cfg(windows)]
-    {
-        std::path::PathBuf::from(r"C:\absolute\token")
-    }
-    #[cfg(not(windows))]
-    {
-        std::path::PathBuf::from("/absolute/token")
-    }
+
+fn rejected(status: u16, code: u64) -> ProviderEvent {
+    respond(
+        status,
+        &json!({"success": false, "errors": [{"code": code, "message": "raw provider text"}], "result": null}),
+    )
 }
-fn http(effect: ProviderEffect, method: &str) -> aster_acme_dns::operation::HttpRequest {
+
+pub(super) fn zone_body() -> Value {
+    json!({"id": ZONE, "name": "example.com"})
+}
+
+pub(super) fn remote(comment: Option<&str>, value: &str) -> Value {
+    json!({"id": REC, "name": "_acme-challenge.example.com", "type": "TXT",
+        "content": value, "ttl": 120, "comment": comment})
+}
+
+pub(super) fn http(effect: ProviderEffect, method: &str, path: &str) -> HttpRequest {
     let ProviderEffect::Http(request) = effect else {
-        panic!("expected HTTP")
+        panic!("expected {method} {path}")
     };
     assert_eq!(request.method.as_str(), method);
+    assert_eq!(
+        request.kind == RequestKind::Mutation,
+        matches!(method, "POST" | "DELETE")
+    );
+    assert!(
+        request.url.contains(path),
+        "{} does not contain {path}",
+        request.url
+    );
     assert!(
         request
             .headers
             .iter()
-            .any(|(key, value)| key == "Authorization" && value == "Bearer sensitive-sentinel")
+            .any(|(key, value)| key == "Authorization" && value == &format!("Bearer {TOKEN}"))
     );
     request
 }
-fn begin(saved: Option<RecoveryState>) -> Box<dyn ProviderOperation> {
-    let mut machine = factory()
-        .start(ProviderAction::Present(record()), saved)
-        .unwrap();
-    http(machine.advance(ProviderEvent::Start).unwrap(), "GET");
-    http(machine.advance(zone()).unwrap(), "GET");
-    machine
-}
-fn intent(machine: &mut dyn ProviderOperation) -> RecoveryState {
-    let ProviderEffect::Checkpoint(saved) = machine.advance(response(json!([]))).unwrap() else {
-        panic!("write must checkpoint")
+
+pub(super) fn checkpoint(effect: ProviderEffect, state: &str) -> RecoveryState {
+    let ProviderEffect::Checkpoint(saved) = effect else {
+        panic!("expected {state} checkpoint")
     };
-    let request = http(
-        machine.advance(ProviderEvent::CheckpointSaved).unwrap(),
-        "POST",
-    );
-    assert!(request.mutation);
-    let body: Value = serde_json::from_slice(&request.body).unwrap();
-    assert_eq!(body["comment"], "asteracme-publication-1");
-    assert_eq!(body["content"], "txt-value");
-    assert!(
-        !serde_json::to_string(&saved)
-            .unwrap()
-            .contains("sensitive-sentinel")
-    );
+    assert_eq!(saved.data["phase"]["state"], state);
+    assert!(!saved.data.to_string().contains(TOKEN));
     saved
 }
 
-#[test]
-fn creates_only_after_intent_and_cleans_exact_owned_record() {
-    let mut machine = begin(None);
-    let saved = intent(machine.as_mut());
-    let ProviderEffect::Complete(ProviderOutcome::Presented(receipt)) = machine
-        .advance(response(remote(
-            Some("asteracme-publication-1"),
-            "txt-value",
-        )))
-        .unwrap()
-    else {
-        panic!()
+pub(super) fn step(op: &mut dyn ProviderOperation, event: ProviderEvent) -> ProviderEffect {
+    op.advance(event).unwrap()
+}
+
+fn receipt(effect: ProviderEffect) -> PublicationReceipt {
+    let ProviderEffect::Complete(ProviderOutcome::Presented(receipt)) = effect else {
+        panic!("expected receipt")
     };
-    assert_eq!(receipt.ownership, RecordOwnership::Created);
-    let mut cleanup = factory()
-        .start(
-            ProviderAction::Cleanup(CleanupRequest {
-                publication_id: record().publication_id.clone(),
-                record: record(),
-                receipt,
-            }),
-            Some(saved),
-        )
-        .unwrap();
-    http(cleanup.advance(ProviderEvent::Start).unwrap(), "GET");
-    http(cleanup.advance(zone()).unwrap(), "GET");
-    assert!(matches!(
-        cleanup
-            .advance(response(remote(
-                Some("asteracme-publication-1"),
-                "txt-value"
-            )))
-            .unwrap(),
-        ProviderEffect::Checkpoint(_)
-    ));
+    receipt
+}
+
+/// Pinned zone: resolve, list, intent, create; returns the `created` checkpoint.
+fn create(op: &mut dyn ProviderOperation) -> RecoveryState {
     http(
-        cleanup.advance(ProviderEvent::CheckpointSaved).unwrap(),
+        step(op, ProviderEvent::Start),
+        "GET",
+        &format!("/zones/{ZONE}"),
+    );
+    checkpoint(step(op, ok(zone_body())), "resolved");
+    http(
+        step(op, ProviderEvent::CheckpointSaved),
+        "GET",
+        "/dns_records?type=TXT&name=_acme-challenge.example.com&per_page=50&page=1",
+    );
+    checkpoint(step(op, page(json!([]), 1, 0)), "create_intent");
+    let post = http(
+        step(op, ProviderEvent::CheckpointSaved),
+        "POST",
+        "/dns_records",
+    );
+    let body: Value = serde_json::from_slice(&post.body).unwrap();
+    assert_eq!(
+        body,
+        json!({"type": "TXT", "name": "_acme-challenge.example.com", "content": "txt-value",
+            "ttl": 120, "comment": "asteracme-publication-1"})
+    );
+    checkpoint(step(op, ok(json!({"id": REC}))), "created")
+}
+
+fn cleanup_request(receipt: PublicationReceipt) -> ProviderAction {
+    ProviderAction::Cleanup(CleanupRequest {
+        record: record(),
+        receipt,
+    })
+}
+
+#[test]
+fn creates_after_intent_reads_back_the_marker_and_deletes_only_that_record() {
+    let factory = factory(Some(ZONE));
+    let mut op = factory
+        .start(ProviderAction::Present(record()), None)
+        .unwrap();
+    let created = create(op.as_mut());
+    // The create response alone is not a receipt: read the exact record back.
+    http(
+        step(op.as_mut(), ProviderEvent::CheckpointSaved),
+        "GET",
+        &format!("/dns_records/{REC}"),
+    );
+    let receipt = receipt(step(
+        op.as_mut(),
+        ok(remote(Some("asteracme-publication-1"), "txt-value")),
+    ));
+    assert_eq!(receipt.record_id, REC);
+    assert_eq!(receipt.ownership, RecordOwnership::Created);
+    assert_eq!(receipt.effective_ttl_seconds, Some(120));
+
+    let mut cleanup = factory
+        .start(cleanup_request(receipt.clone()), Some(created))
+        .unwrap();
+    http(
+        step(cleanup.as_mut(), ProviderEvent::Start),
+        "GET",
+        &format!("/dns_records/{REC}"),
+    );
+    checkpoint(
+        step(
+            cleanup.as_mut(),
+            ok(remote(Some("asteracme-publication-1"), "txt-value")),
+        ),
+        "delete_intent",
+    );
+    http(
+        step(cleanup.as_mut(), ProviderEvent::CheckpointSaved),
         "DELETE",
+        &format!("/zones/{ZONE}/dns_records/{REC}"),
     );
     assert!(matches!(
-        cleanup
-            .advance(response(json!({"id":"11111111111111111111111111111111"})))
-            .unwrap(),
+        step(cleanup.as_mut(), ok(json!({"id": REC}))),
         ProviderEffect::Complete(ProviderOutcome::Cleaned(CleanupStatus::Removed))
     ));
+
+    // A changed comment or value never authorizes the delete.
+    for changed in [
+        remote(Some("asteracme-other"), "txt-value"),
+        remote(None, "txt-value"),
+        remote(Some("asteracme-publication-1"), "other"),
+    ] {
+        let mut cleanup = factory
+            .start(
+                cleanup_request(receipt.clone()),
+                Some(RecoveryState {
+                    version: 1,
+                    data: json!({"zone": {"id": ZONE, "name": "example.com."},
+                        "phase": {"state": "created", "id": REC}}),
+                }),
+            )
+            .unwrap();
+        step(cleanup.as_mut(), ProviderEvent::Start);
+        let error = fail(cleanup.advance(ok(changed)));
+        assert_eq!(error.code, ProviderErrorCode::RecordNotOwned);
+        assert_eq!(error.side_effect, SideEffect::None);
+    }
 }
 
 #[test]
-fn lost_create_response_reconciles_tag_without_repeating_post() {
-    let mut first = begin(None);
-    let saved = intent(first.as_mut());
-    let Err(error) = first.advance(ProviderEvent::Http(Err(HttpFailure {
-        code: ProviderErrorCode::ProviderTimeout,
-        side_effect: SideEffect::Unknown,
-    }))) else {
-        panic!()
-    };
-    assert_eq!(error.side_effect, SideEffect::Unknown);
-    let mut restored = begin(Some(saved));
-    assert!(
-        matches!(restored.advance(response(json!([remote(Some("asteracme-publication-1"),"txt-value")]))).unwrap(),
-        ProviderEffect::Complete(ProviderOutcome::Presented(receipt)) if receipt.ownership == RecordOwnership::Created)
+fn automatic_discovery_looks_up_each_candidate_from_the_full_owner_down() {
+    let factory = factory(None);
+    let mut op = factory
+        .start(ProviderAction::Present(record()), None)
+        .unwrap();
+    // `_acme-challenge.example.com` misses, `example.com` hits: two requests, never `com`.
+    http(
+        step(op.as_mut(), ProviderEvent::Start),
+        "GET",
+        "/zones?name=_acme-challenge.example.com&status=active&per_page=50&page=1",
     );
+    http(
+        step(op.as_mut(), page(json!([]), 1, 0)),
+        "GET",
+        "/zones?name=example.com&status=active&per_page=50&page=1",
+    );
+    let saved = checkpoint(
+        step(op.as_mut(), page(json!([zone_body()]), 1, 1)),
+        "resolved",
+    );
+    assert_eq!(
+        saved.data["zone"],
+        json!({"id": ZONE, "name": "example.com."})
+    );
+
+    let mut missing = factory
+        .start(ProviderAction::Present(record()), None)
+        .unwrap();
+    step(missing.as_mut(), ProviderEvent::Start);
+    step(missing.as_mut(), page(json!([]), 1, 0));
+    assert_eq!(
+        fail(missing.advance(page(json!([]), 1, 0))).code,
+        ProviderErrorCode::ZoneNotFound
+    );
+
+    // Two answers for one exact name, a different name, or inconsistent paging never
+    // resolve a zone.
+    for (answer, code) in [
+        (
+            page(
+                json!([zone_body(), {"id": "e".repeat(32), "name": "EXAMPLE.com"}]),
+                1,
+                2,
+            ),
+            ProviderErrorCode::ZoneAmbiguous,
+        ),
+        (
+            page(json!([{"id": ZONE, "name": "other.example.com"}]), 1, 1),
+            ProviderErrorCode::InternalError,
+        ),
+        (
+            page(json!([zone_body()]), 1, 2),
+            ProviderErrorCode::InternalError,
+        ),
+        (
+            page(json!([zone_body()]), 2, 1),
+            ProviderErrorCode::InternalError,
+        ),
+    ] {
+        let mut op = factory
+            .start(ProviderAction::Present(record()), None)
+            .unwrap();
+        step(op.as_mut(), ProviderEvent::Start);
+        step(op.as_mut(), page(json!([]), 1, 0));
+        assert_eq!(fail(op.advance(answer)).code, code);
+    }
 }
 
 #[test]
-fn api_errors_report_status_and_safe_provider_code_without_raw_messages() {
-    let mut machine = begin(None);
-    let Err(error) = machine.advance(ProviderEvent::Http(Ok(HttpResponse {
-        status: 403,
-        headers: vec![("cf-ray".into(), b"ray-123_abc".to_vec())],
-        body: serde_json::to_vec(&json!({
-            "success": false,
-            "errors": [{"code": 10000, "message": "secret-sentinel"}]
-        }))
-        .unwrap(),
-    }))) else {
-        panic!("API rejection unexpectedly succeeded")
+fn a_pinned_zone_must_contain_the_owner_and_answer_with_its_own_id() {
+    let factory = factory(Some(ZONE));
+    let mut elsewhere = factory
+        .start(ProviderAction::Present(record()), None)
+        .unwrap();
+    step(elsewhere.as_mut(), ProviderEvent::Start);
+    let error = fail(elsewhere.advance(ok(json!({"id": ZONE, "name": "example.net"}))));
+    assert_eq!(error.code, ProviderErrorCode::ZoneNotFound);
+
+    let mut other = factory
+        .start(ProviderAction::Present(record()), None)
+        .unwrap();
+    step(other.as_mut(), ProviderEvent::Start);
+    let error = fail(other.advance(ok(json!({"id": "e".repeat(32), "name": "example.com"}))));
+    assert_eq!(error.code, ProviderErrorCode::InternalError);
+}
+
+#[test]
+fn lost_create_response_reconciles_the_marker_and_never_repeats_the_post() {
+    let factory = factory(Some(ZONE));
+    let mut op = factory
+        .start(ProviderAction::Present(record()), None)
+        .unwrap();
+    create(op.as_mut());
+    let intent = RecoveryState {
+        version: 1,
+        data: json!({"zone": {"id": ZONE, "name": "example.com."},
+            "phase": {"state": "create_intent"}}),
     };
-    assert_eq!(error.code, ProviderErrorCode::AuthorizationDenied);
-    assert_eq!(error.provider_code.as_deref(), Some("10000"));
-    assert!(error.message.contains("ray-123_abc"));
-    assert!(!error.message.contains("secret-sentinel"));
+    let mut resumed = factory
+        .start(ProviderAction::Present(record()), Some(intent.clone()))
+        .unwrap();
+    http(
+        step(resumed.as_mut(), ProviderEvent::Start),
+        "GET",
+        "/dns_records?",
+    );
+    checkpoint(
+        step(
+            resumed.as_mut(),
+            page(
+                json!([remote(Some("asteracme-publication-1"), "txt-value")]),
+                1,
+                1,
+            ),
+        ),
+        "created",
+    );
+
+    // Without a visible marker the outcome stays unknown: wait, re-read, then give up.
+    let mut unknown = factory
+        .start(ProviderAction::Present(record()), Some(intent))
+        .unwrap();
+    step(unknown.as_mut(), ProviderEvent::Start);
+    for _ in 0..6 {
+        assert!(matches!(
+            step(
+                unknown.as_mut(),
+                page(json!([remote(None, "txt-value")]), 1, 1)
+            ),
+            ProviderEffect::WaitUntil(_)
+        ));
+        http(
+            step(unknown.as_mut(), ProviderEvent::Timer),
+            "GET",
+            "/dns_records?",
+        );
+    }
+    let error = fail(unknown.advance(page(json!([]), 1, 0)));
+    assert_eq!(error.code, ProviderErrorCode::RecordNotOwned);
+    assert_eq!(error.side_effect, SideEffect::Unknown);
 }
 
 #[test]
-fn publication_id_respects_cloudflare_comment_length_limit() {
-    let mut publication = record();
+fn an_unmarked_value_is_borrowed_but_another_publication_is_never_borrowed() {
+    let factory = factory(Some(ZONE));
+    let resolved = RecoveryState {
+        version: 1,
+        data: json!({"zone": {"id": ZONE, "name": "example.com."}, "phase": {"state": "resolved"}}),
+    };
+    let mut op = factory
+        .start(ProviderAction::Present(record()), Some(resolved.clone()))
+        .unwrap();
+    step(op.as_mut(), ProviderEvent::Start);
+    checkpoint(
+        step(
+            op.as_mut(),
+            page(json!([remote(Some("operator note"), "txt-value")]), 1, 1),
+        ),
+        "preexisting",
+    );
+    let receipt = receipt(step(op.as_mut(), ProviderEvent::CheckpointSaved));
+    assert_eq!(receipt.ownership, RecordOwnership::Preexisting);
+    // Cleanup of a borrowed value retains it without any request.
+    let mut cleanup = factory.start(cleanup_request(receipt), None).unwrap();
+    assert!(matches!(
+        step(cleanup.as_mut(), ProviderEvent::Start),
+        ProviderEffect::Complete(ProviderOutcome::Cleaned(CleanupStatus::Retained))
+    ));
+
+    let mut other = factory
+        .start(ProviderAction::Present(record()), Some(resolved))
+        .unwrap();
+    step(other.as_mut(), ProviderEvent::Start);
+    checkpoint(
+        step(
+            other.as_mut(),
+            page(
+                json!([remote(Some("asteracme-other-publication"), "txt-value")]),
+                1,
+                1,
+            ),
+        ),
+        "preexisting",
+    );
+    let error = fail(other.advance(ProviderEvent::CheckpointSaved));
+    assert_eq!(error.code, ProviderErrorCode::RecordConflict);
+}
+
+#[test]
+fn api_errors_follow_the_shared_table_with_safe_context_only() {
+    let factory = factory(Some(ZONE));
+    let start = || {
+        let mut op = factory
+            .start(ProviderAction::Present(record()), None)
+            .unwrap();
+        step(op.as_mut(), ProviderEvent::Start);
+        op
+    };
+    let error = fail(start().advance(rejected(403, 9109)));
+    assert_eq!(error.code, ProviderErrorCode::AuthorizationDenied);
+    assert_eq!(error.side_effect, SideEffect::None);
+    assert_eq!(error.provider_code.as_deref(), Some("9109"));
+    assert_eq!(error.request_id.as_deref(), Some("8f1a2b3c4d5e6f70-SJC"));
+    assert_eq!(error.http_status, Some(403));
+    assert!(!error.to_string().contains("raw provider text"));
+    assert!(!error.to_string().contains(TOKEN));
+
+    // A rate limit without Retry-After keeps the shared 60-second floor.
+    let error = fail(start().advance(rejected(429, 10000)));
+    assert_eq!(error.code, ProviderErrorCode::RateLimited);
+    assert_eq!(error.retry_after_seconds, Some(60));
+
+    // Other 4xx rejections follow the status table instead of claiming a conflict.
+    let error = fail(start().advance(rejected(400, 1004)));
+    assert_eq!(error.code, ProviderErrorCode::InternalError);
+
+    // A transport failure keeps the runner's side-effect evidence.
+    let error = fail(start().advance(ProviderEvent::Http(Err(HttpFailure {
+        code: ProviderErrorCode::ProviderTimeout,
+        side_effect: SideEffect::None,
+    }))));
+    assert_eq!(error.code, ProviderErrorCode::ProviderTimeout);
+}
+
+#[test]
+fn create_rejection_is_saved_and_only_unproved_failures_stay_unknown() {
+    let factory = factory(Some(ZONE));
+    let intent = || {
+        let mut op = factory
+            .start(ProviderAction::Present(record()), None)
+            .unwrap();
+        step(op.as_mut(), ProviderEvent::Start);
+        step(op.as_mut(), ok(zone_body()));
+        step(op.as_mut(), ProviderEvent::CheckpointSaved);
+        step(op.as_mut(), page(json!([]), 1, 0));
+        step(op.as_mut(), ProviderEvent::CheckpointSaved);
+        op
+    };
+    // `success: false` proves the create was refused.
+    let mut op = intent();
+    let rejected_state = checkpoint(step(op.as_mut(), rejected(400, 1004)), "rejected");
+    let error = fail(op.advance(ProviderEvent::CheckpointSaved));
+    assert_eq!(error.side_effect, SideEffect::None);
+    // A later attempt lists again before any second create.
+    let mut again = factory
+        .start(ProviderAction::Present(record()), Some(rejected_state))
+        .unwrap();
+    http(
+        step(again.as_mut(), ProviderEvent::Start),
+        "GET",
+        "/dns_records?",
+    );
+    checkpoint(step(again.as_mut(), page(json!([]), 1, 0)), "create_intent");
+
+    // A server error or an unparsable body proves nothing about the write.
+    for event in [
+        rejected(502, 1000),
+        ProviderEvent::Http(Ok(HttpResponse {
+            status: 400,
+            headers: vec![],
+            body: b"not json".to_vec(),
+        })),
+        ok(json!({"id": "not-a-record-id"})),
+    ] {
+        let error = fail(intent().advance(event));
+        assert_eq!(error.side_effect, SideEffect::Unknown);
+    }
+}
+
+#[test]
+fn cleanup_absence_requires_the_structured_missing_record_error() {
+    let factory = factory(Some(ZONE));
+    let created = RecoveryState {
+        version: 1,
+        data: json!({"zone": {"id": ZONE, "name": "example.com."},
+            "phase": {"state": "created", "id": REC}}),
+    };
+    let receipt = PublicationReceipt {
+        record_id: REC.into(),
+        effective_ttl_seconds: Some(120),
+        ownership: RecordOwnership::Created,
+    };
+    let mut op = factory
+        .start(cleanup_request(receipt.clone()), Some(created.clone()))
+        .unwrap();
+    step(op.as_mut(), ProviderEvent::Start);
+    assert!(matches!(
+        step(op.as_mut(), rejected(404, 81044)),
+        ProviderEffect::Complete(ProviderOutcome::Cleaned(CleanupStatus::AlreadyAbsent))
+    ));
+    for other in [rejected(404, 7003), rejected(400, 81044)] {
+        let mut op = factory
+            .start(cleanup_request(receipt.clone()), Some(created.clone()))
+            .unwrap();
+        step(op.as_mut(), ProviderEvent::Start);
+        assert!(op.advance(other).is_err());
+    }
+    // A created receipt without the saved record behind it is never deleted.
+    assert!(matches!(
+        factory.start(cleanup_request(receipt), None),
+        Err(OperationError::Provider(error)) if error.code == ProviderErrorCode::RecordNotOwned
+    ));
+}
+
+#[test]
+fn token_file_is_read_through_the_host_before_any_request() {
+    let path = if cfg!(windows) {
+        r"C:\absolute\token"
+    } else {
+        "/absolute/token"
+    };
+    let configured = CloudflareBackend
+        .configure(&settings(json!({"token_file": path, "zone_id": ZONE})))
+        .unwrap();
+    let BackendImplementation::Native(factory) = configured.implementation else {
+        panic!("native")
+    };
+    let mut op = factory
+        .start(ProviderAction::Present(record()), None)
+        .unwrap();
+    let ProviderEffect::ReadSecret(read) = step(op.as_mut(), ProviderEvent::Start) else {
+        panic!("expected the token file read")
+    };
+    assert_eq!(read, std::path::PathBuf::from(path));
+    http(
+        step(op.as_mut(), ProviderEvent::Secret(TOKEN.into())),
+        "GET",
+        &format!("/zones/{ZONE}"),
+    );
+    let mut op = factory
+        .start(ProviderAction::Present(record()), None)
+        .unwrap();
+    step(op.as_mut(), ProviderEvent::Start);
+    let error = fail(op.advance(ProviderEvent::Secret("has space".into())));
+    assert_eq!(error.code, ProviderErrorCode::CredentialsUnavailable);
+    let mut op = factory
+        .start(ProviderAction::Present(record()), None)
+        .unwrap();
+    invariant(op.advance(ProviderEvent::Timer));
+}
+
+#[test]
+fn the_marker_fits_the_free_plan_comment_cap() {
     // "asteracme-" plus 90 characters is exactly the 100-character comment cap.
+    let factory = factory(Some(ZONE));
+    let mut publication = record();
     publication.publication_id = "a".repeat(90).parse().unwrap();
     assert!(
-        factory()
+        factory
             .start(ProviderAction::Present(publication.clone()), None)
             .is_ok()
     );
     publication.publication_id = "a".repeat(91).parse().unwrap();
     assert!(
-        factory()
+        factory
             .start(ProviderAction::Present(publication), None)
             .is_err()
     );
 }
 
 #[test]
-fn preexisting_values_are_retained_and_other_publications_cannot_be_borrowed() {
-    for comment in [
-        None,
-        Some("user comment"),
-        Some("acme-publication-1"),
-        Some("asteracme-another-publication"),
-    ] {
-        let mut machine = begin(None);
-        let outcome = machine.advance(response(json!([remote(comment, "txt-value")])));
-        if comment == Some("asteracme-another-publication") {
-            assert!(
-                matches!(outcome,Err(error) if error.code == ProviderErrorCode::RecordConflict)
-            );
-        } else {
-            let Ok(ProviderEffect::Complete(ProviderOutcome::Presented(receipt))) = outcome else {
-                panic!()
-            };
-            assert_eq!(receipt.ownership, RecordOwnership::Preexisting);
-            let mut cleanup = factory()
-                .start(
-                    ProviderAction::Cleanup(CleanupRequest {
-                        publication_id: record().publication_id.clone(),
-                        record: record(),
-                        receipt,
-                    }),
-                    None,
-                )
-                .unwrap();
-            assert!(matches!(
-                cleanup.advance(ProviderEvent::Start).unwrap(),
-                ProviderEffect::Complete(ProviderOutcome::Cleaned(CleanupStatus::Retained))
-            ));
-        }
-    }
-}
-
-#[test]
-fn pagination_is_complete_before_creating_and_ambiguous_records_fail_closed() {
-    let mut machine = begin(None);
-    let page = ProviderEvent::Http(Ok(HttpResponse {
-        status: 200,
-        headers: vec![],
-        body: serde_json::to_vec(
-            &json!({"success":true,"result":[],"result_info":{"page":1,"total_pages":2}}),
-        )
-        .unwrap(),
-    }));
-    let request = http(machine.advance(page).unwrap(), "GET");
-    assert!(request.url.ends_with("page=2"));
-    let page=ProviderEvent::Http(Ok(HttpResponse {status:200,headers:vec![],body:serde_json::to_vec(&json!({"success":true,"result":[remote(Some("asteracme-publication-1"),"txt-value")],"result_info":{"page":2,"total_pages":2}})).unwrap()}));
-    assert!(matches!(
-        machine.advance(page).unwrap(),
-        ProviderEffect::Complete(_)
-    ));
-    let mut machine = begin(None);
-    assert!(
-        matches!(machine.advance(response(json!([remote(None,"txt-value"),remote(None,"txt-value")]))),Err(error) if error.code==ProviderErrorCode::RecordConflict)
-    );
-}
-
-#[test]
-fn changed_record_or_publication_tag_never_authorizes_delete_or_create() {
-    let mut machine = begin(None);
-    assert!(
-        matches!(machine.advance(response(json!([remote(Some("asteracme-publication-1"),"changed")]))),Err(error) if error.code==ProviderErrorCode::RecordConflict)
-    );
-    let mut machine = begin(None);
-    let saved = intent(machine.as_mut());
-    let ProviderEffect::Complete(ProviderOutcome::Presented(receipt)) = machine
-        .advance(response(remote(
-            Some("asteracme-publication-1"),
-            "txt-value",
-        )))
-        .unwrap()
-    else {
-        panic!()
+fn configuration_is_decoded_once_into_binding_and_factory() {
+    let descriptor = CloudflareBackend.descriptor();
+    assert_eq!(descriptor.id, BACKEND_ID);
+    assert_eq!(descriptor.mutation_model, MutationModel::IndividualRecords);
+    let binding = |custom| {
+        CloudflareBackend
+            .configure(&settings(custom))
+            .map(|c| c.binding)
     };
-    for record in [
-        remote(None, "txt-value"),
-        remote(Some("asteracme-publication-1"), "changed"),
+    assert_eq!(binding(json!({"api_token": TOKEN})).unwrap(), "auto");
+    assert_eq!(
+        binding(json!({"api_token": TOKEN, "zone_id": ZONE.to_ascii_uppercase()})).unwrap(),
+        ZONE
+    );
+    for invalid in [
+        json!({}),
+        json!({"api_token": TOKEN, "token_file": "/absolute/token"}),
+        json!({"api_token": "has space"}),
+        json!({"token_file": "relative/token"}),
+        json!({"api_token": TOKEN, "zone_id": "not-hex"}),
+        json!({"api_token": TOKEN, "unknown": true}),
     ] {
-        let mut cleanup = factory()
-            .start(
-                ProviderAction::Cleanup(CleanupRequest {
-                    publication_id: record_for_id(),
-                    record: crate::provider::vendors::cloudflare::tests::record(),
-                    receipt: receipt.clone(),
-                }),
-                Some(saved.clone()),
-            )
-            .unwrap();
-        http(cleanup.advance(ProviderEvent::Start).unwrap(), "GET");
-        http(cleanup.advance(zone()).unwrap(), "GET");
-        assert!(
-            matches!(cleanup.advance(response(record)),Err(error) if error.code==ProviderErrorCode::RecordNotOwned)
-        );
+        let error = binding(invalid).unwrap_err();
+        assert_eq!(error.code, ProviderErrorCode::InvalidRequest);
+        assert!(!error.to_string().contains(TOKEN));
     }
-}
-fn record_for_id() -> aster_acme_dns::PublicationId {
-    record().publication_id
-}
-
-#[test]
-fn errors_are_redacted_rate_limits_preserved_and_wrong_zones_rejected() {
-    let mut machine = begin(None);
-    let Err(error) = machine.advance(ProviderEvent::Http(Ok(HttpResponse {
-        status: 429,
-        headers: vec![("Retry-After".into(), b"17".to_vec())],
-        body: br#"{"success":false,"errors":[{"message":"sensitive-sentinel"}]}"#.to_vec(),
-    }))) else {
-        panic!()
-    };
-    assert_eq!(error.retry_after_seconds, Some(17));
-    assert!(!error.to_string().contains("sensitive-sentinel"));
-    let mut machine = factory()
-        .start(ProviderAction::Present(record()), None)
-        .unwrap();
-    http(machine.advance(ProviderEvent::Start).unwrap(), "GET");
     assert!(
-        matches!(machine.advance(response(json!({"id":ZONE,"name":"wrong.example"}))),Err(error) if error.code==ProviderErrorCode::ZoneNotFound)
-    );
-    let registry = aster_acme_dns::backend::ProviderRegistry::linked().unwrap();
-    assert!(
-        registry
-            .descriptors()
-            .iter()
-            .any(|descriptor| descriptor.id == BACKEND_ID)
-    );
-}
-
-#[test]
-fn invalid_configuration_and_recovery_versions_fail_before_http() {
-    for (zone, token, file) in [
-        ("bad", Some("valid"), None),
-        (ZONE, None, None),
-        (ZONE, Some(""), None),
-        (ZONE, Some("line\nbreak"), None),
-        (ZONE, None, Some("relative")),
-        (ZONE, Some("valid"), Some("/absolute/token")),
-    ] {
-        assert!(
-            Cloudflare::new(CloudflareConfig {
-                zone_id: zone.into(),
-                api_token: token.map(str::to_owned),
-                token_file: file.map(Into::into)
+        CloudflareBackend
+            .configure(&BackendSettings::External {
+                executable: "/bin/provider".into(),
+                args: vec![],
             })
             .is_err()
-        );
-    }
-    for state in [
-        RecoveryState {
-            version: 2,
-            data: json!({"create_intent":true}),
-        },
-        RecoveryState {
-            version: 1,
-            data: json!({"unrecognized":true}),
-        },
-        RecoveryState {
-            version: 1,
-            data: json!({"delete_intent":true}),
-        },
-    ] {
-        assert!(
-            factory()
-                .start(ProviderAction::Present(record()), Some(state))
-                .is_err()
-        );
-    }
-    let file = Cloudflare::new(CloudflareConfig {
-        zone_id: ZONE.into(),
-        api_token: None,
-        token_file: Some(absolute_token_path()),
-    })
-    .unwrap();
-    let mut machine = file.start(ProviderAction::Present(record()), None).unwrap();
-    assert!(matches!(
-        machine.advance(ProviderEvent::Start).unwrap(),
-        ProviderEffect::ReadSecret(_)
-    ));
-    assert!(
-        matches!(machine.advance(ProviderEvent::Secret("bad\ntoken".into())),Err(error) if error.code==ProviderErrorCode::CredentialsUnavailable)
     );
 }
 
 #[test]
-fn configuration_errors_identify_invalid_field_without_revealing_credentials() {
-    for (zone, token, file, expected) in [
-        ("bad", Some("sentinel"), None, "zone_id"),
-        ("", None, None, "requires api_token or token_file"),
-        ("", Some("sentinel"), Some("/token"), "only one"),
-        ("", Some("sentinel with space"), None, "without spaces"),
-        ("", None, Some("relative"), "absolute path"),
-    ] {
-        let err = CloudflareConfig {
-            zone_id: zone.into(),
-            api_token: token.map(str::to_owned),
-            token_file: file.map(Into::into),
-        }
-        .validate()
-        .unwrap_err();
-        assert!(err.message.contains(expected));
-        assert!(!err.message.contains("sentinel"));
-    }
-}
-
-#[test]
-fn cleanup_absence_requires_a_structured_missing_record_error() {
-    let mut machine = begin(None);
-    let saved = intent(machine.as_mut());
-    let ProviderEffect::Complete(ProviderOutcome::Presented(receipt)) = machine
-        .advance(response(remote(
-            Some("asteracme-publication-1"),
-            "txt-value",
-        )))
-        .unwrap()
-    else {
-        panic!()
-    };
-    for confirmed in [false, true] {
-        let mut cleanup = factory()
-            .start(
-                ProviderAction::Cleanup(CleanupRequest {
-                    publication_id: record().publication_id.clone(),
-                    record: record(),
-                    receipt: receipt.clone(),
-                }),
-                Some(saved.clone()),
-            )
-            .unwrap();
-        cleanup.advance(ProviderEvent::Start).unwrap();
-        cleanup.advance(zone()).unwrap();
-        let body = if confirmed {
-            serde_json::to_vec(&json!({"success":false,"errors":[{"code":81044}]})).unwrap()
-        } else {
-            b"proxy returned 404".to_vec()
-        };
-        let outcome = cleanup.advance(ProviderEvent::Http(Ok(HttpResponse {
-            status: 404,
-            headers: vec![],
-            body,
-        })));
-        if confirmed {
-            assert!(matches!(
-                outcome,
-                Ok(ProviderEffect::Complete(ProviderOutcome::Cleaned(
-                    CleanupStatus::AlreadyAbsent
-                )))
-            ));
-        } else {
-            assert!(outcome.is_err());
-        }
-    }
-}
-
-#[test]
-fn incomplete_pagination_invalid_create_receipt_and_invalid_zone_never_claim_success() {
-    let mut machine = begin(None);
-    assert!(
-        machine
-            .advance(ProviderEvent::Http(Ok(HttpResponse {
-                status: 200,
-                headers: vec![],
-                body: br#"{"success":true,"result":[]}"#.to_vec()
-            })))
-            .is_err()
-    );
-    let mut machine = begin(None);
-    intent(machine.as_mut());
-    assert!(
-        machine
-            .advance(response(remote(None, "txt-value")))
-            .is_err()
-    );
-}
-
-#[test]
-fn unknown_creation_without_a_visible_tag_never_replays_post() {
-    let saved = RecoveryState {
-        version: 1,
-        data: json!({"create_intent":true}),
-    };
-    for records in [json!([]), json!([remote(None, "txt-value")])] {
-        let mut machine = begin(Some(saved.clone()));
-        let mut result = machine.advance(response(records.clone()));
-        for _ in 0..6 {
-            if !matches!(result, Ok(ProviderEffect::WaitUntil(_))) {
-                break;
-            }
-            http(machine.advance(ProviderEvent::Timer).unwrap(), "GET");
-            result = machine.advance(response(records.clone()));
-        }
-        assert!(
-            matches!(result,Err(error) if error.code==ProviderErrorCode::RecordNotOwned && error.side_effect==SideEffect::Unknown)
-        );
-    }
-}
-
-#[test]
-fn delayed_owned_marker_reconciles_by_reading_without_recreating() {
-    let mut machine = begin(Some(RecoveryState {
-        version: 1,
-        data: json!({"create_intent":true}),
-    }));
-    assert!(matches!(
-        machine.advance(response(json!([]))).unwrap(),
-        ProviderEffect::WaitUntil(_)
-    ));
-    http(machine.advance(ProviderEvent::Timer).unwrap(), "GET");
-    let effect = machine
-        .advance(response(json!([remote(
-            Some("asteracme-publication-1"),
-            "txt-value"
-        )])))
-        .unwrap();
-    assert!(
-        matches!(effect, ProviderEffect::Complete(ProviderOutcome::Presented(receipt)) if receipt.ownership == RecordOwnership::Created)
-    );
-}
-
-#[test]
-fn a_proved_create_rejection_is_checkpointed_before_a_later_attempt_is_allowed() {
-    let mut machine = begin(None);
-    intent(machine.as_mut());
-    let rejected = ProviderEvent::Http(Ok(HttpResponse {
-        status: 403,
-        headers: vec![],
-        body: br#"{"success":false,"errors":[]}"#.to_vec(),
-    }));
-    let ProviderEffect::Checkpoint(state) = machine.advance(rejected).unwrap() else {
-        panic!()
-    };
-    assert!(
-        matches!(machine.advance(ProviderEvent::CheckpointSaved),Err(error) if error.code==ProviderErrorCode::AuthorizationDenied)
-    );
-    let mut restored = begin(Some(state));
-    assert!(matches!(
-        restored.advance(response(json!([]))).unwrap(),
-        ProviderEffect::Checkpoint(_)
-    ));
-}
-
-#[test]
-fn unknown_backend_config_version_is_not_interpreted_as_current() {
-    use aster_acme_dns::backend::{BackendConfig, DnsBackend};
-    let config = BackendConfig {
-        version: 2,
-        custom: serde_json::from_value(json!({"zone_id":ZONE,"api_token":"valid-token"})).unwrap(),
-        ..BackendConfig::default()
-    };
-    assert!(
-        crate::provider::vendors::cloudflare::CloudflareBackend
-            .validate(&config)
-            .is_err()
-    );
-}
-
-#[test]
-fn automatic_zone_discovery_uses_delegated_target_and_persists_for_recovery() {
-    let factory = Cloudflare::new(CloudflareConfig {
-        zone_id: String::new(),
-        api_token: Some("sensitive-sentinel".into()),
-        token_file: None,
-    })
-    .unwrap();
-    let mut delegated = record();
-    delegated.name = "delegated.validation.net.".into();
-    delegated.cname_chain.push(delegated.name.clone());
-    let mut op = factory
-        .start(ProviderAction::Present(delegated.clone()), None)
-        .unwrap();
-    let req = http(op.advance(ProviderEvent::Start).unwrap(), "GET");
-    assert!(req.url.contains("name=delegated.validation.net"));
-    let req = http(op.advance(response(json!([]))).unwrap(), "GET");
-    assert!(req.url.contains("name=validation.net"));
-    let ProviderEffect::Checkpoint(zone_state) = op
-        .advance(response(json!([{"id":ZONE,"name":"validation.net"}])))
-        .unwrap()
-    else {
-        panic!()
-    };
-    assert_eq!(zone_state.data["zone_id"], ZONE);
-    let req = http(op.advance(ProviderEvent::CheckpointSaved).unwrap(), "GET");
-    assert!(req.url.ends_with(ZONE));
-    http(
-        op.advance(response(json!({"id":ZONE,"name":"validation.net"})))
-            .unwrap(),
-        "GET",
-    );
-    let ProviderEffect::Checkpoint(intent) = op.advance(response(json!([]))).unwrap() else {
-        panic!()
-    };
-    assert_eq!(intent.data["zone_id"], ZONE);
-    http(op.advance(ProviderEvent::CheckpointSaved).unwrap(), "POST");
-    let mut recovered = factory
-        .start(ProviderAction::Present(delegated), Some(intent))
-        .unwrap();
-    let req = http(recovered.advance(ProviderEvent::Start).unwrap(), "GET");
-    assert!(req.url.ends_with(ZONE));
-    http(
-        recovered
-            .advance(response(json!({"id":ZONE,"name":"validation.net"})))
-            .unwrap(),
-        "GET",
-    );
-    assert!(matches!(
-        recovered.advance(response(json!([]))).unwrap(),
-        ProviderEffect::WaitUntil(_)
-    ));
-    let next = http(recovered.advance(ProviderEvent::Timer).unwrap(), "GET");
-    assert!(next.url.contains(ZONE));
-}
-
-#[test]
-fn automatic_zone_discovery_rejects_ambiguous_or_invalid_results() {
-    let factory = Cloudflare::new(CloudflareConfig {
-        zone_id: String::new(),
-        api_token: Some("sensitive-sentinel".into()),
-        token_file: None,
-    })
-    .unwrap();
-    for result in [
-        json!([{"id":ZONE,"name":"example.com"},{"id":ZONE,"name":"example.com"}]),
-        json!([{"id":ZONE,"name":"other.example.com"}]),
-        json!([{"id":"bad","name":"example.com"}]),
-    ] {
-        let mut op = factory
-            .start(ProviderAction::Present(record()), None)
-            .unwrap();
-        http(op.advance(ProviderEvent::Start).unwrap(), "GET");
-        http(op.advance(response(json!([]))).unwrap(), "GET");
-        assert!(op.advance(response(result)).is_err());
-    }
-    let mut op = factory
-        .start(ProviderAction::Present(record()), None)
-        .unwrap();
-    http(op.advance(ProviderEvent::Start).unwrap(), "GET");
-    http(op.advance(response(json!([]))).unwrap(), "GET");
-    assert!(op.advance(response(json!([]))).is_err());
-}
-
-#[test]
-fn requested_ttl_uses_backend_limits_without_changing_the_saved_record() {
-    for (requested, effective) in [
-        (0, None),
-        (1, Some(60)),
-        (59, Some(60)),
+fn requested_ttls_follow_the_documented_range_and_automatic_reads_as_300() {
+    for (requested, sent) in [
+        (30, Some(60_u64)),
         (60, Some(60)),
-        (300, Some(300)),
-        (86_400, Some(86_400)),
-        (2_147_483_647, Some(86_400)),
+        (120, Some(120)),
+        (100_000, Some(86400)),
+        (0, None),
     ] {
-        let mut record = record();
-        record.ttl_seconds = requested.into();
-        let original = record.clone();
-        let mut machine = factory()
-            .start(ProviderAction::Present(record), None)
-            .unwrap();
-        http(machine.advance(ProviderEvent::Start).unwrap(), "GET");
-        http(machine.advance(zone()).unwrap(), "GET");
-        let ProviderEffect::Checkpoint(saved) = machine.advance(response(json!([]))).unwrap()
-        else {
-            panic!("missing checkpoint")
+        let mut publication = record();
+        publication.ttl_seconds = requested.into();
+        let factory = factory(Some(ZONE));
+        let resolved = RecoveryState {
+            version: 1,
+            data: json!({"zone": {"id": ZONE, "name": "example.com."}, "phase": {"state": "resolved"}}),
         };
-        let request = http(
-            machine.advance(ProviderEvent::CheckpointSaved).unwrap(),
+        let mut op = factory
+            .start(ProviderAction::Present(publication.clone()), Some(resolved))
+            .unwrap();
+        step(op.as_mut(), ProviderEvent::Start);
+        step(op.as_mut(), page(json!([]), 1, 0));
+        let post = http(
+            step(op.as_mut(), ProviderEvent::CheckpointSaved),
             "POST",
+            "/dns_records",
         );
-        let body: Value = serde_json::from_slice(&request.body).unwrap();
-        // The DNS service's default omits `ttl`, so Cloudflare applies its automatic TTL.
-        assert_eq!(body.get("ttl").cloned(), effective.map(Value::from));
-        // Recovery is still bound to the exact requested record, not the vendor clamp.
-        assert!(
-            factory()
-                .start(ProviderAction::Present(original), Some(saved))
-                .is_ok()
-        );
+        let body: Value = serde_json::from_slice(&post.body).unwrap();
+        assert_eq!(body.get("ttl").and_then(Value::as_u64), sent);
+        assert_eq!(publication.ttl_seconds, requested.into());
     }
+    let factory = factory(Some(ZONE));
+    let created = RecoveryState {
+        version: 1,
+        data: json!({"zone": {"id": ZONE, "name": "example.com."},
+            "phase": {"state": "created", "id": REC}}),
+    };
+    let mut op = factory
+        .start(ProviderAction::Present(record()), Some(created))
+        .unwrap();
+    step(op.as_mut(), ProviderEvent::Start);
+    let mut automatic = remote(Some("asteracme-publication-1"), "txt-value");
+    automatic["ttl"] = json!(1);
+    assert_eq!(
+        receipt(step(op.as_mut(), ok(automatic))).effective_ttl_seconds,
+        Some(300)
+    );
+}
+
+#[test]
+fn a_saved_zone_id_that_is_not_a_cloudflare_id_is_refused_as_saved_state() {
+    // The shared shape accepts `zone-a`; Cloudflare zone IDs are 32 hex digits.
+    let error = refused(factory(Some(ZONE)).start(
+        ProviderAction::Present(record()),
+        Some(saved_zone("zone-a", "example.com.")),
+    ));
+    assert!(matches!(error, OperationError::Invariant(_)), "{error:?}");
 }

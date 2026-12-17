@@ -366,17 +366,6 @@ impl ChallengeSolver for ProviderDns {
                 }));
                 continue;
             };
-            if receipt.ownership == RecordOwnership::Preexisting {
-                self.progress.output.progress(
-                    MessageKind::Info,
-                    &format!(
-                        "Preserving pre-existing DNS TXT record at {}",
-                        receipt.record_name
-                    ),
-                );
-                outcome.completed.push(publication.publication_id.clone());
-                continue;
-            }
             let Some(plan) = publication.plan.clone() else {
                 if outcome.failure.is_none() {
                     outcome.failure = Some(IssueError::from(PublicationError::Configuration {
@@ -386,6 +375,14 @@ impl ChallengeSolver for ProviderDns {
                 }
                 continue;
             };
+            if receipt.ownership == RecordOwnership::Preexisting {
+                self.progress.output.progress(
+                    MessageKind::Info,
+                    &format!("Preserving pre-existing DNS TXT record at {}", plan.name),
+                );
+                outcome.completed.push(publication.publication_id.clone());
+                continue;
+            }
             if let Err(error) = self.validate_plan(publication, &plan) {
                 if outcome.failure.is_none() {
                     outcome.failure = Some(error);
@@ -393,7 +390,6 @@ impl ChallengeSolver for ProviderDns {
                 continue;
             }
             records.push(CleanupRequest {
-                publication_id: publication.publication_id.clone(),
                 receipt: receipt.clone(),
                 record: plan,
             });
@@ -418,11 +414,7 @@ impl ChallengeSolver for ProviderDns {
                                 | aster_acme_dns::CleanupStatus::AlreadyAbsent,
                             ) => outcome.completed.push(item.publication_id),
                             Ok(aster_acme_dns::CleanupStatus::Retained) => {
-                                outcome.failure = Some(IssueError::DnsProvider(aster_acme_dns::ProviderError {
-                                    code: aster_acme_dns::ProviderErrorCode::RecordNotOwned,
-                                    message: "provider retained an owned record; cleanup remains pending".into(),
-                                    side_effect: aster_acme_dns::SideEffect::None, retry_after_seconds:None, provider_code:None,
-                                }.into()));
+                                outcome.failure = Some(IssueError::DnsProvider(aster_acme_dns::ProviderError::new(aster_acme_dns::ProviderErrorCode::RecordNotOwned, "provider retained an owned record; cleanup remains pending", aster_acme_dns::SideEffect::None).into()));
                             }
                             Err(error) => {
                                 outcome.retry_at = outcome.retry_at.max(retry_at(&error));
@@ -476,14 +468,7 @@ mod tests {
     }
 
     fn provider_error(code: ProviderErrorCode) -> ProviderFailure {
-        ProviderError {
-            code,
-            message: "injected".into(),
-            side_effect: SideEffect::None,
-            retry_after_seconds: None,
-            provider_code: None,
-        }
-        .into()
+        ProviderError::new(code, "injected", SideEffect::None).into()
     }
 
     #[test]

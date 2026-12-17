@@ -1,13 +1,14 @@
+use crate::provider::common::individual::api::{IndividualApi, Zone};
 use crate::provider::common::{
     individual::lifecycle::IndividualFactory,
-    tests::{cleanup, fail, http, receipt, record, reply, response, saved},
+    tests::{cleanup, fail, http, receipt, record, refused, reply, response, saved, saved_zone},
 };
 use crate::provider::vendors::tencent_cloud::{Keys, payload};
 use aster_acme_dns::{
     CleanupStatus, ProviderErrorCode, RecordOwnership, SideEffect,
     operation::{
-        HttpFailure, OperationFactory, ProviderAction, ProviderEffect, ProviderEvent,
-        ProviderOperation, ProviderOutcome, RecoveryState,
+        HttpFailure, OperationError, OperationFactory, ProviderAction, ProviderEffect,
+        ProviderEvent, ProviderOperation, ProviderOutcome, RecoveryState,
     },
 };
 use serde_json::{Value, json};
@@ -74,7 +75,7 @@ fn reconcile_failure(
     let mut result = reply(machine, &list(records.to_owned()));
     loop {
         match result {
-            Err(error) => return error,
+            Err(error) => return fail(Err(error)),
             Ok(ProviderEffect::WaitUntil(_)) => {
                 let ProviderEffect::Http(request) = machine.advance(ProviderEvent::Timer).unwrap()
                 else {
@@ -115,34 +116,34 @@ fn create_intent(machine: &mut dyn ProviderOperation, ttl: u32) -> RecoveryState
     cp
 }
 
+fn at(timestamp: i64) -> time::OffsetDateTime {
+    time::OffsetDateTime::from_unix_timestamp(timestamp).unwrap()
+}
+
 #[test]
 fn tc3_signs_the_exact_json_bytes_with_utc_date_scope() {
     // Independent Python hashlib/hmac reference, with non-ASCII and JSON escape bytes.
     let body = r#"{"Value":"前 +/=\"end"}"#.as_bytes();
-    let authorization = keys()
-        .authorization(
-            "dnspod.tencentcloudapi.com",
-            "dnspod",
-            "CreateTXTRecord",
-            1_551_113_065,
-            body,
-        )
-        .unwrap();
+    let authorization = keys().authorization(
+        "dnspod.tencentcloudapi.com",
+        "dnspod",
+        "CreateTXTRecord",
+        at(1_551_113_065),
+        body,
+    );
     assert_eq!(
         authorization,
         "TC3-HMAC-SHA256 Credential=AKID-example/2019-02-25/dnspod/tc3_request, SignedHeaders=content-type;host;x-tc-action, Signature=07ec967d2f8162c47e6d81785393aad535d8148fe19de841c78ed6c686fbac5c"
     );
     assert_ne!(
         authorization,
-        keys()
-            .authorization(
-                "dnspod.tencentcloudapi.com",
-                "dnspod",
-                "CreateTXTRecord",
-                1_551_113_065,
-                &[body, b"\n"].concat()
-            )
-            .unwrap()
+        keys().authorization(
+            "dnspod.tencentcloudapi.com",
+            "dnspod",
+            "CreateTXTRecord",
+            at(1_551_113_065),
+            &[body, b"\n"].concat()
+        )
     );
 }
 
@@ -387,7 +388,7 @@ fn unmarked_values_are_retained_and_other_publications_cannot_be_borrowed() {
                     ProviderErrorCode::RecordConflict
                 );
             }
-            Err(failure) => assert_eq!(failure.code, ProviderErrorCode::RecordNotOwned),
+            Err(failure) => assert_eq!(fail(Err(failure)).code, ProviderErrorCode::RecordNotOwned),
         }
     }
 }
@@ -425,7 +426,11 @@ fn http_200_structured_throttling_is_durable_and_unrecognized_failures_are_uncer
         (200, json!({"Response":{"Error":{"Code":"dummysecret"}}})),
         (404, json!({})),
     ] {
-        let failure = payload(&response(status, &body), true).unwrap_err();
+        let failure = payload(
+            &response(status, &body),
+            aster_acme_dns::operation::RequestKind::Mutation,
+        )
+        .unwrap_err();
         assert_eq!(failure.side_effect, SideEffect::Unknown);
         assert!(!format!("{failure:?}").contains("dummysecret"));
     }
@@ -455,25 +460,83 @@ fn vendor_error_fields_are_parsed_and_redacted_at_the_tencent_boundary() {
             "RequestId":"req-1234567890123456"
         }
     });
-    let failure = payload(&response(200, &body), true).unwrap_err();
+    let failure = payload(
+        &response(200, &body),
+        aster_acme_dns::operation::RequestKind::Mutation,
+    )
+    .unwrap_err();
     assert_eq!(failure.code, ProviderErrorCode::RateLimited);
     assert_eq!(
         failure.provider_code.as_deref(),
         Some("RequestLimitExceeded.RequestLimitExceeded")
     );
-    assert!(failure.message.contains("req-1234567890123456"));
-    assert!(!failure.message.contains("secret text"));
-    assert_eq!(super::safe_provider_code("dummysecret"), None);
+    assert_eq!(failure.request_id.as_deref(), Some("req-1234567890123456"));
+    assert!(!failure.to_string().contains("secret text"));
+    assert_eq!(
+        crate::provider::common::native::safe_provider_code("dummysecret", &[]),
+        None
+    );
 }
 
 #[test]
 fn service_default_ttl_sends_the_all_plan_minimum_and_requested_seconds_are_clamped() {
-    for (requested, ttl) in [(0, 600), (1, 600), (3600, 3600), (700_000, 604_800)] {
+    for (requested, ttl) in [
+        (0, 600),
+        (1, 600),
+        (60, 600),
+        (3600, 3600),
+        (700_000, 604_800),
+    ] {
         let mut record = record();
         record.ttl_seconds = requested.into();
         let mut op = factory()
             .start(ProviderAction::Present(record), Some(resolved()))
             .unwrap();
         create_intent(op.as_mut(), ttl);
+    }
+}
+
+#[test]
+fn the_longest_publication_marker_fits_the_remark_limit() {
+    use crate::provider::common::individual::api::IndividualApi;
+    let mut longest = record();
+    longest.publication_id = "a".repeat(128).parse().unwrap();
+    let marker =
+        crate::provider::common::marker::marker(Keys::MARKER_PREFIX, &longest.publication_id);
+    assert!(marker.len() <= Keys::MARKER_MAX);
+    assert!(
+        factory()
+            .start(ProviderAction::Present(longest), None)
+            .is_ok()
+    );
+}
+
+#[test]
+fn saved_ids_that_are_not_dnspod_integers_are_refused_as_saved_state() {
+    // `zone-a` fits the shared shape; a 21-digit record ID passes the decimal check but
+    // not DNSPod's integer range.
+    for (zone, phase) in [
+        ("zone-a", json!({"state":"resolved"})),
+        (
+            "42",
+            json!({"state":"created","id":"999999999999999999999"}),
+        ),
+    ] {
+        let mut state = saved_zone(zone, "child.validation.net.");
+        state.data["phase"] = phase;
+        let error = refused(factory().start(ProviderAction::Present(record()), Some(state)));
+        assert!(matches!(error, OperationError::Invariant(_)), "{error:?}");
+    }
+}
+
+#[test]
+fn rebuilding_a_request_from_an_unchecked_id_is_an_invariant_not_a_vendor_answer() {
+    let zone = Zone::new("zone-a".into(), "child.validation.net.").unwrap();
+    for result in [
+        keys().list(&zone, "target", 1),
+        keys().inspect(&zone, "7"),
+        keys().delete(&zone, "7"),
+    ] {
+        assert!(matches!(result, Err(OperationError::Invariant(_))));
     }
 }

@@ -16,10 +16,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 LIMIT = 1000
 SKIPPED_DIRECTORIES = {".git", "target", "node_modules"}
-EXCEPTIONS = {
-    "crates/aster_acme_dns_builtin/src/provider/vendors/huawei_cloud/operation.rs": "#95 Huawei refactor splits this file",
-    "crates/aster_acme_dns_builtin/src/provider/vendors/huawei_cloud/tests.rs": "#95 Huawei refactor splits this file",
-}
+EXCEPTIONS = {}
 
 
 def rust_line_counts(base):

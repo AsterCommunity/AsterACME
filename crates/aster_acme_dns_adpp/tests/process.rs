@@ -132,7 +132,6 @@ async fn test_process_contract() {
             }
         );
         let cleanup = CleanupRequest {
-            publication_id: "one".parse().unwrap(),
             receipt,
             record: records[0].clone(),
         };
@@ -157,7 +156,6 @@ async fn test_process_contract() {
         .clone()
         .unwrap();
     let cleanup = CleanupRequest {
-        publication_id: "explicit".parse().unwrap(),
         receipt,
         record: explicit,
     };

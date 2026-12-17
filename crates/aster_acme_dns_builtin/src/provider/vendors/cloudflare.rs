@@ -1,40 +1,58 @@
-//! Cloudflare API v4 configuration and backend registration.
-//! <https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/>
+//! Cloudflare API v4 DNS records through the shared individual-record lifecycle.
+//!
+//! API reference: <https://developers.cloudflare.com/api/resources/dns/subresources/records/>
+//! and <https://developers.cloudflare.com/api/resources/zones/>.
+use crate::provider::{
+    common::{
+        individual::{
+            decision::Phase,
+            lifecycle::{
+                IndividualFactory,
+                factory::{LegacyResume, Resume},
+            },
+        },
+        native::settings,
+    },
+    vendors::cloudflare::api::{Cloudflare, valid_hex_id},
+};
 use aster_acme_dns::{
-    ProviderError,
+    ProviderError, ProviderErrorCode, RecordOwnership, SideEffect,
     backend::{
-        BackendConfig, BackendDescriptor, BackendImplementation, BackendRegistration, ConfigField,
-        DnsBackend, configuration_error,
+        BackendDescriptor, BackendImplementation, BackendRegistration, BackendSettings,
+        ConfigField, ConfigFieldKind, Configured, DnsBackend, MutationModel, configuration_error,
+    },
+    operation::{
+        OperationError, OperationFactory, ProviderAction, ProviderEffect, ProviderEvent,
+        ProviderOperation, RecoveryState,
     },
 };
 use serde::Deserialize;
-use serde_json::Value;
 use std::{path::PathBuf, sync::Arc};
-mod operation;
+use zeroize::Zeroizing;
+mod api;
 
 /// Backend identifier under which the Cloudflare provider registers.
 pub const BACKEND_ID: &str = "com.astercosm.acme.dns.cloudflare";
-const API: &str = "https://api.cloudflare.com/client/v4";
 const FIELDS: &[ConfigField] = &[
     ConfigField {
         name: "api_token",
         label: "Cloudflare API token (or use token_file)",
         required: false,
-        kind: aster_acme_dns::backend::ConfigFieldKind::Text,
+        kind: ConfigFieldKind::Text,
         sensitive: true,
     },
     ConfigField {
         name: "token_file",
         label: "Absolute private token file (or use api_token)",
         required: false,
-        kind: aster_acme_dns::backend::ConfigFieldKind::Text,
+        kind: ConfigFieldKind::Text,
         sensitive: false,
     },
     ConfigField {
         name: "zone_id",
         label: "Cloudflare zone ID (optional)",
         required: false,
-        kind: aster_acme_dns::backend::ConfigFieldKind::Text,
+        kind: ConfigFieldKind::Text,
         sensitive: false,
     },
 ];
@@ -47,30 +65,39 @@ static REGISTRATION: BackendRegistration = BackendRegistration {
 /// Cloudflare DNS backend built from the Cloudflare API v4 record endpoints.
 pub struct CloudflareBackend;
 
-/// Cloudflare configuration. Explicit zone identity survives token rotation.
-#[derive(Clone, Deserialize)]
+/// Cloudflare settings. An explicit zone identity survives token rotation.
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CloudflareConfig {
-    /// Pinned Cloudflare zone ID; discovery by name is used when empty.
+struct Settings {
     #[serde(default)]
-    pub zone_id: String,
-    /// Cloudflare API token given inline; mutually exclusive with `token_file`.
-    pub api_token: Option<String>,
-    /// Private file holding the API token; mutually exclusive with `api_token`.
-    pub token_file: Option<PathBuf>,
+    zone_id: String,
+    api_token: Option<String>,
+    token_file: Option<PathBuf>,
 }
 
-impl CloudflareConfig {
-    /// Validate pinned zone and mutually exclusive credential sources without I/O.
-    /// # Errors
-    /// Rejects malformed zone IDs, missing/conflicting credentials and invalid token paths.
-    pub fn validate(&self) -> Result<(), ProviderError> {
-        if !self.zone_id.is_empty() && !valid_zone(&self.zone_id) {
-            return Err(configuration_error(
-                "Cloudflare zone_id must be 32 hexadecimal characters",
-            ));
+impl DnsBackend for CloudflareBackend {
+    fn descriptor(&self) -> BackendDescriptor {
+        BackendDescriptor {
+            id: BACKEND_ID,
+            label: "Cloudflare",
+            config_version: 1,
+            mutation_model: MutationModel::IndividualRecords,
+            fields: FIELDS,
         }
-        match (&self.api_token, &self.token_file) {
+    }
+
+    fn configure(&self, config: &BackendSettings) -> Result<Configured, ProviderError> {
+        let settings: Settings = settings(config)?;
+        let zone = match settings.zone_id.as_str() {
+            "" => None,
+            id if valid_hex_id(id) => Some(id.to_ascii_lowercase()),
+            _ => {
+                return Err(configuration_error(
+                    "Cloudflare zone_id must be 32 hexadecimal characters",
+                ));
+            }
+        };
+        let token = match (settings.api_token, settings.token_file) {
             (None, None) => {
                 return Err(configuration_error(
                     "Cloudflare requires api_token or token_file",
@@ -81,81 +108,166 @@ impl CloudflareConfig {
                     "Cloudflare accepts only one of api_token and token_file",
                 ));
             }
-            (Some(token), None) if !valid_token(token) => {
+            (Some(token), None) if !valid_token(&token) => {
                 return Err(configuration_error(
                     "Cloudflare api_token must be 1–4096 printable ASCII characters without spaces",
                 ));
             }
+            (Some(token), None) => Token::Inline(Zeroizing::new(token)),
             (None, Some(path)) if !path.is_absolute() => {
                 return Err(configuration_error(
                     "Cloudflare token_file must be an absolute path",
                 ));
             }
-            _ => {}
+            (None, Some(path)) => Token::File(path),
+        };
+        Ok(Configured {
+            binding: zone.clone().unwrap_or_else(|| "auto".into()),
+            implementation: BackendImplementation::Native(Arc::new(Factory { zone, token })),
+        })
+    }
+}
+
+enum Token {
+    Inline(Zeroizing<String>),
+    File(PathBuf),
+}
+
+struct Factory {
+    zone: Option<String>,
+    token: Token,
+}
+
+impl Factory {
+    fn open(
+        zone: Option<String>,
+        token: Zeroizing<String>,
+        action: ProviderAction,
+        resume: Resume,
+    ) -> Result<Box<dyn ProviderOperation>, OperationError> {
+        IndividualFactory(Arc::new(Cloudflare { token, zone })).open(action, resume)
+    }
+}
+
+impl OperationFactory for Factory {
+    fn start(
+        &self,
+        action: ProviderAction,
+        saved: Option<RecoveryState>,
+    ) -> Result<Box<dyn ProviderOperation>, OperationError> {
+        let resume = match saved {
+            None => Resume::Fresh,
+            // TODO(v0.1.0-beta.1): drop with the alpha.4 checkpoint shape.
+            Some(state) if state.data.get("phase").is_none() => {
+                Resume::Legacy(legacy_checkpoint(&state, &action)?)
+            }
+            Some(state) => Resume::Saved(state),
+        };
+        match &self.token {
+            Token::Inline(token) => Self::open(self.zone.clone(), token.clone(), action, resume),
+            Token::File(path) => Ok(Box::new(TokenFile {
+                path: path.clone(),
+                zone: self.zone.clone(),
+                pending: Some((action, resume)),
+                inner: None,
+            })),
         }
-        Ok(())
     }
 }
 
-impl DnsBackend for CloudflareBackend {
-    fn descriptor(&self) -> BackendDescriptor {
-        BackendDescriptor {
-            id: BACKEND_ID,
-            label: "Cloudflare",
-            config_version: 1,
-            executable: false,
-            mutation_model: aster_acme_dns::backend::MutationModel::IndividualRecords,
-            fields: FIELDS,
+/// Reads the private token file through the host before the record lifecycle starts.
+struct TokenFile {
+    path: PathBuf,
+    zone: Option<String>,
+    pending: Option<(ProviderAction, Resume)>,
+    inner: Option<Box<dyn ProviderOperation>>,
+}
+
+impl ProviderOperation for TokenFile {
+    fn advance(&mut self, event: ProviderEvent) -> Result<ProviderEffect, OperationError> {
+        if let Some(inner) = &mut self.inner {
+            return inner.advance(event);
+        }
+        match event {
+            ProviderEvent::Start => Ok(ProviderEffect::ReadSecret(self.path.clone())),
+            ProviderEvent::Secret(token) => {
+                let token = Zeroizing::new(token);
+                if !valid_token(&token) {
+                    return Err(ProviderError::new(
+                        ProviderErrorCode::CredentialsUnavailable,
+                        "invalid Cloudflare token file",
+                        SideEffect::None,
+                    )
+                    .into());
+                }
+                let (action, resume) = self
+                    .pending
+                    .take()
+                    .ok_or(OperationError::Invariant("Cloudflare token read twice"))?;
+                let inner =
+                    self.inner
+                        .insert(Factory::open(self.zone.clone(), token, action, resume)?);
+                inner.advance(ProviderEvent::Start)
+            }
+            _ => Err(OperationError::Invariant(
+                "Cloudflare operation started before its token was read",
+            )),
         }
     }
-    fn validate(&self, config: &BackendConfig) -> Result<(), ProviderError> {
-        decode(config).map(|_| ())
-    }
-    fn binding(&self, config: &BackendConfig) -> Result<String, ProviderError> {
-        let zone = decode(config)?.zone_id.to_ascii_lowercase();
-        Ok(if zone.is_empty() { "auto".into() } else { zone })
-    }
-    fn create(&self, config: &BackendConfig) -> Result<BackendImplementation, ProviderError> {
-        Ok(BackendImplementation::Native(Arc::new(Cloudflare::new(
-            decode(config)?,
-        )?)))
-    }
 }
 
-fn decode(config: &BackendConfig) -> Result<CloudflareConfig, ProviderError> {
-    if config.version != 1 {
-        return Err(configuration_error(
-            "unsupported Cloudflare configuration version",
-        ));
+/// Convert a checkpoint written by v0.1.0-alpha.4 (`{"<phase>": true, "zone_id"?: "…"}`,
+/// with `zone_id` present only for discovered zones) into the individual lifecycle phase.
+/// The old shape has no zone name, so the zone is resolved again and must keep this ID.
+// TODO(v0.1.0-beta.1): remove together with alpha.4 checkpoint support.
+fn legacy_checkpoint(
+    state: &RecoveryState,
+    action: &ProviderAction,
+) -> Result<LegacyResume, OperationError> {
+    const INVALID: OperationError = OperationError::Invariant("invalid Cloudflare checkpoint");
+    let object = state.data.as_object().ok_or(INVALID)?;
+    if state.version != 1 {
+        return Err(INVALID);
     }
-    if !config.executable.as_os_str().is_empty() || !config.args.is_empty() {
-        return Err(configuration_error(
-            "Cloudflare does not accept executable arguments",
-        ));
-    }
-    let decoded: CloudflareConfig = serde_json::from_value(Value::Object(config.custom.clone()))
-        .map_err(|_| configuration_error("invalid Cloudflare configuration"))?;
-    decoded.validate()?;
-    Ok(decoded)
+    let zone_id = match object.get("zone_id") {
+        None => None,
+        Some(zone) => Some(
+            zone.as_str()
+                .filter(|zone| valid_hex_id(zone))
+                .ok_or(INVALID)?
+                .to_ascii_lowercase(),
+        ),
+    };
+    let mut flags = object
+        .iter()
+        .filter(|(key, _)| key.as_str() != "zone_id")
+        .map(|(key, value)| (value == &serde_json::Value::Bool(true)).then_some(key.as_str()));
+    let (Some(Some(flag)), None) = (flags.next(), flags.next()) else {
+        return Err(INVALID);
+    };
+    let receipt = match action {
+        ProviderAction::Cleanup(request) => Some(&request.receipt),
+        ProviderAction::Present(_) => None,
+    };
+    let phase = match (flag, receipt) {
+        ("zone_resolved", _) => Phase::Resolved,
+        ("create_rejected", _) => Phase::Rejected,
+        // alpha.4 returned the receipt straight from the create response, so a created
+        // receipt under `create_intent` names the record this publication made.
+        ("create_intent", Some(receipt)) if receipt.ownership == RecordOwnership::Created => {
+            Phase::Created {
+                id: receipt.record_id.clone(),
+            }
+        }
+        ("create_intent", _) => Phase::CreateIntent,
+        ("delete_intent", Some(receipt)) => Phase::DeleteIntent {
+            id: receipt.record_id.clone(),
+        },
+        _ => return Err(INVALID),
+    };
+    Ok(LegacyResume { zone_id, phase })
 }
 
-/// Directly constructible operation factory for embedded users; no host I/O occurs here.
-pub struct Cloudflare {
-    config: CloudflareConfig,
-}
-impl Cloudflare {
-    /// # Errors
-    /// Rejects invalid Cloudflare configuration.
-    pub fn new(mut config: CloudflareConfig) -> Result<Self, ProviderError> {
-        config.validate()?;
-        config.zone_id.make_ascii_lowercase();
-        Ok(Self { config })
-    }
-}
-
-fn valid_zone(value: &str) -> bool {
-    value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit())
-}
 fn valid_token(value: &str) -> bool {
     !value.is_empty() && value.len() <= 4096 && value.bytes().all(|b| b.is_ascii_graphic())
 }

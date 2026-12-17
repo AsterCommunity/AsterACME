@@ -132,7 +132,7 @@ pub(super) fn complete_add(
         .as_deref()
         .unwrap_or(aster_acme_dns::backend::ADPP_BACKEND_ID);
     let descriptor = registry.require(id)?.descriptor();
-    if !descriptor.executable {
+    if descriptor.mutation_model != aster_acme_dns::backend::MutationModel::ExternalProtocol {
         if args.exec.is_some() || !args.args.is_empty() {
             return Err("This backend does not accept --exec or --arg.".into());
         }
