@@ -141,15 +141,16 @@ impl ChallengeSolver for Standalone {
         &self,
         publications: &[ChallengePublication],
         _: &ExecutionContext,
-    ) -> Result<PublicationReport<CleanupOutcome>, IssueError> {
+    ) -> Result<CleanupOutcome, IssueError> {
         self.shutdown().await;
-        Ok(PublicationReport::new(CleanupOutcome {
+        Ok(CleanupOutcome {
             completed: publications
                 .iter()
                 .map(|publication| publication.publication_id.clone())
                 .collect(),
             failure: None,
-        }))
+            retry_at: None,
+        })
     }
 
     async fn shutdown(&self) {

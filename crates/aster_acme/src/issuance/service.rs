@@ -129,7 +129,9 @@ impl IssueService {
         let mut last_order_status = None;
         let mut polls = 0_u32;
         if matches!(record.phase, IssuancePhase::Completed) {
-            let record = self.plan_renewal(session, &execution.context).await?;
+            let record = self
+                .plan_renewal_after_commit(session, &execution.context)
+                .await?;
             return self.completed(session, record, solver, execution).await;
         }
         if record.order_url.is_none() {

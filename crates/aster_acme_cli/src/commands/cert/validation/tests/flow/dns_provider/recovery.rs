@@ -45,15 +45,16 @@ impl ChallengeSolver for ReceiptRecovery {
         &self,
         publications: &[ChallengePublication],
         _: &ExecutionContext,
-    ) -> Result<PublicationReport<CleanupOutcome>, IssueError> {
+    ) -> Result<CleanupOutcome, IssueError> {
         self.cleanup_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(PublicationReport::new(CleanupOutcome {
+        Ok(CleanupOutcome {
             completed: publications
                 .iter()
                 .map(|publication| publication.publication_id.clone())
                 .collect(),
             failure: None,
-        }))
+            retry_at: None,
+        })
     }
 }
 

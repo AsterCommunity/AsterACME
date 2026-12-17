@@ -189,7 +189,6 @@ async fn idempotent_publication_can_add_material_but_never_replace_it() {
             .cleanup(&publications(&[]), &execution())
             .await
             .unwrap()
-            .outcome
             .failure
             .is_none()
     );

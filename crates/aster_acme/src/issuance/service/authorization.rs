@@ -166,7 +166,7 @@ impl IssueService {
                 .await?;
             let publications = outstanding_publications(record, &outstanding)?;
             let report = solver.ready(&publications, &execution.context).await?;
-            if checkpoint(record, &report.receipts, report.retry_at)? {
+            if checkpoint(record, solver, &report.receipts, report.retry_at)? {
                 session.save(record).await?;
             }
             match report.outcome {

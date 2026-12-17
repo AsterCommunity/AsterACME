@@ -487,3 +487,125 @@ async fn a_solver_for_another_method_is_rejected_before_discovery() {
     );
     assert!(f.server.received_requests().await.unwrap().is_empty());
 }
+
+/// A manual solver (no DNS publication) that reports a provider deadline or,
+/// against its contract, a DNS receipt.
+struct ManualWithDeadline {
+    calls: AtomicUsize,
+    retry_at: Option<time::OffsetDateTime>,
+    receipt: bool,
+}
+
+#[async_trait]
+impl ChallengeSolver for ManualWithDeadline {
+    fn kind(&self) -> ChallengeKind {
+        ChallengeKind::Dns01
+    }
+    async fn ready(
+        &self,
+        publications: &[crate::solver::ChallengePublication],
+        _: &ExecutionContext,
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let mut report = PublicationReport::new(ReadyOutcome::ActionRequired);
+        report.retry_at = self.retry_at;
+        if self.receipt {
+            report.receipts = publications
+                .iter()
+                .map(|publication| crate::solver::PublicationReceiptUpdate {
+                    publication_id: publication.publication_id.clone(),
+                    receipt: aster_acme_dns::PublicationReceipt {
+                        record_id: "record-1".into(),
+                        effective_ttl_seconds: None,
+                        ownership: aster_acme_dns::RecordOwnership::Created,
+                        record_name: "_acme-challenge.example.com.".into(),
+                        cname_chain: vec![],
+                    },
+                })
+                .collect();
+        }
+        Ok(report)
+    }
+}
+
+#[tokio::test]
+async fn a_saved_provider_deadline_stops_any_solver_before_it_publishes_again() {
+    let mut f = Fixture::new().await;
+    let solver = ManualWithDeadline {
+        calls: AtomicUsize::new(0),
+        retry_at: Some(time::OffsetDateTime::now_utc() + time::Duration::hours(1)),
+        receipt: false,
+    };
+    let first = f
+        .workflow()
+        .run(f.identity(), &mut f.session, &solver, &execution(), None)
+        .await;
+    assert!(
+        matches!(first, Ok(IssueOutcome::ActionRequired { .. })),
+        "{:?}",
+        first.as_ref().err()
+    );
+    let second = f
+        .workflow()
+        .run(f.identity(), &mut f.session, &solver, &execution(), None)
+        .await;
+    assert!(
+        matches!(second, Err(IssueError::DnsRetryAt(_))),
+        "{:?}",
+        second.as_ref().err()
+    );
+    assert_eq!(solver.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn receipts_from_a_solver_without_dns_publication_are_refused() {
+    let mut f = Fixture::new().await;
+    let solver = ManualWithDeadline {
+        calls: AtomicUsize::new(0),
+        retry_at: None,
+        receipt: true,
+    };
+    let result = f
+        .workflow()
+        .run(f.identity(), &mut f.session, &solver, &execution(), None)
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(IssueError::SolverContract(
+                "only a DNS publication solver may return receipts"
+            ))
+        ),
+        "{:?}",
+        result.err()
+    );
+}
+
+// The certificate is committed before the renewal plan is refreshed; a failed
+// plan save must not turn that issuance into a failure.
+#[tokio::test]
+async fn a_failed_renewal_plan_save_after_commit_keeps_the_issuance_completed() {
+    let mut f = Fixture::new().await;
+    mount_complete_ca(&f).await;
+    f.session.0.lock().unwrap().renewal = None;
+    f.session.4.store(true, Ordering::SeqCst);
+    let solver = Solver(AtomicUsize::new(0), true);
+    let workflow = f.workflow();
+    let identity = f.identity();
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        workflow.run(identity, &mut f.session, &solver, &execution(), None),
+    )
+    .await
+    .expect("the workflow must not wait on ARI after a failed save");
+    assert!(
+        matches!(result, Ok(IssueOutcome::Completed { .. })),
+        "{:?}",
+        result.as_ref().err()
+    );
+    assert_eq!(
+        f.session.1.lock().unwrap().as_deref(),
+        Some(f.issued_chain.as_slice())
+    );
+    assert_eq!(f.count("/ari/aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE").await, 0);
+}

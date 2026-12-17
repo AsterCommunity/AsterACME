@@ -222,7 +222,6 @@ async fn webroot_honors_cancellation_and_keeps_material_when_cleanup_cannot_fini
             .cleanup(&publications(&requirements), &execution())
             .await
             .unwrap()
-            .outcome
             .failure
             .is_none()
     );

@@ -47,7 +47,7 @@ impl IssueService {
                 .is_some_and(|order| matches!(order.status, OrderStatus::Pending))
         {
             let report = solver.restore(&pending, &execution.context).await?;
-            if checkpoint(record, &report.receipts, report.retry_at)? {
+            if checkpoint(record, solver, &report.receipts, report.retry_at)? {
                 session.save(record).await?;
             }
             report.outcome?;

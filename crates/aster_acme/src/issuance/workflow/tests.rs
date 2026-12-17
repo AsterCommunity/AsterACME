@@ -30,10 +30,13 @@ use wiremock::{
     matchers::{method, path},
 };
 
+/// Journal, committed chain, fixed key, one injected completion failure, and
+/// failing saves once the generation is committed.
 struct Session(
     Mutex<IssueRecord>,
     Mutex<Option<Vec<u8>>>,
     Vec<u8>,
+    std::sync::atomic::AtomicBool,
     std::sync::atomic::AtomicBool,
 );
 #[async_trait]
@@ -53,6 +56,11 @@ impl ObservationSession for Session {
         })
     }
     async fn save(&self, record: &IssueRecord) -> Result<(), IssueError> {
+        if self.4.load(Ordering::SeqCst) && !record.unfinished() {
+            return Err(IssueError::Store(
+                crate::storage::issuance::CertStoreError::Worker,
+            ));
+        }
         *self.0.lock().unwrap() = record.clone();
         Ok(())
     }
@@ -303,6 +311,7 @@ impl Fixture {
                 Mutex::new(record),
                 Mutex::new(None),
                 material.key.to_vec(),
+                std::sync::atomic::AtomicBool::new(false),
                 std::sync::atomic::AtomicBool::new(false),
             ),
             observer: Arc::new(Observer::default()),

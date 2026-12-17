@@ -398,7 +398,7 @@ impl ChallengeSolver for PublicationLifecycle {
         &self,
         requirements: &[aster_acme::solver::ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<PublicationReport<CleanupOutcome>, IssueError> {
+    ) -> Result<CleanupOutcome, IssueError> {
         self.cleaned.fetch_add(1, Ordering::SeqCst);
         self.inner.cleanup(requirements, execution).await
     }

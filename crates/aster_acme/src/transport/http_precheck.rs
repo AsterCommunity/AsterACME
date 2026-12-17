@@ -25,7 +25,11 @@ impl HttpPool {
         for hop in 0..=10 {
             let now = Instant::now();
             if deadline.expired(now) {
-                return Ok(false);
+                // Not checked is not "content absent": report it as a timeout.
+                return Err(TransportError::Network(crate::transport::NetworkFailure {
+                    kind: crate::transport::NetworkFailureKind::Timeout,
+                    detail: "precheck budget elapsed before the request".into(),
+                }));
             }
             validate_target(&current)?;
             // Preserve the CA-compatible redirect port restriction. Numeric

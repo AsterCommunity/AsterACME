@@ -91,13 +91,9 @@ async fn provider_timeouts_respect_the_execution_deadline_and_cancellation() {
         )
         .await
         .unwrap();
-    assert!(matches!(
-        cleanup.outcome.failure,
-        Some(IssueError::TimedOut)
-    ));
+    assert!(matches!(cleanup.failure, Some(IssueError::TimedOut)));
     assert_eq!(
         cleanup
-            .outcome
             .completed
             .iter()
             .map(aster_acme_dns::PublicationId::as_str)
@@ -145,13 +141,9 @@ async fn per_record_timeouts_preserve_successful_receipts_and_cleanup_results() 
         )
         .await
         .unwrap();
-    assert!(matches!(
-        cleanup.outcome.failure,
-        Some(IssueError::TimedOut)
-    ));
+    assert!(matches!(cleanup.failure, Some(IssueError::TimedOut)));
     assert_eq!(
         cleanup
-            .outcome
             .completed
             .iter()
             .map(aster_acme_dns::PublicationId::as_str)

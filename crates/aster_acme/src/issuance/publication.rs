@@ -13,10 +13,12 @@ pub(super) async fn prepare(
     solver: &dyn ChallengeSolver,
     execution: &crate::solver::ExecutionContext,
 ) -> Result<(), IssueError> {
+    // A provider deadline saved from any solver's readiness report applies
+    // before planning, whether or not this solver plans DNS routes.
+    check_retry(record)?;
     let Some(dns) = solver.dns_publication() else {
         return Ok(());
     };
-    check_retry(record)?;
     execution.check().map_err(IssueError::from)?;
     let publications = record
         .authorizations
@@ -212,7 +214,7 @@ pub(super) async fn cleanup_saved(
             .collect::<Vec<_>>();
         if !recover.is_empty() {
             let report = solver.ready(&recover, execution).await?;
-            if checkpoint(record, &report.receipts, report.retry_at)? {
+            if checkpoint(record, solver, &report.receipts, report.retry_at)? {
                 session.save(record).await?;
             }
             if let ReadyOutcome::Failed(error) = report.outcome {
@@ -234,11 +236,10 @@ pub(super) async fn cleanup_saved(
         })
         .map(publication)
         .collect::<Result<Vec<_>, _>>()?;
-    let report = solver.cleanup(&pending, execution).await?;
-    if checkpoint(record, &report.receipts, report.retry_at)? {
+    let result = solver.cleanup(&pending, execution).await?;
+    if checkpoint(record, solver, &[], result.retry_at)? {
         session.save(record).await?;
     }
-    let result = report.outcome;
     let expected = pending
         .iter()
         .map(|publication| &publication.publication_id)
@@ -275,9 +276,15 @@ pub(super) async fn cleanup_saved(
 /// Persist receipt and rate-limit observations before any subsequent provider operation.
 pub(super) fn checkpoint(
     record: &mut IssueRecord,
+    solver: &dyn ChallengeSolver,
     updates: &[crate::solver::PublicationReceiptUpdate],
     retry_at: Option<time::OffsetDateTime>,
 ) -> Result<bool, IssueError> {
+    if !updates.is_empty() && solver.dns_publication().is_none() {
+        return Err(IssueError::SolverContract(
+            "only a DNS publication solver may return receipts",
+        ));
+    }
     let mut changed = apply_receipts(record, updates)?;
     if let Some(retry_at) = retry_at {
         for auth in record

@@ -281,24 +281,21 @@ impl ChallengeSolver for ProviderDns {
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<PublicationReport<CleanupOutcome>, IssueError> {
+    ) -> Result<CleanupOutcome, IssueError> {
         self.progress.output.progress(
             MessageKind::Info,
             &format!("Cleaning up {} DNS TXT publication(s)", publications.len()),
         );
         execution.check().map_err(IssueError::from)?;
-        let mut report = PublicationReport::new(CleanupOutcome::default());
+        let mut report = CleanupOutcome::default();
         let mut records = Vec::new();
         for publication in publications {
             let Some(receipt) = &publication.receipt else {
                 if publication.plan.is_none() {
-                    report
-                        .outcome
-                        .completed
-                        .push(publication.publication_id.clone());
+                    report.completed.push(publication.publication_id.clone());
                     continue;
                 }
-                report.outcome.failure = Some(IssueError::from(PublicationError::Configuration {
+                report.failure = Some(IssueError::from(PublicationError::Configuration {
                     detail: "DNS publication has no recovered cleanup receipt",
                 }));
                 continue;
@@ -311,24 +308,20 @@ impl ChallengeSolver for ProviderDns {
                         receipt.record_name
                     ),
                 );
-                report
-                    .outcome
-                    .completed
-                    .push(publication.publication_id.clone());
+                report.completed.push(publication.publication_id.clone());
                 continue;
             }
             let Some(plan) = publication.plan.clone() else {
-                if report.outcome.failure.is_none() {
-                    report.outcome.failure =
-                        Some(IssueError::from(PublicationError::Configuration {
-                            detail: "missing saved cleanup route",
-                        }));
+                if report.failure.is_none() {
+                    report.failure = Some(IssueError::from(PublicationError::Configuration {
+                        detail: "missing saved cleanup route",
+                    }));
                 }
                 continue;
             };
             if let Err(error) = self.validate_plan(publication, &plan) {
-                if report.outcome.failure.is_none() {
-                    report.outcome.failure = Some(error);
+                if report.failure.is_none() {
+                    report.failure = Some(error);
                 }
                 continue;
             }
@@ -348,7 +341,7 @@ impl ChallengeSolver for ProviderDns {
                     if let aster_acme_dns::ProviderFailure::Provider(provider) = &error {
                         report.retry_at = retry_at(provider);
                     }
-                    report.outcome.failure = Some(provider_failure(execution, error));
+                    report.failure = Some(provider_failure(execution, error));
                 }
                 Ok(results) => {
                     for item in results {
@@ -356,9 +349,9 @@ impl ChallengeSolver for ProviderDns {
                             Ok(
                                 aster_acme_dns::CleanupStatus::Removed
                                 | aster_acme_dns::CleanupStatus::AlreadyAbsent,
-                            ) => report.outcome.completed.push(item.publication_id),
+                            ) => report.completed.push(item.publication_id),
                             Ok(aster_acme_dns::CleanupStatus::Retained) => {
-                                report.outcome.failure = Some(IssueError::DnsProvider(aster_acme_dns::ProviderError {
+                                report.failure = Some(IssueError::DnsProvider(aster_acme_dns::ProviderError {
                                     code: aster_acme_dns::ProviderErrorCode::RecordNotOwned,
                                     message: "provider retained an owned record; cleanup remains pending".into(),
                                     side_effect: aster_acme_dns::SideEffect::None, retry_after_seconds:None, provider_code:None,
@@ -366,8 +359,8 @@ impl ChallengeSolver for ProviderDns {
                             }
                             Err(error) => {
                                 report.retry_at = report.retry_at.max(retry_at(&error));
-                                if report.outcome.failure.is_none() {
-                                    report.outcome.failure =
+                                if report.failure.is_none() {
+                                    report.failure =
                                         Some(provider_failure(execution, error.into()));
                                 }
                             }
@@ -376,7 +369,7 @@ impl ChallengeSolver for ProviderDns {
                 }
             }
         }
-        self.report_cleanup(publications.len(), &report.outcome);
+        self.report_cleanup(publications.len(), &report);
         Ok(report)
     }
 }

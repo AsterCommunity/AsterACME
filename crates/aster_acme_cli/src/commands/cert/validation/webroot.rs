@@ -116,7 +116,7 @@ impl ChallengeSolver for Webroot {
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<PublicationReport<CleanupOutcome>, IssueError> {
+    ) -> Result<CleanupOutcome, IssueError> {
         let root = self.root.clone();
         let operation = self.operation.clone();
         let requirements = publications
@@ -146,10 +146,11 @@ impl ChallengeSolver for Webroot {
             MessageKind::Info,
             "HTTP challenge cleanup finished; preexisting or replaced user files were retained",
         );
-        Ok(PublicationReport::new(CleanupOutcome {
+        Ok(CleanupOutcome {
             completed,
             failure: None,
-        }))
+            retry_at: None,
+        })
     }
 }
 

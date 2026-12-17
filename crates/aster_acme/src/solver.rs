@@ -42,9 +42,11 @@ pub struct PublicationReceiptUpdate {
     pub receipt: aster_acme_dns::PublicationReceipt,
 }
 
-/// What one solver call did, with the receipts and provider deadline it observed.
-/// Receipts and `retry_at` are saved before the caller looks at `outcome`, so
-/// successful records survive a failure elsewhere in the same call.
+/// What one restore or readiness call did, with the receipts and provider
+/// deadline it observed. Receipts and `retry_at` are saved before the caller
+/// looks at `outcome`, so successful records survive a failure elsewhere in
+/// the same call. Only a [`DnsPublication`] solver returns receipts; receipts
+/// from any other solver are refused as a contract violation.
 #[derive(Debug)]
 pub struct PublicationReport<T> {
     /// Call-specific result.
@@ -80,13 +82,15 @@ pub enum ReadyOutcome {
 }
 
 /// Cleanup progress: identities safe to clear from the journal, even when
-/// another record failed.
+/// another record failed. Cleanup never creates records, so it has no receipts.
 #[derive(Debug, Default)]
 pub struct CleanupOutcome {
     /// Publication IDs whose cleanup is complete, including preexisting values retained.
     pub completed: Vec<aster_acme_dns::PublicationId>,
     /// Sanitized failure while other cleanup work may have completed.
     pub failure: Option<crate::issuance::IssueError>,
+    /// Earliest permitted retry after a provider rate limit.
+    pub retry_at: Option<time::OffsetDateTime>,
 }
 
 /// Time budget of one invocation, on the monotonic clock (never persisted).
@@ -235,8 +239,8 @@ pub trait ChallengeSolver: Send + Sync {
         &self,
         _publications: &[ChallengePublication],
         _execution: &ExecutionContext,
-    ) -> Result<PublicationReport<CleanupOutcome>, crate::issuance::IssueError> {
-        Ok(PublicationReport::new(CleanupOutcome::default()))
+    ) -> Result<CleanupOutcome, crate::issuance::IssueError> {
+        Ok(CleanupOutcome::default())
     }
 }
 

@@ -139,10 +139,9 @@ async fn cleanup_keeps_processing_later_records_after_invalid_saved_routes() {
         )
         .await
         .unwrap();
-    assert!(outcome.outcome.failure.is_some());
+    assert!(outcome.failure.is_some());
     assert_eq!(
         outcome
-            .outcome
             .completed
             .iter()
             .map(aster_acme_dns::PublicationId::as_str)

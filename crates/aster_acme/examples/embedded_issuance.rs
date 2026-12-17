@@ -629,7 +629,7 @@ impl ChallengeSolver for EmbeddedWebroot {
         &self,
         publications: &[ChallengePublication],
         _execution: &ExecutionContext,
-    ) -> Result<PublicationReport<CleanupOutcome>, IssueError> {
+    ) -> Result<CleanupOutcome, IssueError> {
         let mut completed = Vec::new();
         for publication in publications {
             let Some((target, content)) = self.target(&publication.requirement) else {
@@ -661,10 +661,11 @@ impl ChallengeSolver for EmbeddedWebroot {
             }
             completed.push(publication.publication_id.clone());
         }
-        Ok(PublicationReport::new(CleanupOutcome {
+        Ok(CleanupOutcome {
             completed,
             failure: None,
-        }))
+            retry_at: None,
+        })
     }
 }
 

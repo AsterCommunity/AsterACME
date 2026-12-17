@@ -107,7 +107,7 @@ impl ChallengeSolver for Checked {
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<PublicationReport<CleanupOutcome>, IssueError> {
+    ) -> Result<CleanupOutcome, IssueError> {
         self.inner.cleanup(publications, execution).await
     }
 }

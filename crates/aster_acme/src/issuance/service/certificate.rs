@@ -80,7 +80,7 @@ impl IssueService {
         self.observe(&IssueEvent::CertificateSaved {
             name: committed.name,
         });
-        self.plan_renewal_after_download(session, &execution.context)
+        self.plan_renewal_after_commit(session, &execution.context)
             .await
     }
 
@@ -296,14 +296,23 @@ impl IssueService {
         .record)
     }
 
-    async fn plan_renewal_after_download(
+    /// Refresh the renewal plan of a certificate that is already committed.
+    /// No refresh failure, including a failed save, turns that issuance into
+    /// a failure: the saved plan stays and the next maintenance pass retries.
+    pub(super) async fn plan_renewal_after_commit(
         &self,
         session: &mut dyn IssueSession,
         execution: &crate::solver::ExecutionContext,
     ) -> Result<IssueRecord, IssueError> {
         match self.plan_renewal(session, execution).await {
-            Err(IssueError::Cancelled | IssueError::TimedOut) => session.record().await,
-            result => result,
+            Ok(record) => Ok(record),
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "renewal plan was not refreshed after the certificate was committed"
+                );
+                session.record().await
+            }
         }
     }
 }
