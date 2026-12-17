@@ -6,7 +6,7 @@ use crate::commands::cert::validation::{
     tests::flow::dns_provider::{controls, run},
     tests::progress,
 };
-use aster_acme::issuance::{IssueError, IssueOutcome};
+use aster_acme::issuance::{IssueError, IssueOutcome, PublicationError};
 use aster_acme_dns::{
     ProviderContext, ProviderExecution,
     backend::{BackendConfig, BackendSettings},
@@ -353,7 +353,10 @@ async fn saved_definition_allows_token_rotation_but_rejects_backend_or_zone_chan
             aster_acme_dns_http::ForgeDnsHttp::default()
         )
         .await,
-        Err(IssueError::InvalidInput(DIFFERS))
+        Err(IssueError::Publication(PublicationError::Configuration {
+            field: "solver_config.backend_binding",
+            detail: DIFFERS,
+        }))
     ));
     let executable = std::env::current_exe().unwrap();
     store
@@ -372,7 +375,10 @@ async fn saved_definition_allows_token_rotation_but_rejects_backend_or_zone_chan
             aster_acme_dns_http::ForgeDnsHttp::default()
         )
         .await,
-        Err(IssueError::InvalidInput(DIFFERS))
+        Err(IssueError::Publication(PublicationError::Configuration {
+            field: "solver_config.backend_binding",
+            detail: DIFFERS,
+        }))
     ));
 }
 
@@ -415,7 +421,10 @@ async fn provider_binding_validation_preserves_domain_targets_and_rejects_identi
             fixture.temp.path()
         )
         .await,
-        Err(IssueError::InvalidInput(CHANGED))
+        Err(IssueError::Publication(PublicationError::Configuration {
+            field: "solver_config.backend_binding",
+            detail: CHANGED,
+        }))
     ));
     let mut bad_backend = saved.clone();
     bad_backend["backend_id"] = json!("com.astercosm.acme.adpp");
@@ -425,7 +434,10 @@ async fn provider_binding_validation_preserves_domain_targets_and_rejects_identi
             fixture.temp.path()
         )
         .await,
-        Err(IssueError::InvalidInput(CHANGED))
+        Err(IssueError::Publication(PublicationError::Configuration {
+            field: "solver_config.backend_binding",
+            detail: CHANGED,
+        }))
     ));
     let mut bad_version = saved.clone();
     bad_version["backend_config_version"] = json!(99);
@@ -435,7 +447,10 @@ async fn provider_binding_validation_preserves_domain_targets_and_rejects_identi
             fixture.temp.path()
         )
         .await,
-        Err(IssueError::InvalidInput(CHANGED))
+        Err(IssueError::Publication(PublicationError::Configuration {
+            field: "solver_config.backend_binding",
+            detail: CHANGED,
+        }))
     ));
     let mut changed_targets = saved.clone();
     changed_targets["dns_targets"] = json!({"example.com":"verify.other.net."});

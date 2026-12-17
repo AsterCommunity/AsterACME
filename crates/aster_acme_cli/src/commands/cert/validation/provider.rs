@@ -280,8 +280,8 @@ pub(crate) async fn cleanup_provider(
 #[cfg(test)]
 mod tests;
 
-/// A changed binding is invalid input naming the step; an unusable configuration is a
-/// provider failure.
+/// A changed binding names the saved field and the step that found it; an unusable
+/// configuration is a provider failure.
 fn binding_error(
     error: aster_acme_dns::backend::BindingError,
     changed: &'static str,
