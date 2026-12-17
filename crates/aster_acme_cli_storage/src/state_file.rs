@@ -93,6 +93,10 @@ pub enum FileError {
     /// permissions are not private.
     #[error("managed state path is linked, not a regular entry, or not private")]
     Unsafe,
+    /// The directory holding the file is a link or not a directory, or its
+    /// ownership or permissions let another user replace the file.
+    #[error("the directory of the managed state file is linked, not a directory, or not private")]
+    UnsafeDirectory,
     /// Any other filesystem failure; operating-system detail may contain local
     /// paths and is intentionally dropped.
     #[error("managed state file I/O failed")]
@@ -105,7 +109,7 @@ impl From<FileError> for io::Error {
         let kind = match error {
             FileError::NotFound => io::ErrorKind::NotFound,
             FileError::TooLarge => io::ErrorKind::InvalidData,
-            FileError::Unsafe => io::ErrorKind::PermissionDenied,
+            FileError::Unsafe | FileError::UnsafeDirectory => io::ErrorKind::PermissionDenied,
             FileError::Io => io::ErrorKind::Other,
         };
         Self::new(kind, error)
@@ -143,8 +147,8 @@ pub fn prepare_directory(path: &Path) -> Result<(), FileError> {
 /// Read a secret without creating a missing file.
 ///
 /// # Errors
-/// Distinguishes a missing file, an oversized file and an unsafe (linked,
-/// special or non-private) file from other I/O failures.
+/// Distinguishes a missing file, an oversized file, an unsafe (linked, special
+/// or non-private) file and an unsafe directory from other I/O failures.
 pub fn read_private(path: &Path, maximum: usize) -> Result<Vec<u8>, FileError> {
     let metadata = metadata(path)?;
     if !metadata.is_file() || platform::linked(&metadata) {
@@ -154,7 +158,7 @@ pub fn read_private(path: &Path, maximum: usize) -> Result<Vec<u8>, FileError> {
     if metadata.len() > u64::try_from(maximum).unwrap_or(u64::MAX) {
         return Err(FileError::TooLarge);
     }
-    let (directory, name) = location(path).map_err(|_| FileError::Io)?;
+    let (directory, name) = private_location(path)?;
     // Read one byte past the limit so growth after the size check is still
     // reported as oversized rather than as a generic failure.
     let bytes = directory
@@ -170,7 +174,8 @@ pub fn read_private(path: &Path, maximum: usize) -> Result<Vec<u8>, FileError> {
 ///
 /// # Errors
 /// Keeps the previous file on failure. An existing destination that is linked
-/// or not a regular file is [`FileError::Unsafe`] and is not replaced; the
+/// or not a regular file is [`FileError::Unsafe`] and is not replaced; a
+/// directory others can change is [`FileError::UnsafeDirectory`]. The
 /// replacement itself is always private.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
     match metadata(path) {
@@ -184,7 +189,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
     }
     let parent = path.parent().ok_or(FileError::NotFound)?;
     fs::create_dir_all(parent).map_err(|_| FileError::Io)?;
-    let (directory, name) = location(path).map_err(|_| FileError::Io)?;
+    let (directory, name) = private_location(path)?;
     directory
         .atomic_write(name, bytes)
         .map_err(|_| FileError::Io)
@@ -216,6 +221,18 @@ pub(crate) fn read_external_private(
     }
     platform::check_private(&file.metadata()?)?;
     Ok(bytes)
+}
+
+/// [`location`] for private files, telling an unsafe directory from a failure
+/// to open it. The directory is judged by its metadata before it is opened, by
+/// the rule opening it enforces, so the open error never has to be decoded.
+fn private_location(path: &Path) -> Result<(StateDirectory, &str), FileError> {
+    if let Some(Ok(parent)) = path.parent().map(metadata)
+        && (!parent.is_dir() || platform::linked(&parent) || !platform::owner_controlled(&parent))
+    {
+        return Err(FileError::UnsafeDirectory);
+    }
+    location(path).map_err(|_| FileError::Io)
 }
 
 /// Locate a single component inside its verified parent.

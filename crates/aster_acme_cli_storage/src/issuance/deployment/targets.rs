@@ -263,7 +263,11 @@ pub(super) fn check_conflicts(
                 )
             })?
             .is_dir()
-            || !managed_file_present(root, &item.path().join("cert.toml"))?
+            || !managed_file_present(
+                root,
+                &item.path().join("cert.toml"),
+                StoreFile::Configuration,
+            )?
         {
             continue;
         }

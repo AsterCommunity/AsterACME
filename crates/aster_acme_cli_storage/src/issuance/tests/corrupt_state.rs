@@ -4,7 +4,7 @@
 use crate::issuance::tests::*;
 #[cfg(unix)]
 use aster_acme::storage::issuance::DeploymentStage;
-use aster_acme::storage::issuance::{CertStoreError, StoreFile};
+use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile};
 
 fn store_error<T>(result: Result<T, IssueError>) -> CertStoreError {
     match result.err() {
@@ -36,6 +36,10 @@ async fn listing_names_the_damaged_certificate_configuration() {
             "the configuration is invalid",
         ),
         (future.into_bytes(), "unsupported version"),
+        (
+            saved.replacen(&current.operation_id, "bad", 1).into_bytes(),
+            "the in_use operation ID is invalid",
+        ),
         (
             format!("{saved}#{}", "x".repeat(64 * 1024)).into_bytes(),
             "exceeds its size limit",
@@ -420,10 +424,9 @@ async fn a_directory_in_place_of_a_managed_file_is_reported_and_kept() {
     assert!(
         matches!(
             &error,
-            CertStoreError::Io {
+            CertStoreError::Unsafe {
                 file: StoreFile::Journal,
                 path,
-                ..
             } if *path == shown(&fixture, &journal)
         ),
         "{error:?}"
@@ -640,4 +643,138 @@ async fn publishing_names_the_destination_it_cannot_inspect() {
             "{error:?}"
         );
     }
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Another user who can write a directory can replace the files in it. The
+/// directory is named, not the private file inside, for reads and for writes.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_directory_others_can_write_is_unsafe_and_named_itself() {
+    let fixture = fixture().await;
+    let session = fixture
+        .store
+        .create(&request(), &fixture.account)
+        .await
+        .unwrap();
+    let record = session.record().await.unwrap();
+    let slot = fixture.store.slot(&record.name);
+    let generation = slot.join(record.generation_name());
+
+    set_mode(&generation, 0o777);
+    let written = store_error(session.save(&record).await);
+    drop(session);
+    let read = store_error(fixture.store.query(IssueQuery::default()).await);
+    set_mode(&generation, 0o700);
+    set_mode(&slot, 0o777);
+    let configuration = store_error(fixture.store.query(IssueQuery::default()).await);
+    for (error, kind, directory) in [
+        (written, StoreFile::Generation, &generation),
+        (read, StoreFile::Generation, &generation),
+        (configuration, StoreFile::Catalog, &slot),
+    ] {
+        assert!(
+            matches!(
+                &error,
+                CertStoreError::Unsafe { file, path }
+                    if *file == kind && *path == shown(&fixture, directory)
+            ),
+            "{error:?}"
+        );
+    }
+}
+
+/// A directory with safe ownership and mode that still cannot be opened is an
+/// I/O failure of the file inside, not an unsafe directory.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_private_directory_that_cannot_be_opened_is_an_io_failure() {
+    let fixture = fixture().await;
+    let session = fixture
+        .store
+        .create(&request(), &fixture.account)
+        .await
+        .unwrap();
+    let record = session.record().await.unwrap();
+    let generation = fixture
+        .store
+        .slot(&record.name)
+        .join(record.generation_name());
+    let journal = generation.join("operation.toml");
+
+    // Owned by this user and closed to others, but the directory cannot be opened.
+    set_mode(&generation, 0o300);
+    let written = store_error(session.save(&record).await);
+    drop(session);
+    let read = store_error(fixture.store.query(IssueQuery::default()).await);
+    set_mode(&generation, 0o700);
+    for error in [written, read] {
+        assert!(
+            matches!(
+                &error,
+                CertStoreError::Io { file: StoreFile::Journal, path, .. }
+                    if *path == shown(&fixture, &journal)
+            ),
+            "{error:?}"
+        );
+    }
+}
+
+/// A file whose presence cannot be decided is named by its own kind.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_cannot_be_inspected_is_named_by_its_kind() {
+    let fixture = fixture().await;
+    let current = completed_generation(&fixture).await;
+    let slot = fixture.store.slot(&current.name);
+    let generation = slot.join(current.generation_name());
+    // Without search permission the entries inside cannot be inspected.
+    set_mode(&generation, 0o600);
+    let journal = store_error(fixture.store.query(IssueQuery::default()).await);
+    set_mode(&generation, 0o700);
+    set_mode(&slot, 0o600);
+    let configuration = store_error(fixture.store.query(IssueQuery::default()).await);
+    set_mode(&slot, 0o700);
+    for (error, kind, entry) in [
+        (
+            journal,
+            StoreFile::Journal,
+            generation.join("operation.toml"),
+        ),
+        (
+            configuration,
+            StoreFile::Configuration,
+            slot.join("cert.toml"),
+        ),
+    ] {
+        assert!(
+            matches!(
+                &error,
+                CertStoreError::Io { file, path, .. }
+                    if *file == kind && *path == shown(&fixture, &entry)
+            ),
+            "{error:?}"
+        );
+    }
+}
+
+/// An ID no request can have is an unknown request, as it is in a query.
+#[tokio::test]
+async fn opening_an_invalid_operation_id_is_an_unknown_request() {
+    let fixture = fixture().await;
+    let current = completed_generation(&fixture).await;
+    let error = store_error(fixture.store.open(&current.name, "bad\n").await);
+    assert!(
+        matches!(
+            &error,
+            CertStoreError::NotFound { entry: StoreEntry::Request(id), path }
+                if id == "bad\\n" && *path == shown(&fixture, fixture.store.slot(&current.name))
+        ),
+        "{error:?}"
+    );
 }

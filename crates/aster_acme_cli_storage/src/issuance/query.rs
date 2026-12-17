@@ -63,7 +63,7 @@ fn read_identity(
     scanned: &mut usize,
 ) -> Result<Vec<IssueRecord>, IssueError> {
     let data = data_dir(slot);
-    if !managed_file_present(data, &slot.join("cert.toml"))? {
+    if !managed_file_present(data, &slot.join("cert.toml"), StoreFile::Configuration)? {
         return Ok(Vec::new());
     }
     let (config, name) = definition(data, slot)?;
@@ -93,7 +93,7 @@ fn read_identity(
                 continue;
             }
         }
-        if !managed_file_present(data, &path.join("operation.toml"))? {
+        if !managed_file_present(data, &path.join("operation.toml"), StoreFile::Journal)? {
             continue;
         }
         *scanned += 1;
