@@ -138,7 +138,7 @@ async fn removal_drop_missing_target_and_lease_exclusion_leave_saved_material_un
         Some(IssueError::Store(CertStoreError::Missing {
             file: StoreFile::Catalog,
             path,
-        })) if path == fixture.store.slot(&missing)
+        })) if path == shown(&fixture, fixture.store.slot(&missing))
     ));
     assert!(!fixture.store.slot(&missing).exists());
     let session = fixture
@@ -237,7 +237,7 @@ async fn removal_rejects_unsafe_managed_files_links_and_interrupted_markers_befo
                 IssueError::Store(CertStoreError::Unsafe {
                     file: StoreFile::Artifacts,
                     path,
-                }) if *path == key
+                }) if *path == shown(&fixture, &key)
             ),
             3 => matches!(
                 &error,
@@ -245,19 +245,19 @@ async fn removal_rejects_unsafe_managed_files_links_and_interrupted_markers_befo
                     file: StoreFile::View,
                     path,
                     ..
-                }) if *path == slot.join("in_use")
+                }) if *path == shown(&fixture, slot.join("in_use"))
             ),
             4 => matches!(
                 &error,
                 IssueError::Store(CertStoreError::Unsafe {
                     file: StoreFile::View,
                     path,
-                }) if *path == slot.join("in_use")
+                }) if *path == shown(&fixture, slot.join("in_use"))
             ),
             _ => matches!(
                 &error,
                 IssueError::Store(CertStoreError::RemovalIncomplete { path })
-                    if *path == slot.join(".removing")
+                    if *path == shown(&fixture, slot.join(".removing"))
             ),
         };
         assert!(expected, "case {case}: {error:?}");

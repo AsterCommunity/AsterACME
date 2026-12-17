@@ -1,4 +1,5 @@
 //! Compare-and-update renewal failure checkpoints for errors before a generation opens.
+use crate::issuance::data_dir;
 use crate::issuance::{CliIssueStore, IssueError, IssueRecord, query, write_journal};
 use aster_acme::issuance::RenewalRetryState;
 use aster_acme::storage::query::IssueQuery;
@@ -54,6 +55,6 @@ impl CliIssueStore {
             Ok(Some(state))
         })
         .await
-        .map_err(|_| crate::issuance::worker(&task_slot))?
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
     }
 }

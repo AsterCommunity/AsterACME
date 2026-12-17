@@ -1,5 +1,4 @@
 use crate::issuance::tests::*;
-use aster_acme::storage::issuance::{CertStoreError, StoreFile};
 
 #[tokio::test]
 async fn order_and_authorization_extension_nulls_roundtrip_through_journal() {
@@ -318,6 +317,7 @@ async fn cancellation_and_pending_finalization_never_replay_a_mutation() {
 #[cfg(unix)]
 #[tokio::test]
 async fn unsafe_material_and_unknown_journal_versions_fail_without_replacing_files() {
+    use aster_acme::storage::issuance::{CertStoreError, StoreFile};
     use std::os::unix::fs::{PermissionsExt, symlink};
     let fixture = fixture().await;
     let session = fixture
@@ -351,7 +351,7 @@ async fn unsafe_material_and_unknown_journal_versions_fail_without_replacing_fil
         Some(IssueError::Store(CertStoreError::Unsafe {
             file: StoreFile::Csr,
             path,
-        })) if path == csr
+        })) if path == shown(&fixture, &csr)
     ));
     assert_eq!(fs::read(&target).unwrap(), backup);
     fs::remove_file(&csr).unwrap();

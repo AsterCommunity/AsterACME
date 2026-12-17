@@ -282,6 +282,14 @@ fn assert_current_journal_schema(generation: &Path, intent_saved: bool, has_requ
     assert!(!journal.contains("certificate_not_after"));
 }
 
+/// A store path as failures report it: relative to the fixture's data directory.
+fn shown(fixture: &Fixture, path: impl AsRef<Path>) -> PathBuf {
+    path.as_ref()
+        .strip_prefix(fixture.temp.path())
+        .unwrap()
+        .to_path_buf()
+}
+
 async fn completed_generation(fixture: &Fixture) -> IssueRecord {
     let session = if fixture
         .store

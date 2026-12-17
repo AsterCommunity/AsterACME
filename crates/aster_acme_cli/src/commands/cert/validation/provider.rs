@@ -147,12 +147,8 @@ pub(in crate::commands::cert) async fn validate_provider_binding(
     Ok(())
 }
 
-pub(in crate::commands::cert) async fn provider_adapter(
-    record: &IssueRecord,
-    root: &std::path::Path,
-    progress: Arc<Progress>,
-    http: aster_acme_dns_http::ForgeDnsHttp,
-) -> Result<Box<dyn ChallengeSolver>, IssueError> {
+/// The saved provider reference of `record`, with its DNS target mapping checked.
+fn saved_provider_config(record: &IssueRecord) -> Result<DnsProviderConfig, IssueError> {
     let config: DnsProviderConfig =
         serde_json::from_value(record.solver_config.clone()).map_err(|_| {
             IssueError::from(PublicationError::Configuration {
@@ -178,6 +174,16 @@ pub(in crate::commands::cert) async fn provider_adapter(
             detail: "invalid saved DNS target mapping",
         }));
     }
+    Ok(config)
+}
+
+pub(in crate::commands::cert) async fn provider_adapter(
+    record: &IssueRecord,
+    root: &std::path::Path,
+    progress: Arc<Progress>,
+    http: aster_acme_dns_http::ForgeDnsHttp,
+) -> Result<Box<dyn ChallengeSolver>, IssueError> {
+    let config = saved_provider_config(record)?;
     let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(root.to_path_buf());
     let profile = store
         .get(config.provider_instance_id.clone())

@@ -5,6 +5,7 @@ use crate::issuance::{
     selection, write_selection,
 };
 use crate::issuance::{corrupt, file_error, io_error};
+use crate::issuance::{data_dir, journal_data_dir, shown};
 use crate::toml_file::FileLease;
 use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile};
 use std::{
@@ -53,17 +54,24 @@ impl CliIssueStore {
     ) -> Result<CertificateRemoval, IssueError> {
         let slot = self.slot(name);
         let task_slot = slot.clone();
-        crate::state_file::ensure_directory(&slot)
-            .map_err(file_error(&slot, StoreFile::Catalog))?;
+        crate::state_file::ensure_directory(&slot).map_err(file_error(
+            data_dir(&slot),
+            &slot,
+            StoreFile::Catalog,
+        ))?;
         let lease = self.lease(name).await?;
         let name = name.clone();
         tokio::task::spawn_blocking(move || {
-            crate::state_file::ensure_directory(&slot)
-                .map_err(file_error(&slot, StoreFile::Catalog))?;
+            crate::state_file::ensure_directory(&slot).map_err(file_error(
+                data_dir(&slot),
+                &slot,
+                StoreFile::Catalog,
+            ))?;
             ensure_idle(&slot)?;
             let config = selection(&slot)?;
             if config.cert.name != name {
                 return Err(corrupt(
+                    data_dir(&slot),
                     slot.join("cert.toml"),
                     StoreFile::Configuration,
                     "the saved name does not match its directory",
@@ -97,7 +105,7 @@ impl CliIssueStore {
             })
         })
         .await
-        .map_err(|_| crate::issuance::worker(&task_slot))?
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
     }
 }
 
@@ -149,29 +157,38 @@ impl CertificateRemoval {
             .find(|record| has_pending_dns_cleanup(record))
         {
             return Err(IssueError::from(CertStoreError::CleanupPending {
-                path: self.slot.join(pending.generation_name()),
+                path: shown(
+                    data_dir(&self.slot),
+                    self.slot.join(pending.generation_name()),
+                ),
             }));
         }
         let task_slot = self.slot.clone();
         tokio::task::spawn_blocking(move || {
             let _lease = self.lease;
+            let data = data_dir(&self.slot);
             if self.records.is_empty() && !self.remove_catalog {
                 return Ok(());
             }
             let marker = self.slot.join(".removing");
             fs::create_dir(&marker).map_err(|_| {
                 io_error(
+                    data,
                     &marker,
                     StoreFile::Marker,
                     "cannot create the removal marker",
                 )
             })?;
-            crate::state_file::prepare_directory(&marker)
-                .map_err(file_error(&marker, StoreFile::Marker))?;
-            sync_directory(&self.slot)?;
+            crate::state_file::prepare_directory(&marker).map_err(file_error(
+                data,
+                &marker,
+                StoreFile::Marker,
+            ))?;
+            sync_directory(data, &self.slot)?;
             if self.remove_catalog {
                 fs::remove_file(self.slot.join("cert.toml")).map_err(|_| {
                     io_error(
+                        data,
                         self.slot.join("cert.toml"),
                         StoreFile::Configuration,
                         "cannot remove the configuration; the .removing marker is retained",
@@ -188,6 +205,7 @@ impl CertificateRemoval {
             for file in self.files {
                 fs::remove_file(&file).map_err(|_| {
                     io_error(
+                        data,
                         &file,
                         StoreFile::Generation,
                         "cleanup is incomplete; the .removing marker and directory are retained",
@@ -195,38 +213,48 @@ impl CertificateRemoval {
                 })?;
             }
             remove_generations(&self.slot, &self.records)?;
-            sync_directory(&self.slot)?;
+            sync_directory(data, &self.slot)?;
             fs::remove_dir(&marker).map_err(|_| {
                 io_error(
+                    data,
                     &marker,
                     StoreFile::Marker,
                     "cannot remove the removal marker",
                 )
             })?;
-            sync_directory(&self.slot)?;
+            sync_directory(data, &self.slot)?;
             if self.remove_catalog {
-                match fs::remove_dir(&self.slot) {
-                    Ok(()) => sync_directory(self.slot.parent().ok_or_else(|| {
-                        io_error(
-                            &self.slot,
-                            StoreFile::Catalog,
-                            "the certificate directory has no parent",
-                        )
-                    })?)?,
-                    Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
-                    Err(_) => {
-                        return Err(io_error(
-                            &self.slot,
-                            StoreFile::Catalog,
-                            "files were removed but the empty directory remains",
-                        ));
-                    }
-                }
+                remove_catalog_directory(&self.slot)?;
             }
             Ok(())
         })
         .await
-        .map_err(|_| crate::issuance::worker(&task_slot))?
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
+    }
+}
+
+/// Remove the emptied certificate directory; one still holding unknown files is kept.
+fn remove_catalog_directory(slot: &Path) -> Result<(), IssueError> {
+    let data = data_dir(slot);
+    match fs::remove_dir(slot) {
+        Ok(()) => sync_directory(
+            data,
+            slot.parent().ok_or_else(|| {
+                io_error(
+                    data,
+                    slot,
+                    StoreFile::Catalog,
+                    "the certificate directory has no parent",
+                )
+            })?,
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => Ok(()),
+        Err(_) => Err(io_error(
+            data,
+            slot,
+            StoreFile::Catalog,
+            "files were removed but the empty directory remains",
+        )),
     }
 }
 
@@ -237,10 +265,11 @@ fn remove_generations(slot: &Path, records: &[IssueRecord]) -> Result<(), IssueE
         match fs::remove_dir(&generation) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
-                sync_directory(&generation)?;
+                sync_directory(data_dir(slot), &generation)?;
             }
             Err(_) => {
                 return Err(io_error(
+                    data_dir(slot),
                     &generation,
                     StoreFile::Generation,
                     "cleanup is incomplete; the .removing marker is retained",
@@ -297,7 +326,7 @@ fn select_records(
             .ok_or_else(|| {
                 IssueError::from(CertStoreError::NotFound {
                     entry: StoreEntry::Request(id.escape_debug().to_string()),
-                    path: slot.to_path_buf(),
+                    path: shown(data_dir(slot), slot),
                 })
             }),
         RemovalScope::History => {
@@ -306,11 +335,12 @@ fn select_records(
                 .ok_or_else(|| {
                     IssueError::from(CertStoreError::NotFound {
                         entry: StoreEntry::InUse,
-                        path: slot.join("cert.toml"),
+                        path: shown(data_dir(slot), slot.join("cert.toml")),
                     })
                 })?;
             if in_use.unfinished() || !publication::NATIVE.matches(slot, in_use)? {
                 return Err(corrupt(
+                    data_dir(slot),
                     slot.join("cert.toml"),
                     StoreFile::Configuration,
                     "the in_use selection is inconsistent",
@@ -329,10 +359,14 @@ fn artifact_paths(slot: &Path, records: &[IssueRecord]) -> Result<Vec<PathBuf>, 
     let mut files = Vec::new();
     for record in records {
         let generation = slot.join(record.generation_name());
-        crate::state_file::prepare_directory(&generation)
-            .map_err(file_error(&generation, StoreFile::Generation))?;
+        crate::state_file::prepare_directory(&generation).map_err(file_error(
+            data_dir(slot),
+            &generation,
+            StoreFile::Generation,
+        ))?;
         for entry in fs::read_dir(&generation).map_err(|_| {
             io_error(
+                data_dir(slot),
                 &generation,
                 StoreFile::Generation,
                 "cannot inspect the generation",
@@ -340,6 +374,7 @@ fn artifact_paths(slot: &Path, records: &[IssueRecord]) -> Result<Vec<PathBuf>, 
         })? {
             let entry = entry.map_err(|_| {
                 io_error(
+                    data_dir(slot),
                     &generation,
                     StoreFile::Artifacts,
                     "cannot inspect an artifact",
@@ -372,9 +407,10 @@ pub(super) fn ensure_idle(slot: &Path) -> Result<(), IssueError> {
     match fs::symlink_metadata(slot.join(".removing")) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Ok(_) => Err(IssueError::from(CertStoreError::RemovalIncomplete {
-            path: slot.join(".removing"),
+            path: shown(data_dir(slot), slot.join(".removing")),
         })),
         Err(_) => Err(io_error(
+            data_dir(slot),
             slot.join(".removing"),
             StoreFile::Marker,
             "cannot inspect the cleanup marker",
@@ -383,9 +419,11 @@ pub(super) fn ensure_idle(slot: &Path) -> Result<(), IssueError> {
 }
 
 fn validate_file(path: &Path) -> Result<(), IssueError> {
-    let _bytes = zeroize::Zeroizing::new(
-        read_private(path, 1024 * 1024).map_err(file_error(path, StoreFile::Artifacts))?,
-    );
+    let _bytes = zeroize::Zeroizing::new(read_private(path, 1024 * 1024).map_err(file_error(
+        journal_data_dir(path),
+        path,
+        StoreFile::Artifacts,
+    ))?);
     Ok(())
 }
 
@@ -408,6 +446,7 @@ fn managed_links(
                         || filename == format!(".in_use-{}", record.operation_id))
             }) {
                 return Err(corrupt(
+                    data_dir(slot),
                     &path,
                     StoreFile::View,
                     "the view does not point to a managed generation",
@@ -424,7 +463,7 @@ fn managed_links(
     Ok(links)
 }
 
-fn sync_directory(path: &Path) -> Result<(), IssueError> {
+fn sync_directory(data: &Path, path: &Path) -> Result<(), IssueError> {
     crate::state_file::sync_directory(path)
-        .map_err(|_| io_error(path, StoreFile::Catalog, "cannot sync after removal"))
+        .map_err(|_| io_error(data, path, StoreFile::Catalog, "cannot sync after removal"))
 }

@@ -66,13 +66,15 @@ async fn rejects_mixed_methods_duplicates_and_wildcards() {
             aster_acme::issuance::PublicationError::Material { .. }
         ))
     ));
-    assert!(
+    assert!(matches!(
         validated_requirements(&[ValidationRequirement::TlsAlpn01 {
             identifier: "*.example.com".into(),
             digest: [1; 32]
-        }])
-        .is_err()
-    );
+        }]),
+        Err(aster_acme::issuance::IssueError::Publication(
+            aster_acme::issuance::PublicationError::Material { target, .. }
+        )) if target == "*.example.com"
+    ));
     let solver = TlsAlpn::new(([127, 0, 0, 1], 0).into(), progress());
     assert!(
         solver

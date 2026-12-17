@@ -42,7 +42,7 @@ async fn an_in_use_generation_missing_on_disk_is_missing_not_unselected() {
                 CertStoreError::Missing {
                     file: StoreFile::Generation,
                     path,
-                } if *path == slot
+                } if *path == shown(&fixture, &slot)
             ),
             "{error:?}"
         );
@@ -79,7 +79,7 @@ async fn a_manifest_that_disagrees_with_the_key_and_csr_is_corrupt() {
                 file: StoreFile::Manifest,
                 path,
                 ..
-            } if *path == manifest
+            } if *path == shown(&fixture, &manifest)
         ),
         "{error:?}"
     );
@@ -104,7 +104,7 @@ async fn a_renewal_under_another_account_url_is_a_corrupt_journal() {
                 file: StoreFile::Journal,
                 path,
                 ..
-            } if *path == journal
+            } if *path == shown(&fixture, &journal)
         ),
         "{error:?}"
     );
@@ -132,7 +132,7 @@ async fn a_definition_saved_under_another_name_is_a_corrupt_configuration() {
                 file: StoreFile::Configuration,
                 path,
                 ..
-            } if *path == slot.join("cert.toml")
+            } if *path == shown(&fixture, slot.join("cert.toml"))
         ),
         "{error:?}"
     );
@@ -167,7 +167,7 @@ async fn an_unfinished_in_use_version_is_not_deployable() {
             .err(),
     );
     assert!(
-        matches!(&error, CertStoreError::NotDeployable { path } if *path == slot),
+        matches!(&error, CertStoreError::NotDeployable { path } if *path == shown(&fixture, &slot)),
         "{error:?}"
     );
 }
@@ -201,7 +201,7 @@ async fn retained_generations_are_bounded_per_certificate() {
             CertStoreError::Limit {
                 limit: StoreLimit::Generations,
                 path,
-            } if *path == slot
+            } if *path == shown(&fixture, &slot)
         ),
         "{error:?}"
     );
@@ -249,7 +249,7 @@ async fn bindings_are_bounded_per_certificate() {
             CertStoreError::Limit {
                 limit: StoreLimit::Deployments,
                 path,
-            } if *path == slot.join("cert.toml")
+            } if *path == shown(&fixture, slot.join("cert.toml"))
         ),
         "{error:?}"
     );
@@ -269,7 +269,7 @@ async fn a_catalog_scan_is_bounded() {
             CertStoreError::Limit {
                 limit: StoreLimit::Scan,
                 path,
-            } if *path == catalog
+            } if *path == shown(&fixture, &catalog)
         ),
         "{error:?}"
     );
@@ -299,7 +299,7 @@ async fn unknown_deployments_and_an_absent_in_use_are_not_found_where_they_were_
             CertStoreError::NotFound {
                 entry: StoreEntry::Deployment(name),
                 path,
-            } if name == "absent" && *path == slot.join("cert.toml")
+            } if name == "absent" && *path == shown(&fixture, slot.join("cert.toml"))
         ),
         "{error:?}"
     );
@@ -316,7 +316,7 @@ async fn unknown_deployments_and_an_absent_in_use_are_not_found_where_they_were_
             CertStoreError::NotFound {
                 entry: StoreEntry::InUse,
                 path,
-            } if *path == slot.join("cert.toml")
+            } if *path == shown(&fixture, slot.join("cert.toml"))
         ),
         "{error:?}"
     );
@@ -350,7 +350,7 @@ async fn a_renewal_failure_is_not_recorded_on_a_replaced_predecessor() {
             CertStoreError::Stale {
                 state: StaleState::RenewalPredecessor,
                 path,
-            } if *path == slot.join("cert.toml")
+            } if *path == shown(&fixture, slot.join("cert.toml"))
         ),
         "{error:?}"
     );
@@ -379,7 +379,7 @@ async fn a_revocation_checkpoint_is_not_saved_for_a_replaced_certificate() {
             CertStoreError::Stale {
                 state: StaleState::RevocationTarget,
                 path,
-            } if *path == generation.join("fullchain.pem")
+            } if *path == shown(&fixture, generation.join("fullchain.pem"))
         ),
         "{error:?}"
     );

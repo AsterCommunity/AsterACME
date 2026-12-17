@@ -186,17 +186,18 @@ impl ProviderProfileStore {
         let root = self.root.clone();
         tokio::task::spawn_blocking(move || {
             let path = registry_lock_path(&root).map_err(crate::issuance::file_error(
+                &root,
                 root.join(".locks/providers"),
                 StoreFile::Lock,
             ))?;
             crate::toml_file::lock(&path, LockMode::Shared)
                 .map(|lease| ProviderLease { _lease: lease })
                 .map_err(|error| {
-                    crate::toml_file::lease_error(error, &path, LeaseKind::ProviderRegistry)
+                    crate::toml_file::lease_error(error, &root, &path, LeaseKind::ProviderRegistry)
                 })
         })
         .await
-        .map_err(|_| crate::issuance::worker(&self.root))?
+        .map_err(|_| crate::issuance::worker(&self.root, &self.root))?
     }
 
     /// Edit the latest profile under the registry and per-profile locks.

@@ -243,16 +243,25 @@ async fn refused_connections_are_classified_as_connect_failures() {
         .send()
         .await
         .unwrap_err();
+    // Find the refused connection in the cause chain by type, not by its
+    // locale-dependent operating-system text.
+    let mut source = std::error::Error::source(&error);
+    let refused = loop {
+        let cause = source.expect("the client error carries its I/O cause");
+        if let Some(io) = cause.downcast_ref::<std::io::Error>()
+            && io.kind() == std::io::ErrorKind::ConnectionRefused
+        {
+            break io.to_string();
+        }
+        source = cause.source();
+    };
     let TransportError::Network(failure) = crate::transport::TransportError::network(error) else {
         panic!("client failures are network failures");
     };
     assert_eq!(failure.kind, crate::transport::NetworkFailureKind::Connect);
     assert!(!failure.detail.contains("secret-path"), "{failure}");
-    // The cause chain below the client message names the refused connection.
-    assert!(
-        failure.detail.to_ascii_lowercase().contains("refused"),
-        "{failure}"
-    );
+    // The cause chain below the client message includes the refused connection.
+    assert!(failure.detail.contains(&refused), "{failure}");
 }
 
 #[tokio::test]

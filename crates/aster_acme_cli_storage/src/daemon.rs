@@ -20,14 +20,14 @@ impl DaemonLease {
         let task_root = root.clone();
         tokio::task::spawn_blocking(move || {
             let path = toml_file::object_lock(&root, ObjectKind::Daemon, "instance").map_err(
-                crate::issuance::file_error(root.join(".locks/daemon"), StoreFile::Lock),
+                crate::issuance::file_error(&root, root.join(".locks/daemon"), StoreFile::Lock),
             )?;
             let lease = toml_file::lock(&path, LockMode::Exclusive)
-                .map_err(|error| toml_file::lease_error(error, &path, LeaseKind::Daemon))?;
+                .map_err(|error| toml_file::lease_error(error, &root, &path, LeaseKind::Daemon))?;
             Ok(Self { _lease: lease })
         })
         .await
-        .map_err(|_| crate::issuance::worker(&task_root))?
+        .map_err(|_| crate::issuance::worker(&task_root, &task_root))?
     }
 }
 

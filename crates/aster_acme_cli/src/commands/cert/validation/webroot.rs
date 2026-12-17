@@ -167,7 +167,6 @@ fn paths(
     let ValidationRequirement::Http01 { path, content, .. } = requirement else {
         return Err(IssueError::from(PublicationError::Material {
             target: requirement.target().to_owned(),
-
             detail: "webroot received another validation method",
         }));
     };

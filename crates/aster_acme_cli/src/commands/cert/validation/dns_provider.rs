@@ -221,7 +221,6 @@ impl ChallengeSolver for ProviderDns {
             let ValidationRequirement::Dns01 { name, value } = &publication.requirement else {
                 return Err(IssueError::from(PublicationError::Material {
                     target: publication.requirement.target().to_owned(),
-
                     detail: "external DNS solver received non-DNS material",
                 }));
             };

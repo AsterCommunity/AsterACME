@@ -4,6 +4,7 @@ use crate::issuance::deployment::{
     DeploymentArtifacts, DeploymentBinding, DeploymentSession, publication, targets, validate_id,
 };
 use crate::issuance::{CertificateName, CliIssueStore, IssueError, IssueRecord, selection};
+use crate::issuance::{data_dir, entry_data_dir, shown};
 use crate::issuance::{file_error, io_error, read_private};
 use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile};
 
@@ -47,7 +48,7 @@ impl CliIssueStore {
                 .ok_or_else(|| {
                     IssueError::from(CertStoreError::NotFound {
                         entry: StoreEntry::Deployment(id.clone()),
-                        path: slot.join("cert.toml"),
+                        path: shown(data_dir(&slot), slot.join("cert.toml")),
                     })
                 })?;
             validate_binding(&definition)?;
@@ -55,24 +56,30 @@ impl CliIssueStore {
             let record = selected_record(&slot, &name)?;
             if !record.deployment_eligible() {
                 return Err(IssueError::from(CertStoreError::NotDeployable {
-                    path: slot,
+                    path: shown(data_dir(&slot), &slot),
                 }));
             }
             let generation = record.generation_name();
             let path = slot.join(&generation);
-            let fullchain = read_private(&path.join("fullchain.pem"), 1024 * 1024).map_err(
-                file_error(&path.join("fullchain.pem"), StoreFile::Artifacts),
-            )?;
+            let fullchain =
+                read_private(&path.join("fullchain.pem"), 1024 * 1024).map_err(file_error(
+                    data_dir(&slot),
+                    &path.join("fullchain.pem"),
+                    StoreFile::Artifacts,
+                ))?;
             let der = Zeroizing::new(
                 read_private(&path.join("private-key.pk8"), 64 * 1024).map_err(file_error(
+                    data_dir(&slot),
                     &path.join("private-key.pk8"),
                     StoreFile::CertificateKey,
                 ))?,
             );
-            certificate::validate(&fullchain, &der, &record.identifiers)
-                .map_err(crate::issuance::artifact_check(&path.join("fullchain.pem")))?;
-            let artifacts = certificate::artifacts(&fullchain, &der)
-                .map_err(crate::issuance::artifact_check(&path.join("fullchain.pem")))?;
+            certificate::validate(&fullchain, &der, &record.identifiers).map_err(
+                crate::issuance::artifact_check(data_dir(&slot), &path.join("fullchain.pem")),
+            )?;
+            let artifacts = certificate::artifacts(&fullchain, &der).map_err(
+                crate::issuance::artifact_check(data_dir(&slot), &path.join("fullchain.pem")),
+            )?;
             let pkcs12 = pkcs12_bundle(
                 &definition,
                 &path,
@@ -98,7 +105,7 @@ impl CliIssueStore {
             })
         })
         .await
-        .map_err(|_| crate::issuance::worker(&task_slot))?
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
     }
 }
 
@@ -133,7 +140,10 @@ fn pkcs12_bundle(
         .map_err(|failure| failure.deployment(&definition.id))?,
     };
     let leaf = certificate::leaf_der(artifacts.certificate.as_bytes()).map_err(
-        crate::issuance::artifact_check(&generation.join("fullchain.pem")),
+        crate::issuance::artifact_check(
+            entry_data_dir(generation),
+            &generation.join("fullchain.pem"),
+        ),
     )?;
     Ok(Some(
         super::pkcs12::build_pkcs12(
@@ -195,7 +205,7 @@ impl DeploymentSession {
                 .commit()
         })
         .await
-        .map_err(|_| crate::issuance::worker(&self.slot))?
+        .map_err(|_| crate::issuance::worker(data_dir(&self.slot), &self.slot))?
     }
 }
 
@@ -205,6 +215,7 @@ pub(super) fn selected_record(
 ) -> Result<IssueRecord, IssueError> {
     let root = slot.parent().ok_or_else(|| {
         io_error(
+            data_dir(slot),
             slot,
             StoreFile::Catalog,
             "the certificate directory has no parent",
@@ -222,7 +233,7 @@ pub(super) fn selected_record(
     .ok_or_else(|| {
         IssueError::from(CertStoreError::NotFound {
             entry: StoreEntry::InUse,
-            path: slot.join("cert.toml"),
+            path: shown(data_dir(slot), slot.join("cert.toml")),
         })
     })
 }

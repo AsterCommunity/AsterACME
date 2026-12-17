@@ -6,6 +6,7 @@ use crate::issuance::{
     write_journal, write_selection,
 };
 use crate::issuance::{corrupt, file_error, io_error, read_private};
+use crate::issuance::{data_dir, entry_data_dir, shown};
 use crate::issuance::{publication, removal};
 use crate::state_file::FileError;
 use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreFile, StoreLimit};
@@ -59,7 +60,7 @@ impl CliIssueStore {
             if generations.len() >= 1024 {
                 return Err(CertStoreError::Limit {
                     limit: StoreLimit::Generations,
-                    path: slot,
+                    path: shown(data_dir(&slot), &slot),
                 }
                 .into());
             }
@@ -73,23 +74,38 @@ impl CliIssueStore {
                 time::OffsetDateTime::now_utc(),
             )?;
             let generation = slot.join(record.generation_name());
-            fs::create_dir(&generation)
-                .map_err(|_| io_error(&generation, StoreFile::Generation, "cannot create it"))?;
-            crate::state_file::prepare_directory(&generation)
-                .map_err(file_error(&generation, StoreFile::Generation))?;
+            fs::create_dir(&generation).map_err(|_| {
+                io_error(
+                    data_dir(&slot),
+                    &generation,
+                    StoreFile::Generation,
+                    "cannot create it",
+                )
+            })?;
+            crate::state_file::prepare_directory(&generation).map_err(file_error(
+                data_dir(&slot),
+                &generation,
+                StoreFile::Generation,
+            ))?;
             // Make the generation visible before writing private material. An interrupted
             // initialization is listed and fails closed on resume, never generates a new key.
             write_journal(&generation.join("operation.toml"), &record)?;
             write_material(&generation, &material)?;
-            crate::state_file::sync_directory(&slot)
-                .map_err(|_| io_error(&slot, StoreFile::Catalog, "cannot sync a new generation"))?;
+            crate::state_file::sync_directory(&slot).map_err(|_| {
+                io_error(
+                    data_dir(&slot),
+                    &slot,
+                    StoreFile::Catalog,
+                    "cannot sync a new generation",
+                )
+            })?;
             write_journal(&generation.join("operation.toml"), &record)?;
             Ok(RenewalPreparation::Ready(Box::new(Session::new(
                 slot, generation, lease, record,
             ))))
         })
         .await
-        .map_err(|_| crate::issuance::worker(&task_slot))?
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
     }
 }
 
@@ -154,7 +170,7 @@ fn live_in_use(
     if config.cert.in_use.as_deref() != Some(expected_in_use) {
         return Err(IssueError::from(CertStoreError::Stale {
             state: StaleState::InUse,
-            path: slot.join("cert.toml"),
+            path: shown(data_dir(slot), slot.join("cert.toml")),
         }));
     }
     let records = read_generations(slot, &config.cert.name)?;
@@ -165,6 +181,7 @@ fn live_in_use(
         .ok_or_else(|| missing_in_use(slot))?;
     if in_use.unfinished() || !publication::NATIVE.matches(slot, &in_use)? {
         return Err(corrupt(
+            data_dir(slot),
             slot.join("cert.toml"),
             StoreFile::Configuration,
             "the in_use selection is inconsistent",
@@ -178,7 +195,7 @@ fn live_in_use(
 fn missing_in_use(slot: &Path) -> IssueError {
     CertStoreError::Missing {
         file: StoreFile::Generation,
-        path: slot.to_path_buf(),
+        path: shown(data_dir(slot), slot),
     }
     .into()
 }
@@ -191,12 +208,19 @@ fn prepare_initialization(
 ) -> Result<Option<aster_acme::issuance::RenewalPredecessor>, IssueError> {
     match input {
         Initialization::New(_) => {
-            crate::toml_file::durable_private_dir(slot)
-                .map_err(file_error(&slot, StoreFile::Catalog))?;
+            crate::toml_file::durable_private_dir(slot).map_err(file_error(
+                data_dir(slot),
+                &slot,
+                StoreFile::Catalog,
+            ))?;
         }
         Initialization::Renewal(_) | Initialization::Scheduled { .. } => {}
     }
-    crate::state_file::prepare_directory(slot).map_err(file_error(&slot, StoreFile::Catalog))?;
+    crate::state_file::prepare_directory(slot).map_err(file_error(
+        data_dir(slot),
+        &slot,
+        StoreFile::Catalog,
+    ))?;
     removal::ensure_idle(slot)?;
     let renewal_of = match input {
         Initialization::New(_) => None,
@@ -214,16 +238,21 @@ fn write_material(
     material: &certificate::CertificateMaterial,
 ) -> Result<(), IssueError> {
     atomic_write(&generation.join("private-key.pk8"), &material.key).map_err(file_error(
+        entry_data_dir(generation),
         generation.join("private-key.pk8"),
         StoreFile::CertificateKey,
     ))?;
-    atomic_write(&generation.join("request.der"), &material.csr)
-        .map_err(file_error(generation.join("request.der"), StoreFile::Csr))?;
+    atomic_write(&generation.join("request.der"), &material.csr).map_err(file_error(
+        entry_data_dir(generation),
+        generation.join("request.der"),
+        StoreFile::Csr,
+    ))?;
     atomic_write(
         &generation.join("material.sha256"),
         material_digest(&material.key, &material.csr).as_bytes(),
     )
     .map_err(file_error(
+        entry_data_dir(generation),
         generation.join("material.sha256"),
         StoreFile::Manifest,
     ))?;
@@ -244,6 +273,7 @@ fn predecessor(
         .ok_or_else(|| missing_in_use(slot))?;
     if Some(&record.account_url) != account.account_url.as_ref() {
         return Err(corrupt(
+            data_dir(slot),
             slot.join(record.generation_name()).join("operation.toml"),
             StoreFile::Journal,
             "the in_use generation belongs to another account URL",
@@ -254,6 +284,7 @@ fn predecessor(
         1024 * 1024,
     )
     .map_err(file_error(
+        data_dir(slot),
         &slot.join(record.generation_name()).join("fullchain.pem"),
         StoreFile::Artifacts,
     ))?;
@@ -310,9 +341,11 @@ fn initialize_definition(
                 }
                 Err(FileError::NotFound) => {}
                 Err(error) => {
-                    return Err(
-                        file_error(slot.join("cert.toml"), StoreFile::Configuration)(error),
-                    );
+                    return Err(file_error(
+                        data_dir(slot),
+                        slot.join("cert.toml"),
+                        StoreFile::Configuration,
+                    )(error));
                 }
             }
             if !read_generations(slot, &request.name)?.is_empty() {
@@ -351,6 +384,7 @@ fn initialize_definition(
                 || config.cert.directory != account.directory_url
             {
                 return Err(corrupt(
+                    data_dir(slot),
                     slot.join("cert.toml"),
                     StoreFile::Configuration,
                     "the certificate definition does not match the selected account",
@@ -361,6 +395,7 @@ fn initialize_definition(
                 .any(|record| config.cert.identity() != record.definition_identity())
             {
                 return Err(corrupt(
+                    data_dir(slot),
                     slot.join("cert.toml"),
                     StoreFile::Configuration,
                     "saved generations do not match the certificate definition",

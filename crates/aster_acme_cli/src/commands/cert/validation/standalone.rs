@@ -52,7 +52,6 @@ impl Standalone {
             if table.get(key).is_some_and(|previous| previous != value) {
                 return Err(IssueError::from(PublicationError::Material {
                     target: format!("http://{}{}", key.0, key.1),
-
                     detail: "standalone challenge content changed",
                 }));
             }
@@ -188,7 +187,6 @@ fn validate(requirements: &[ValidationRequirement]) -> Result<Requirements, Issu
         let ValidationRequirement::Http01 { url, path, content } = requirement else {
             return Err(IssueError::from(PublicationError::Material {
                 target: requirement.target().to_owned(),
-
                 detail: "standalone received another validation method",
             }));
         };
@@ -196,14 +194,12 @@ fn validate(requirements: &[ValidationRequirement]) -> Result<Requirements, Issu
             .strip_prefix("/.well-known/acme-challenge/")
             .ok_or(IssueError::from(PublicationError::Material {
                 target: url.clone(),
-
                 detail: "invalid standalone challenge path",
             }))?;
         ChallengeToken::new(token)?;
         let parsed = url::Url::parse(url).map_err(|_| {
             IssueError::from(PublicationError::Material {
                 target: url.clone(),
-
                 detail: "invalid standalone public URL",
             })
         })?;
@@ -214,7 +210,6 @@ fn validate(requirements: &[ValidationRequirement]) -> Result<Requirements, Issu
             .host_str()
             .ok_or(IssueError::from(PublicationError::Material {
                 target: url.clone(),
-
                 detail: "standalone requires a URL host",
             }))?;
         let host = normalize_host(host);
@@ -233,7 +228,6 @@ fn validate(requirements: &[ValidationRequirement]) -> Result<Requirements, Issu
         {
             return Err(IssueError::from(PublicationError::Material {
                 target: url.clone(),
-
                 detail: "invalid standalone HTTP challenge material",
             }));
         }
@@ -244,7 +238,6 @@ fn validate(requirements: &[ValidationRequirement]) -> Result<Requirements, Issu
         {
             return Err(IssueError::from(PublicationError::Material {
                 target: url.clone(),
-
                 detail: "conflicting standalone challenge material",
             }));
         }

@@ -1,6 +1,7 @@
 //! Persisted destination ownership: configuration checks are serialized across certificates.
 use crate::issuance::deployment::{DeploymentBinding, DeploymentTarget};
 use crate::issuance::io_error;
+use crate::issuance::shown;
 use crate::issuance::{
     CertificateName, CliIssueStore, IssueError, managed_file_present, selection,
 };
@@ -24,9 +25,14 @@ impl CliIssueStore {
         let lease =
             tokio::task::spawn_blocking(move || toml_file::lock(&path, LockMode::Exclusive))
                 .await
-                .map_err(|_| crate::issuance::worker(&task_path))?
+                .map_err(|_| crate::issuance::worker(&self.root, &task_path))?
                 .map_err(|error| {
-                    toml_file::lease_error(error, &task_path, LeaseKind::DeploymentConfiguration)
+                    toml_file::lease_error(
+                        error,
+                        &self.root,
+                        &task_path,
+                        LeaseKind::DeploymentConfiguration,
+                    )
                 })?;
         Ok(Arc::new(lease))
     }
@@ -161,14 +167,12 @@ fn managed_state(root: &Path, path: &Path) -> bool {
             .any(|file| path == root.join(file))
 }
 
-pub(super) fn check_conflicts(
-    root: &Path,
-    owner: &CertificateName,
-    binding: &DeploymentBinding,
-) -> Result<(), IssueError> {
+/// The binding's resolved destinations, refusing duplicates and managed state.
+fn wanted_paths(root: &Path, binding: &DeploymentBinding) -> Result<HashSet<PathBuf>, IssueError> {
     let invalid = |detail: String| super::invalid(&binding.id, detail);
     let root_path = fs::canonicalize(root).map_err(|_| {
         io_error(
+            root,
             root,
             StoreFile::Catalog,
             "cannot resolve the data directory",
@@ -187,6 +191,16 @@ pub(super) fn check_conflicts(
             return Err(invalid(format!("duplicate destination {}", path.display())));
         }
     }
+    Ok(wanted)
+}
+
+pub(super) fn check_conflicts(
+    root: &Path,
+    owner: &CertificateName,
+    binding: &DeploymentBinding,
+) -> Result<(), IssueError> {
+    let invalid = |detail: String| super::invalid(&binding.id, detail);
+    let wanted = wanted_paths(root, binding)?;
     let password_file = match &binding.target {
         DeploymentTarget::Files {
             pkcs12_password_file: Some(path),
@@ -204,22 +218,36 @@ pub(super) fn check_conflicts(
     }
     let catalog = root.join("certs");
     for (index, item) in fs::read_dir(&catalog)
-        .map_err(|_| io_error(&catalog, StoreFile::Catalog, "cannot enumerate entries"))?
+        .map_err(|_| {
+            io_error(
+                root,
+                &catalog,
+                StoreFile::Catalog,
+                "cannot enumerate entries",
+            )
+        })?
         .enumerate()
     {
         if index >= 1024 {
             return Err(IssueError::from(CertStoreError::Limit {
                 limit: StoreLimit::Scan,
-                path: catalog,
+                path: shown(root, &catalog),
             }));
         }
         let item =
-            item.map_err(|_| io_error(&catalog, StoreFile::Catalog, "cannot read an entry"))?;
+            item.map_err(|_| io_error(root, &catalog, StoreFile::Catalog, "cannot read an entry"))?;
         if !item
             .file_type()
-            .map_err(|_| io_error(&catalog, StoreFile::Catalog, "cannot inspect an entry"))?
+            .map_err(|_| {
+                io_error(
+                    root,
+                    &catalog,
+                    StoreFile::Catalog,
+                    "cannot inspect an entry",
+                )
+            })?
             .is_dir()
-            || !managed_file_present(&item.path().join("cert.toml"))?
+            || !managed_file_present(root, &item.path().join("cert.toml"))?
         {
             continue;
         }

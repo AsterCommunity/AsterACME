@@ -58,14 +58,14 @@ async fn released_plan_ttls_read_as_service_default_or_seconds_and_keep_their_in
 
 #[tokio::test]
 async fn null_plan_ttl_is_rejected_with_the_journal_field_named() {
-    let (_f, path) = released_journal("null").await;
+    let (f, path) = released_journal("null").await;
     let error = read_journal(&path).unwrap_err();
     assert!(
         matches!(
             &error,
             aster_acme::issuance::IssueError::Store(
                 aster_acme::storage::issuance::CertStoreError::NullPublicationTtl { path: saved }
-            ) if *saved == path
+            ) if *saved == crate::issuance::tests::shown(&f, &path)
         ),
         "{error:?}"
     );
