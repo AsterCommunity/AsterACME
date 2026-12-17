@@ -1,9 +1,9 @@
 //! Deployment checkpoint: leased file operations, not business policy.
 use crate::issuance::deployment::{DeploymentBinding, DeploymentSession};
-use crate::issuance::{
-    CertificateName, CliIssueStore, IssueError, failure, selection, write_selection,
-};
+use crate::issuance::{CertificateName, CliIssueStore, IssueError, selection, write_selection};
+use crate::issuance::{data_dir, shown};
 use aster_acme::deployment::DeploymentPhase;
+use aster_acme::storage::issuance::{CertStoreError, StaleState};
 
 impl CliIssueStore {
     /// Retain the current issued generation for later deployment without loading secrets.
@@ -23,6 +23,7 @@ impl CliIssueStore {
         let name = name.clone();
         let id = id.to_owned();
         let generation = generation.to_owned();
+        let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
             let _lease = lease;
             let mut config = selection(&slot)?;
@@ -31,9 +32,10 @@ impl CliIssueStore {
                 || !record.deployment_eligible()
                 || record.generation_name() != generation
             {
-                return Err(failure(
-                    "in_use changed before deployment intent could be saved",
-                ));
+                return Err(IssueError::from(CertStoreError::Stale {
+                    state: StaleState::InUse,
+                    path: shown(data_dir(&slot), slot.join("cert.toml")),
+                }));
             }
             let binding = config
                 .cert
@@ -41,7 +43,10 @@ impl CliIssueStore {
                 .iter_mut()
                 .find(|item| item.id == id)
                 .ok_or_else(|| {
-                    failure("deployment binding removed before intent could be saved")
+                    IssueError::from(CertStoreError::Stale {
+                        state: StaleState::DeploymentBinding,
+                        path: shown(data_dir(&slot), slot.join("cert.toml")),
+                    })
                 })?;
             crate::issuance::deployment::configuration::validate_binding(binding)?;
             let mut updated = binding.clone();
@@ -53,7 +58,7 @@ impl CliIssueStore {
             Ok(updated)
         })
         .await
-        .map_err(|_| failure("deployment intent worker failed"))?
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
     }
 }
 
@@ -117,9 +122,10 @@ impl DeploymentSession {
             .last_error
             .clone_from(&self.definition.last_error);
         if configuration != self.definition {
-            return Err(failure(
-                "deployment checkpoint configuration does not match this session",
-            ));
+            return Err(IssueError::from(CertStoreError::Stale {
+                state: StaleState::DeploymentCheckpoint,
+                path: shown(data_dir(&self.slot), self.slot.join("cert.toml")),
+            }));
         }
         self.persist_binding(previous.clone()).await
     }
@@ -135,27 +141,39 @@ impl DeploymentSession {
         let expected = self.definition.clone();
         let stored = updated.clone();
         let lease = self.lease.clone();
+        let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
             let _lease = lease;
             let mut config = selection(&slot)?;
             if config.cert.name != name || config.cert.in_use.as_deref() != Some(operation.as_str())
             {
-                return Err(failure("in_use changed during deployment"));
+                return Err(IssueError::from(CertStoreError::Stale {
+                    state: StaleState::InUse,
+                    path: shown(data_dir(&slot), slot.join("cert.toml")),
+                }));
             }
             let binding = config
                 .cert
                 .deployments
                 .iter_mut()
                 .find(|item| item.id == id)
-                .ok_or_else(|| failure("deployment binding removed during execution"))?;
+                .ok_or_else(|| {
+                    IssueError::from(CertStoreError::Stale {
+                        state: StaleState::DeploymentBinding,
+                        path: shown(data_dir(&slot), slot.join("cert.toml")),
+                    })
+                })?;
             if *binding != expected {
-                return Err(failure("deployment checkpoint changed during execution"));
+                return Err(IssueError::from(CertStoreError::Stale {
+                    state: StaleState::DeploymentCheckpoint,
+                    path: shown(data_dir(&slot), slot.join("cert.toml")),
+                }));
             }
             *binding = stored;
             write_selection(&slot, &config)
         })
         .await
-        .map_err(|_| failure("deployment state worker failed"))??;
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))??;
         self.definition = updated;
         Ok(())
     }
@@ -200,9 +218,10 @@ impl DeploymentSession {
 
     fn check_attempted_generation(&self) -> Result<(), IssueError> {
         if self.definition.generation.as_deref() != Some(self.artifacts.generation.as_str()) {
-            return Err(failure(
-                "deployment checkpoint does not match the selected generation",
-            ));
+            return Err(IssueError::from(CertStoreError::Stale {
+                state: StaleState::DeploymentCheckpoint,
+                path: shown(data_dir(&self.slot), self.slot.join("cert.toml")),
+            }));
         }
         Ok(())
     }

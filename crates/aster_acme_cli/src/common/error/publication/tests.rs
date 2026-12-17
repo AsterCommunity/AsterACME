@@ -76,22 +76,91 @@ fn tls_alpn_listener_failures_name_port_443_and_their_cause() {
     }
 }
 
-#[test]
-fn webroot_failures_keep_the_webroot_and_isolation_guidance() {
-    let (_, message, hint) = rendered(
-        &PublicationError::Webroot {
-            detail: "Permission denied (os error 13)".into(),
+/// One row per variant: the pattern it covers, a failure, the location its
+/// message must name, and the next step its hint must give. The macro builds
+/// an exhaustive `match` from the patterns, so a new variant does not compile
+/// until it has a row here, and each sample must match its own row.
+macro_rules! publication_rows {
+    ($($pattern:pat => ($sample:expr, $location:expr, $step:expr $(,)?);)*) => {
+        fn expected(error: &PublicationError) -> (&'static str, &'static str) {
+            match error {
+                $($pattern => ($location, $step),)*
+            }
         }
-        .into(),
+
+        fn samples() -> Vec<PublicationError> {
+            let samples = vec![$($sample),*];
+            let mut rows = samples.iter();
+            $(assert!(
+                matches!(rows.next(), Some($pattern)),
+                "a row's sample must match its own pattern: {}",
+                stringify!($pattern)
+            );)*
+            samples
+        }
+    };
+}
+
+publication_rows! {
+    PublicationError::Listener { .. } => (
+        PublicationError::Listener {
+            kind: ListenerKind::Standalone,
+            address: ([127, 0, 0, 1], 8080).into(),
+            failure: ListenerFailure::Stopped,
+        },
+        "127.0.0.1:8080",
+        "no other process uses port 8080",
     );
-    assert_eq!(
-        message,
-        "validation publication failed: webroot challenge file failed: Permission denied (os error 13)"
+    PublicationError::Webroot { .. } => (
+        PublicationError::Webroot {
+            path: "/srv/www/.well-known/acme-challenge/token".into(),
+            detail: "Permission denied (os error 13)".into(),
+        },
+        "/srv/www/.well-known/acme-challenge/token",
+        "Inspect /srv/www/.well-known/acme-challenge/token and the webroot file state",
     );
-    assert_eq!(
-        hint,
-        "Inspect the webroot file state and the exact path reported in the error. Retain any isolated cleanup entry until ownership can be verified, then correct the webroot state and retry/resume."
+    PublicationError::Configuration { .. } => (
+        PublicationError::Configuration {
+            field: "solver_config.root",
+            detail: "saved webroot must be absolute",
+        },
+        "solver_config.root",
+        "saved validation setting solver_config.root",
     );
+    PublicationError::Material { .. } => (
+        PublicationError::Material {
+            target: "*.example.com".into(),
+            detail: "TLS-ALPN does not support wildcard identifiers",
+        },
+        "*.example.com",
+        "challenge material for *.example.com. Choose another -c method",
+    );
+    PublicationError::Runtime { .. } => (
+        PublicationError::Runtime {
+            target: "example.com".into(),
+            detail: "TLS-ALPN key generation failed",
+        },
+        "example.com",
+        "cert issue --resume <CERTIFICATE>",
+    );
+    PublicationError::Provider { .. } => (
+        PublicationError::Provider {
+            profile: "cloudflare-prod".into(),
+            detail: "not found".into(),
+        },
+        "'cloudflare-prod'",
+        "provider show 'cloudflare-prod'",
+    );
+}
+
+#[test]
+fn every_publication_failure_names_its_location_and_the_next_step() {
+    for error in samples() {
+        let (location, step) = expected(&error);
+        let (_, message, hint) = rendered(&error.into());
+        assert!(message.contains(location), "{message}");
+        assert!(hint.contains(step), "{message}: {hint}");
+    }
 }
 
 #[test]
@@ -109,7 +178,7 @@ fn provider_profile_failures_name_the_saved_profile() {
     );
     assert_eq!(
         hint,
-        "Inspect provider show 'cloudflare-prod' and the permissions of its private TOML file, then resume the saved request with cert issue --resume <CERTIFICATE>. Publication receipts are retained."
+        "Inspect provider show 'cloudflare-prod' and the permissions of its private TOML file, or create the profile with provider add 'cloudflare-prod'. Then run the command again; a request that was already saved continues with cert issue --resume <CERTIFICATE>."
     );
 }
 

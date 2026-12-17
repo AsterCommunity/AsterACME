@@ -100,7 +100,7 @@ async fn timeout_is_uncertain_survives_reopen_and_is_not_automatically_replayed(
     assert_eq!(saved.phase, DeploymentPhase::ReloadUncertain);
     assert_eq!(saved.attempts, 1);
     std::fs::write(target.join("cert.pem"), b"unchanged").unwrap();
-    let reopened = CliIssueStore::new(fixture.temp.path().into(), Duration::from_millis(100));
+    let reopened = CliIssueStore::new(fixture.temp.path().into());
     let result = fixture.automatic(&reopened).await;
     assert_eq!(result, [saved]);
     assert_eq!(

@@ -1,8 +1,8 @@
 //! Atomic patch of binding configuration; updates never publish files or execute reload.
 use crate::issuance::deployment::{DeploymentBinding, DeploymentPatch, targets, validate_id};
-use crate::issuance::{
-    CertificateName, CliIssueStore, IssueError, failure, selection, write_selection,
-};
+use crate::issuance::{CertificateName, CliIssueStore, IssueError, selection, write_selection};
+use crate::issuance::{data_dir, shown};
+use aster_acme::storage::issuance::{CertStoreError, StoreEntry};
 
 impl CliIssueStore {
     /// Update selected configuration fields under certificate and destination ownership leases.
@@ -22,6 +22,7 @@ impl CliIssueStore {
         let root = self.root.clone();
         let name = name.clone();
         let id = id.to_owned();
+        let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
             let _ownership = ownership;
             let _lease = lease;
@@ -31,7 +32,12 @@ impl CliIssueStore {
                 .deployments
                 .iter_mut()
                 .find(|item| item.id == id)
-                .ok_or_else(|| failure("deployment name not found"))?;
+                .ok_or_else(|| {
+                    IssueError::from(CertStoreError::NotFound {
+                        entry: StoreEntry::Deployment(id.clone()),
+                        path: shown(data_dir(&slot), slot.join("cert.toml")),
+                    })
+                })?;
             let old = binding.clone();
             if let Some(target) = patch.target {
                 binding.target = target;
@@ -61,7 +67,7 @@ impl CliIssueStore {
             Ok(updated)
         })
         .await
-        .map_err(|_| failure("deployment update worker failed"))?
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
     }
 }
 

@@ -1,6 +1,7 @@
 //! Advisory TXT report rendering; resolver and budget are owned by the library.
 use crate::commands::cert::progress::Progress;
 use crate::common::output::MessageKind;
+use aster_acme::issuance::PublicationError;
 use aster_acme::{
     issuance::{IssueError, ValidationRequirement},
     precheck::Runner,
@@ -53,7 +54,10 @@ async fn observe(
                 .check()
                 .map_or_else(IssueError::from, |()| IssueError::Cancelled),
             aster_acme::precheck::Error::InvalidBudget => {
-                IssueError::InvalidInput("invalid DNS precheck budget")
+                IssueError::from(PublicationError::Configuration {
+                    field: "precheck timeout",
+                    detail: "invalid DNS precheck budget",
+                })
             }
         })?;
     if report

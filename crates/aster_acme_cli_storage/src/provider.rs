@@ -1,12 +1,13 @@
 //! Private, per-profile storage for external and built-in DNS providers.
 
+use crate::toml_file::LockMode;
 use aster_acme::issuance::{IssueError, LeaseKind};
+use aster_acme::storage::issuance::StoreFile;
 use aster_acme_dns::RequestedTtl;
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 const PROFILE_VERSION: u32 = 1;
@@ -167,14 +168,13 @@ impl ProviderProfile {
 #[derive(Debug, Clone)]
 pub struct ProviderProfileStore {
     root: PathBuf,
-    lock_timeout: Duration,
 }
 
 impl ProviderProfileStore {
     /// Construct a provider profile store below the common data directory.
     #[must_use]
-    pub const fn new(root: PathBuf, lock_timeout: Duration) -> Self {
-        Self { root, lock_timeout }
+    pub const fn new(root: PathBuf) -> Self {
+        Self { root }
     }
 
     /// Acquire a shared registry lease before creating or executing certificate references.
@@ -184,24 +184,20 @@ impl ProviderProfileStore {
     /// unsafe lock files and I/O failures remain storage errors.
     pub async fn lease(&self) -> Result<ProviderLease, IssueError> {
         let root = self.root.clone();
-        let timeout = self.lock_timeout;
         tokio::task::spawn_blocking(move || {
-            catalog_lock(&root, timeout, true)
+            let path = registry_lock_path(&root).map_err(crate::issuance::file_error(
+                &root,
+                root.join(".locks/providers"),
+                StoreFile::Lock,
+            ))?;
+            crate::toml_file::lock(&path, LockMode::Shared)
                 .map(|lease| ProviderLease { _lease: lease })
                 .map_err(|error| {
-                    if error.kind() == io::ErrorKind::TimedOut {
-                        IssueError::LeaseUnavailable(LeaseKind::ProviderRegistry)
-                    } else {
-                        IssueError::Store(crate::account::store_error(&error.to_string()))
-                    }
+                    crate::toml_file::lease_error(error, &root, &path, LeaseKind::ProviderRegistry)
                 })
         })
         .await
-        .map_err(|_| {
-            IssueError::Store(crate::account::store_error(
-                "provider registry lock worker failed",
-            ))
-        })?
+        .map_err(|_| crate::issuance::worker(&self.root, &self.root))?
     }
 
     /// Edit the latest profile under the registry and per-profile locks.
@@ -214,10 +210,9 @@ impl ProviderProfileStore {
     ) -> io::Result<ProviderProfile> {
         validate_name(&name)?;
         let root = self.root.clone();
-        let timeout = self.lock_timeout;
         tokio::task::spawn_blocking(move || {
-            let _catalog = catalog_lock(&root, timeout, false)?;
-            let _lease = profile_lock(&root, &name, timeout)?;
+            let _catalog = catalog_lock(&root)?;
+            let _lease = profile_lock(&root, &name)?;
             let path = profile_path(&root, &name)?;
             let mut profile = read_profile(&path)?;
             edit(&mut profile)?;
@@ -235,11 +230,10 @@ impl ProviderProfileStore {
         validate_name(&name)?;
         profile.validate()?;
         let root = self.root.clone();
-        let timeout = self.lock_timeout;
         tokio::task::spawn_blocking(move || {
-            let _catalog = catalog_lock(&root, timeout, false)?;
+            let _catalog = catalog_lock(&root)?;
             let path = profile_path(&root, &name)?;
-            let _lease = profile_lock(&root, &name, timeout)?;
+            let _lease = profile_lock(&root, &name)?;
             ensure_profile_directory(&root)?;
             match read_profile(&path) {
                 Ok(_) => {
@@ -263,9 +257,8 @@ impl ProviderProfileStore {
     pub async fn get(&self, name: String) -> io::Result<ProviderProfile> {
         validate_name(&name)?;
         let root = self.root.clone();
-        let timeout = self.lock_timeout;
         tokio::task::spawn_blocking(move || {
-            let _lease = profile_lock(&root, &name, timeout)?;
+            let _lease = profile_lock(&root, &name)?;
             let path = profile_path(&root, &name)?;
             read_profile(&path)
         })
@@ -297,10 +290,9 @@ impl ProviderProfileStore {
         validate_name(&name)?;
         profile.validate()?;
         let root = self.root.clone();
-        let timeout = self.lock_timeout;
         tokio::task::spawn_blocking(move || {
-            let _catalog = catalog_lock(&root, timeout, false)?;
-            let _lease = profile_lock(&root, &name, timeout)?;
+            let _catalog = catalog_lock(&root)?;
+            let _lease = profile_lock(&root, &name)?;
             let path = profile_path(&root, &name)?;
             read_profile(&path)?;
             write_profile(&path, &profile)
@@ -315,10 +307,9 @@ impl ProviderProfileStore {
     pub async fn remove(&self, name: String) -> io::Result<()> {
         validate_name(&name)?;
         let root = self.root.clone();
-        let timeout = self.lock_timeout;
         tokio::task::spawn_blocking(move || {
-            let _catalog = catalog_lock(&root, timeout, false)?;
-            let _lease = profile_lock(&root, &name, timeout)?;
+            let _catalog = catalog_lock(&root)?;
+            let _lease = profile_lock(&root, &name)?;
             let path = profile_path(&root, &name)?;
             read_profile(&path)?;
             if crate::issuance::provider_referenced(&root, &name)? {
@@ -335,42 +326,13 @@ impl ProviderProfileStore {
     }
 }
 
-fn catalog_lock(
-    root: &Path,
-    timeout: Duration,
-    shared: bool,
-) -> io::Result<crate::toml_file::FileLease> {
-    if timeout.is_zero() || timeout > Duration::from_secs(300) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid provider lock timeout",
-        ));
-    }
-    let path =
-        crate::toml_file::object_lock(root, crate::toml_file::ObjectKind::Provider, ".registry")
-            .map_err(|_| io::Error::other("cannot prepare provider registry lock"))?;
-    let file = crate::toml_file::open_lock(&path)?;
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        let result = if shared {
-            file.try_lock_shared()
-        } else {
-            file.try_lock()
-        };
-        match result {
-            Ok(()) => return Ok(crate::toml_file::FileLease(file)),
-            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "provider registry is busy",
-                ));
-            }
-            Err(_) => return Err(io::Error::other("cannot lock provider registry")),
-        }
-    }
+fn registry_lock_path(root: &Path) -> Result<PathBuf, crate::state_file::FileError> {
+    crate::toml_file::object_lock(root, crate::toml_file::ObjectKind::Provider, ".registry")
+}
+
+fn catalog_lock(root: &Path) -> io::Result<crate::toml_file::FileLease> {
+    let path = registry_lock_path(root)?;
+    Ok(crate::toml_file::lock(&path, LockMode::Exclusive)?)
 }
 
 fn validate_name(name: &str) -> io::Result<()> {
@@ -398,21 +360,16 @@ fn profile_path(root: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(root.join("providers").join(format!("{name}.toml")))
 }
 
-fn profile_lock(
-    root: &Path,
-    name: &str,
-    timeout: Duration,
-) -> io::Result<crate::toml_file::FileLease> {
-    let path = crate::toml_file::object_lock(root, crate::toml_file::ObjectKind::Provider, name)
-        .map_err(|_| io::Error::other("cannot prepare provider profile lock"))?;
-    crate::toml_file::lock(&path, timeout)
+fn profile_lock(root: &Path, name: &str) -> io::Result<crate::toml_file::FileLease> {
+    let path = crate::toml_file::object_lock(root, crate::toml_file::ObjectKind::Provider, name)?;
+    Ok(crate::toml_file::lock(&path, LockMode::Exclusive)?)
 }
 
 fn ensure_profile_directory(root: &Path) -> io::Result<()> {
-    crate::toml_file::durable_private_dir(root)
-        .map_err(|_| io::Error::other("cannot prepare data directory"))?;
-    crate::toml_file::durable_private_dir(&root.join("providers"))
-        .map_err(|_| io::Error::other("cannot prepare provider profile directory"))
+    crate::toml_file::durable_private_dir(root)?;
+    Ok(crate::toml_file::durable_private_dir(
+        &root.join("providers"),
+    )?)
 }
 
 fn read_profile(path: &Path) -> io::Result<ProviderProfile> {
@@ -436,7 +393,7 @@ fn write_profile(path: &Path, profile: &ProviderProfile) -> io::Result<()> {
             "provider profile exceeds size limit",
         ));
     }
-    crate::toml_file::atomic_write(path, text.as_bytes())
+    Ok(crate::state_file::atomic_write(path, text.as_bytes())?)
 }
 
 fn list_names(root: &Path) -> io::Result<Vec<String>> {
@@ -444,9 +401,7 @@ fn list_names(root: &Path) -> io::Result<Vec<String>> {
     if !directory.exists() {
         return Ok(Vec::new());
     }
-    crate::toml_file::ensure_real_dir(&directory).map_err(|_| {
-        io::Error::new(io::ErrorKind::PermissionDenied, "unsafe provider directory")
-    })?;
+    crate::state_file::ensure_directory(&directory)?;
     let mut names = Vec::new();
     for entry in fs::read_dir(&directory)? {
         let entry = entry?;

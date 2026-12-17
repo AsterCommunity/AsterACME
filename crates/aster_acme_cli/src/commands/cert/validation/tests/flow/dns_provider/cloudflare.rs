@@ -6,7 +6,7 @@ use crate::commands::cert::validation::{
     tests::flow::dns_provider::{controls, run},
     tests::progress,
 };
-use aster_acme::issuance::{IssueError, IssueOutcome};
+use aster_acme::issuance::{IssueError, IssueOutcome, PublicationError};
 use aster_acme_dns::{
     ProviderContext, ProviderExecution,
     backend::{BackendConfig, BackendSettings},
@@ -30,6 +30,19 @@ const DIFFERS: &str =
     "DNS provider backend or remote scope differs from saved certificate definition";
 const CHANGED: &str = "DNS provider backend or remote scope changed before request creation";
 const RECORD: &str = "11111111111111111111111111111111";
+
+/// A changed binding names the saved field and the step that found it.
+#[track_caller]
+fn assert_binding_refused<T>(result: &Result<T, IssueError>, expected: &str) {
+    assert!(matches!(
+        result,
+        Err(IssueError::Publication(PublicationError::Configuration {
+            field: "solver_config.backend_binding",
+            detail,
+        })) if *detail == expected
+    ));
+}
+
 #[derive(Default)]
 struct Cloud {
     remote: Mutex<BTreeMap<String, Value>>,
@@ -277,10 +290,8 @@ async fn native_provider_survives_lost_response_and_restart_then_validates_and_c
 #[tokio::test]
 async fn saved_definition_allows_token_rotation_but_rejects_backend_or_zone_changes() {
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
-    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        fixture.temp.path().into(),
-        Duration::from_secs(1),
-    );
+    let store =
+        aster_acme_cli_storage::provider::ProviderProfileStore::new(fixture.temp.path().into());
     let profile = aster_acme_cli_storage::provider::ProviderProfile::builtin(
         BACKEND_ID.into(),
         custom(),
@@ -347,16 +358,16 @@ async fn saved_definition_allows_token_rotation_but_rejects_backend_or_zone_chan
         })
         .await
         .unwrap();
-    assert!(matches!(
-        crate::commands::cert::validation::provider::provider_adapter(
+    assert_binding_refused(
+        &crate::commands::cert::validation::provider::provider_adapter(
             &record,
             fixture.temp.path(),
             progress(),
-            aster_acme_dns_http::ForgeDnsHttp::default()
+            aster_acme_dns_http::ForgeDnsHttp::default(),
         )
         .await,
-        Err(IssueError::InvalidInput(DIFFERS))
-    ));
+        DIFFERS,
+    );
     let executable = std::env::current_exe().unwrap();
     store
         .edit("native".into(), move |profile| {
@@ -366,25 +377,23 @@ async fn saved_definition_allows_token_rotation_but_rejects_backend_or_zone_chan
         })
         .await
         .unwrap();
-    assert!(matches!(
-        crate::commands::cert::validation::provider::provider_adapter(
+    assert_binding_refused(
+        &crate::commands::cert::validation::provider::provider_adapter(
             &record,
             fixture.temp.path(),
             progress(),
-            aster_acme_dns_http::ForgeDnsHttp::default()
+            aster_acme_dns_http::ForgeDnsHttp::default(),
         )
         .await,
-        Err(IssueError::InvalidInput(DIFFERS))
-    ));
+        DIFFERS,
+    );
 }
 
 #[tokio::test]
 async fn provider_binding_validation_preserves_domain_targets_and_rejects_identity_drift() {
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
-    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        fixture.temp.path().into(),
-        Duration::from_secs(1),
-    );
+    let store =
+        aster_acme_cli_storage::provider::ProviderProfileStore::new(fixture.temp.path().into());
     store
         .add(
             "native".into(),
@@ -413,34 +422,34 @@ async fn provider_binding_validation_preserves_domain_targets_and_rejects_identi
 
     let mut bad_binding = saved.clone();
     bad_binding["backend_binding"] = json!("different-account");
-    assert!(matches!(
-        crate::commands::cert::validation::provider::validate_provider_binding(
+    assert_binding_refused(
+        &crate::commands::cert::validation::provider::validate_provider_binding(
             &bad_binding,
-            fixture.temp.path()
+            fixture.temp.path(),
         )
         .await,
-        Err(IssueError::InvalidInput(CHANGED))
-    ));
+        CHANGED,
+    );
     let mut bad_backend = saved.clone();
     bad_backend["backend_id"] = json!("com.astercosm.acme.adpp");
-    assert!(matches!(
-        crate::commands::cert::validation::provider::validate_provider_binding(
+    assert_binding_refused(
+        &crate::commands::cert::validation::provider::validate_provider_binding(
             &bad_backend,
-            fixture.temp.path()
+            fixture.temp.path(),
         )
         .await,
-        Err(IssueError::InvalidInput(CHANGED))
-    ));
+        CHANGED,
+    );
     let mut bad_version = saved.clone();
     bad_version["backend_config_version"] = json!(99);
-    assert!(matches!(
-        crate::commands::cert::validation::provider::validate_provider_binding(
+    assert_binding_refused(
+        &crate::commands::cert::validation::provider::validate_provider_binding(
             &bad_version,
-            fixture.temp.path()
+            fixture.temp.path(),
         )
         .await,
-        Err(IssueError::InvalidInput(CHANGED))
-    ));
+        CHANGED,
+    );
     let mut changed_targets = saved.clone();
     changed_targets["dns_targets"] = json!({"example.com":"verify.other.net."});
     crate::commands::cert::validation::provider::validate_provider_binding(
@@ -454,10 +463,8 @@ async fn provider_binding_validation_preserves_domain_targets_and_rejects_identi
 #[tokio::test]
 async fn provider_binding_validation_rejects_malformed_and_missing_profiles() {
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
-    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        fixture.temp.path().into(),
-        Duration::from_secs(1),
-    );
+    let store =
+        aster_acme_cli_storage::provider::ProviderProfileStore::new(fixture.temp.path().into());
     store
         .add(
             "native".into(),
@@ -514,10 +521,8 @@ async fn provider_binding_validation_rejects_malformed_and_missing_profiles() {
 #[tokio::test]
 async fn provider_adapter_rejects_mapping_profile_and_saved_backend_boundaries() {
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
-    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        fixture.temp.path().into(),
-        Duration::from_secs(1),
-    );
+    let store =
+        aster_acme_cli_storage::provider::ProviderProfileStore::new(fixture.temp.path().into());
     store
         .add(
             "native".into(),
@@ -646,10 +651,8 @@ async fn provider_cleanup_rejects_records_saved_for_a_different_solver() {
 #[tokio::test]
 async fn provider_adapter_rejects_unknown_profiles_and_invalid_saved_profile_limits() {
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
-    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        fixture.temp.path().into(),
-        Duration::from_secs(1),
-    );
+    let store =
+        aster_acme_cli_storage::provider::ProviderProfileStore::new(fixture.temp.path().into());
     let profile = aster_acme_cli_storage::provider::ProviderProfile::builtin(
         BACKEND_ID.into(),
         custom(),
@@ -696,10 +699,8 @@ async fn provider_adapter_rejects_unknown_profiles_and_invalid_saved_profile_lim
 #[tokio::test]
 async fn new_request_provider_binding_rejects_profile_drift_and_accepts_pinned_targets() {
     let fixture = Fixture::new(ValidationMethod::DnsProvider).await;
-    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        fixture.temp.path().into(),
-        Duration::from_secs(1),
-    );
+    let store =
+        aster_acme_cli_storage::provider::ProviderProfileStore::new(fixture.temp.path().into());
     store
         .add(
             "native".into(),

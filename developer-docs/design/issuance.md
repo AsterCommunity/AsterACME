@@ -42,7 +42,7 @@ catalog 已选择但 journal 仍为 `Downloading` 的世代，在显式恢复和
 
 库 `aster_acme::precheck::Runner` 为显式调用的检查器提供每阶段默认5秒预算、取消和整体deadline，返回带输入索引的结构化Report；本地超时保留完成项，并标记TimedOut/NotChecked。检查器由应用注入：HTTP归aster_acme的precheck-http，CAA/TXT归validation的precheck-caa/precheck-dns。CLI `cert/precheck/{caa,dns,validation}` 仅负责调用时机和展示；solver负责发布材料，CAA不会成为签发状态或执行资格。普通不匹配、解析错误和本地超时只提示，CA最终检查；JSON仍只输出既有业务报告，不夹杂人类预检日志。
 
-系统DNS初始化由`validation::resolver::system`统一处理，`InitializationError`区分读取系统配置与构造解析器，并通过Error::source保留Hickory原始错误。`Txt::system`和`SystemLookup::new`直接返回该类型；通用`Failure::Unavailable { reason }`把原因带入CAA报告，不再将缺少CA身份与解析器失败混为一谈。CLI按原有输出边界转义后显示具体原因，JSON仍不输出人类预检日志；`Failure`携带String后使用Clone而非Copy。
+系统DNS初始化由`validation::resolver::system`统一处理，`InitializationError`区分读取系统配置与构造解析器，并通过Error::source保留Hickory原始错误。`Txt::system`和`SystemLookup::new`直接返回该类型；`Failure::Unavailable(Unavailability)`区分CA未公布caaIdentities与解析器不可用，`Failure::LookupFailed { cause, detail }`保留失败步骤类别（名称校验、DNS查询、HTTP请求），脱敏原因只用于展示。CLI按原有输出边界转义后显示具体原因，JSON仍不输出人类预检日志；`Failure`携带String后使用Clone而非Copy。
 
 仅保留诊断，不vendor、patch或重写Hickory：不移除IPv6接口标识、不跳过失败的nameserver、不添加公共DNS回退，也不修改系统配置。macOS带`%en0`的地址若被当前Hickory拒绝，预检会明确报告`cannot load system DNS configuration: ... invalid IP address syntax`，仍由CA独立验证。
 

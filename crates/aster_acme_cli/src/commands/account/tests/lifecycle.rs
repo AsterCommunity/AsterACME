@@ -12,7 +12,6 @@ async fn remove_requires_confirmation_clears_matching_default_and_never_connects
     use crate::commands::account::{args::RemoveArgs, execute, render};
     use aster_acme::storage::account::AccountKeyStore;
     use aster_acme_cli_storage::account::CliAccountStore;
-    use std::time::Duration;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let ca = AcmeUrl::new(&format!(
         "https://{}/directory",
@@ -28,7 +27,7 @@ async fn remove_requires_confirmation_clears_matching_default_and_never_connects
     )
     .await
     .unwrap();
-    let store = CliAccountStore::open(temp.path(), "personal", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "personal").unwrap();
     store
         .signer(&ca, "personal", KeyAccess::Create(None))
         .await
@@ -84,7 +83,7 @@ async fn remove_requires_confirmation_clears_matching_default_and_never_connects
         None
     );
     assert!(
-        tokio::time::timeout(Duration::from_millis(30), listener.accept())
+        tokio::time::timeout(std::time::Duration::from_millis(30), listener.accept())
             .await
             .is_err()
     );
@@ -96,7 +95,6 @@ async fn deactivate_requires_confirmation_and_retains_identity_on_discovery_fail
     use aster_acme::storage::account::{AccountKeyStore, AccountStore};
 
     use aster_acme_cli_storage::account::CliAccountStore;
-    use std::time::Duration;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let ca = AcmeUrl::new(&format!(
         "https://{}/directory",
@@ -105,7 +103,7 @@ async fn deactivate_requires_confirmation_and_retains_identity_on_discovery_fail
     .unwrap();
     let temp = tempfile::tempdir().unwrap();
     crate::config::load(temp.path()).await.unwrap();
-    let store = CliAccountStore::open(temp.path(), "default", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "default").unwrap();
     let thumb = store
         .signer(&ca, "default", KeyAccess::Create(None))
         .await
@@ -161,15 +159,16 @@ async fn deactivate_requires_confirmation_and_retains_identity_on_discovery_fail
         before
     );
     assert!(
-        tokio::time::timeout(Duration::from_millis(30), listener.accept())
+        tokio::time::timeout(std::time::Duration::from_millis(30), listener.accept())
             .await
             .is_err()
     );
     let peer = tokio::spawn(async move {
-        let (stream, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
-            .await
-            .unwrap()
-            .unwrap();
+        let (stream, _) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
         drop(stream);
     });
     assert!(
@@ -194,10 +193,9 @@ async fn confirmed_deactivation_is_local_and_cannot_be_switched_to_active_use() 
     use aster_acme::storage::account::{AccountKeyStore, AccountStore};
 
     use aster_acme_cli_storage::account::CliAccountStore;
-    use std::time::Duration;
     let ca = AcmeUrl::new("https://unreachable.invalid/directory").unwrap();
     let temp = tempfile::tempdir().unwrap();
-    let store = CliAccountStore::open(temp.path(), "old", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "old").unwrap();
     let thumb = store
         .signer(&ca, "old", KeyAccess::Create(None))
         .await
@@ -269,8 +267,7 @@ async fn confirmed_rotation_is_committed_locally_even_when_directory_is_unreacha
     use aster_acme_cli_storage::account::CliAccountStore;
     let temp = tempfile::tempdir().unwrap();
     let directory = AcmeUrl::new("https://127.0.0.1:1/directory").unwrap();
-    let store =
-        CliAccountStore::open(temp.path(), "work", std::time::Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "work").unwrap();
     let key = store
         .signer(&directory, "work", KeyAccess::Create(None))
         .await

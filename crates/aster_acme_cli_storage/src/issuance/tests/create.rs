@@ -56,19 +56,32 @@ async fn names_generations_locks_and_material_tampering_have_explicit_boundaries
         .await
         .unwrap();
     let record = first.record().await.unwrap();
+    // An open session holds the certificate lease for its whole lifetime.
+    let lock = toml_file::object_lock(
+        &fixture.store.root,
+        toml_file::ObjectKind::Certificate,
+        record.name.as_str(),
+    )
+    .unwrap();
+    // Exclusive: even a shared reader cannot take it.
+    assert_eq!(
+        toml_file::round(
+            &toml_file::open_lock(&lock).unwrap(),
+            toml_file::LockMode::Shared
+        ),
+        Ok(toml_file::Round::Held)
+    );
+    // A renewal waits for the open session's lease and proceeds once it is dropped.
+    let name = request().name;
+    let mut renewal = Box::pin(fixture.store.renew(&name, &fixture.account));
     assert!(
-        fixture
-            .store
-            .open(&record.name, &record.operation_id)
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut renewal)
             .await
-            .is_err()
+            .is_err(),
+        "a renewal must wait for the open session"
     );
     drop(first);
-    let second = fixture
-        .store
-        .renew(&request().name, &fixture.account)
-        .await
-        .unwrap();
+    let second = renewal.await.unwrap();
     assert_ne!(
         record.operation_id,
         second.record().await.unwrap().operation_id
@@ -389,10 +402,7 @@ async fn new_managed_name_is_exclusive_and_duplicate_new_issue_preserves_definit
 #[tokio::test]
 async fn concurrent_new_issue_claims_exactly_one_managed_name_under_the_certificate_lock() {
     let fixture = fixture().await;
-    let store = Arc::new(CliIssueStore::new(
-        fixture.temp.path().into(),
-        Duration::from_secs(3),
-    ));
+    let store = Arc::new(CliIssueStore::new(fixture.temp.path().into()));
     let mut handles = Vec::new();
     for _ in 0..2 {
         let store = store.clone();

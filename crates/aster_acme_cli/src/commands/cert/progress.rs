@@ -65,7 +65,7 @@ impl IssueObserver for Progress {
             return;
         }
         let (level, message) = match event {
-            IssueEvent::CreatingOrder { method, solver_id } => (MessageKind::Info, format!("Creating ACME order using {solver_id} ({})", method.name())),
+            IssueEvent::CreatingOrder { method, solver_id } => (MessageKind::Info, format!("Creating ACME order using {solver_id} ({})", crate::common::output::challenge_label(*method))),
             IssueEvent::OrderCreated { url } => (
                 MessageKind::Success,
                 format!("Order created: {}", url.as_str()),
@@ -108,7 +108,7 @@ format!("Authorization {identifier}: {status}"),
             ),
             IssueEvent::PublicationReady { method } => (
                 MessageKind::Info,
-                format!("{} publication ready; the CA will verify domain control", method.name()),
+                format!("{} publication ready; the CA will verify domain control", crate::common::output::challenge_label(*method)),
             ),
             IssueEvent::CleanupPending => (MessageKind::Warning, "Validation cleanup remains pending. The saved CA outcome is retained; inspect the publication files.".into()),
             IssueEvent::ValidationSubmitted { identifier } => (
@@ -135,13 +135,12 @@ format!("Authorization {identifier}: {status}"),
             IssueEvent::ChainSelectionUnavailable {
                 requested,
                 using,
-                ambiguous,
+                reason,
             } => (
                 MessageKind::Warning,
-                if *ambiguous {
-                    format!("Preferred certificate chain is ambiguous: {requested}; using CA default {using}")
-                } else {
-                    format!("Preferred certificate chain unavailable: {requested}; using CA default {using}")
+                match reason {
+                    aster_acme::issuance::ChainFallbackReason::Ambiguous => format!("Preferred certificate chain is ambiguous: {requested}; using CA default {using}"),
+                    aster_acme::issuance::ChainFallbackReason::Unavailable => format!("Preferred certificate chain unavailable: {requested}; using CA default {using}"),
                 },
             ),
             IssueEvent::ChainSelected { chain } => (

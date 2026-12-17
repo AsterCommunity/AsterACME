@@ -3,6 +3,7 @@ mod alpha4_receipt;
 mod artifacts;
 mod chain;
 mod cleanup;
+mod corrupt_state;
 mod create;
 mod deployment_checkpoint;
 mod failed_removal;
@@ -17,6 +18,8 @@ mod resume;
 mod retry;
 mod revocation;
 mod rfc_errors;
+mod store_errors;
+mod store_triggers;
 mod submission;
 mod workflow;
 use crate::issuance::*;
@@ -37,6 +40,7 @@ use aster_acme_core::{
     account::AccountRecordState, protocol::AccountStatus, workflow::SubmissionState,
 };
 use aster_acme_protocol::{jws::FlattenedJws, url::AcmeUrl};
+use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rcgen::PublicKeyData as _;
@@ -68,9 +72,7 @@ async fn fixture() -> Fixture {
         .mount(&server)
         .await;
     let temp = tempfile::tempdir().unwrap();
-    let accounts =
-        crate::account::CliAccountStore::open(temp.path(), "default", Duration::from_secs(1))
-            .unwrap();
+    let accounts = crate::account::CliAccountStore::open(temp.path(), "default").unwrap();
     let directory = AcmeUrl::new(&format!("{}/directory", server.uri())).unwrap();
     let signer = accounts
         .signer(&directory, "default", KeyAccess::Create(None))
@@ -92,7 +94,7 @@ async fn fixture() -> Fixture {
         )
         .await
         .unwrap();
-    let store = CliIssueStore::new(temp.path().into(), Duration::from_millis(100));
+    let store = CliIssueStore::new(temp.path().into());
     let service = Arc::new(
         IssueService::new(
             Arc::new(client),
@@ -280,6 +282,14 @@ fn assert_current_journal_schema(generation: &Path, intent_saved: bool, has_requ
     assert!(!journal.contains("\nvalidation = "));
     assert_eq!(journal.contains("validation_requirement"), has_requirement);
     assert!(!journal.contains("certificate_not_after"));
+}
+
+/// A store path as failures report it: relative to the fixture's data directory.
+fn shown(fixture: &Fixture, path: impl AsRef<Path>) -> PathBuf {
+    path.as_ref()
+        .strip_prefix(fixture.temp.path())
+        .unwrap()
+        .to_path_buf()
 }
 
 async fn completed_generation(fixture: &Fixture) -> IssueRecord {

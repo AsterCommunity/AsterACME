@@ -44,7 +44,8 @@ impl Check for Txt {
         };
         observe_lookup(self.resolver.txt_lookup(format!("{name}.")).await, value).map_err(|error| {
             Failure::LookupFailed {
-                reason: error.to_string(),
+                cause: aster_acme::precheck::LookupCause::Dns,
+                detail: error.to_string(),
             }
         })
     }

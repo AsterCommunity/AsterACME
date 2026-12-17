@@ -234,6 +234,37 @@ async fn nonce_retry_is_bounded_and_missing_or_invalid_nonce_is_rejected() {
 }
 
 #[tokio::test]
+async fn refused_connections_are_classified_as_connect_failures() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let error = reqwest::Client::new()
+        .get(format!("http://{address}/secret-path"))
+        .send()
+        .await
+        .unwrap_err();
+    // Find the refused connection in the cause chain by type, not by its
+    // locale-dependent operating-system text.
+    let mut source = std::error::Error::source(&error);
+    let refused = loop {
+        let cause = source.expect("the client error carries its I/O cause");
+        if let Some(io) = cause.downcast_ref::<std::io::Error>()
+            && io.kind() == std::io::ErrorKind::ConnectionRefused
+        {
+            break io.to_string();
+        }
+        source = cause.source();
+    };
+    let TransportError::Network(failure) = crate::transport::TransportError::network(error) else {
+        panic!("client failures are network failures");
+    };
+    assert_eq!(failure.kind, crate::transport::NetworkFailureKind::Connect);
+    assert!(!failure.detail.contains("secret-path"), "{failure}");
+    // The cause chain below the client message includes the refused connection.
+    assert!(failure.detail.contains(&refused), "{failure}");
+}
+
+#[tokio::test]
 async fn timeout_does_not_retry_mutations() {
     let (server, client) = server(TransportOptions {
         request_timeout: Duration::from_millis(100),
@@ -252,7 +283,9 @@ async fn timeout_does_not_retry_mutations() {
             b"{}",
         )
         .await;
-    assert!(matches!(result,Err(TransportError::Network(error)) if error.is_timeout()));
+    assert!(
+        matches!(result,Err(TransportError::Network(failure)) if failure.kind == crate::transport::NetworkFailureKind::Timeout)
+    );
     assert_eq!(
         server
             .received_requests()
@@ -657,7 +690,9 @@ async fn shared_pool_keeps_request_deadlines_independent_and_initializes_lazily(
         .await;
     let url = AcmeUrl::new(&format!("{}/slow", server.uri())).unwrap();
     let (short, long) = tokio::join!(first.get(&url), second.get(&url));
-    assert!(matches!(short, Err(TransportError::Network(error)) if error.is_timeout()));
+    assert!(
+        matches!(short, Err(TransportError::Network(failure)) if failure.kind == crate::transport::NetworkFailureKind::Timeout)
+    );
     assert_eq!(long.unwrap().status, StatusCode::OK);
     assert!(pool.0.get().is_some());
 }

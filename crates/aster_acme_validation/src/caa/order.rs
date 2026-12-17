@@ -2,7 +2,10 @@
 use crate::caa::{Caa, Lookup, Report, SystemLookup};
 use aster_acme::{
     issuance::IssueRecord,
-    precheck::{Error, Failure, Observation, Report as StageReport, Runner, order::BeforeOrder},
+    precheck::{
+        Error, Failure, Observation, Report as StageReport, Runner, Unavailability,
+        order::BeforeOrder,
+    },
     solver::ExecutionContext,
 };
 use aster_acme_core::caa::Request;
@@ -51,7 +54,7 @@ impl BeforeOrder for OrderCaa<'_> {
         if directory.meta.caa_identities.is_empty() {
             return Ok(unavailable(
                 dns_slots.len(),
-                "CA directory does not advertise caaIdentities",
+                &Unavailability::CaaIdentitiesNotAdvertised,
             ));
         }
         let system;
@@ -60,7 +63,14 @@ impl BeforeOrder for OrderCaa<'_> {
         } else {
             system = match SystemLookup::new() {
                 Ok(lookup) => lookup,
-                Err(error) => return Ok(unavailable(dns_slots.len(), &error.to_string())),
+                Err(error) => {
+                    return Ok(unavailable(
+                        dns_slots.len(),
+                        &Unavailability::Resolver {
+                            detail: error.to_string(),
+                        },
+                    ));
+                }
             };
             &system
         };
@@ -70,7 +80,6 @@ impl BeforeOrder for OrderCaa<'_> {
                 issuers: &directory.meta.caa_identities,
                 account_uri: Some(record.account_url.as_str()),
                 method: record.challenge.as_str(),
-                wildcard: false,
             },
         );
         let dns_report = self.runner.run(&checker, &names, execution).await?;
@@ -96,14 +105,12 @@ impl BeforeOrder for OrderCaa<'_> {
         Ok(StageReport { observations })
     }
 }
-fn unavailable(count: usize, reason: &str) -> StageReport<Report> {
+fn unavailable(count: usize, reason: &Unavailability) -> StageReport<Report> {
     StageReport {
         observations: (0..count)
             .map(|index| Observation {
                 index,
-                result: Err(Failure::Unavailable {
-                    reason: reason.to_owned(),
-                }),
+                result: Err(Failure::Unavailable(reason.clone())),
             })
             .collect(),
     }

@@ -6,6 +6,9 @@ use crate::{
 };
 use async_trait::async_trait;
 
+mod error;
+pub use error::{CertStoreError, DeploymentStage, StaleState, StoreEntry, StoreFile, StoreLimit};
+
 /// Locked recoverable generation. Blocking persistence must retain its lease on cancellation.
 #[async_trait]
 pub trait IssueSession: Send + Sync {

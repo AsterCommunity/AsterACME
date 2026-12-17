@@ -16,7 +16,7 @@ async fn existing_registration_requires_confirmation_before_any_mutation_or_http
     .unwrap();
     let temp = tempfile::tempdir().unwrap();
     crate::config::load(temp.path()).await.unwrap();
-    let store = CliAccountStore::open(temp.path(), "default", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "default").unwrap();
     store
         .signer(&directory, "default", KeyAccess::Create(None))
         .await
@@ -134,7 +134,7 @@ async fn registration_saves_explicit_contact_before_discovery_failure() {
     peer.await.unwrap();
     let config = crate::config::load(temp.path()).await.unwrap();
     assert_eq!(config.contact, ["you@example.com"]);
-    let store = CliAccountStore::open(temp.path(), "default", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "default").unwrap();
     let thumb = store
         .signer(&directory, "default", KeyAccess::Existing)
         .await

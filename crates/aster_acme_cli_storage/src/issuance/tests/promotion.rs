@@ -1,4 +1,5 @@
 use crate::issuance::tests::*;
+use aster_acme::storage::issuance::{CertStoreError, StaleState};
 
 #[cfg(unix)]
 #[tokio::test]
@@ -172,14 +173,16 @@ async fn no_predecessor_generation_cannot_promote_over_a_later_selected_certific
         .join(attempted.generation_name());
     let leaf = leaf_for(&folder, &attempted.identifiers);
     attempted.phase = IssuancePhase::Completed;
-    assert!(
+    assert!(matches!(
         first
             .complete(&attempted, leaf.as_bytes())
             .await
-            .unwrap_err()
-            .to_string()
-            .contains("stale promotion")
-    );
+            .unwrap_err(),
+        IssueError::Store(CertStoreError::Stale {
+            state: StaleState::InUse,
+            path,
+        }) if path.ends_with("cert.toml")
+    ));
     assert_eq!(
         selection(&fixture.temp.path().join("certs").join(stale.name.as_str()))
             .unwrap()

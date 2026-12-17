@@ -284,7 +284,7 @@ async fn scheduled_renewal_recovers_committed_downloads_before_admission_and_rej
             )
             .await;
         if corrupt {
-            assert!(result.is_err());
+            assert_corrupt_artifacts(result.as_ref().err());
             assert_eq!(
                 read_journal(&journal).unwrap().phase,
                 IssuancePhase::Downloading
@@ -396,7 +396,7 @@ async fn expired_committed_downloads_recover_for_renewal_but_corrupt_artifacts_f
             )
             .await;
         if corrupt {
-            assert!(result.is_err());
+            assert_corrupt_artifacts(result.as_ref().err());
             assert_eq!(
                 read_journal(&journal).unwrap().phase,
                 IssuancePhase::Downloading
@@ -461,4 +461,19 @@ async fn leaf_only_exports_empty_ca_and_failed_artifact_write_keeps_previous_in_
         second.record().await.unwrap().phase,
         IssuancePhase::Completed
     ));
+}
+
+fn assert_corrupt_artifacts(error: Option<&IssueError>) {
+    assert!(
+        matches!(
+            error,
+            Some(IssueError::Store(
+                aster_acme::storage::issuance::CertStoreError::Corrupt {
+                    file: aster_acme::storage::issuance::StoreFile::Artifacts,
+                    ..
+                }
+            ))
+        ),
+        "{error:?}"
+    );
 }

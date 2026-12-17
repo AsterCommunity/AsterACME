@@ -1,9 +1,13 @@
 //! Scoped local certificate removal under the same lease used by issuance and revocation.
+use crate::issuance::read_private;
 use crate::issuance::{
-    CertificateName, CliIssueStore, IssueError, IssueRecord, failure, publication,
-    read_generations, selection, write_selection,
+    CertificateName, CliIssueStore, IssueError, IssueRecord, publication, read_generations,
+    selection, write_selection,
 };
-use crate::toml_file::{FileLease, ensure_real_dir, private_dir, read_private};
+use crate::issuance::{corrupt, file_error, io_error};
+use crate::issuance::{data_dir, journal_data_dir, shown};
+use crate::toml_file::FileLease;
+use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -49,15 +53,29 @@ impl CliIssueStore {
         scope: RemovalScope,
     ) -> Result<CertificateRemoval, IssueError> {
         let slot = self.slot(name);
-        ensure_real_dir(&slot)?;
+        let task_slot = slot.clone();
+        crate::state_file::ensure_directory(&slot).map_err(file_error(
+            data_dir(&slot),
+            &slot,
+            StoreFile::Catalog,
+        ))?;
         let lease = self.lease(name).await?;
         let name = name.clone();
         tokio::task::spawn_blocking(move || {
-            ensure_real_dir(&slot)?;
+            crate::state_file::ensure_directory(&slot).map_err(file_error(
+                data_dir(&slot),
+                &slot,
+                StoreFile::Catalog,
+            ))?;
             ensure_idle(&slot)?;
             let config = selection(&slot)?;
             if config.cert.name != name {
-                return Err(failure("certificate removal identity mismatch"));
+                return Err(corrupt(
+                    data_dir(&slot),
+                    slot.join("cert.toml"),
+                    StoreFile::Configuration,
+                    "the saved name does not match its directory",
+                ));
             }
             let inventory = read_generations(&slot, &name)?;
             let records = select_records(&slot, &inventory, config.cert.in_use.as_deref(), &scope)?;
@@ -87,7 +105,7 @@ impl CliIssueStore {
             })
         })
         .await
-        .map_err(|_| failure("certificate removal preparation worker failed"))?
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
     }
 }
 
@@ -133,49 +151,133 @@ impl CertificateRemoval {
     /// # Errors
     /// Failed cleanup keeps `.removing` to prevent reusing partial material after restart.
     pub async fn remove(self) -> Result<(), IssueError> {
-        if self.records.iter().any(has_pending_dns_cleanup) {
-            return Err(failure(
-                "external DNS cleanup is pending; run provider cleanup before removing its journal",
-            ));
+        if let Some(pending) = self
+            .records
+            .iter()
+            .find(|record| has_pending_dns_cleanup(record))
+        {
+            return Err(IssueError::from(CertStoreError::CleanupPending {
+                path: shown(
+                    data_dir(&self.slot),
+                    self.slot.join(pending.generation_name()),
+                ),
+            }));
         }
-
+        let task_slot = self.slot.clone();
         tokio::task::spawn_blocking(move || {
-            let _lease=self.lease;
-            if self.records.is_empty() && !self.remove_catalog {return Ok(());}
-            let marker=self.slot.join(".removing");
-            fs::create_dir(&marker).map_err(|_|failure("cannot establish certificate removal marker"))?;
-            private_dir(&marker)?;
-            sync_directory(&self.slot)?;
+            let _lease = self.lease;
+            let data = data_dir(&self.slot);
+            if self.records.is_empty() && !self.remove_catalog {
+                return Ok(());
+            }
+            let marker = self.slot.join(".removing");
+            fs::create_dir(&marker).map_err(|_| {
+                io_error(
+                    data,
+                    &marker,
+                    StoreFile::Marker,
+                    "cannot create the removal marker",
+                )
+            })?;
+            crate::state_file::prepare_directory(&marker).map_err(file_error(
+                data,
+                &marker,
+                StoreFile::Marker,
+            ))?;
+            sync_directory(data, &self.slot)?;
             if self.remove_catalog {
-                fs::remove_file(self.slot.join("cert.toml")).map_err(|_|failure("cannot remove certificate catalog; inspect .removing marker"))?;
+                fs::remove_file(self.slot.join("cert.toml")).map_err(|_| {
+                    io_error(
+                        data,
+                        self.slot.join("cert.toml"),
+                        StoreFile::Configuration,
+                        "cannot remove the configuration; the .removing marker is retained",
+                    )
+                })?;
             } else if self.remove_in_use {
-                let mut config=selection(&self.slot)?;
-                config.cert.in_use=None;
-                write_selection(&self.slot,&config)?;
+                let mut config = selection(&self.slot)?;
+                config.cert.in_use = None;
+                write_selection(&self.slot, &config)?;
             }
-            for link in self.links { publication::NATIVE.remove(&link)?; }
-            for file in self.files {fs::remove_file(file).map_err(|_|failure("certificate cleanup incomplete; inspect .removing marker and retained directory"))?;}
-            for record in self.records {
-                let generation=self.slot.join(record.generation_name());
-                match fs::remove_dir(&generation) {
-                    Ok(()) => {},
-                    Err(error) if error.kind()==std::io::ErrorKind::DirectoryNotEmpty => sync_directory(&generation)?,
-                    Err(_) => return Err(failure("certificate generation cleanup incomplete; inspect .removing marker")),
-                }
+            for link in self.links {
+                publication::NATIVE.remove(&link)?;
             }
-            sync_directory(&self.slot)?;
-            fs::remove_dir(marker).map_err(|_|failure("cannot finish certificate removal marker"))?;
-            sync_directory(&self.slot)?;
+            for file in self.files {
+                fs::remove_file(&file).map_err(|_| {
+                    io_error(
+                        data,
+                        &file,
+                        StoreFile::Generation,
+                        "cleanup is incomplete; the .removing marker and directory are retained",
+                    )
+                })?;
+            }
+            remove_generations(&self.slot, &self.records)?;
+            sync_directory(data, &self.slot)?;
+            fs::remove_dir(&marker).map_err(|_| {
+                io_error(
+                    data,
+                    &marker,
+                    StoreFile::Marker,
+                    "cannot remove the removal marker",
+                )
+            })?;
+            sync_directory(data, &self.slot)?;
             if self.remove_catalog {
-                match fs::remove_dir(&self.slot) {
-                    Ok(()) => sync_directory(self.slot.parent().ok_or_else(|| failure("missing certificate parent"))?)?,
-                    Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {},
-                    Err(_) => return Err(failure("certificate files removed but empty directory cleanup failed")),
-                }
+                remove_catalog_directory(&self.slot)?;
             }
             Ok(())
-        }).await.map_err(|_|failure("certificate removal worker failed"))?
+        })
+        .await
+        .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
     }
+}
+
+/// Remove the emptied certificate directory; one still holding unknown files is kept.
+fn remove_catalog_directory(slot: &Path) -> Result<(), IssueError> {
+    let data = data_dir(slot);
+    match fs::remove_dir(slot) {
+        Ok(()) => sync_directory(
+            data,
+            slot.parent().ok_or_else(|| {
+                io_error(
+                    data,
+                    slot,
+                    StoreFile::Catalog,
+                    "the certificate directory has no parent",
+                )
+            })?,
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => Ok(()),
+        Err(_) => Err(io_error(
+            data,
+            slot,
+            StoreFile::Catalog,
+            "files were removed but the empty directory remains",
+        )),
+    }
+}
+
+/// Remove emptied generation directories; one still holding unknown files is kept.
+fn remove_generations(slot: &Path, records: &[IssueRecord]) -> Result<(), IssueError> {
+    for record in records {
+        let generation = slot.join(record.generation_name());
+        match fs::remove_dir(&generation) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                sync_directory(data_dir(slot), &generation)?;
+            }
+            Err(_) => {
+                return Err(io_error(
+                    data_dir(slot),
+                    &generation,
+                    StoreFile::Generation,
+                    "cleanup is incomplete; the .removing marker is retained",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn has_pending_dns_cleanup(record: &IssueRecord) -> bool {
@@ -221,16 +323,27 @@ fn select_records(
             .find(|r| &r.operation_id == id)
             .cloned()
             .map(|r| vec![r])
-            .ok_or_else(|| failure("saved certificate request not found")),
+            .ok_or_else(|| {
+                IssueError::from(CertStoreError::NotFound {
+                    entry: StoreEntry::Request(id.escape_debug().to_string()),
+                    path: shown(data_dir(slot), slot),
+                })
+            }),
         RemovalScope::History => {
             let in_use = in_use
                 .and_then(|id| records.iter().find(|r| r.operation_id == id))
                 .ok_or_else(|| {
-                    failure("no in_use certificate is selected; use an exact request or --all")
+                    IssueError::from(CertStoreError::NotFound {
+                        entry: StoreEntry::InUse,
+                        path: shown(data_dir(slot), slot.join("cert.toml")),
+                    })
                 })?;
             if in_use.unfinished() || !publication::NATIVE.matches(slot, in_use)? {
-                return Err(failure(
-                    "in_use certificate selection is inconsistent; refusing history cleanup",
+                return Err(corrupt(
+                    data_dir(slot),
+                    slot.join("cert.toml"),
+                    StoreFile::Configuration,
+                    "the in_use selection is inconsistent",
                 ));
             }
             Ok(records
@@ -246,11 +359,27 @@ fn artifact_paths(slot: &Path, records: &[IssueRecord]) -> Result<Vec<PathBuf>, 
     let mut files = Vec::new();
     for record in records {
         let generation = slot.join(record.generation_name());
-        private_dir(&generation)?;
-        for entry in fs::read_dir(&generation)
-            .map_err(|_| failure("cannot inspect certificate generation"))?
-        {
-            let entry = entry.map_err(|_| failure("cannot inspect certificate artifact"))?;
+        crate::state_file::prepare_directory(&generation).map_err(file_error(
+            data_dir(slot),
+            &generation,
+            StoreFile::Generation,
+        ))?;
+        for entry in fs::read_dir(&generation).map_err(|_| {
+            io_error(
+                data_dir(slot),
+                &generation,
+                StoreFile::Generation,
+                "cannot inspect the generation",
+            )
+        })? {
+            let entry = entry.map_err(|_| {
+                io_error(
+                    data_dir(slot),
+                    &generation,
+                    StoreFile::Artifacts,
+                    "cannot inspect an artifact",
+                )
+            })?;
             if matches!(
                 entry.file_name().to_str(),
                 Some(
@@ -277,16 +406,24 @@ fn artifact_paths(slot: &Path, records: &[IssueRecord]) -> Result<Vec<PathBuf>, 
 pub(super) fn ensure_idle(slot: &Path) -> Result<(), IssueError> {
     match fs::symlink_metadata(slot.join(".removing")) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Ok(_) => Err(failure("previous certificate cleanup requires inspection")),
-        Err(_) => Err(failure("cannot inspect certificate cleanup marker")),
+        Ok(_) => Err(IssueError::from(CertStoreError::RemovalIncomplete {
+            path: shown(data_dir(slot), slot.join(".removing")),
+        })),
+        Err(_) => Err(io_error(
+            data_dir(slot),
+            slot.join(".removing"),
+            StoreFile::Marker,
+            "cannot inspect the cleanup marker",
+        )),
     }
 }
 
 fn validate_file(path: &Path) -> Result<(), IssueError> {
-    let _bytes = zeroize::Zeroizing::new(
-        read_private(path, 1024 * 1024)
-            .map_err(|_| failure("certificate artifact unsafe; refusing removal"))?,
-    );
+    let _bytes = zeroize::Zeroizing::new(read_private(path, 1024 * 1024).map_err(file_error(
+        journal_data_dir(path),
+        path,
+        StoreFile::Artifacts,
+    ))?);
     Ok(())
 }
 
@@ -308,8 +445,11 @@ fn managed_links(
                     && (filename == "in_use"
                         || filename == format!(".in_use-{}", record.operation_id))
             }) {
-                return Err(failure(
-                    "certificate view does not point to a managed generation",
+                return Err(corrupt(
+                    data_dir(slot),
+                    &path,
+                    StoreFile::View,
+                    "the view does not point to a managed generation",
                 ));
             }
             if selected
@@ -323,7 +463,7 @@ fn managed_links(
     Ok(links)
 }
 
-fn sync_directory(path: &Path) -> Result<(), IssueError> {
+fn sync_directory(data: &Path, path: &Path) -> Result<(), IssueError> {
     crate::state_file::sync_directory(path)
-        .map_err(|_| failure("cannot sync certificate directory after removal"))
+        .map_err(|_| io_error(data, path, StoreFile::Catalog, "cannot sync after removal"))
 }

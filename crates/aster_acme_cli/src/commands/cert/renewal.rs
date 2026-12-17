@@ -17,7 +17,6 @@ use aster_acme::storage::issuance::IssueStore;
 use aster_acme::storage::query::{IssueQuery, IssueView};
 use aster_acme_cli_storage::issuance::CliIssueStore;
 use async_trait::async_trait;
-use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 pub(super) async fn execute(
@@ -26,7 +25,7 @@ pub(super) async fn execute(
 ) -> CliResult<crate::commands::cert::report::CertificateReport> {
     let settings = CliSettings::load(args.run.local.data_dir.as_deref()).await?;
     let run = args.run.input();
-    let store = CliIssueStore::new(settings.data_dir.clone(), Duration::from_secs(5));
+    let store = CliIssueStore::new(settings.data_dir.clone());
     match (
         args.all,
         args.target

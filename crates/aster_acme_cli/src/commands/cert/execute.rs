@@ -10,7 +10,6 @@ use aster_acme::issuance::{CertificateName, IssueRecord, IssueRequest};
 use aster_acme::storage::issuance::IssueStore;
 use aster_acme::storage::query::{IssueQuery, IssueView};
 use aster_acme_cli_storage::issuance::CliIssueStore;
-use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 /// Resolved command-line input of one certificate transaction: `cert issue`
@@ -101,7 +100,7 @@ pub(crate) async fn execute(
             local,
         } => {
             let settings = CliSettings::load(local.data_dir.as_deref()).await?;
-            let store = CliIssueStore::new(settings.data_dir, Duration::from_secs(5));
+            let store = CliIssueStore::new(settings.data_dir);
             let filter = name.as_deref().map(CertificateName::new).transpose()?;
             let records = store
                 .query(IssueQuery {

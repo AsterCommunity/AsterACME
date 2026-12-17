@@ -1,4 +1,5 @@
 use crate::issuance::tests::*;
+use aster_acme::storage::issuance::{CertStoreError, StoreFile};
 
 #[tokio::test]
 async fn certificate_removal_deletes_all_generations_keeps_lock_and_account_without_http() {
@@ -125,16 +126,20 @@ async fn certificate_removal_preserves_extra_content_in_place_and_never_follows_
 }
 
 #[tokio::test]
-async fn removal_drop_missing_target_and_lock_contention_leave_saved_material_unchanged() {
+async fn removal_drop_missing_target_and_lease_exclusion_leave_saved_material_unchanged() {
     let fixture = fixture().await;
     let missing = CertificateName::new("missing.example").unwrap();
-    assert!(
+    assert!(matches!(
         fixture
             .store
             .prepare_removal(&missing, removal::RemovalScope::All)
             .await
-            .is_err()
-    );
+            .err(),
+        Some(IssueError::Store(CertStoreError::Missing {
+            file: StoreFile::Catalog,
+            path,
+        })) if path == shown(&fixture, fixture.store.slot(&missing))
+    ));
     assert!(!fixture.store.slot(&missing).exists());
     let session = fixture
         .store
@@ -147,26 +152,35 @@ async fn removal_drop_missing_target_and_lock_contention_leave_saved_material_un
         .slot(&record.name)
         .join(record.generation_name());
     let key = fs::read(generation.join("private-key.pk8")).unwrap();
-    assert!(
+    let lock = toml_file::object_lock(
+        &fixture.store.root,
+        toml_file::ObjectKind::Certificate,
+        record.name.as_str(),
+    )
+    .unwrap();
+    let held = || {
+        toml_file::round(
+            &toml_file::open_lock(&lock).unwrap(),
+            toml_file::LockMode::Exclusive,
+        )
+    };
+    // Removal and an open session exclude each other through the certificate
+    // lease: removal waits for the session and proceeds once it is dropped.
+    assert_eq!(held(), Ok(toml_file::Round::Held));
+    let mut pending = Box::pin(
         fixture
             .store
-            .prepare_removal(&record.name, removal::RemovalScope::All)
+            .prepare_removal(&record.name, removal::RemovalScope::All),
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut pending)
             .await
-            .is_err()
+            .is_err(),
+        "removal must wait for the open session"
     );
     drop(session);
-    let removal = fixture
-        .store
-        .prepare_removal(&record.name, removal::RemovalScope::All)
-        .await
-        .unwrap();
-    assert!(
-        fixture
-            .store
-            .open(&record.name, &record.operation_id)
-            .await
-            .is_err()
-    );
+    let removal = pending.await.unwrap();
+    assert_eq!(held(), Ok(toml_file::Round::Held));
     drop(removal); // Rejected/cancelled confirmation only releases the lease.
     assert_eq!(fs::read(generation.join("private-key.pk8")).unwrap(), key);
     assert_eq!(
@@ -219,13 +233,42 @@ async fn removal_rejects_unsafe_managed_files_links_and_interrupted_markers_befo
             5 => fs::create_dir(slot.join(".removing")).unwrap(),
             _ => unreachable!(),
         }
-        assert!(
-            fixture
-                .store
-                .prepare_removal(&record.name, removal::RemovalScope::All)
-                .await
-                .is_err()
-        );
+        let error = fixture
+            .store
+            .prepare_removal(&record.name, removal::RemovalScope::All)
+            .await
+            .err()
+            .unwrap();
+        let expected = match case {
+            0..=2 => matches!(
+                &error,
+                IssueError::Store(CertStoreError::Unsafe {
+                    file: StoreFile::Artifacts,
+                    path,
+                }) if *path == shown(&fixture, &key)
+            ),
+            3 => matches!(
+                &error,
+                IssueError::Store(CertStoreError::Corrupt {
+                    file: StoreFile::View,
+                    path,
+                    ..
+                }) if *path == shown(&fixture, slot.join("in_use"))
+            ),
+            4 => matches!(
+                &error,
+                IssueError::Store(CertStoreError::Unsafe {
+                    file: StoreFile::View,
+                    path,
+                }) if *path == shown(&fixture, slot.join("in_use"))
+            ),
+            _ => matches!(
+                &error,
+                IssueError::Store(CertStoreError::RemovalIncomplete { path })
+                    if *path == shown(&fixture, slot.join(".removing"))
+            ),
+        };
+        assert!(expected, "case {case}: {error:?}");
         assert_eq!(fs::read(slot.join("cert.toml")).unwrap(), metadata);
         assert_eq!(fs::read_to_string(&external).unwrap(), "keep");
         assert!(generation.join("operation.toml").is_file());

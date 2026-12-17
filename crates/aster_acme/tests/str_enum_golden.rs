@@ -59,7 +59,7 @@ fn actual() -> Value {
         "KeyAlgorithm": entries(KeyAlgorithm::ALL, |value| Some(value.as_str())),
         "RevocationSigningMethod": entries(RevocationSigningMethod::ALL, |value| Some(value.as_str())),
         "Provider": entries(Provider::ALL, |value| Some(value.as_str())),
-        "ChallengeKind": entries(&challenges, |value| Some(value.name())),
+        "ChallengeKind": entries(&challenges, |value| Some(value.as_str())),
         "SignatureAlgorithm": entries(&signatures, |_| None),
         "ChainFallbackReason": entries(&fallbacks, |_| None),
         "RenewalSource": entries(&sources, |_| None),

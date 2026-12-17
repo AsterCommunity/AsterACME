@@ -7,12 +7,22 @@ fn unavailable_chain_lists_each_candidate_on_its_own_row() {
         context: "Issuance".into(),
         source: Box::new(aster_acme::issuance::IssueError::ChainUnavailable {
             requested: "Missing".into(),
-            available: vec!["CN=Default,O=CA".into(), "CN=Alternate,O=CA\nunsafe".into()],
+            available: ["CN=Default,O=CA", "CN=Alternate,O=CA\nunsafe"]
+                .map(|dn| aster_acme::issuance::ChainIdentity {
+                    dn: dn.into(),
+                    common_name: None,
+                    fingerprint_sha256: "ab".repeat(32),
+                })
+                .into(),
         }),
     };
     let human = render(&error, crate::common::session::Format::plain(false)).unwrap();
+    let fingerprint = "ab".repeat(32);
     assert!(
-        human.contains("\n    - CN=Default,O=CA (CA default)\n    - CN=Alternate,O=CA\\nunsafe\n")
+        human.contains(&format!(
+            "\n    - CN=Default,O=CA — sha256:{fingerprint} (CA default)\n    - CN=Alternate,O=CA\\nunsafe — sha256:{fingerprint}\n"
+        )),
+        "{human}"
     );
     let machine = render(&error, crate::common::session::Format::plain(true)).unwrap();
     let json: serde_json::Value = serde_json::from_str(&machine).unwrap();
@@ -260,4 +270,46 @@ fn cancellation_timeout_and_uncertain_mutations_share_recovery_guidance() {
         assert!(hint.contains("--operation"));
         assert!(hint.contains("Saved validation files"));
     }
+}
+
+#[test]
+fn maintenance_readback_renders_both_causes_with_their_provider_codes_once() {
+    use aster_acme::issuance::IssueError;
+    let provider = || {
+        let mut error = aster_acme_dns::ProviderError::new(
+            aster_acme_dns::ProviderErrorCode::InvalidRequest,
+            "DNS API rejected or did not confirm the request",
+            aster_acme_dns::SideEffect::None,
+        );
+        error.provider_code = Some("Record.Conflict".into());
+        IssueError::DnsProvider(aster_acme_dns::ProviderFailure::Provider(error))
+    };
+    let (message, _) = diagnostic(&provider());
+    assert_eq!(message.matches("provider code: Record.Conflict").count(), 1);
+    let readback = IssueError::MaintenanceReadback {
+        operation: Box::new(provider()),
+        readback: Box::new(IssueError::Store(
+            aster_acme::storage::issuance::CertStoreError::Worker {
+                path: "certs/web".into(),
+            },
+        )),
+    };
+    let (message, _) = diagnostic(&readback);
+    assert_eq!(
+        message.matches("provider code: Record.Conflict").count(),
+        1,
+        "{message}"
+    );
+    assert!(message.contains("latest saved state could not be read"));
+}
+
+#[test]
+fn an_ip_identifier_mismatch_names_the_method_in_its_display_spelling() {
+    let error = aster_acme::issuance::IssueError::IdentifierKindMismatch {
+        method: aster_acme::challenge::ChallengeKind::Dns01,
+    };
+    assert_eq!(error.to_string(), "dns-01 cannot validate IP identifiers");
+    let (message, hint) = diagnostic(&error);
+    assert_eq!(message, "DNS-01 cannot validate IP identifiers.");
+    assert!(hint.unwrap().contains("tls_alpn"));
 }

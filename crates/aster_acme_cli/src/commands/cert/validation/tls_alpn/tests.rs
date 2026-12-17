@@ -49,20 +49,32 @@ async fn rejects_mixed_methods_duplicates_and_wildcards() {
             digest: [2; 32],
         },
     ];
-    assert!(validated_requirements(&duplicate).is_err());
+    assert!(matches!(
+        validated_requirements(&duplicate),
+        Err(aster_acme::issuance::IssueError::Publication(
+            aster_acme::issuance::PublicationError::Material { .. }
+        ))
+    ));
     duplicate.push(ValidationRequirement::Http01 {
         url: "http://example.com/".into(),
         path: "/".into(),
         content: "x".into(),
     });
-    assert!(validated_requirements(&duplicate).is_err());
-    assert!(
+    assert!(matches!(
+        validated_requirements(&duplicate),
+        Err(aster_acme::issuance::IssueError::Publication(
+            aster_acme::issuance::PublicationError::Material { .. }
+        ))
+    ));
+    assert!(matches!(
         validated_requirements(&[ValidationRequirement::TlsAlpn01 {
             identifier: "*.example.com".into(),
             digest: [1; 32]
-        }])
-        .is_err()
-    );
+        }]),
+        Err(aster_acme::issuance::IssueError::Publication(
+            aster_acme::issuance::PublicationError::Material { target, .. }
+        )) if target == "*.example.com"
+    ));
     let solver = TlsAlpn::new(([127, 0, 0, 1], 0).into(), progress());
     assert!(
         solver

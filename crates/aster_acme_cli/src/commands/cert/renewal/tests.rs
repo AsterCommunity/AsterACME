@@ -7,6 +7,7 @@ use aster_acme::issuance::{IssueOutcome, ValidationRequirement};
 use aster_acme::storage::account::KeyAccess;
 use aster_acme::storage::query::IssueQuery;
 use std::cell::RefCell;
+use std::time::Duration;
 
 fn record(name: &str) -> IssueRecord {
     let mut record: IssueRecord = serde_json::from_value(serde_json::json!({
@@ -193,12 +194,8 @@ impl LocalFixture {
         let temp = tempfile::tempdir().unwrap();
         let directory =
             aster_acme_protocol::url::AcmeUrl::new("https://127.0.0.1:1/directory").unwrap();
-        let accounts = aster_acme_cli_storage::account::CliAccountStore::open(
-            temp.path(),
-            "default",
-            Duration::from_secs(1),
-        )
-        .unwrap();
+        let accounts =
+            aster_acme_cli_storage::account::CliAccountStore::open(temp.path(), "default").unwrap();
         let signer = accounts
             .signer(&directory, "default", KeyAccess::Create(None))
             .await
@@ -228,7 +225,7 @@ impl LocalFixture {
         let settings = CliSettings::load(run.local.data_dir.as_deref())
             .await
             .unwrap();
-        let store = CliIssueStore::new(temp.path().into(), Duration::from_millis(100));
+        let store = CliIssueStore::new(temp.path().into());
         Self {
             _temp: temp,
             settings,
@@ -373,7 +370,6 @@ async fn real_transactions_keep_not_due_material_unchanged_skip_unissued_and_con
     let accounts = aster_acme_cli_storage::account::CliAccountStore::open(
         &fixture.settings.data_dir,
         "default",
-        Duration::from_secs(1),
     )
     .unwrap();
     assert!(
@@ -812,7 +808,6 @@ impl LocalFixture {
         let config = if method == ValidationMethod::DnsProvider {
             aster_acme_cli_storage::provider::ProviderProfileStore::new(
                 self.settings.data_dir.clone(),
-                Duration::from_secs(2),
             )
             .add(
                 "test-provider".into(),

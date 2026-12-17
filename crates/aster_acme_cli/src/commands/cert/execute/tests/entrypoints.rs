@@ -7,7 +7,7 @@ use aster_acme::storage::issuance::IssueStore;
 use aster_acme::storage::query::IssueQuery;
 use aster_acme_cli_storage::{account::CliAccountStore, issuance::CliIssueStore};
 use clap::Parser;
-use std::{path::Path, time::Duration};
+use std::path::Path;
 
 fn command(root: &Path, args: &[&str]) -> crate::commands::cert::args::CertCommand {
     let mut words = vec!["aster-acme".to_owned(), "cert".into()];
@@ -24,7 +24,7 @@ fn command(root: &Path, args: &[&str]) -> crate::commands::cert::args::CertComma
 }
 
 async fn seed_account(root: &Path) {
-    let store = CliAccountStore::open(root, "default", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(root, "default").unwrap();
     // Production CLI rejects plain HTTP before contacting this loopback address.
     let directory = aster_acme_protocol::url::AcmeUrl::new("http://127.0.0.1:1/directory").unwrap();
     let signer = store
@@ -45,7 +45,7 @@ async fn issue_resume_and_show_entrypoints_preserve_fixed_material_on_transport_
     let temp = tempfile::tempdir().unwrap();
     seed_account(temp.path()).await;
     let cli = CommandContext::new(true);
-    let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+    let store = CliIssueStore::new(temp.path().into());
     assert!(
         execute::execute(
             command(
@@ -159,13 +159,10 @@ async fn dns_provider_issue_resolves_profile_and_targets_before_transport_failur
     .unwrap();
     profile.backend_id = backend.descriptor().id.into();
     profile.backend_config_version = backend.descriptor().config_version;
-    aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        temp.path().into(),
-        Duration::from_secs(1),
-    )
-    .add("prod".into(), profile)
-    .await
-    .unwrap();
+    aster_acme_cli_storage::provider::ProviderProfileStore::new(temp.path().into())
+        .add("prod".into(), profile)
+        .await
+        .unwrap();
     let cli = CommandContext::new(true);
     let result = execute::execute(
         command(
@@ -191,7 +188,7 @@ async fn dns_provider_issue_resolves_profile_and_targets_before_transport_failur
         panic!("the test CA endpoint must reject the request");
     };
     assert!(!error.to_string().contains("provider profile"));
-    let record = CliIssueStore::new(temp.path().into(), Duration::from_secs(1))
+    let record = CliIssueStore::new(temp.path().into())
         .query(IssueQuery::default())
         .await
         .unwrap()
@@ -212,7 +209,7 @@ async fn automatic_issue_names_and_similar_recovery_do_not_allocate_duplicate_ge
     let temp = tempfile::tempdir().unwrap();
     seed_account(temp.path()).await;
     let cli = CommandContext::new(true);
-    let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+    let store = CliIssueStore::new(temp.path().into());
     for extra in [vec![], vec!["--if-similar-order"], vec![]] {
         let mut args = vec!["issue", "-d", "example.com", "-c", "manual_http"];
         args.extend(extra);
@@ -275,11 +272,10 @@ async fn renew_with_a_different_key_type_issues_immediately_and_keeps_its_own_ke
     let temp = tempfile::tempdir().unwrap();
     seed_account(temp.path()).await;
     let cli = CommandContext::new(true);
-    let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+    let store = CliIssueStore::new(temp.path().into());
     let account = {
         let ca = aster_acme_protocol::url::AcmeUrl::new("http://127.0.0.1:1/directory").unwrap();
-        let accounts =
-            CliAccountStore::open(temp.path(), "default", Duration::from_secs(1)).unwrap();
+        let accounts = CliAccountStore::open(temp.path(), "default").unwrap();
         let signer = accounts
             .signer(&ca, "default", KeyAccess::Existing)
             .await

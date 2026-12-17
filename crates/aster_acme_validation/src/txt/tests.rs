@@ -101,7 +101,8 @@ async fn embedded_txt_checker_uses_injected_resolver_and_reports_mismatch_withou
     assert_eq!(
         report.observations[4].result,
         Err(Failure::LookupFailed {
-            reason: expected_reason,
+            cause: aster_acme::precheck::LookupCause::Dns,
+            detail: expected_reason,
         })
     );
     server.abort();

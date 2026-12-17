@@ -10,13 +10,14 @@ struct FixedSelector {
 impl crate::issuance::ChainSelector for FixedSelector {
     fn select(
         &self,
-        candidates: &[crate::issuance::ChainCandidate],
+        candidates: &[crate::issuance::ChainIdentity],
         _: &ExecutionContext,
     ) -> Result<crate::issuance::ChainDecision, IssueError> {
         *self.requested.lock().unwrap() = None;
         *self.seen.lock().unwrap() = candidates
             .iter()
-            .map(|candidate| (candidate.is_default, candidate.identity.dn.clone()))
+            .enumerate()
+            .map(|(index, candidate)| (index == 0, candidate.dn.clone()))
             .collect();
         Ok(self.decision.clone())
     }
@@ -131,7 +132,7 @@ async fn an_ambiguous_preference_falls_back_and_a_one_time_name_fails_closed() {
         &crate::issuance::progress::IssueEvent::ChainSelectionUnavailable {
             requested: DEFAULT_DN.into(),
             using: DEFAULT_DN.into(),
-            ambiguous: true,
+            reason: crate::issuance::ChainFallbackReason::Ambiguous,
         }
     ));
     assert_eq!(
@@ -295,16 +296,8 @@ async fn an_unmatched_one_time_selection_fails_closed_before_interactive_fallbac
     assert_eq!(requested, "ISRG Root X9");
     assert_eq!(
         available,
-        [
-            (&f.issued_chain, DEFAULT_DN),
-            (&f.alternate_chain, ALTERNATE_DN)
-        ]
-        .map(|(chain, dn)| format!(
-            "{dn} — sha256:{}",
-            crate::issuance::chain::chain_identity(chain)
-                .unwrap()
-                .fingerprint_sha256
-        ))
+        [&f.issued_chain, &f.alternate_chain]
+            .map(|chain| crate::issuance::chain::chain_identity(chain).unwrap())
     );
     assert!(selector.seen.lock().unwrap().is_empty());
     // The certificate was issued; the order must not be recreated to retry.
@@ -498,6 +491,31 @@ async fn selector_abandon_cancels_resumably_after_the_certificate_was_issued() {
     assert_eq!(f.count("/finalize").await, 1);
     // The checkpoint stays resumable: no promotion, no order recreation.
     assert_eq!(f.count("/certificate").await, 1);
+    assert!(f.session.1.lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn an_out_of_range_selection_is_a_selector_contract_violation() {
+    let mut f = Fixture::new().await;
+    mount_chain_ca(&f, AlternateResponse::Valid, 1).await;
+    let selector = Arc::new(FixedSelector {
+        decision: crate::issuance::ChainDecision::Selected {
+            index: 9,
+            remember: false,
+        },
+        seen: Mutex::new(Vec::new()),
+        requested: Mutex::new(None),
+    });
+    let solver = Solver(AtomicUsize::new(0), true);
+    let mut context = execution();
+    context.context.deadline = Instant::now() + Duration::from_secs(30);
+    let error = f
+        .workflow_with_selector(selector)
+        .run(f.identity(), &mut f.session, &solver, &context)
+        .await
+        .err()
+        .expect("an unknown candidate must not be published");
+    assert!(matches!(error, IssueError::SolverContract(_)), "{error:?}");
     assert!(f.session.1.lock().unwrap().is_none());
 }
 

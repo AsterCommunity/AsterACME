@@ -10,7 +10,7 @@ use aster_acme_protocol::url::AcmeUrl;
 async fn local_removal_requires_confirmation_preserves_cancelled_files_and_needs_no_account() {
     let temp = tempfile::tempdir().unwrap();
     let directory = AcmeUrl::new("https://127.0.0.1:1/directory").unwrap();
-    let accounts = CliAccountStore::open(temp.path(), "default", Duration::from_secs(1)).unwrap();
+    let accounts = CliAccountStore::open(temp.path(), "default").unwrap();
     let signer = accounts
         .signer(
             &directory,
@@ -24,7 +24,7 @@ async fn local_removal_requires_confirmation_preserves_cancelled_files_and_needs
     account.state = AccountRecordState::Registered;
     account.last_status = Some(AccountStatus::Valid);
     account.account_url = Some(AcmeUrl::new("https://127.0.0.1:1/account").unwrap());
-    let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+    let store = CliIssueStore::new(temp.path().into());
     let name = CertificateName::new("example.com").unwrap();
     let session = store
         .create(

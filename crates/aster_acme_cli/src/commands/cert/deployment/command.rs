@@ -14,7 +14,6 @@ use crate::commands::cert::{
 use crate::common::{context::CliSettings, error::CliResult};
 use aster_acme::deployment::DeploymentIntent;
 use aster_acme_cli_storage::issuance::CliIssueStore;
-use std::time::Duration;
 
 pub(in crate::commands::cert) async fn execute(
     args: DeployArgs,
@@ -37,7 +36,7 @@ pub(super) async fn execute_inner(
     execution: &Execution,
 ) -> CliResult<crate::commands::cert::report::CertificateReport> {
     let settings = CliSettings::load(args.local().data_dir.as_deref()).await?;
-    let store = CliIssueStore::new(settings.data_dir, Duration::from_secs(5));
+    let store = CliIssueStore::new(settings.data_dir);
     let managing = matches!(
         args.command,
         DeployCommand::List(_)

@@ -1,8 +1,8 @@
 //! Durable rollover journal, with a lease retained by every blocking write.
 use crate::account::{
-    AccountRecord, AcmeUrl, Arc, CliAccountStore, FileLease, JwsSigner, MAX_KEY_FILE, Path,
-    PathBuf, SoftwareSigningKey, StorageError, async_trait, atomic_write, fs, read_private,
-    read_record, store_error, verify_identity, write_record,
+    AccountRecord, AcmeUrl, Arc, CliAccountStore, FileError, FileLease, JwsSigner, MAX_KEY_FILE,
+    Path, PathBuf, SoftwareSigningKey, async_trait, atomic_write, fs, read_record, store_error,
+    verify_identity, write_record,
 };
 use aster_acme::storage::account::{AccountRotation, AccountRotationStore, AccountStoreError};
 use aster_acme_core::account::{AccountOperation, KeyRotationPhase};
@@ -39,9 +39,9 @@ impl Rotation {
 
 fn load_key(path: &Path) -> Result<Arc<dyn JwsSigner>, AccountStoreError> {
     let bytes =
-        zeroize::Zeroizing::new(read_private(path, MAX_KEY_FILE).map_err(|_| {
-            store_error("rotation key is missing or unsafe; retain all account files")
-        })?);
+        zeroize::Zeroizing::new(crate::state_file::read_private(path, MAX_KEY_FILE).map_err(
+            |_| store_error("rotation key is missing or unsafe; retain all account files"),
+        )?);
     Ok(Arc::new(
         SoftwareSigningKey::from_pkcs8(&bytes)
             .map_err(|_| store_error("rotation key is corrupt"))?,
@@ -61,11 +61,7 @@ impl AccountRotationStore for CliAccountStore {
         directory: &AcmeUrl,
     ) -> Result<Box<dyn AccountRotation>, AccountStoreError> {
         let slot = self.account_slot();
-        let lease = Arc::new(
-            self.acquire(self.lock_path()?)
-                .await
-                .map_err(|error| store_error(&error.to_string()))?,
-        );
+        let lease = Arc::new(self.acquire().await?);
         let directory = directory.clone();
         tokio::task::spawn_blocking(move || {
             let record = read_record(&slot.join("account.toml"))?
@@ -78,9 +74,9 @@ impl AccountRotationStore for CliAccountStore {
                 .map_err(|_| store_error("account is not eligible for key rotation"))?;
             cleanup(&slot, &record)?;
             let backup = slot.join("account-key.previous.pk8");
-            let old = match read_private(&backup, MAX_KEY_FILE) {
+            let old = match crate::state_file::read_private(&backup, MAX_KEY_FILE) {
                 Ok(_) => load_key(&backup)?,
-                Err(StorageError::NotFound) => load_key(&slot.join("account-key.pk8"))?,
+                Err(FileError::NotFound) => load_key(&slot.join("account-key.pk8"))?,
                 Err(_) => return Err(store_error("rotation backup is unsafe")),
             };
             verify_identity(&record, &directory, &thumbprint(old.as_ref())?)?;
@@ -117,9 +113,9 @@ pub(super) fn cleanup(slot: &Path, record: &AccountRecord) -> Result<(), Account
     let mut paths = Vec::new();
     for name in ["account-key.previous.pk8", "account-key.next.pk8"] {
         let path = slot.join(name);
-        match read_private(&path, MAX_KEY_FILE) {
+        match crate::state_file::read_private(&path, MAX_KEY_FILE) {
             Ok(_) => paths.push(path),
-            Err(StorageError::NotFound) => {}
+            Err(FileError::NotFound) => {}
             Err(_) => return Err(store_error("rotation cleanup file is unsafe")),
         }
     }
@@ -153,7 +149,7 @@ impl AccountRotation for Rotation {
                 .lock()
                 .map_err(|_| store_error("rotation IO state poisoned"))?;
             let path = slot.join("account-key.next.pk8");
-            match read_private(&path, MAX_KEY_FILE) {
+            match crate::state_file::read_private(&path, MAX_KEY_FILE) {
                 Ok(_) => {
                     // The on-disk proposal is authoritative after a restart: changing
                     // its algorithm would silently change the remote rotation intent.
@@ -165,7 +161,7 @@ impl AccountRotation for Rotation {
                     }
                     Ok(key)
                 }
-                Err(StorageError::NotFound) if !pending => {
+                Err(FileError::NotFound) if !pending => {
                     let key = SoftwareSigningKey::generate(algorithm.unwrap_or(fallback))
                         .map_err(|_| store_error("cannot generate rotation key"))?;
                     atomic_write(
@@ -218,7 +214,7 @@ impl AccountRotation for Rotation {
                 .ok_or_else(|| store_error("key rotation is not confirmed"))?;
             let next = slot.join("account-key.next.pk8");
             let bytes = zeroize::Zeroizing::new(
-                read_private(&next, MAX_KEY_FILE)
+                crate::state_file::read_private(&next, MAX_KEY_FILE)
                     .map_err(|_| store_error("cannot read staged rotation key"))?,
             );
             let new = SoftwareSigningKey::from_pkcs8(&bytes)
@@ -229,15 +225,15 @@ impl AccountRotation for Rotation {
             }
             let primary = slot.join("account-key.pk8");
             let backup = slot.join("account-key.previous.pk8");
-            match read_private(&backup, MAX_KEY_FILE) {
+            match crate::state_file::read_private(&backup, MAX_KEY_FILE) {
                 Ok(_) => verify_identity(
                     &record,
                     &record.directory_url,
                     &thumbprint(load_key(&backup)?.as_ref())?,
                 )?,
-                Err(StorageError::NotFound) => {
+                Err(FileError::NotFound) => {
                     let old = zeroize::Zeroizing::new(
-                        read_private(&primary, MAX_KEY_FILE)
+                        crate::state_file::read_private(&primary, MAX_KEY_FILE)
                             .map_err(|_| store_error("cannot back up account key"))?,
                     );
                     atomic_write(&backup, &old)

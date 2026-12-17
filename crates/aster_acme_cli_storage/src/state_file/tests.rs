@@ -87,6 +87,38 @@ fn standard_library_locks_exclude_another_process_and_release_without_truncation
     assert_eq!(fs::read(path).unwrap(), b"sentinel");
 }
 
+/// An existing destination is checked before replacement: a link or a
+/// directory is unsafe and stays untouched.
+#[cfg(unix)]
+#[test]
+fn atomic_replacement_refuses_an_unsafe_destination_without_touching_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let outside = temp.path().join("outside");
+    fs::write(&outside, b"keep").unwrap();
+    let link = temp.path().join("link");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let directory = temp.path().join("directory");
+    fs::create_dir(&directory).unwrap();
+    for path in [&link, &directory] {
+        assert_eq!(
+            atomic_write(path, b"new"),
+            Err(FileError::Unsafe),
+            "{path:?}"
+        );
+    }
+    assert_eq!(fs::read(&outside).unwrap(), b"keep");
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    let fresh = temp.path().join("fresh");
+    atomic_write(&fresh, b"new").unwrap();
+    atomic_write(&fresh, b"newer").unwrap();
+    assert_eq!(fs::read(&fresh).unwrap(), b"newer");
+}
+
 #[test]
 fn managed_hard_links_are_rejected_without_modifying_the_target() {
     let temp = tempfile::tempdir().unwrap();

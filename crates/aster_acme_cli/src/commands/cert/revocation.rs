@@ -19,10 +19,7 @@ use aster_acme::{
 };
 use aster_acme_cli_storage::issuance::CliIssueStore;
 use aster_acme_core::revocation::RevocationState;
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 pub(super) async fn execute(
@@ -30,7 +27,7 @@ pub(super) async fn execute(
     cli: &CommandContext,
 ) -> CliResult<CertificateReport> {
     let settings = CliSettings::load(args.local.data_dir.as_deref()).await?;
-    let store = CliIssueStore::new(settings.data_dir.clone(), Duration::from_secs(5));
+    let store = CliIssueStore::new(settings.data_dir.clone());
     let selected = selected_record(&store, &args.target, cli, RequestSelection::Completed).await?;
     // Preserve the existing local-only idempotent path, validating its exact leaf binding.
     if selected.revocation.state() == RevocationState::Confirmed {

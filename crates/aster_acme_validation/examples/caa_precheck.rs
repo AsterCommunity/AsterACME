@@ -16,7 +16,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             issuers: &issuers,
             account_uri: None,
             method: "dns-01",
-            wildcard: false,
         },
     );
     let execution = ExecutionContext {

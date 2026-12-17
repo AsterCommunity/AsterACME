@@ -1,7 +1,7 @@
 //! Exercise Windows-style complete-copy publication on every test host.
 use crate::issuance::publication::*;
 use crate::issuance::write_journal;
-use crate::toml_file::atomic_write;
+use crate::state_file::{atomic_write, prepare_directory};
 
 fn generation(slot: &Path, letter: char) -> IssueRecord {
     let record: IssueRecord = serde_json::from_value(serde_json::json!({
@@ -12,7 +12,7 @@ fn generation(slot: &Path, letter: char) -> IssueRecord {
     })).unwrap();
     let path = slot.join(record.generation_name());
     fs::create_dir(&path).unwrap();
-    private_dir(&path).unwrap();
+    prepare_directory(&path).unwrap();
     write_journal(&path.join("operation.toml"), &record).unwrap();
     for name in FILES {
         atomic_write(&path.join(name), format!("{letter}:{name}").as_bytes()).unwrap();
@@ -29,17 +29,17 @@ fn empty_unmarked_copy_staging_and_backup_are_recoverable_but_user_content_is_re
     let record = generation(temp.path(), 'a');
     let stage = temp.path().join(format!(".in_use-{}", record.operation_id));
     fs::create_dir(&stage).unwrap();
-    private_dir(&stage).unwrap();
+    prepare_directory(&stage).unwrap();
     publication.publish(temp.path(), &record).unwrap();
     let backup = temp.path().join(PREVIOUS);
     fs::create_dir(&backup).unwrap();
-    private_dir(&backup).unwrap();
+    prepare_directory(&backup).unwrap();
     publication
         .recover(temp.path(), Some(&record.generation_name()))
         .unwrap();
     assert!(!backup.exists());
     fs::create_dir(&backup).unwrap();
-    private_dir(&backup).unwrap();
+    prepare_directory(&backup).unwrap();
     fs::write(backup.join("user"), b"retain").unwrap();
     assert!(
         publication
@@ -182,7 +182,7 @@ fn copy_stage_partial_fixed_files_recover_without_accepting_unknown_entries() {
         let record = generation(temp.path(), 'a');
         let stage = temp.path().join(format!(".in_use-{}", record.operation_id));
         fs::create_dir(&stage).unwrap();
-        private_dir(&stage).unwrap();
+        prepare_directory(&stage).unwrap();
         let name = record.generation_name();
         atomic_write(
             &stage.join(MARKER),
@@ -201,4 +201,113 @@ fn copy_stage_partial_fixed_files_recover_without_accepting_unknown_entries() {
         assert!(publication.matches(temp.path(), &record).unwrap());
         assert!(!stage.exists());
     }
+}
+
+/// Every refusal names the file or view that disagrees, relative to the data
+/// directory, and leaves it in place.
+#[test]
+fn copy_views_name_the_marker_or_swap_that_disagrees() {
+    use aster_acme::storage::issuance::{CertStoreError, StoreFile};
+    let publication = Publication {
+        kind: ViewKind::Copy,
+    };
+    for (case, kind, location, failed) in [
+        (
+            "stage",
+            StoreFile::Marker,
+            ".generation",
+            "the staging marker names another generation",
+        ),
+        (
+            "marker",
+            StoreFile::Marker,
+            "in_use",
+            "the copy marker is invalid",
+        ),
+        (
+            "backup",
+            StoreFile::View,
+            PREVIOUS,
+            "the previous view does not match the selection",
+        ),
+        (
+            "swap",
+            StoreFile::View,
+            PREVIOUS,
+            "the view swap does not match the selection",
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let slot = temp.path().join("certs/example.com");
+        fs::create_dir_all(&slot).unwrap();
+        let first = generation(&slot, 'a');
+        let second = generation(&slot, 'b');
+        let third = generation(&slot, 'c');
+        let stage = format!(".in_use-{}", second.operation_id);
+        publication.publish(&slot, &first).unwrap();
+        let location = match case {
+            "stage" => Path::new(&stage).join(location),
+            _ => PathBuf::from(location),
+        };
+        let result = match case {
+            "stage" => {
+                fs::create_dir(slot.join(&stage)).unwrap();
+                prepare_directory(&slot.join(&stage)).unwrap();
+                let marker = first.generation_name();
+                atomic_write(&slot.join(&location), marker.as_bytes()).unwrap();
+                publication.publish(&slot, &second)
+            }
+            "marker" => {
+                atomic_write(&slot.join("in_use/.generation"), b"\xff").unwrap();
+                publication.target(&slot.join("in_use")).map(drop)
+            }
+            "backup" => {
+                fs::rename(slot.join("in_use"), slot.join(PREVIOUS)).unwrap();
+                publication.recover(&slot, Some(&third.generation_name()))
+            }
+            _ => {
+                publication.publish(&slot, &second).unwrap();
+                publication.recover(&slot, Some(&third.generation_name()))
+            }
+        };
+        let error = result.unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                IssueError::Store(CertStoreError::Corrupt { file, path, detail })
+                    if *file == kind
+                        && *path == Path::new("certs/example.com").join(&location)
+                        && *detail == failed
+            ),
+            "{case}: {error:?}"
+        );
+        assert!(slot.join(&location).exists(), "{case}");
+    }
+}
+
+#[test]
+fn a_copy_is_not_published_over_an_unfinished_swap() {
+    use aster_acme::storage::issuance::{CertStoreError, StoreFile};
+    let temp = tempfile::tempdir().unwrap();
+    let slot = temp.path().join("certs/example.com");
+    fs::create_dir_all(&slot).unwrap();
+    let publication = Publication {
+        kind: ViewKind::Copy,
+    };
+    let [first, second, third] = ['a', 'b', 'c'].map(|letter| generation(&slot, letter));
+    publication.publish(&slot, &first).unwrap();
+    publication.publish(&slot, &second).unwrap();
+    let error = publication.publish(&slot, &third).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            IssueError::Store(CertStoreError::Io {
+                file: StoreFile::View,
+                path,
+                ..
+            }) if *path == Path::new("certs/example.com").join(PREVIOUS)
+        ),
+        "{error:?}"
+    );
+    assert!(publication.matches(&slot, &second).unwrap());
 }

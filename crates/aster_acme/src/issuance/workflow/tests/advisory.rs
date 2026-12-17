@@ -40,7 +40,8 @@ impl BeforeOrder for Advice<'_> {
                 result: match self.result {
                     0 => Ok(false),
                     1 => Err(Failure::LookupFailed {
-                        reason: "injected lookup failure".into(),
+                        cause: crate::precheck::LookupCause::Dns,
+                        detail: "injected lookup failure".into(),
                     }),
                     _ => Err(Failure::TimedOut),
                 },

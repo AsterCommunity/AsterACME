@@ -33,8 +33,8 @@ pub(super) async fn run(
     // Register shutdown before waiting for the process lease. Acquiring a blocking
     // file lock is bounded and awaited even if shutdown arrives during that wait.
     let _signal = InterruptGuard::daemon(cancellation.clone());
-    let _lease = DaemonLease::acquire(settings.data_dir.clone(), Duration::from_secs(5)).await?;
-    let store = CliIssueStore::new(settings.data_dir.clone(), Duration::from_secs(5));
+    let _lease = DaemonLease::acquire(settings.data_dir.clone()).await?;
+    let store = CliIssueStore::new(settings.data_dir.clone());
     if !cancellation.is_cancelled() {
         render::started(&cli.output, interval, &settings.data_dir)?;
     }

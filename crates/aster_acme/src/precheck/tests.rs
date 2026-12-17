@@ -10,11 +10,14 @@ impl Check for Fake {
             0 => Ok(true),
             1 => Ok(false),
             2 => Err(Failure::LookupFailed {
-                reason: "injected lookup failure".into(),
+                cause: crate::precheck::LookupCause::Dns,
+                detail: "injected lookup failure".into(),
             }),
-            4 => Err(Failure::Unavailable {
-                reason: "system DNS configuration could not be parsed".into(),
-            }),
+            4 => Err(Failure::Unavailable(
+                crate::precheck::Unavailability::Resolver {
+                    detail: "system DNS configuration could not be parsed".into(),
+                },
+            )),
             _ => std::future::pending().await,
         }
     }
@@ -28,9 +31,11 @@ async fn configuration_failure_details_are_retained_without_stopping_later_input
         .unwrap();
     assert_eq!(
         report.observations[0].result,
-        Err(Failure::Unavailable {
-            reason: "system DNS configuration could not be parsed".into(),
-        })
+        Err(Failure::Unavailable(
+            crate::precheck::Unavailability::Resolver {
+                detail: "system DNS configuration could not be parsed".into(),
+            }
+        ))
     );
     assert_eq!(report.observations[1].result, Ok(true));
 }
@@ -57,7 +62,8 @@ async fn failed_and_negative_observations_do_not_stop_remaining_inputs() {
             Ok(true),
             Ok(false),
             Err(Failure::LookupFailed {
-                reason: "injected lookup failure".into(),
+                cause: crate::precheck::LookupCause::Dns,
+                detail: "injected lookup failure".into(),
             }),
             Ok(true),
         ]

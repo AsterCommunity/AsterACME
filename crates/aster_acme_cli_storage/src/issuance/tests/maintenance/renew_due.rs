@@ -9,8 +9,7 @@ async fn cross_process_renewal_child() {
     let root = std::path::PathBuf::from(root);
     let account: aster_acme::account::AccountRecord =
         serde_json::from_slice(&fs::read(root.join("account.json")).unwrap()).unwrap();
-    let accounts =
-        crate::account::CliAccountStore::open(&root, "default", Duration::from_secs(5)).unwrap();
+    let accounts = crate::account::CliAccountStore::open(&root, "default").unwrap();
     while !root.join("start-renewal").exists() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -18,7 +17,7 @@ async fn cross_process_renewal_child() {
         .lock_account(&account.directory_url, &account.key_thumbprint)
         .await
         .unwrap();
-    let store = CliIssueStore::new(root.clone(), Duration::from_secs(5));
+    let store = CliIssueStore::new(root.clone());
     let name = CertificateName::new("concurrent").unwrap();
     if std::env::var("ASTER_ACME_RENEW_ROLE").as_deref() == Ok("daemon") {
         let selected = store

@@ -12,7 +12,10 @@ impl Lookup for Fake {
     async fn lookup(&self, name: &str) -> Result<Vec<Property>, LookupError> {
         self.queries.lock().unwrap().push(name.into());
         if self.fails {
-            return Err(LookupError::new("injected resolver failure"));
+            return Err(LookupError::new(
+                aster_acme::precheck::LookupCause::Dns,
+                "injected resolver failure",
+            ));
         }
         Ok(self.values.get(name).cloned().unwrap_or_default())
     }
@@ -39,7 +42,6 @@ async fn nearest_nonempty_set_wins_and_is_never_merged_with_parent() {
         issuers: &issuers,
         account_uri: None,
         method: "dns-01",
-        wildcard: false,
     };
     let report = check(&fake, "sub.example.com", &req).await.unwrap();
     assert_eq!(report.source.as_deref(), Some("example.com"));
@@ -65,7 +67,6 @@ async fn empty_alias_result_climbs_original_name_not_alias_target_parents() {
         issuers: &[],
         account_uri: None,
         method: "dns-01",
-        wildcard: true,
     };
     let report = check(&fake, "*.alias.example.com", &req).await.unwrap();
     assert_eq!(report.observation, Observation::Unrestricted);
@@ -85,7 +86,6 @@ async fn empty_tree_queries_tld_but_not_root_and_errors_do_not_mean_unrestricted
         issuers: &[],
         account_uri: None,
         method: "http-01",
-        wildcard: false,
     };
     assert_eq!(
         check(&fake, "a.example.com", &req)
@@ -122,7 +122,6 @@ async fn observer_preserves_lookup_cause_as_lookup_failure() {
             issuers: &issuers,
             account_uri: None,
             method: "dns-01",
-            wildcard: false,
         },
     );
     let error = checker
@@ -137,8 +136,10 @@ async fn observer_preserves_lookup_cause_as_lookup_failure() {
         .unwrap_err();
     assert!(matches!(
         error,
-        aster_acme::precheck::Failure::LookupFailed { reason }
-            if reason.contains("injected resolver failure")
+        aster_acme::precheck::Failure::LookupFailed {
+            cause: aster_acme::precheck::LookupCause::Dns,
+            detail,
+        } if detail == "injected resolver failure"
     ));
 }
 
@@ -208,7 +209,6 @@ async fn recursive_wire_lookup_chases_alias_and_preserves_critical_flag() {
         issuers: &issuers,
         account_uri: None,
         method: "http-01",
-        wildcard: false,
     };
     let report = tokio::time::timeout(
         std::time::Duration::from_secs(3),
@@ -243,7 +243,6 @@ async fn nonrestricting_child_set_shadows_restricting_parent_and_wildcard_comes_
         issuers: &issuers,
         account_uri: None,
         method: "dns-01",
-        wildcard: false,
     };
     assert_eq!(
         check(&fake, "child.example.com", &req)
@@ -260,4 +259,41 @@ async fn nonrestricting_child_set_shadows_restricting_parent_and_wildcard_comes_
             .observation,
         Observation::NoMatch
     );
+}
+
+#[tokio::test]
+async fn an_invalid_name_is_a_name_validation_failure_without_a_query() {
+    use aster_acme::precheck::Check as _;
+    let lookup = Fake {
+        values: HashMap::new(),
+        queries: Mutex::new(Vec::new()),
+        fails: false,
+    };
+    let issuers = vec!["ca.example".into()];
+    let checker = Caa::new(
+        &lookup,
+        Request {
+            issuers: &issuers,
+            account_uri: None,
+            method: "dns-01",
+        },
+    );
+    let error = checker
+        .observe(
+            &"bad..name".into(),
+            &aster_acme::solver::ExecutionContext {
+                cancellation: tokio_util::sync::CancellationToken::new(),
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(1),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        aster_acme::precheck::Failure::LookupFailed {
+            cause: aster_acme::precheck::LookupCause::InvalidName,
+            ..
+        }
+    ));
+    assert!(lookup.queries.lock().unwrap().is_empty());
 }

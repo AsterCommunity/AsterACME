@@ -47,7 +47,8 @@ impl HttpPool {
                 .get(current.as_str())
                 .timeout(remaining)
                 .send()
-                .await?;
+                .await
+                .map_err(crate::transport::TransportError::network)?;
             if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
                 if hop == 10 {
                     return Ok(false);
@@ -68,7 +69,11 @@ impl HttpPool {
                 return Ok(false);
             }
             let mut body = Vec::new();
-            while let Some(chunk) = response.chunk().await? {
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(crate::transport::TransportError::network)?
+            {
                 if body.len().saturating_add(chunk.len()) > 8192 {
                     return Err(TransportError::BodyTooLarge);
                 }

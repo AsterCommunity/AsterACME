@@ -18,10 +18,9 @@ pub struct Request<'a> {
     pub issuers: &'a [String],
     /// Exact account resource URL, if known.
     pub account_uri: Option<&'a str>,
-    /// ACME wire label (dns-01, http-01, tls-alpn-01).
+    /// ACME wire label (dns-01, http-01, tls-alpn-01), as used by the
+    /// [RFC 8657](https://datatracker.ietf.org/doc/html/rfc8657) `validationmethods` parameter.
     pub method: &'a str,
-    /// Whether the original identifier begins with *.
-    pub wildcard: bool,
 }
 
 /// Local evidence only; CA extension support and DNS perspective can differ.
@@ -38,8 +37,10 @@ pub enum Observation {
 }
 
 /// Evaluate one effective `RRset`, never merge child and parent sets.
+/// `identifier` is the requested name as spelled in the order; a leading `*.`
+/// selects `issuewild` per [RFC 8659 §4.3](https://datatracker.ietf.org/doc/html/rfc8659#section-4.3).
 #[must_use]
-pub fn evaluate(properties: &[Property], request: &Request<'_>) -> Observation {
+pub fn evaluate(properties: &[Property], request: &Request<'_>, identifier: &str) -> Observation {
     // RFC 8659 §4.1: only a CA can know whether an unknown critical tag
     // is supported. A client must not claim unrestricted/allowed in that case.
     if properties.iter().any(|p| {
@@ -50,7 +51,7 @@ pub fn evaluate(properties: &[Property], request: &Request<'_>) -> Observation {
     }) {
         return Observation::Unknown;
     }
-    let tag = if request.wildcard
+    let tag = if identifier.starts_with("*.")
         && properties
             .iter()
             .any(|p| p.tag.eq_ignore_ascii_case("issuewild"))

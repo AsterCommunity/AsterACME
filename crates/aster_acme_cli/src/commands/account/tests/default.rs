@@ -37,7 +37,6 @@ async fn switch_edits_config_and_uses_the_named_accounts_ca_offline() {
     use aster_acme::storage::account::{AccountKeyStore, AccountStore};
 
     use aster_acme_cli_storage::account::CliAccountStore;
-    use std::time::Duration;
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("config.toml");
     std::fs::write(
@@ -46,7 +45,7 @@ async fn switch_edits_config_and_uses_the_named_accounts_ca_offline() {
     )
     .unwrap();
     let ca = AcmeUrl::new("https://custom.invalid/directory").unwrap();
-    let store = CliAccountStore::open(temp.path(), "work", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "work").unwrap();
     let thumb = store
         .signer(&ca, "work", KeyAccess::Create(None))
         .await

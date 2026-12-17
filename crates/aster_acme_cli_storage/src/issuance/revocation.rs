@@ -1,7 +1,10 @@
 //! Managed revocation leases load certificates without issuance/private-key prerequisites.
 use crate::issuance::{
-    CliIssueStore, OpenMode, Session, failure, read_journal, read_private, write_journal,
+    CliIssueStore, OpenMode, Session, read_journal, read_private, write_journal,
 };
+use crate::issuance::{corrupt, file_error};
+use crate::issuance::{data_dir, entry_data_dir, shown};
+use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreFile};
 use aster_acme::{
     crypto::{JwsSigner, key::SoftwareSigningKey},
     issuance::{CertificateName, IssueError, IssueRecord, certificate},
@@ -31,7 +34,12 @@ impl CliIssueStore {
             .open_session(name, operation_id, OpenMode::Observation)
             .await?;
         if session.initial.phase != IssuancePhase::Completed {
-            return Err(failure("only an issued certificate can be revoked"));
+            return Err(corrupt(
+                data_dir(&session.slot),
+                session.generation.join("operation.toml"),
+                StoreFile::Journal,
+                "the revocation target is not issued",
+            ));
         }
         let target = read_target(&session).await?;
         target.fingerprint()?;
@@ -56,28 +64,51 @@ impl ManagedRevocationSession {
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let bytes = zeroize::Zeroizing::new(
-                read_private(&session.generation.join("private-key.pk8"), 64 * 1024)
-                    .map_err(|_| failure("certificate signing key missing or unsafe"))?,
+                read_private(&session.generation.join("private-key.pk8"), 64 * 1024).map_err(
+                    file_error(
+                        entry_data_dir(&session.generation),
+                        &session.generation.join("private-key.pk8"),
+                        StoreFile::CertificateKey,
+                    ),
+                )?,
             );
             session.initial.key_algorithm.validate_key(&bytes)?;
             let signer: Arc<dyn JwsSigner> = Arc::new(SoftwareSigningKey::from_pkcs8(&bytes)?);
             Ok(signer)
         })
         .await
-        .map_err(|_| failure("certificate signer worker failed"))?
+        .map_err(|_| {
+            crate::issuance::worker(
+                entry_data_dir(&self.session.generation),
+                &self.session.generation,
+            )
+        })?
     }
 }
 
 fn target(session: &Session, record: &IssueRecord) -> Result<RevocationTarget, IssueError> {
     session.verify_identity(record)?;
     if record.phase != IssuancePhase::Completed {
-        return Err(failure("revocation target is not issued"));
+        return Err(corrupt(
+            data_dir(&session.slot),
+            session.generation.join("operation.toml"),
+            StoreFile::Journal,
+            "the revocation target is not issued",
+        ));
     }
-    let chain = read_private(&session.generation.join("fullchain.pem"), 1024 * 1024)
-        .map_err(|_| failure("revocation certificate missing or unsafe"))?;
+    let chain = read_private(&session.generation.join("fullchain.pem"), 1024 * 1024).map_err(
+        file_error(
+            entry_data_dir(&session.generation),
+            &session.generation.join("fullchain.pem"),
+            StoreFile::Artifacts,
+        ),
+    )?;
     Ok(RevocationTarget {
         directory: record.directory.clone(),
-        certificate_der: certificate::leaf_der(&chain)?,
+        certificate_der: certificate::leaf_der(&chain).map_err(crate::issuance::artifact_check(
+            entry_data_dir(&session.generation),
+            &session.generation.join("fullchain.pem"),
+        ))?,
         issuer: Some(RevocationIssuer {
             account_id: record.account_id.clone(),
             account_url: record.account_url.clone(),
@@ -94,7 +125,9 @@ async fn read_target(original: &Session) -> Result<RevocationTarget, IssueError>
         target(&session, &record)
     })
     .await
-    .map_err(|_| failure("revocation target worker failed"))?
+    .map_err(|_| {
+        crate::issuance::worker(entry_data_dir(&original.generation), &original.generation)
+    })?
 }
 
 #[async_trait]
@@ -118,21 +151,33 @@ impl RevocationSession for ManagedRevocationSession {
             let mut record = read_journal(&path)?;
             let target = target(&session, &record)?;
             if target.check_saved(&checkpoint)? != expected_target {
-                return Err(failure(
-                    "revocation certificate changed after the session was opened",
-                ));
+                return Err(IssueError::from(CertStoreError::Stale {
+                    state: StaleState::RevocationTarget,
+                    path: shown(
+                        entry_data_dir(&session.generation),
+                        session.generation.join("fullchain.pem"),
+                    ),
+                }));
             }
             if record.revocation.state() == RevocationState::Confirmed
                 && record.revocation != checkpoint
             {
-                return Err(failure(
-                    "confirmed revocation checkpoint cannot be replaced",
+                return Err(corrupt(
+                    entry_data_dir(&session.generation),
+                    path,
+                    StoreFile::Revocation,
+                    "a confirmed revocation checkpoint cannot be replaced",
                 ));
             }
             record.revocation = checkpoint;
             write_journal(&path, &record)
         })
         .await
-        .map_err(|_| failure("revocation checkpoint worker failed"))?
+        .map_err(|_| {
+            crate::issuance::worker(
+                entry_data_dir(&self.session.generation),
+                &self.session.generation,
+            )
+        })?
     }
 }

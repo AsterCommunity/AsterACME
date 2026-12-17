@@ -126,7 +126,7 @@ pub(crate) async fn execute(
 
 async fn execute_once(args: RunOnceArgs, cli: &CommandContext) -> CliResult<DaemonReport> {
     let settings = CliSettings::load(args.local.data_dir.as_deref()).await?;
-    let store = CliIssueStore::new(settings.data_dir.clone(), Duration::from_secs(5));
+    let store = CliIssueStore::new(settings.data_dir.clone());
     let cancellation = CancellationToken::new();
     let _signal = InterruptGuard::daemon(cancellation.clone());
     execute_cycle(&args, &settings, &store, cli, &cancellation).await

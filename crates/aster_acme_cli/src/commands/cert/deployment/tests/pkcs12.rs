@@ -3,6 +3,8 @@ use crate::commands::cert::deployment::automatic::retry_due;
 use crate::commands::cert::deployment::tests::{Fixture, manage_binding, managed_candidates};
 use crate::common::session::{ExitStatus, Format};
 use aster_acme::deployment::DeploymentPhase;
+use aster_acme::issuance::IssueError;
+use aster_acme::storage::issuance::{CertStoreError, DeploymentStage};
 use aster_acme_cli_storage::issuance::DeploymentTarget;
 use std::time::Duration;
 
@@ -62,16 +64,7 @@ async fn unsafe_password_ancestors_fail_before_configuration() {
     std::fs::write(&blocker, b"sentinel").unwrap();
     let password = root.join("password");
     std::fs::write(&password, b"dummy-password").unwrap();
-    for (source, expected) in [
-        (
-            dangling.join("password"),
-            "cannot resolve PKCS#12 password file ownership",
-        ),
-        (
-            blocker.join("password"),
-            "cannot resolve PKCS#12 password file ownership",
-        ),
-    ] {
+    for source in [dangling.join("password"), blocker.join("password")] {
         let error = fixture
             .store
             .add_deployment(
@@ -85,7 +78,7 @@ async fn unsafe_password_ancestors_fail_before_configuration() {
                         fullchain: None,
                         pkcs12: Some(root.join("bundle.p12")),
                         pkcs12_password_env: None,
-                        pkcs12_password_file: Some(source),
+                        pkcs12_password_file: Some(source.clone()),
                     },
                     permissions: aster_acme_cli_storage::issuance::DeploymentPermissions::default(),
                     reload_command: vec![],
@@ -95,7 +88,17 @@ async fn unsafe_password_ancestors_fail_before_configuration() {
             )
             .await
             .unwrap_err();
-        assert!(error.to_string().contains(expected), "{error}");
+        assert!(
+            matches!(
+                &error,
+                IssueError::Store(CertStoreError::Destination {
+                    path,
+                    stage: DeploymentStage::Prepare,
+                    ..
+                }) if source.starts_with(path)
+            ),
+            "{error:?}"
+        );
         assert_eq!(
             fixture.store.deployments(&fixture.name).await.unwrap(),
             Vec::<aster_acme_cli_storage::issuance::DeploymentBinding>::new()
@@ -129,9 +132,14 @@ async fn uninspectable_destination_identity_is_not_treated_as_an_unrelated_file(
     .err()
     .unwrap();
     assert!(
-        error
-            .to_string()
-            .contains("cannot inspect deployment/password file identity"),
+        matches!(
+            error.downcast_ref::<IssueError>(),
+            Some(IssueError::Store(CertStoreError::Destination {
+                path,
+                stage: DeploymentStage::Prepare,
+                ..
+            })) if path.file_name() == target.file_name()
+        ),
         "{error}"
     );
     assert_eq!(

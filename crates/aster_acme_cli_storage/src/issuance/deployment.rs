@@ -1,7 +1,8 @@
 //! CLI-owned deployment bindings, artifact publication and reload checkpoints.
-use crate::issuance::{CertificateName, IssueError, IssueRecord, failure};
+use crate::issuance::{CertificateName, IssueError, IssueRecord};
 use crate::toml_file::FileLease;
 use aster_acme::deployment::DeploymentPhase;
+use aster_acme::storage::issuance::CertStoreError;
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
 use zeroize::Zeroizing;
@@ -201,7 +202,16 @@ pub struct DeploymentSession {
 pub fn validate_id(id: &str) -> Result<(), IssueError> {
     id.parse::<aster_acme_core::local_name::DeploymentId>()
         .map(drop)
-        .map_err(|_| failure("invalid deployment ID"))
+        .map_err(|_| invalid(&id.escape_debug().to_string(), "invalid deployment name"))
+}
+
+/// Reject a deployment definition before anything is written, naming the deployment.
+fn invalid(deployment: &str, detail: impl Into<String>) -> IssueError {
+    CertStoreError::InvalidDeployment {
+        deployment: deployment.to_owned(),
+        detail: detail.into(),
+    }
+    .into()
 }
 
 #[cfg(test)]

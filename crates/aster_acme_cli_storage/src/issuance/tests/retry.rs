@@ -74,10 +74,7 @@ async fn preparation_failure_is_compare_and_update_and_never_loads_private_mater
     // Both contenders must acquire the lease to test compare-and-update.
     // Durable I/O and worker scheduling on Windows can exceed the shared
     // fixture's 100 ms contention budget; timeout behavior is tested separately.
-    f.store = crate::issuance::CliIssueStore::new(
-        f.temp.path().into(),
-        std::time::Duration::from_secs(5),
-    );
+    f.store = crate::issuance::CliIssueStore::new(f.temp.path().into());
     let current = completed_generation(&f).await;
     let key = f
         .store
@@ -109,7 +106,7 @@ async fn preparation_failure_is_compare_and_update_and_never_loads_private_mater
 }
 
 #[tokio::test]
-async fn preparation_failure_lock_timeout_leaves_retry_and_private_material_unchanged() {
+async fn preparation_failure_waits_for_the_certificate_lease_and_then_counts_once() {
     let f = fixture().await;
     let current = completed_generation(&f).await;
     let key = f
@@ -123,35 +120,28 @@ async fn preparation_failure_lock_timeout_leaves_retry_and_private_material_unch
         .open_observation(&current.name, &current.operation_id)
         .await
         .unwrap();
-    // Hold the actual certificate lease through the entire competing call,
-    // rather than guessing which worker wins using sleeps or elapsed time.
+    // The open session holds the certificate lease the retry update needs:
+    // the update waits and records nothing while it is held.
     let before = session.record().await.unwrap();
-    let error = f
-        .store
-        .record_renewal_preparation_failure(&current, true, OffsetDateTime::now_utc())
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        error,
-        aster_acme::issuance::IssueError::LeaseUnavailable(
-            aster_acme::issuance::LeaseKind::Certificate
-        )
-    ));
+    let now = OffsetDateTime::now_utc();
+    let mut pending = Box::pin(
+        f.store
+            .record_renewal_preparation_failure(&current, true, now),
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut pending)
+            .await
+            .is_err(),
+        "the retry update must wait for the certificate lease"
+    );
     let after = session.record().await.unwrap();
     assert_eq!(after.operation_id, before.operation_id);
-    assert_eq!(after.renewal_retry, before.renewal_retry);
     assert!(after.renewal_retry.is_none());
     assert_eq!(std::fs::read(&key).unwrap(), b"unavailable key");
     drop(session);
 
-    // Dropping the lease must let the same store complete the update; timeout
-    // does not consume a failure count or leave a lease behind.
-    let updated = f
-        .store
-        .record_renewal_preparation_failure(&current, true, OffsetDateTime::now_utc())
-        .await
-        .unwrap()
-        .unwrap();
+    // Releasing the lease lets the waiting update count the failure once.
+    let updated = pending.await.unwrap().unwrap();
     assert_eq!(updated.failures, 1);
 }
 
@@ -293,8 +283,8 @@ async fn finalize_rejection_retry_after_blocks_new_generation_even_with_now() {
 }
 
 #[tokio::test]
-async fn provider_registry_contention_is_a_lease_wait_and_unsafe_registry_a_storage_failure() {
-    use aster_acme::issuance::{IssueError, LeaseKind};
+async fn an_unsafe_provider_registry_is_a_storage_failure_that_creates_no_generation() {
+    use aster_acme::issuance::IssueError;
     let f = fixture().await;
     let current = completed_generation(&f).await;
     let path = crate::toml_file::object_lock(
@@ -303,19 +293,8 @@ async fn provider_registry_contention_is_a_lease_wait_and_unsafe_registry_a_stor
         ".registry",
     )
     .unwrap();
-    let registry = crate::toml_file::open_lock(&path).unwrap();
-    registry.lock().unwrap();
-    let busy = f
-        .store
-        .prepare_renewal(&current.name, &current.operation_id, true, None, &f.account)
-        .await
-        .err()
-        .unwrap();
-    assert!(matches!(
-        busy,
-        IssueError::LeaseUnavailable(LeaseKind::ProviderRegistry)
-    ));
-    drop(registry);
+    // Contention maps to LeaseUnavailable(ProviderRegistry) through crate::toml_file::lease_error,
+    // covered without waiting in toml_file tests.
 
     let directory = path.parent().unwrap();
     std::fs::remove_dir_all(directory).unwrap();
@@ -334,6 +313,6 @@ async fn provider_registry_contention_is_a_lease_wait_and_unsafe_registry_a_stor
             .unwrap()
             .len(),
         1,
-        "neither failure may create a renewal generation"
+        "the failure must not create a renewal generation"
     );
 }

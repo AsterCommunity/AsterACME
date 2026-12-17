@@ -73,8 +73,9 @@ pub enum AdmissionError {
     /// An earlier attempt may have changed the CA and needs explicit reconciliation.
     #[error("automatic renewal is blocked by an uncertain prior result: {0}")]
     Uncertain(String),
-    /// Operator intent cannot override a CA-imposed minimum deadline.
-    #[error("CA Retry-After has not elapsed; --now cannot bypass it")]
+    /// Operator intent, including an immediate renewal request, cannot
+    /// override a CA-imposed minimum deadline.
+    #[error("CA Retry-After has not elapsed; an immediate renewal cannot bypass it")]
     CaBackoff,
     /// The selected certificate does not carry an issuance-owned renewal plan.
     #[error("in_use certificate has no renewal plan")]

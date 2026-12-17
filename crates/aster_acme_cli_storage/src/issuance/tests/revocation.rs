@@ -119,12 +119,7 @@ async fn revocation_service(
             .await
             .unwrap(),
     );
-    let accounts = crate::account::CliAccountStore::open(
-        fixture.temp.path(),
-        "default",
-        Duration::from_secs(1),
-    )
-    .unwrap();
+    let accounts = crate::account::CliAccountStore::open(fixture.temp.path(), "default").unwrap();
     let signer = accounts
         .signer(
             &fixture.account.directory_url,
@@ -201,19 +196,41 @@ async fn revocation_child(
 #[tokio::test]
 #[ignore = "subprocess revocation lease fixture"]
 async fn cross_process_revocation_child() {
-    let store = CliIssueStore::new(
-        PathBuf::from(std::env::var_os("ASTER_REVOCATION_TEST_ROOT").unwrap()),
-        Duration::from_millis(100),
-    );
+    let store = CliIssueStore::new(PathBuf::from(
+        std::env::var_os("ASTER_REVOCATION_TEST_ROOT").unwrap(),
+    ));
     let name = CertificateName::new(&std::env::var("ASTER_REVOCATION_TEST_NAME").unwrap()).unwrap();
     let operation = std::env::var("ASTER_REVOCATION_TEST_OPERATION").unwrap();
     let held = std::env::var("ASTER_REVOCATION_TEST_HELD").unwrap() == "yes";
-    let result = store.open_revocation(&name, &operation).await;
     if held {
-        assert!(matches!(result, Err(IssueError::LeaseUnavailable(..))));
-    } else {
-        assert!(result.is_ok());
+        // The parent process holds the certificate lease: opening the
+        // revocation here waits for it instead of proceeding.
+        let lock = toml_file::object_lock(
+            &store.root,
+            toml_file::ObjectKind::Certificate,
+            name.as_str(),
+        )
+        .unwrap();
+        assert_eq!(
+            toml_file::round(
+                &toml_file::open_lock(&lock).unwrap(),
+                toml_file::LockMode::Exclusive
+            ),
+            Ok(toml_file::Round::Held)
+        );
+        let mut pending = Box::pin(store.open_revocation(&name, &operation));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(200), &mut pending)
+                .await
+                .is_err(),
+            "revocation must wait for the parent process lease"
+        );
+        // Exit while the parent still holds the lease; nothing was opened.
+        // Exiting directly skips the runtime shutdown, which would otherwise
+        // wait out the abandoned lease attempt.
+        std::process::exit(0);
     }
+    assert!(store.open_revocation(&name, &operation).await.is_ok());
 }
 
 /// The `revocation` table exactly as v0.1.0-alpha.4 declared it

@@ -19,7 +19,7 @@ async fn list_verification_continues_after_failures_and_returns_each_result() {
             listener.local_addr().unwrap()
         ))
         .unwrap();
-        let store = CliAccountStore::open(temp.path(), name, Duration::from_secs(1)).unwrap();
+        let store = CliAccountStore::open(temp.path(), name).unwrap();
         store
             .signer(&directory, name, KeyAccess::Create(None))
             .await
@@ -86,7 +86,7 @@ async fn list_is_offline_sorted_marks_default_and_never_loads_keys() {
         .await
         .unwrap();
     for name in ["zebra", "alpha"] {
-        let store = CliAccountStore::open(temp.path(), name, Duration::from_secs(1)).unwrap();
+        let store = CliAccountStore::open(temp.path(), name).unwrap();
         let thumb = store
             .signer(&ca, name, KeyAccess::Create(None))
             .await

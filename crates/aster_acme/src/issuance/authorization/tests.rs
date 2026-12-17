@@ -70,14 +70,12 @@ fn dns01_guard_rejects_ip_identifiers_before_any_material_is_derived() {
     let directory: DirectoryMeta =
         serde_json::from_value(json!({"accountHashPrefix":"https://ca.example/hash/"})).unwrap();
     let mut record = ip_record(ChallengeKind::Dns01, now + time::Duration::hours(1));
-    let message = match prepare(&mut record, &directory, now) {
-        Err(IssueError::InvalidInput(message)) => message,
+    match prepare(&mut record, &directory, now) {
+        Err(IssueError::IdentifierKindMismatch {
+            method: ChallengeKind::Dns01,
+        }) => {}
         other => panic!("dns-01 must not acknowledge an IP identifier: {other:?}"),
-    };
-    assert!(
-        message.contains("cannot validate"),
-        "unexpected guard message: {message}"
-    );
+    }
     // Nothing was derived or acknowledged ahead of the identifier-kind guard.
     assert_eq!(record.authorizations[0].validation_requirement, None);
     assert_eq!(record.authorizations[0].challenge_url, None);

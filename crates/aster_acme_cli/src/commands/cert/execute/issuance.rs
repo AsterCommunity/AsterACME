@@ -13,7 +13,6 @@ use aster_acme::{
     issuance::{CertificateName, IssueError, IssueRecord, IssueRequest},
 };
 use aster_acme_cli_storage::issuance::CliIssueStore;
-use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 pub(super) async fn issue(
@@ -32,7 +31,7 @@ pub(super) async fn issue(
         ca_directory: None,
     };
     let settings = CliSettings::load(args.run.local.data_dir.as_deref()).await?;
-    let store = CliIssueStore::new(settings.data_dir.clone(), Duration::from_secs(5));
+    let store = CliIssueStore::new(settings.data_dir.clone());
     let mut proposed = if args.resume.is_none() {
         let context = settings.clone().account(&account_selection).await?;
         context.require_account().await?;
@@ -402,22 +401,25 @@ pub(super) async fn allocate_certificate(
     account: &aster_acme::account::AccountRecord,
     naming: Naming,
 ) -> Result<Box<dyn IssueSession>, IssueError> {
-    for _ in 0..16 {
+    // Sixteen random suffixes make a collision streak a storage anomaly; the
+    // last collision is reported as is.
+    let mut attempts = 1;
+    loop {
         match store.create(&request, account).await {
-            Err(IssueError::NameAlreadyExists(_)) if matches!(naming, Naming::Automatic) => {
-                request.name = CertificateName::generated(
-                    request
-                        .identifiers
-                        .first()
-                        .ok_or(IssueError::InvalidInput("missing primary identifier"))?,
-                )?;
+            Err(IssueError::NameAlreadyExists(taken))
+                if matches!(naming, Naming::Automatic) && attempts < 16 =>
+            {
+                attempts += 1;
+                // A request always has a primary identifier; validation runs
+                // before the store reports a name collision.
+                let Some(primary) = request.identifiers.first() else {
+                    return Err(IssueError::NameAlreadyExists(taken));
+                };
+                request.name = CertificateName::generated(primary)?;
             }
             result => return result,
         }
     }
-    Err(IssueError::InvalidInput(
-        "automatic certificate name allocation exceeded its collision budget",
-    ))
 }
 
 #[cfg(test)]

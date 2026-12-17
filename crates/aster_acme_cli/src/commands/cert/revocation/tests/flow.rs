@@ -58,8 +58,7 @@ impl Fixture {
         let temp = tempfile::tempdir().unwrap();
         let server = MockServer::start().await;
         let directory = AcmeUrl::new(&format!("{}/directory", server.uri())).unwrap();
-        let accounts =
-            CliAccountStore::open(temp.path(), "issuer", Duration::from_secs(1)).unwrap();
+        let accounts = CliAccountStore::open(temp.path(), "issuer").unwrap();
         let signer = accounts
             .signer(&directory, "issuer", KeyAccess::Create(None))
             .await
@@ -73,7 +72,7 @@ impl Fixture {
         account.last_status = Some(AccountStatus::Valid);
         account.account_url = Some(AcmeUrl::new(&format!("{}/account/1", server.uri())).unwrap());
         accounts.save(&account).await.unwrap();
-        let store = CliIssueStore::new(temp.path().into(), Duration::from_millis(40));
+        let store = CliIssueStore::new(temp.path().into());
         let request = IssueRequest {
             chain_selection: None,
             challenge: aster_acme::challenge::ChallengeKind::Http01,
@@ -331,12 +330,21 @@ async fn lease_lives_through_preparation_and_replacement_after_confirmation_cann
  {
     let f = Fixture::new().await;
     let prepared = Box::new(f.prepared("certificate-key").await);
-    assert!(
-        f.store
-            .open_revocation(&f.record.name, &f.record.operation_id)
-            .await
-            .is_err()
-    );
+    // The prepared revocation keeps the certificate lease; one look shows it held.
+    let lock = f
+        .temp
+        .path()
+        .join(".locks/certificates")
+        .join(format!("{}.lock", f.record.name.as_str()));
+    let contender = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock)
+        .unwrap();
+    assert!(matches!(
+        contender.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
     let other = rcgen::KeyPair::generate().unwrap();
     std::fs::write(
         f.generation.join("fullchain.pem"),

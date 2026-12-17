@@ -1,8 +1,9 @@
 //! Unix publication stays relative to opened directories, never reopens by path.
 use crate::issuance::deployment::publication::{
-    ExpectedFile, inspect_destination, parent, verify_contents,
+    ExpectedFile, inspect_destination, parent, path_error, verify_contents,
 };
-use crate::issuance::{IssueError, failure};
+use aster_acme::storage::issuance::CertStoreError;
+use aster_acme::storage::issuance::DeploymentStage;
 use rustix::fs::{AtFlags, Mode, OFlags, fstat, open, openat, renameat, statat, unlinkat};
 use std::{
     ffi::OsString,
@@ -28,36 +29,37 @@ pub(super) struct Published {
 }
 
 impl Published {
-    pub(super) fn verify(&self, path: &Path, expected: &ExpectedFile) -> Result<(), IssueError> {
+    pub(super) fn verify(
+        &self,
+        path: &Path,
+        expected: &ExpectedFile,
+    ) -> Result<(), CertStoreError> {
         self.check_identity(path)?;
         // Retain the staged read/write handle so requested mode 000 or write-only
         // permissions do not prevent readback. The pathname must still identify it.
         let mut file = self
             .file
             .try_clone()
-            .map_err(|error| failure(&error.to_string()))?;
+            .map_err(|error| path_error(DeploymentStage::Verify, path, &error))?;
         file.seek(SeekFrom::Start(0))
-            .map_err(|error| failure(&error.to_string()))?;
+            .map_err(|error| path_error(DeploymentStage::Verify, path, &error))?;
         verify_contents(file, expected, path)?;
         self.check_identity(path)
     }
 
-    fn check_identity(&self, path: &Path) -> Result<(), IssueError> {
-        inspect_destination(path).map_err(|error| {
-            failure(&format!(
-                "deployment verification failed at {}: {error}",
-                path.display()
-            ))
-        })?;
-        let parent_metadata =
-            fs::metadata(parent(path)?).map_err(|error| failure(&error.to_string()))?;
+    fn check_identity(&self, path: &Path) -> Result<(), CertStoreError> {
+        inspect_destination(DeploymentStage::Verify, path)?;
+        let parent_metadata = fs::metadata(parent(path)?)
+            .map_err(|error| path_error(DeploymentStage::Verify, path, &error))?;
         let opened = self
             .directory
             .metadata()
-            .map_err(|error| failure(&error.to_string()))?;
+            .map_err(|error| path_error(DeploymentStage::Verify, path, &error))?;
         if (parent_metadata.dev(), parent_metadata.ino()) != (opened.dev(), opened.ino()) {
-            return Err(failure(
-                "deployment parent directory changed before verification",
+            return Err(path_error(
+                DeploymentStage::Verify,
+                path,
+                &"the parent directory was replaced",
             ));
         }
         let stat = statat(
@@ -65,32 +67,28 @@ impl Published {
             &self.destination,
             AtFlags::SYMLINK_NOFOLLOW,
         )
-        .map_err(|error| {
-            failure(&format!(
-                "deployment verification failed at {}: {error}",
-                path.display()
-            ))
-        })?;
+        .map_err(|error| path_error(DeploymentStage::Verify, path, &error))?;
         if !rustix::fs::FileType::from_raw_mode(stat.st_mode).is_file()
             || (stat.st_dev, stat.st_ino) != (self.identity.st_dev, self.identity.st_ino)
         {
-            return Err(failure(&format!(
-                "deployment verification failed at {}: file identity changed",
-                path.display()
-            )));
+            return Err(path_error(
+                DeploymentStage::Verify,
+                path,
+                &"file identity changed",
+            ));
         }
         Ok(())
     }
 }
 
 impl Temporary {
-    pub(super) fn create(path: &Path) -> Result<Self, IssueError> {
+    pub(super) fn create(path: &Path) -> Result<Self, CertStoreError> {
         // Initial resolution requires trusted ancestors, as before. Open only
         // the final directory: the kernel needs search permission on ancestors,
         // not read permission. O_NOFOLLOW rejects replacement of the final
         // component with a symlink; all later IO stays on the retained handle.
-        let resolved =
-            fs::canonicalize(parent(path)?).map_err(|error| failure(&error.to_string()))?;
+        let resolved = fs::canonicalize(parent(path)?)
+            .map_err(|error| path_error(DeploymentStage::Prepare, path, &error))?;
         let directory = File::from(
             open(
                 &resolved,
@@ -98,12 +96,16 @@ impl Temporary {
                 Mode::empty(),
             )
             .map_err(io::Error::from)
-            .map_err(|error| failure(&error.to_string()))?,
+            .map_err(|error| path_error(DeploymentStage::Prepare, path, &error))?,
         );
-        let name = OsString::from(format!(
-            ".aster-acme-deploy-{}",
-            crate::issuance::new_operation_id()?
-        ));
+        let random = crate::issuance::new_operation_id().map_err(|_| {
+            path_error(
+                DeploymentStage::Prepare,
+                path,
+                &"cannot generate a temporary file name",
+            )
+        })?;
+        let name = OsString::from(format!(".aster-acme-deploy-{random}"));
         let file = File::from(
             openat(
                 &directory,
@@ -112,7 +114,7 @@ impl Temporary {
                 Mode::RUSR | Mode::WUSR,
             )
             .map_err(io::Error::from)
-            .map_err(|e| failure(&e.to_string()))?,
+            .map_err(|error| path_error(DeploymentStage::Prepare, path, &error))?,
         );
         Ok(Self {
             directory,
@@ -120,7 +122,7 @@ impl Temporary {
             name,
             destination: path
                 .file_name()
-                .ok_or_else(|| failure("deployment destination has no filename"))?
+                .ok_or_else(|| path_error(DeploymentStage::Prepare, path, &"names no file"))?
                 .into(),
             committed: false,
         })
@@ -133,18 +135,21 @@ impl Temporary {
         &mut self.file
     }
 
-    pub(super) fn inspect(&self, path: &Path) -> Result<(), IssueError> {
+    pub(super) fn inspect(&self, path: &Path) -> Result<(), CertStoreError> {
         // Rechecking the configured path catches visible replacements early;
         // security comes from the retained descriptor, not this path check.
-        inspect_destination(path)?;
-        let current = fs::metadata(parent(path)?).map_err(|error| failure(&error.to_string()))?;
+        inspect_destination(DeploymentStage::Prepare, path)?;
+        let current = fs::metadata(parent(path)?)
+            .map_err(|error| path_error(DeploymentStage::Prepare, path, &error))?;
         let opened = self
             .directory
             .metadata()
-            .map_err(|error| failure(&error.to_string()))?;
+            .map_err(|error| path_error(DeploymentStage::Prepare, path, &error))?;
         if (current.dev(), current.ino()) != (opened.dev(), opened.ino()) {
-            return Err(failure(
-                "deployment parent directory changed after preparation",
+            return Err(path_error(
+                DeploymentStage::Prepare,
+                path,
+                &"the parent directory was replaced",
             ));
         }
         match statat(
@@ -153,37 +158,41 @@ impl Temporary {
             AtFlags::SYMLINK_NOFOLLOW,
         ) {
             Ok(stat) if rustix::fs::FileType::from_raw_mode(stat.st_mode).is_file() => Ok(()),
-            Ok(_) => Err(failure("deployment destination is not a regular file")),
+            Ok(_) => Err(path_error(
+                DeploymentStage::Prepare,
+                path,
+                &"not a regular file",
+            )),
             Err(rustix::io::Errno::NOENT) => Ok(()),
-            Err(error) => Err(failure(&error.to_string())),
+            Err(error) => Err(path_error(DeploymentStage::Prepare, path, &error)),
         }
     }
 
-    pub(super) fn persist(mut self, path: &Path) -> Result<Published, IssueError> {
+    pub(super) fn persist(mut self, path: &Path) -> Result<Published, CertStoreError> {
         let directory = self
             .directory
             .try_clone()
-            .map_err(|error| failure(&error.to_string()))?;
+            .map_err(|error| path_error(DeploymentStage::Replace, path, &error))?;
         let file = self
             .file
             .try_clone()
-            .map_err(|error| failure(&error.to_string()))?;
-        let identity = fstat(&self.file).map_err(|error| failure(&error.to_string()))?;
+            .map_err(|error| path_error(DeploymentStage::Replace, path, &error))?;
+        let identity = fstat(&self.file)
+            .map_err(|error| path_error(DeploymentStage::Replace, path, &error))?;
         renameat(
             &self.directory,
             &self.name,
             &self.directory,
             &self.destination,
         )
-        .map_err(|error| {
-            failure(&format!(
-                "deployment replace destination failed at {}: {error}",
-                path.display()
-            ))
-        })?;
+        .map_err(|error| path_error(DeploymentStage::Replace, path, &error))?;
         self.committed = true;
         self.directory.sync_all().map_err(|error| {
-            failure(&format!("deployment sync parent directory failed: {error}"))
+            path_error(
+                DeploymentStage::Replace,
+                path,
+                &format_args!("cannot sync the parent directory: {error}"),
+            )
         })?;
         Ok(Published {
             directory,

@@ -8,11 +8,11 @@ use aster_acme::{
     revocation::RevocationError,
     transport::{RetryAfter, TransportError},
 };
-use aster_acme_cli_storage::account::StorageError;
 use std::fmt::Write as _;
 
 pub(crate) mod problem;
 mod publication;
+mod store;
 
 pub(crate) type CliResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -54,6 +54,17 @@ pub(crate) fn exit_status(
         }
     }
 }
+
+/// A command argument, or the validation configuration built from it, was
+/// rejected by the CLI before any library call.
+#[derive(Debug)]
+pub(crate) struct InputError(pub(crate) &'static str);
+impl std::fmt::Display for InputError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+impl std::error::Error for InputError {}
 
 /// Missing local identity, distinct from a CA rejecting an existing signing key.
 #[derive(Debug)]
@@ -150,7 +161,7 @@ pub(crate) fn diagnostic(error: &(dyn std::error::Error + 'static)) -> (String, 
                 "The CA returned an incomplete or unexpected account response.".into(),
                 Some("Retry account recover with the same data directory and account name.".into()),
             ),
-            AccountError::Store(store) => storage_message(&store.message),
+            AccountError::Store(store) => store::account(store),
             AccountError::Crypto(_) => (
                 "The account signing key could not be read or used.".into(),
                 Some("Keep the original key and check its format and storage permissions.".into()),
@@ -161,10 +172,7 @@ pub(crate) fn diagnostic(error: &(dyn std::error::Error + 'static)) -> (String, 
         return transport_diagnostic(transport);
     }
     if let Some(storage) = error.downcast_ref::<aster_acme::storage::account::AccountStoreError>() {
-        return storage_message(&storage.message);
-    }
-    if let Some(storage) = error.downcast_ref::<StorageError>() {
-        return (storage.to_string(),Some("Check the account name, selected CA and data directory. Switching requires an already registered account.".into()));
+        return store::account(storage);
     }
     (error.to_string(), None)
 }
@@ -212,7 +220,7 @@ fn contact_update_diagnostic(
 fn issue_diagnostic(issue: &aster_acme::issuance::IssueError) -> (String, Option<String>) {
     use aster_acme::issuance::IssueError;
     match issue {
-        IssueError::MaintenanceReadback { .. } => (issue.to_string(), Some("Inspect certificate storage and permissions. The latest saved renewal state is unavailable; other certificates are processed independently.".into())),
+        IssueError::MaintenanceReadback { operation, readback } => (format!("maintenance failed: {}; latest saved state could not be read: {}", diagnostic(operation.as_ref()).0, diagnostic(readback.as_ref()).0), Some("Inspect certificate storage and permissions. The latest saved renewal state is unavailable; other certificates are processed independently.".into())),
         IssueError::LeaseUnavailable(..) => (issue.to_string(), Some("Let the running operation finish, then check the saved certificate state and lock permissions. Lock contention does not advance renewal backoff.".into())),
         IssueError::AuthorizationFailed { status, problem } => self::problem::authorization_failed(status, problem.as_deref()),
         IssueError::DnsProvider(_) => dns_provider_diagnostic(issue),
@@ -222,14 +230,19 @@ fn issue_diagnostic(issue: &aster_acme::issuance::IssueError) -> (String, Option
         IssueError::NameAlreadyExists(name)=>(issue.to_string(),Some(format!("Choose another --name, or inspect cert show '{}'. To continue its unfinished request use cert issue --resume '{}'.",name.as_str(),name.as_str()))),
         IssueError::Revocation(error) => revocation_diagnostic(issue, error),
         IssueError::Transport(error)=>transport_diagnostic(error),
-        IssueError::Store(error)=>(format!("Could not access certificate storage: {}", error.message),Some("Check --data-dir, managed files and permissions. Retain any .removing marker and remaining files for inspection.".into())),
-        IssueError::InvalidProfile(_) => (issue.to_string(), Some("Run account show --profiles to list the profiles this CA advertises, then pass the exact name with cert issue --profile or account update --profile. Let's Encrypt IP identifiers require the shortlived profile. No order was created.".into())),
+        IssueError::Store(error) => (issue.to_string(), Some(store::certificate_hint(error))),
+        IssueError::AccountStore(error) => store::account(error),
+        IssueError::ProtocolViolation(..) => (issue.to_string(), Some("The CA's response broke RFC 8555; nothing was decided from it. The saved request is retained: resume it later with cert issue --resume <CERTIFICATE>, and report persistent failures to the CA.".into())),
+        IssueError::IdentifierKindMismatch { method } => (format!("{} cannot validate IP identifiers.", crate::common::output::challenge_label(*method)), Some("IP identifiers need an HTTP-01 or TLS-ALPN-01 method (RFC 8738): -c webroot, standalone, manual_http or tls_alpn. No order was created for a new request.".into())),
+        IssueError::SolverContract(_) => (issue.to_string(), Some("This is a defect in a validation adapter, not in your configuration. The saved request is retained; report it with the command and its output.".into())),
+        IssueError::Profile(_) => (issue.to_string(), Some("Run account show --profiles to list the profiles this CA advertises, then pass the exact name with cert issue --profile or account update --profile. Let's Encrypt IP identifiers require the shortlived profile. No order was created.".into())),
         IssueError::ChainUnavailable { requested, .. } => (format!("No unique certificate chain matches {requested:?}. The CA issued the certificate, and it is awaiting publication."), Some("Run cert issue --resume <CERTIFICATE> --chain <CHAIN> to choose one available validated chain by its displayed DN or common name.".into())),
         IssueError::PollLimit { .. } => (issue.to_string(), Some("Resume the saved request, or increase --max-polls. Retry-After and the overall --operation-timeout still apply; no new order is created.".into())),
         IssueError::InvalidOrder { problem } => self::problem::invalid_order(problem.as_deref()),
         IssueError::Expired=>(issue.to_string(),Some("Use cert show <CERTIFICATE> --verify to inspect the saved request. Start a new cert issue explicitly; local readiness cannot bypass CA expiry.".into())),
         IssueError::CreationUncertain=>(issue.to_string(),Some("Use cert list to inspect the retained request. Keep its key/CSR; a missing Location cannot be reconstructed safely and no new order will be created automatically.".into())),
         IssueError::Cancelled | IssueError::TimedOut | IssueError::MutationUncertain(_)=>(issue.to_string(),Some("Use cert issue --resume <CERTIFICATE>; for several requests add --operation <ID>. Saved validation files and records remain under your control.".into())),
+        IssueError::RenewalAdmission(aster_acme::renewal::admission::AdmissionError::CaBackoff) => (issue.to_string(), Some("Wait until the CA's Retry-After time shown by cert show <CERTIFICATE>; cert renew --now cannot bypass it.".into())),
         IssueError::RenewalAdmission(_) | IssueError::InvalidInput(_) | IssueError::Identifier(_) | IssueError::State(_) | IssueError::Challenge(_) | IssueError::Crypto(_)=>(issue.to_string(),Some("Inspect cert show <CERTIFICATE> for saved status and saved validation requirements. Retain the certificate key and CSR.".into())),
     }
 }
@@ -258,14 +271,6 @@ fn dns_provider_diagnostic(issue: &aster_acme::issuance::IssueError) -> (String,
     )
 }
 
-fn storage_message(message: &str) -> (String, Option<String>) {
-    if message == "account key not found" {
-        ("No local key exists for the selected account and CA.".into(),Some("Check --name / --ca-directory / --data-dir, or create an account with account register --accept-terms.".into()))
-    } else {
-        (format!("Could not access account storage: {message}"),Some("Check the data directory and permissions; do not delete or replace the saved account key.".into()))
-    }
-}
-
 fn missing_account() -> (String, Option<String>) {
     ("This account key is not registered with the selected CA.".into(),Some("Run account register with the same --data-dir and --name, adding --accept-terms. Check --ca-directory if you expected an existing account.".into()))
 }
@@ -287,11 +292,17 @@ fn transport_diagnostic(error: &TransportError) -> (String, Option<String>) {
             (format!("{rejection}; no replacement request was sent: {cause}"), hint)
         },
         TransportError::Problem {status,problem,retry_after} => self::problem::diagnostic(*status, problem, retry_after.as_ref()),
-        TransportError::Network(network) if network.is_timeout() => ("The CA request timed out.".into(),Some("The remote result may be unknown. Retry with the same account and data directory; its saved key is retained.".into())),
+        TransportError::Network(network) if network.kind == aster_acme::transport::NetworkFailureKind::Timeout => ("The CA request timed out.".into(),Some("The remote result may be unknown. Retry with the same account and data directory; its saved key is retained.".into())),
         TransportError::Network(_) => ("Could not connect to the CA securely.".into(),Some("Check the directory URL, network and TLS trust. The saved account key is retained.".into())),
         TransportError::HttpStatus {status,..} => (format!("The CA returned HTTP {status} without a usable ACME response."),Some("Check the directory URL and retry later with the same account.".into())),
         other => (other.to_string(),None),
     }
+}
+
+/// Operator label for one validated candidate chain: its RFC 4514 name and the
+/// fingerprint that disambiguates chains sharing a name.
+fn chain_label(identity: &aster_acme::issuance::ChainIdentity) -> String {
+    format!("{} — sha256:{}", identity.dn, identity.fingerprint_sha256)
 }
 
 /// One structured failure contract for ordinary errors and panic diagnostics.
@@ -312,7 +323,9 @@ pub(crate) fn render(
     let (mut message, hint) = diagnostic(error);
     let available = std::iter::successors(Some(error), |error| error.source()).find_map(|source| {
         match source.downcast_ref::<aster_acme::issuance::IssueError>()? {
-            aster_acme::issuance::IssueError::ChainUnavailable { available, .. } => Some(available),
+            aster_acme::issuance::IssueError::ChainUnavailable { available, .. } => {
+                Some(available.iter().map(chain_label).collect::<Vec<_>>())
+            }
             _ => None,
         }
     });

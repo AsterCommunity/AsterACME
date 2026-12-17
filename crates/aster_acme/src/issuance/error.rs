@@ -1,6 +1,7 @@
 //! Issuance error contracts.
 use crate::issuance::CertificateName;
-use crate::storage::account::AccountStoreError;
+use crate::storage::account::{AccountStoreError, AccountStoreErrorKind};
+use crate::storage::issuance::CertStoreError;
 use thiserror::Error;
 
 /// Sanitized validation publication failure; never includes credentials or keys.
@@ -17,10 +18,40 @@ pub enum PublicationError {
         failure: ListenerFailure,
     },
     /// A challenge file under the webroot could not be written, verified or removed.
-    #[error("webroot challenge file failed: {detail}")]
+    #[error("webroot challenge file failed: {}: {detail}", path.display())]
     Webroot {
+        /// File or directory under the webroot that failed.
+        path: std::path::PathBuf,
         /// Sanitized cause, including any retained cleanup path.
         detail: String,
+    },
+    /// The solver's saved or requested configuration cannot be used.
+    #[error("validation configuration {field} is invalid: {detail}")]
+    Configuration {
+        /// Saved or requested setting that failed, such as `solver_config.root`.
+        field: &'static str,
+        /// Sanitized description of the failed check.
+        detail: &'static str,
+    },
+    /// Challenge material handed to the solver cannot be published by it,
+    /// including deriving a TLS-ALPN-01 validation certificate.
+    #[error("challenge material for {target} cannot be published: {detail}")]
+    Material {
+        /// Where the material is published: DNS record name, HTTP-01 URL or
+        /// TLS-ALPN-01 identifier ([`ValidationRequirement::target`](crate::issuance::ValidationRequirement::target)).
+        target: String,
+        /// Sanitized description of the failed check.
+        detail: &'static str,
+    },
+    /// A local runtime failure, such as generating a TLS-ALPN-01 key or
+    /// configuring the TLS listener, stopped publication; the material itself
+    /// is publishable and the saved request is unchanged.
+    #[error("validation publication for {target} failed locally: {detail}")]
+    Runtime {
+        /// Identifier whose material was being prepared, or the listener address.
+        target: String,
+        /// Sanitized description of the failed step.
+        detail: &'static str,
     },
     /// The saved DNS provider profile bound to the certificate could not be loaded.
     #[error("cannot load DNS provider profile '{profile}': {detail}")]
@@ -79,6 +110,73 @@ impl std::fmt::Display for ListenerFailure {
     }
 }
 
+/// An explicitly requested certificate profile
+/// ([draft-ietf-acme-profiles](https://datatracker.ietf.org/doc/html/draft-ietf-acme-profiles))
+/// is not advertised by the CA directory, so no order was created.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub struct ProfileError {
+    /// The operator's profile name.
+    pub requested: String,
+    /// Profile names the directory advertises, in directory order; `None` when
+    /// the directory advertises no usable profile metadata at all.
+    pub advertised: Option<Vec<String>>,
+}
+
+impl std::fmt::Display for ProfileError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.advertised {
+            None => write!(
+                formatter,
+                "CA directory does not advertise certificate profiles; profile {:?} cannot be validated",
+                self.requested
+            ),
+            Some(advertised) => write!(
+                formatter,
+                "CA directory does not advertise profile {:?}; available: {}",
+                self.requested,
+                advertised.join(", ")
+            ),
+        }
+    }
+}
+
+/// CA resource whose response broke a protocol rule, reported by
+/// [`IssueError::ProtocolViolation`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViolationKind {
+    /// The directory object.
+    Directory,
+    /// An order object or its creation/query response.
+    Order,
+    /// An authorization object.
+    Authorization,
+    /// A challenge object or its acknowledgement response.
+    Challenge,
+    /// The finalize response.
+    Finalization,
+    /// The certificate download or an alternate chain.
+    Certificate,
+    /// A renewal information (ARI) response.
+    RenewalInfo,
+    /// The account control proof used by dns-persist-01.
+    AccountControlProof,
+}
+
+impl std::fmt::Display for ViolationKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Directory => "directory",
+            Self::Order => "order",
+            Self::Authorization => "authorization",
+            Self::Challenge => "challenge",
+            Self::Finalization => "finalize",
+            Self::Certificate => "certificate",
+            Self::RenewalInfo => "renewal information",
+            Self::AccountControlProof => "account control proof",
+        })
+    }
+}
+
 /// Operator decision reported by [`IssueError::Interaction`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InteractionPurpose {
@@ -108,6 +206,8 @@ pub enum LeaseKind {
     Daemon,
     /// Shared DNS provider registry lease held while certificate references are created or executed.
     ProviderRegistry,
+    /// Lease serializing deployment destination ownership checks across certificates.
+    DeploymentConfiguration,
 }
 
 impl std::fmt::Display for LeaseKind {
@@ -117,6 +217,7 @@ impl std::fmt::Display for LeaseKind {
             Self::Certificate => "certificate",
             Self::Daemon => "daemon",
             Self::ProviderRegistry => "provider registry",
+            Self::DeploymentConfiguration => "deployment configuration",
         })
     }
 }
@@ -148,27 +249,43 @@ pub enum IssueError {
         /// The CA's selected challenge explanation when provided.
         problem: Option<Box<aster_acme_protocol::problem::Problem>>,
     },
-    /// Input invariant or CA resource mismatch.
+    /// Caller input or saved checkpoint invariant violated locally.
     #[error("{0}")]
     InvalidInput(&'static str),
+    /// A CA response did not follow [RFC 8555](https://www.rfc-editor.org/rfc/rfc8555.html);
+    /// nothing was decided from it and the saved request is unchanged.
+    /// The first field names the rejected resource response, the second is a
+    /// sanitized description of the failed check.
+    #[error("CA {0} response is not RFC 8555 conformant: {1}")]
+    ProtocolViolation(ViolationKind, &'static str),
+    /// The validation method cannot validate an identifier of this kind:
+    /// [RFC 8738 §7](https://www.rfc-editor.org/rfc/rfc8738.html#section-7)
+    /// allows only HTTP-01 and TLS-ALPN-01 for IP identifiers.
+    #[error("{} cannot validate IP identifiers", method.as_str())]
+    IdentifierKindMismatch {
+        /// The method that was selected or saved.
+        method: crate::challenge::ChallengeKind,
+    },
+    /// A challenge solver or chain selector broke its contract with the
+    /// service, for example by returning an unknown receipt or candidate.
+    #[error("challenge solver or chain selector contract violated: {0}")]
+    SolverContract(&'static str),
     /// An explicitly selected certificate chain was not among the validated
     /// [RFC 8555 §7.4.2](https://www.rfc-editor.org/rfc/rfc8555.html#section-7.4.2)
-    /// candidates; the certificate stays issued and resumable, and the detail
-    /// names the request and every available candidate.
+    /// candidates; the certificate stays issued and resumable.
     #[error(
-        "no unique certificate chain matches the requested chain {requested:?}; available: {available:?}"
+        "no unique certificate chain matches the requested chain {requested:?} among {} validated candidates",
+        available.len()
     )]
     ChainUnavailable {
         /// The unmatched operator preference.
         requested: String,
-        /// Display labels: RFC 4514 DN followed by ` — sha256:` and the
-        /// chain-top certificate fingerprint, default first. Not bare selectors.
-        available: Vec<String>,
+        /// Every validated candidate, CA default first.
+        available: Vec<crate::issuance::ChainIdentity>,
     },
-    /// The requested CA certificate profile cannot be validated locally;
-    /// the detail names the request and every advertised alternative.
-    #[error("{0}")]
-    InvalidProfile(String),
+    /// The requested CA certificate profile cannot be validated locally.
+    #[error(transparent)]
+    Profile(#[from] ProfileError),
     /// Validation publication failure, typed where the solver built it.
     #[error("validation publication failed: {0}")]
     Publication(#[from] PublicationError),
@@ -235,9 +352,13 @@ pub enum IssueError {
     /// Typed transport error.
     #[error(transparent)]
     Transport(#[from] crate::transport::TransportError),
-    /// Storage failure.
+    /// Certificate store failure, typed by the store where it happened.
+    #[error("certificate storage failed: {0}")]
+    Store(#[from] CertStoreError),
+    /// Account store failure other than lease contention, which is reported as
+    /// [`IssueError::LeaseUnavailable`] instead.
     #[error(transparent)]
-    Store(#[from] AccountStoreError),
+    AccountStore(AccountStoreError),
     /// Invalid identifier.
     #[error(transparent)]
     Identifier(#[from] crate::identifier::IdentifierError),
@@ -250,4 +371,17 @@ pub enum IssueError {
     /// Key/signature failure.
     #[error(transparent)]
     Crypto(#[from] crate::crypto::CryptoError),
+}
+
+/// Account lease contention keeps its typed meaning; every other account-store
+/// failure is carried unchanged.
+impl From<AccountStoreError> for IssueError {
+    fn from(error: AccountStoreError) -> Self {
+        match error.kind {
+            AccountStoreErrorKind::LockUnavailable => Self::LeaseUnavailable(LeaseKind::Account),
+            AccountStoreErrorKind::KeyMissing | AccountStoreErrorKind::Other => {
+                Self::AccountStore(error)
+            }
+        }
+    }
 }

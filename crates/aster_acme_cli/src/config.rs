@@ -76,18 +76,15 @@ fn template() -> DocumentMut {
 /// Create the data directory's configuration atomically and parse its bounded bytes.
 pub(crate) async fn load(root: &std::path::Path) -> CliResult<Config> {
     let path = root.join("config.toml");
-    let bytes = aster_acme_cli_storage::toml_file::load_or_create(
-        path.clone(),
-        template().to_string(),
-        Duration::from_secs(5),
-    )
-    .await
-    .map_err(|error| {
-        format!(
-            "Could not load or initialize configuration {}: {error}",
-            path.display()
-        )
-    })?;
+    let bytes =
+        aster_acme_cli_storage::toml_file::load_or_create(path.clone(), template().to_string())
+            .await
+            .map_err(|error| {
+                format!(
+                    "Could not load or initialize configuration {}: {error}",
+                    path.display()
+                )
+            })?;
     let text = std::str::from_utf8(&bytes)?;
     // Keep an editable document so parsing and any future targeted edits preserve TOML trivia.
     let document: DocumentMut = text.parse()?;
@@ -182,7 +179,7 @@ async fn edit(
     path: PathBuf,
     change: impl FnOnce(&Config, &mut Table) + Send + 'static,
 ) -> CliResult<()> {
-    aster_acme_cli_storage::toml_file::update(path, Duration::from_secs(5), move |text| {
+    aster_acme_cli_storage::toml_file::update(path, move |text| {
         let config = parse(text).map_err(|error| std::io::Error::other(error.to_string()))?;
         let mut document: DocumentMut = text.parse().map_err(std::io::Error::other)?;
         let table = document

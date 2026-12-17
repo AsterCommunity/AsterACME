@@ -9,9 +9,10 @@
 //! KDF required by interoperating PKCS#12 consumers. No private key material or
 //! password is retained alongside the returned bundle; callers pass `Zeroizing` inputs.
 
-use crate::issuance::{IssueError, failure};
+use crate::issuance::IssueError;
 use aes::Aes256;
 use aes::cipher::{BlockEncrypt, KeyInit as _, generic_array::GenericArray};
+use aster_acme::storage::issuance::CertStoreError;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use der::{
     Any, Decode as _, Encode as _, Sequence, Tag, ValueOrd,
@@ -44,9 +45,31 @@ const OID_PBES2: &str = "1.2.840.113549.1.5.13";
 const OID_PBKDF2: &str = "1.2.840.113549.1.5.12";
 const OID_AES256_CBC: &str = "2.16.840.1.101.3.4.1.42";
 
+/// PKCS#12 failure; the deployment session names the deployment it belongs to.
+#[derive(Debug)]
+pub(super) enum Pkcs12Failure {
+    /// No usable password; the detail never contains the password.
+    Password(String),
+    /// The bundle could not be encoded from the saved certificate and key.
+    Encoding(&'static str),
+}
+
+impl Pkcs12Failure {
+    /// Attach the deployment this bundle belongs to.
+    pub(super) fn deployment(self, deployment: &str) -> IssueError {
+        let deployment = deployment.to_owned();
+        match self {
+            Self::Password(detail) => CertStoreError::Pkcs12Password { deployment, detail },
+            Self::Encoding(detail) => CertStoreError::Pkcs12Encoding { deployment, detail },
+        }
+        .into()
+    }
+}
+
 /// Parse a static OID string; every call site uses a compile-time constant.
-fn oid(value: &str) -> Result<ObjectIdentifier, IssueError> {
-    ObjectIdentifier::new(value).map_err(|_| failure("static PKCS#12 OID must parse"))
+fn oid(value: &str) -> Result<ObjectIdentifier, Pkcs12Failure> {
+    ObjectIdentifier::new(value)
+        .map_err(|_| Pkcs12Failure::Encoding("a static PKCS#12 OID does not parse"))
 }
 
 /// Resolve the PKCS#12 password for a binding that publishes a bundle.
@@ -60,18 +83,18 @@ fn oid(value: &str) -> Result<ObjectIdentifier, IssueError> {
 pub(super) fn resolve_password(
     env: Option<&str>,
     file: Option<&Path>,
-) -> Result<Zeroizing<String>, IssueError> {
+) -> Result<Zeroizing<String>, Pkcs12Failure> {
     let password = match (env, file) {
         (Some(name), None) => read_env_password(name)?,
         (None, Some(path)) => read_file_password(path)?,
         (Some(_), Some(_)) => {
-            return Err(failure(
-                "choose one PKCS#12 password source, not both env and file",
+            return Err(Pkcs12Failure::Password(
+                "a PKCS#12 deployment takes one password source, not both env and file".into(),
             ));
         }
         (None, None) => {
-            return Err(failure(
-                "this deployment publishes a PKCS#12 bundle but has no password source; rerun interactively or configure one with cert deploy update",
+            return Err(Pkcs12Failure::Password(
+                "the deployment publishes a PKCS#12 bundle but has no password source".into(),
             ));
         }
     };
@@ -83,48 +106,48 @@ pub(super) fn resolve_password(
 ///
 /// # Errors
 /// Rejects empty passwords, NUL and characters outside the Unicode BMP.
-pub(super) fn bmp_password(password: &str) -> Result<Zeroizing<Vec<u8>>, IssueError> {
+pub(super) fn bmp_password(password: &str) -> Result<Zeroizing<Vec<u8>>, Pkcs12Failure> {
     if password.is_empty() {
-        return Err(failure(
-            "PKCS#12 password source resolved to an empty value",
+        return Err(Pkcs12Failure::Password(
+            "PKCS#12 password source resolved to an empty value".into(),
         ));
     }
     if password.chars().any(|c| u32::from(c) > 0xFFFF || c == '\0') {
-        return Err(failure(
-            "PKCS#12 password contains characters outside the Unicode BMP or contains NUL",
+        return Err(Pkcs12Failure::Password(
+            "PKCS#12 password contains characters outside the Unicode BMP or contains NUL".into(),
         ));
     }
     Ok(bmp_string(password))
 }
 
-fn read_env_password(name: &str) -> Result<Zeroizing<String>, IssueError> {
+fn read_env_password(name: &str) -> Result<Zeroizing<String>, Pkcs12Failure> {
     if name.is_empty()
         || name.len() > MAX_PASSWORD_ENV
         || !name.is_ascii()
         || name.bytes().any(|b| b.is_ascii_control() || b == b'=')
     {
-        return Err(failure(
-            "invalid PKCS#12 password environment variable name",
+        return Err(Pkcs12Failure::Password(
+            "invalid PKCS#12 password environment variable name".into(),
         ));
     }
-    std::env::var(name)
-        .map(Zeroizing::new)
-        .map_err(|_| {
-            failure(&format!(
-                "PKCS#12 password source env '{name}' is unavailable; configure it for the daemon environment or switch to a password file"
-            ))
-        })
+    std::env::var(name).map(Zeroizing::new).map_err(|_| {
+        Pkcs12Failure::Password(format!(
+            "PKCS#12 password source env '{name}' is unavailable"
+        ))
+    })
 }
 
-fn read_file_password(path: &Path) -> Result<Zeroizing<String>, IssueError> {
-    let bytes = crate::state_file::read_external_private(path, MAX_PASSWORD_FILE)
-        .map_err(|_| failure("PKCS#12 password file is missing or unreadable"))?;
+fn read_file_password(path: &Path) -> Result<Zeroizing<String>, Pkcs12Failure> {
+    let bytes =
+        crate::state_file::read_external_private(path, MAX_PASSWORD_FILE).map_err(|_| {
+            Pkcs12Failure::Password("PKCS#12 password file is missing or unreadable".into())
+        })?;
     let line = match bytes.iter().position(|byte| *byte == b'\n') {
         Some(end) => bytes[..end].strip_suffix(b"\r").unwrap_or(&bytes[..end]),
         None => bytes.as_slice(),
     };
     let line = std::str::from_utf8(line)
-        .map_err(|_| failure("PKCS#12 password file is not valid UTF-8"))?;
+        .map_err(|_| Pkcs12Failure::Password("PKCS#12 password file is not valid UTF-8".into()))?;
     Ok(Zeroizing::new(line.to_owned()))
 }
 
@@ -140,11 +163,11 @@ pub(super) fn build_pkcs12(
     key_pk8: &[u8],
     friendly_name: &str,
     password: &str,
-) -> Result<Zeroizing<Vec<u8>>, IssueError> {
+) -> Result<Zeroizing<Vec<u8>>, Pkcs12Failure> {
     let mac_password = bmp_password(password)?;
     let mut random = [0u8; SALT_LEN + SALT_LEN + IV_LEN];
     aws_lc_rs::rand::fill(&mut random)
-        .map_err(|_| failure("cannot obtain randomness for PKCS#12 bundle"))?;
+        .map_err(|_| Pkcs12Failure::Encoding("cannot obtain randomness for PKCS#12 bundle"))?;
     let (mac_salt, rest) = random.split_at(SALT_LEN);
     let (key_salt, iv) = rest.split_at(SALT_LEN);
 
@@ -164,21 +187,21 @@ pub(super) fn build_pkcs12(
         data_content_info(
             cert_bags
                 .to_der()
-                .map_err(|_| failure("cannot encode PKCS#12 certificate bags"))?,
+                .map_err(|_| Pkcs12Failure::Encoding("cannot encode PKCS#12 certificate bags"))?,
         )?,
         data_content_info(
             vec![key_bag]
                 .to_der()
-                .map_err(|_| failure("cannot encode PKCS#12 key bags"))?,
+                .map_err(|_| Pkcs12Failure::Encoding("cannot encode PKCS#12 key bags"))?,
         )?,
     ];
     let auth_safe_der = auth_safe
         .to_der()
-        .map_err(|_| failure("cannot encode PKCS#12 authenticated safe"))?;
+        .map_err(|_| Pkcs12Failure::Encoding("cannot encode PKCS#12 authenticated safe"))?;
 
     let mac_key = pkcs12_kdf(&mac_password, mac_salt, 3, MAC_ITERATIONS, MAC_KEY_LEN);
     let mut mac = Hmac::<Sha256>::new_from_slice(&mac_key)
-        .map_err(|_| failure("cannot derive PKCS#12 MAC key"))?;
+        .map_err(|_| Pkcs12Failure::Encoding("cannot derive PKCS#12 MAC key"))?;
     mac.update(&auth_safe_der);
     let mac_bytes = mac.finalize().into_bytes();
 
@@ -192,17 +215,16 @@ pub(super) fn build_pkcs12(
                     parameters: Null,
                 },
                 digest: OctetString::new(mac_bytes.to_vec())
-                    .map_err(|_| failure("invalid PKCS#12 MAC"))?,
+                    .map_err(|_| Pkcs12Failure::Encoding("invalid PKCS#12 MAC"))?,
             },
             mac_salt: OctetString::new(mac_salt.to_vec())
-                .map_err(|_| failure("invalid PKCS#12 MAC salt"))?,
+                .map_err(|_| Pkcs12Failure::Encoding("invalid PKCS#12 MAC salt"))?,
             iterations: MAC_ITERATIONS,
         }),
     };
-    Ok(Zeroizing::new(
-        pfx.to_der()
-            .map_err(|_| failure("cannot encode PKCS#12 bundle"))?,
-    ))
+    Ok(Zeroizing::new(pfx.to_der().map_err(|_| {
+        Pkcs12Failure::Encoding("cannot encode PKCS#12 bundle")
+    })?))
 }
 
 fn encrypted_key_bag(
@@ -212,7 +234,7 @@ fn encrypted_key_bag(
     password: &str,
     key_salt: &[u8],
     iv: &[u8],
-) -> Result<SafeBag, IssueError> {
+) -> Result<SafeBag, Pkcs12Failure> {
     let enc_key = pbkdf2_sha256(
         password.as_bytes(),
         key_salt,
@@ -231,7 +253,7 @@ fn encrypted_key_bag(
                             algorithm: oid(OID_PBKDF2)?,
                             parameters: Pbkdf2Params {
                                 salt: OctetString::new(key_salt.to_vec())
-                                    .map_err(|_| failure("invalid PKCS#12 salt"))?,
+                                    .map_err(|_| Pkcs12Failure::Encoding("invalid PKCS#12 salt"))?,
                                 iteration_count: PBKDF2_ITERATIONS,
                                 prf: Some(NullAlgorithm {
                                     algorithm: oid(OID_HMAC_WITH_SHA256)?,
@@ -242,17 +264,17 @@ fn encrypted_key_bag(
                         encryption_scheme: IvAlgorithm {
                             algorithm: oid(OID_AES256_CBC)?,
                             parameters: OctetString::new(iv.to_vec())
-                                .map_err(|_| failure("invalid PKCS#12 IV"))?,
+                                .map_err(|_| Pkcs12Failure::Encoding("invalid PKCS#12 IV"))?,
                         },
                     },
                 },
                 encrypted_data: OctetString::new(encrypted)
-                    .map_err(|_| failure("invalid PKCS#12 encrypted key"))?,
+                    .map_err(|_| Pkcs12Failure::Encoding("invalid PKCS#12 encrypted key"))?,
             }
             .to_der()
-            .map_err(|_| failure("cannot encode PKCS#12 key bag"))?,
+            .map_err(|_| Pkcs12Failure::Encoding("cannot encode PKCS#12 key bag"))?,
         )
-        .map_err(|_| failure("cannot encode PKCS#12 key bag"))?,
+        .map_err(|_| Pkcs12Failure::Encoding("cannot encode PKCS#12 key bag"))?,
         attributes: Some(attributes_into_set(vec![
             string_attribute(
                 OID_FRIENDLY_NAME,
@@ -270,7 +292,7 @@ fn cert_bag(
     certificate_der: &[u8],
     friendly_name: &str,
     local_key_id: Option<&[u8]>,
-) -> Result<SafeBag, IssueError> {
+) -> Result<SafeBag, Pkcs12Failure> {
     let mut attributes: Vec<Pkcs12Attribute> = vec![string_attribute(
         OID_FRIENDLY_NAME,
         Tag::BmpString,
@@ -292,12 +314,12 @@ fn cert_bag(
             &CertBag {
                 cert_id: oid(OID_X509_CERTIFICATE)?,
                 cert_value: Any::new(Tag::OctetString, certificate_der.to_vec())
-                    .map_err(|_| failure("invalid PKCS#12 certificate"))?,
+                    .map_err(|_| Pkcs12Failure::Encoding("invalid PKCS#12 certificate"))?,
             }
             .to_der()
-            .map_err(|_| failure("cannot encode PKCS#12 certificate bag"))?,
+            .map_err(|_| Pkcs12Failure::Encoding("cannot encode PKCS#12 certificate bag"))?,
         )
-        .map_err(|_| failure("cannot encode PKCS#12 certificate bag"))?,
+        .map_err(|_| Pkcs12Failure::Encoding("cannot encode PKCS#12 certificate bag"))?,
         attributes: Some(attributes_into_set(attributes)?),
     })
 }
@@ -305,20 +327,23 @@ fn cert_bag(
 /// Insert attributes into the canonical DER-ordered set.
 fn attributes_into_set(
     attributes: Vec<Pkcs12Attribute>,
-) -> Result<SetOfVec<Pkcs12Attribute>, IssueError> {
+) -> Result<SetOfVec<Pkcs12Attribute>, Pkcs12Failure> {
     let mut set = SetOfVec::new();
     for attribute in attributes {
         set.insert(attribute)
-            .map_err(|_| failure("cannot encode PKCS#12 attributes"))?;
+            .map_err(|_| Pkcs12Failure::Encoding("cannot encode PKCS#12 attributes"))?;
     }
     Ok(set)
 }
 
-fn string_attribute(id: &str, tag: Tag, value: &[u8]) -> Result<Pkcs12Attribute, IssueError> {
+fn string_attribute(id: &str, tag: Tag, value: &[u8]) -> Result<Pkcs12Attribute, Pkcs12Failure> {
     let mut values = SetOfVec::new();
     values
-        .insert(Any::new(tag, value.to_vec()).map_err(|_| failure("invalid PKCS#12 attribute"))?)
-        .map_err(|_| failure("invalid PKCS#12 attribute"))?;
+        .insert(
+            Any::new(tag, value.to_vec())
+                .map_err(|_| Pkcs12Failure::Encoding("invalid PKCS#12 attribute"))?,
+        )
+        .map_err(|_| Pkcs12Failure::Encoding("invalid PKCS#12 attribute"))?;
     Ok(Pkcs12Attribute {
         attr_id: oid(id)?,
         attr_values: values,
@@ -330,24 +355,29 @@ fn local_key_id(certificate_der: &[u8]) -> Vec<u8> {
     digest[..LOCAL_KEY_ID_LEN].to_vec()
 }
 
-fn data_content_info(payload: Vec<u8>) -> Result<ContentInfo, IssueError> {
+fn data_content_info(payload: Vec<u8>) -> Result<ContentInfo, Pkcs12Failure> {
     Ok(ContentInfo {
         content_type: oid(OID_PKCS7_DATA)?,
         content: Any::new(Tag::OctetString, payload)
-            .map_err(|_| failure("cannot encode PKCS#12 content"))?,
+            .map_err(|_| Pkcs12Failure::Encoding("cannot encode PKCS#12 content"))?,
     })
 }
 
-fn pem_certificates(pem: &[u8]) -> Result<Vec<Vec<u8>>, IssueError> {
-    let text = std::str::from_utf8(pem).map_err(|_| failure("CA chain PEM is not valid UTF-8"))?;
+fn pem_certificates(pem: &[u8]) -> Result<Vec<Vec<u8>>, Pkcs12Failure> {
+    let text = std::str::from_utf8(pem)
+        .map_err(|_| Pkcs12Failure::Encoding("CA chain PEM is not valid UTF-8"))?;
     let mut ders = Vec::new();
     let mut rest = text;
     while let Some(start) = rest.find("-----BEGIN CERTIFICATE-----") {
         if !rest[..start].trim().is_empty() {
-            return Err(failure("CA chain PEM contains non-certificate content"));
+            return Err(Pkcs12Failure::Encoding(
+                "CA chain PEM contains non-certificate content",
+            ));
         }
         let Some(end) = rest[start..].find("-----END CERTIFICATE-----") else {
-            return Err(failure("CA chain PEM contains an unterminated certificate"));
+            return Err(Pkcs12Failure::Encoding(
+                "CA chain PEM contains an unterminated certificate",
+            ));
         };
         let body = rest[start + "-----BEGIN CERTIFICATE-----".len()..start + end]
             .bytes()
@@ -355,12 +385,14 @@ fn pem_certificates(pem: &[u8]) -> Result<Vec<Vec<u8>>, IssueError> {
             .collect::<Vec<u8>>();
         let der = STANDARD
             .decode(&body)
-            .map_err(|_| failure("CA chain PEM contains invalid base64"))?;
+            .map_err(|_| Pkcs12Failure::Encoding("CA chain PEM contains invalid base64"))?;
         ders.push(der);
         rest = &rest[start + end + "-----END CERTIFICATE-----".len()..];
     }
     if rest.bytes().any(|byte| !byte.is_ascii_whitespace()) {
-        return Err(failure("CA chain PEM contains non-certificate content"));
+        return Err(Pkcs12Failure::Encoding(
+            "CA chain PEM contains non-certificate content",
+        ));
     }
     Ok(ders)
 }
@@ -432,19 +464,19 @@ fn pbkdf2_sha256(
     salt: &[u8],
     rounds: u32,
     key_len: usize,
-) -> Result<Zeroizing<Vec<u8>>, IssueError> {
+) -> Result<Zeroizing<Vec<u8>>, Pkcs12Failure> {
     let mut block_index: u32 = 1;
     let mut out = Zeroizing::new(Vec::with_capacity(key_len));
     while out.len() < key_len {
         let mut mac = Hmac::<Sha256>::new_from_slice(pass)
-            .map_err(|_| failure("cannot derive PKCS#12 encryption key"))?;
+            .map_err(|_| Pkcs12Failure::Encoding("cannot derive PKCS#12 encryption key"))?;
         mac.update(salt);
         mac.update(&block_index.to_be_bytes());
         let mut u = Zeroizing::new(mac.finalize().into_bytes().to_vec());
         let mut t = Zeroizing::new(u.to_vec());
         for _ in 1..rounds {
             let mut mac = Hmac::<Sha256>::new_from_slice(pass)
-                .map_err(|_| failure("cannot derive PKCS#12 encryption key"))?;
+                .map_err(|_| Pkcs12Failure::Encoding("cannot derive PKCS#12 encryption key"))?;
             mac.update(&u);
             u.copy_from_slice(&mac.finalize().into_bytes());
             for (t_byte, u_byte) in t.iter_mut().zip(u.iter()) {
@@ -459,16 +491,17 @@ fn pbkdf2_sha256(
 }
 
 /// AES-256-CBC with PKCS#7 padding, hand-rolled on the `aes` block primitive.
-fn aes256_cbc_encrypt(key: &[u8], iv: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, IssueError> {
+fn aes256_cbc_encrypt(key: &[u8], iv: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Pkcs12Failure> {
     let cipher = Aes256::new_from_slice(key)
-        .map_err(|_| failure("invalid PKCS#12 encryption key length"))?;
+        .map_err(|_| Pkcs12Failure::Encoding("invalid PKCS#12 encryption key length"))?;
     let pad = u8::try_from(16 - (plaintext.len() % 16))
-        .map_err(|_| failure("invalid PKCS#12 padding"))?;
+        .map_err(|_| Pkcs12Failure::Encoding("invalid PKCS#12 padding"))?;
     let mut padded = Zeroizing::new(Vec::with_capacity(plaintext.len() + usize::from(pad)));
     padded.extend_from_slice(plaintext);
     padded.extend(std::iter::repeat_n(pad, usize::from(pad)));
     let mut previous = GenericArray::clone_from_slice(
-        <&[u8; 16]>::try_from(iv).map_err(|_| failure("invalid PKCS#12 IV length"))?,
+        <&[u8; 16]>::try_from(iv)
+            .map_err(|_| Pkcs12Failure::Encoding("invalid PKCS#12 IV length"))?,
     );
     for chunk in padded.chunks_mut(16) {
         let block = GenericArray::from_mut_slice(chunk);

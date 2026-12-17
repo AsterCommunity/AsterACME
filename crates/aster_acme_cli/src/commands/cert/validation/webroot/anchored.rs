@@ -21,22 +21,21 @@ pub(super) fn publish(
     let name = target
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or(IssueError::InvalidInput("invalid challenge filename"))?;
+        .ok_or(failure(&target, "invalid challenge filename"))?;
     let receipt = receipt_path
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or(IssueError::InvalidInput("invalid receipt filename"))?;
+        .ok_or(failure(&receipt_path, "invalid receipt filename"))?;
     let stage = match directory.create(receipt, content.as_bytes()) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             let (file, bytes) = directory
                 .read(receipt)
                 .map_err(|error| failure(&receipt_path, error))?
-                .ok_or(IssueError::InvalidInput(
-                    "HTTP ownership record disappeared",
-                ))?;
+                .ok_or(failure(&receipt_path, "HTTP ownership record disappeared"))?;
             if bytes != content.as_bytes() {
-                return Err(IssueError::InvalidInput(
+                return Err(failure(
+                    &receipt_path,
                     "HTTP ownership file changed; retain it for inspection",
                 ));
             }
@@ -52,11 +51,10 @@ pub(super) fn publish(
     let (file, bytes) = directory
         .read(name)
         .map_err(|error| failure(&target, error))?
-        .ok_or(IssueError::InvalidInput(
-            "published HTTP challenge disappeared",
-        ))?;
+        .ok_or(failure(&target, "published HTTP challenge disappeared"))?;
     if bytes != content.as_bytes() {
-        return Err(IssueError::InvalidInput(
+        return Err(failure(
+            &target,
             "HTTP challenge path already contains different content; it was not overwritten",
         ));
     }
@@ -82,11 +80,11 @@ pub(super) fn remove(
     let name = target
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or(IssueError::InvalidInput("invalid challenge filename"))?;
+        .ok_or(failure(&target, "invalid challenge filename"))?;
     let receipt = receipt_path
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or(IssueError::InvalidInput("invalid receipt filename"))?;
+        .ok_or(failure(&receipt_path, "invalid receipt filename"))?;
     let Some((stage, bytes)) = directory
         .read(receipt)
         .map_err(|error| failure(&receipt_path, error))?
@@ -104,7 +102,8 @@ pub(super) fn remove(
         );
     };
     if bytes != content.as_bytes() {
-        return Err(IssueError::InvalidInput(
+        return Err(failure(
+            &receipt_path,
             "HTTP publication changed; cleanup retained the files",
         ));
     }
@@ -114,7 +113,8 @@ pub(super) fn remove(
         .map_err(|error| failure(&target, error))?
     {
         if bytes != content.as_bytes() {
-            return Err(IssueError::InvalidInput(
+            return Err(failure(
+                &target,
                 "HTTP challenge changed; cleanup retained the files",
             ));
         }

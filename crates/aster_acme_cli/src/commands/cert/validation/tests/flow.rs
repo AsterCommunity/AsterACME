@@ -107,9 +107,7 @@ impl Fixture {
             .mount(&server)
             .await;
         let temp = tempfile::tempdir().unwrap();
-        let accounts = Arc::new(
-            CliAccountStore::open(temp.path(), "default", Duration::from_secs(1)).unwrap(),
-        );
+        let accounts = Arc::new(CliAccountStore::open(temp.path(), "default").unwrap());
         let directory = AcmeUrl::new(&format!("{}/arbitrary-directory", server.uri())).unwrap();
         let signer = accounts
             .signer(&directory, "default", KeyAccess::Create(None))
@@ -139,7 +137,7 @@ impl Fixture {
             },
         )
         .unwrap();
-        let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+        let store = CliIssueStore::new(temp.path().into());
         let root = temp.path().join("www");
         std::fs::create_dir(&root).unwrap();
         let solver_config = fixture_solver_config(implementation, &root);

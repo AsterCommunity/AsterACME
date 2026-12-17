@@ -11,7 +11,6 @@ use aster_acme_cli_storage::account::CliAccountStore;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
 /// Command lifetime dependencies: one output session and one reusable HTTP pool.
@@ -83,11 +82,7 @@ impl CliSettings {
             .clone()
             .or_else(|| config.default_account.clone())
             .unwrap_or_else(|| "default".into());
-        let store = Arc::new(CliAccountStore::open(
-            data_dir,
-            &name,
-            Duration::from_secs(5),
-        )?);
+        let store = Arc::new(CliAccountStore::open(data_dir, &name)?);
         let saved = store.metadata().await?;
         let account_user_agent = saved.as_ref().and_then(|record| record.user_agent.clone());
         let bound = saved.map(|record| record.directory_url);

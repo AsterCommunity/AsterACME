@@ -1,9 +1,12 @@
 //! [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555) issuance orchestration. All mutations follow durable checkpoints.
 
+use crate::issuance::ViolationKind;
 use crate::issuance::chain::ChainSelector;
 use crate::issuance::progress::{IssueEvent, IssueObserver};
-use crate::issuance::service::response::{parse_order, schedule};
-use crate::issuance::{IssueError, IssueExecution, IssueIdentity, IssueOutcome, IssueRecord};
+use crate::issuance::service::response::{certificate_url, parse_order, require_status, schedule};
+use crate::issuance::{
+    IssueError, IssueExecution, IssueIdentity, IssueOutcome, IssueRecord, ProfileError,
+};
 use crate::solver::ChallengeSolver;
 use crate::storage::issuance::IssueSession;
 use crate::transport::{AcmeClient, AcmeResponse, SubmissionOutcome};
@@ -92,9 +95,7 @@ impl IssueService {
             .clone()
             .ok_or(IssueError::CreationUncertain)?;
         let response = execution.run(self.post(&url, b"")).await??;
-        if response.status != reqwest::StatusCode::OK {
-            return Err(IssueError::InvalidInput("order query must return HTTP 200"));
-        }
+        require_status(&response, reqwest::StatusCode::OK, ViolationKind::Order)?;
         record.order = Some(parse_order(&response, &record)?);
         let urls = record
             .order
@@ -137,7 +138,7 @@ impl IssueService {
         execution: &IssueExecution,
     ) -> Result<IssueOutcome, IssueError> {
         let mut record = session.record().await?;
-        tracing::debug!(operation_id = %record.operation_id, phase = ?record.phase, new_order_intent_saved = record.new_order_intent_saved, has_order_url = record.order_url.is_some(), finalize = ?record.finalize_submitted, method = record.challenge.name(), "Loaded issuance checkpoint");
+        tracing::debug!(operation_id = %record.operation_id, phase = ?record.phase, new_order_intent_saved = record.new_order_intent_saved, has_order_url = record.order_url.is_some(), finalize = ?record.finalize_submitted, method = record.challenge.as_str(), "Loaded issuance checkpoint");
 
         self.check_execution(&record, solver, execution)?;
         self.restore_publication(session, &mut record, solver, execution)
@@ -173,9 +174,7 @@ impl IssueService {
                 .clone()
                 .ok_or(IssueError::CreationUncertain)?;
             let response = execution.context.run(self.post(&url, b"")).await??;
-            if response.status != reqwest::StatusCode::OK {
-                return Err(IssueError::InvalidInput("order query must return HTTP 200"));
-            }
+            require_status(&response, reqwest::StatusCode::OK, ViolationKind::Order)?;
             record.order = Some(parse_order(&response, &record)?);
             let order = record
                 .order
@@ -226,9 +225,7 @@ impl IssueService {
                 OrderAction::Finalize => self.finalize(session, &mut record, execution).await?,
                 OrderAction::PollOrder | OrderAction::RefreshOrder => {}
                 OrderAction::DownloadCertificate => {
-                    let url = order.certificate.as_ref().ok_or(IssueError::InvalidInput(
-                        "valid order omitted certificate URL",
-                    ))?;
+                    let url = certificate_url(&order)?;
                     record = self.download(session, &mut record, url, execution).await?;
                     return self.completed(session, record, solver, execution).await;
                 }
@@ -264,12 +261,12 @@ impl IssueService {
             .iter()
             .all(|identifier| record.challenge.validates_identifier(identifier))
         {
-            return Err(IssueError::InvalidInput(
-                "the saved method cannot validate a saved identifier kind",
-            ));
+            return Err(IssueError::IdentifierKindMismatch {
+                method: record.challenge,
+            });
         }
         if solver.kind() != record.challenge {
-            return Err(IssueError::InvalidInput(
+            return Err(IssueError::SolverContract(
                 "publication adapter does not implement the saved challenge method",
             ));
         }
@@ -385,15 +382,16 @@ pub(crate) fn validate_profile_availability(
         return Ok(());
     };
     match &meta.profiles {
-        None => Err(IssueError::InvalidProfile(format!(
-            "CA directory does not advertise certificate profiles; profile {profile:?} cannot be validated"
-        ))),
-        Some(advertised) if !advertised.contains_key(profile) => {
-            Err(IssueError::InvalidProfile(format!(
-                "CA directory does not advertise profile {profile:?}; available: {}",
-                advertised.keys().cloned().collect::<Vec<_>>().join(", ")
-            )))
+        None => Err(ProfileError {
+            requested: profile.to_owned(),
+            advertised: None,
         }
+        .into()),
+        Some(advertised) if !advertised.contains_key(profile) => Err(ProfileError {
+            requested: profile.to_owned(),
+            advertised: Some(advertised.keys().cloned().collect()),
+        }
+        .into()),
         Some(_) => Ok(()),
     }
 }
@@ -401,6 +399,7 @@ pub(crate) fn validate_profile_availability(
 #[cfg(test)]
 mod tests {
     use crate::issuance::service::validate_profile_availability;
+    use crate::issuance::{IssueError, ProfileError};
     use aster_acme_protocol::directory::DirectoryMeta;
     use serde_json::json;
 
@@ -416,26 +415,32 @@ mod tests {
         }));
         validate_profile_availability(&advertised, None).unwrap();
         validate_profile_availability(&advertised, Some("shortlived")).unwrap();
+        let profile = |requested: &str, advertised: Option<&[&str]>| {
+            IssueError::Profile(ProfileError {
+                requested: requested.into(),
+                advertised: advertised.map(|names| names.iter().map(|&name| name.into()).collect()),
+            })
+        };
         let error =
             validate_profile_availability(&advertised, Some("classic-premium")).unwrap_err();
-        assert!(error.to_string().contains("classic-premium"));
-        assert!(error.to_string().contains("classic, shortlived"));
+        assert!(matches!(
+            (&error, profile("classic-premium", Some(&["classic", "shortlived"]))),
+            (IssueError::Profile(actual), IssueError::Profile(expected)) if *actual == expected
+        ));
         // A CA without any advertised profile rejects explicit selections early.
         let unadvertised: DirectoryMeta = serde_json::from_value(json!({})).unwrap();
         let error = validate_profile_availability(&unadvertised, Some("shortlived")).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("does not advertise certificate profiles")
-        );
+        assert!(matches!(
+            (&error, profile("shortlived", None)),
+            (IssueError::Profile(actual), IssueError::Profile(expected)) if *actual == expected
+        ));
         // Damaged metadata is unavailable, not silently permissive.
         let broken = meta(&json!({"classic": 7}));
         let error = validate_profile_availability(&broken, Some("classic")).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("does not advertise certificate profiles")
-        );
+        assert!(matches!(
+            (&error, profile("classic", None)),
+            (IssueError::Profile(actual), IssueError::Profile(expected)) if *actual == expected
+        ));
         validate_profile_availability(&broken, None).unwrap();
     }
 }

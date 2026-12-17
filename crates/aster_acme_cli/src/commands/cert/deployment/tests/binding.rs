@@ -121,7 +121,7 @@ async fn deploy_entry_uses_shared_selection_for_missing_name_and_lists_explicit_
 }
 
 #[tokio::test]
-async fn deployment_lease_excludes_removal_and_binding_changes_and_releases_after_drop() {
+async fn deployment_session_holds_the_certificate_lease_and_releases_after_drop() {
     let fixture = Fixture::new().await;
     fixture.add("nginx", child_command("success"), 0).await;
     let session = fixture
@@ -129,26 +129,19 @@ async fn deployment_lease_excludes_removal_and_binding_changes_and_releases_afte
         .open_deployment(&fixture.name, "nginx", None)
         .await
         .unwrap();
+    let definition = fixture.temp.path().join("certs/web/cert.toml");
+    let before = std::fs::read(&definition).unwrap();
+    // Removing the binding waits for the open session and changes nothing meanwhile.
+    let mut removal = Box::pin(fixture.store.remove_deployment(&fixture.name, "nginx"));
     assert!(
-        fixture
-            .store
-            .remove_deployment(&fixture.name, "nginx")
+        tokio::time::timeout(Duration::from_millis(200), &mut removal)
             .await
-            .is_err()
+            .is_err(),
+        "a removal must wait for the open deployment session"
     );
-    assert!(
-        fixture
-            .store
-            .renew(&fixture.name, &fixture.account)
-            .await
-            .is_err()
-    );
+    assert_eq!(std::fs::read(&definition).unwrap(), before);
     drop(session);
-    fixture
-        .store
-        .remove_deployment(&fixture.name, "nginx")
-        .await
-        .unwrap();
+    removal.await.unwrap();
     assert_eq!(fixture.store.deployments(&fixture.name).await.unwrap(), []);
 }
 
@@ -471,7 +464,7 @@ async fn remove_returns_only_the_removed_identity_for_last_or_remaining_bindings
 #[tokio::test]
 async fn generated_names_are_persisted_unique_under_concurrency_and_bounded_by_inventory_limit() {
     let fixture = Fixture::new().await;
-    let store = CliIssueStore::new(fixture.temp.path().into(), Duration::from_secs(2));
+    let store = CliIssueStore::new(fixture.temp.path().into());
     let first_target = fixture.temp.path().join("auto-first");
     let second_target = fixture.temp.path().join("auto-second");
     std::fs::create_dir(&first_target).unwrap();
@@ -497,7 +490,7 @@ async fn generated_names_are_persisted_unique_under_concurrency_and_bounded_by_i
     assert_ne!(first.id, second.id);
     assert!(first.id.starts_with("deploy-"));
     assert!(second.id.starts_with("deploy-"));
-    let reopened = CliIssueStore::new(fixture.temp.path().into(), Duration::from_secs(2));
+    let reopened = CliIssueStore::new(fixture.temp.path().into());
     let reopened = reopened.deployments(&fixture.name).await.unwrap();
     assert_eq!(reopened.len(), 2);
     assert!(reopened.contains(&first));

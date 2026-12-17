@@ -119,14 +119,14 @@ fn invalid_paths_wrong_methods_changed_receipts_and_nonregular_files_are_rejecte
     assert_eq!(fs::read(&receipt).unwrap(), b"incomplete or changed");
 }
 
-/// Webroot failures are typed and start with the path that failed.
+/// Webroot failures are typed and name the path that failed.
 #[cfg(unix)]
 fn assert_webroot_failure(error: &IssueError, path: &Path) {
     assert!(
         matches!(
             error,
-            IssueError::Publication(PublicationError::Webroot { detail })
-                if detail.starts_with(&format!("{}: ", path.display()))
+            IssueError::Publication(PublicationError::Webroot { path: failed, .. })
+                if failed == path
         ),
         "{error}"
     );

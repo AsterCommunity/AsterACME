@@ -4,6 +4,7 @@ use crate::commands::cert::validation::{
     Arc, ChallengeKind, ChallengeSolver, IssueError, Progress,
 };
 use crate::common::output::MessageKind;
+use aster_acme::issuance::PublicationError;
 use aster_acme::{
     issuance::ValidationRequirement,
     solver::{ChallengePublication, ExecutionContext, ReadyResult},
@@ -61,7 +62,8 @@ impl ChallengeSolver for Manual {
             .iter()
             .any(|requirement| requirement.kind() != self.method)
         {
-            return Err(IssueError::InvalidInput(
+            return Err(unpublishable(
+                &requirements,
                 "manual solver received another method's material",
             ));
         }
@@ -94,7 +96,8 @@ impl ChallengeSolver for Manual {
                     "Action required: serve every HTTP file exactly as shown, reachable on public port 80"
                 }
                 ChallengeKind::TlsAlpn01 => {
-                    return Err(IssueError::InvalidInput(
+                    return Err(unpublishable(
+                        &requirements,
                         "manual TLS-ALPN is not implemented",
                     ));
                 }
@@ -105,7 +108,8 @@ impl ChallengeSolver for Manual {
                 }
                 ChallengeKind::Http01 => "Are these HTTP challenge files publicly available?",
                 ChallengeKind::TlsAlpn01 => {
-                    return Err(IssueError::InvalidInput(
+                    return Err(unpublishable(
+                        &requirements,
                         "manual TLS-ALPN is not implemented",
                     ));
                 }
@@ -146,7 +150,8 @@ impl ChallengeSolver for Manual {
                     ..ReadyResult::default()
                 })
             }
-            ChallengeKind::TlsAlpn01 => Err(IssueError::InvalidInput(
+            ChallengeKind::TlsAlpn01 => Err(unpublishable(
+                &requirements,
                 "manual TLS-ALPN is not implemented",
             )),
         }
@@ -174,6 +179,19 @@ fn confirmation_failure(cause: impl std::fmt::Display) -> IssueError {
         purpose: aster_acme::issuance::InteractionPurpose::ValidationConfirmation,
         detail: cause.to_string(),
     }
+}
+
+/// Material this manual method cannot publish, named by where it would be published.
+fn unpublishable(requirements: &[ValidationRequirement], detail: &'static str) -> IssueError {
+    PublicationError::Material {
+        target: requirements
+            .iter()
+            .map(ValidationRequirement::target)
+            .collect::<Vec<_>>()
+            .join(", "),
+        detail,
+    }
+    .into()
 }
 
 #[cfg(test)]

@@ -3,12 +3,11 @@ use crate::commands::cert::validation::provider::{bound_provider_configuration, 
 use crate::commands::cert::validation::tests::progress;
 use aster_acme::issuance::{IssueError, IssueRecord, PublicationError};
 use aster_acme_cli_storage::provider::{ProviderProfile, ProviderProfileStore};
-use std::time::Duration;
 
 #[tokio::test]
 async fn removed_provider_profile_is_a_provider_error_naming_the_profile() {
     let temp = tempfile::tempdir().unwrap();
-    let store = ProviderProfileStore::new(temp.path().into(), Duration::from_secs(1));
+    let store = ProviderProfileStore::new(temp.path().into());
     store
         .add(
             "gone".into(),

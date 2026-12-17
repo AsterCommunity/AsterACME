@@ -19,11 +19,12 @@ mod retry;
 mod validation;
 
 pub use chain::{
-    ChainCandidate, ChainDecision, ChainFallback, ChainFallbackReason, ChainIdentity, ChainName,
-    ChainSelection, ChainSelector,
+    ChainDecision, ChainFallback, ChainFallbackReason, ChainIdentity, ChainName, ChainSelection,
+    ChainSelector,
 };
 pub use error::{
-    InteractionPurpose, IssueError, LeaseKind, ListenerFailure, ListenerKind, PublicationError,
+    InteractionPurpose, IssueError, LeaseKind, ListenerFailure, ListenerKind, ProfileError,
+    PublicationError, ViolationKind,
 };
 pub use record::{DefinitionIdentity, GenerationIdentity, IssueRecord};
 pub use request::{CertificateName, IssueRequest};

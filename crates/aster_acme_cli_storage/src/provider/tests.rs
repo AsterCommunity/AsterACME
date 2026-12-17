@@ -46,7 +46,7 @@ fn allowed_zone_validation_matches_dns_routing_normalization() {
 #[tokio::test]
 async fn profile_crud_uses_one_private_file_and_preserves_custom_values() {
     let temp = tempfile::tempdir().unwrap();
-    let store = ProviderProfileStore::new(temp.path().into(), Duration::from_secs(2));
+    let store = ProviderProfileStore::new(temp.path().into());
     let mut original = profile(std::env::current_exe().unwrap());
     original
         .provider_custom
@@ -87,7 +87,7 @@ async fn profile_crud_uses_one_private_file_and_preserves_custom_values() {
 #[tokio::test]
 async fn invalid_profile_names_paths_zones_and_versions_are_rejected() {
     let temp = tempfile::tempdir().unwrap();
-    let store = ProviderProfileStore::new(temp.path().into(), Duration::from_secs(2));
+    let store = ProviderProfileStore::new(temp.path().into());
     assert!(
         store
             .add(
@@ -121,7 +121,7 @@ async fn invalid_profile_names_paths_zones_and_versions_are_rejected() {
 #[tokio::test]
 async fn registry_lease_blocks_removal_and_invalid_updates_keep_previous_secret() {
     let temp = tempfile::tempdir().unwrap();
-    let store = ProviderProfileStore::new(temp.path().into(), Duration::from_millis(50));
+    let store = ProviderProfileStore::new(temp.path().into());
     let mut value = profile(std::env::current_exe().unwrap());
     value
         .provider_custom
@@ -130,11 +130,19 @@ async fn registry_lease_blocks_removal_and_invalid_updates_keep_previous_secret(
     assert!(!format!("{value:?}").contains("secret-sentinel"));
     assert!(store.add("prod".into(), value.clone()).await.is_err());
     let lease = store.lease().await.unwrap();
-    assert_eq!(
-        store.remove("prod".into()).await.unwrap_err().kind(),
-        io::ErrorKind::TimedOut
+    // Removal needs the registry exclusively; the shared certificate lease
+    // makes it wait, and it removes nothing until the lease is released.
+    let mut removal = Box::pin(store.remove("prod".into()));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut removal)
+            .await
+            .is_err(),
+        "removal must wait for the shared registry lease"
     );
+    assert_eq!(store.get("prod".into()).await.unwrap(), value);
     drop(lease);
+    removal.await.unwrap();
+    store.add("prod".into(), value.clone()).await.unwrap();
     assert!(
         store
             .edit("prod".into(), |profile| {
@@ -160,7 +168,7 @@ async fn registry_lease_blocks_removal_and_invalid_updates_keep_previous_secret(
 #[tokio::test]
 async fn corrupt_oversized_or_unsafe_profile_input_never_appears_in_errors() {
     let temp = tempfile::tempdir().unwrap();
-    let store = ProviderProfileStore::new(temp.path().into(), Duration::from_secs(1));
+    let store = ProviderProfileStore::new(temp.path().into());
     store
         .add("prod".into(), profile(std::env::current_exe().unwrap()))
         .await
@@ -192,7 +200,7 @@ async fn corrupt_oversized_or_unsafe_profile_input_never_appears_in_errors() {
 #[tokio::test]
 async fn referenced_profile_removal_is_checked_inside_registry_transaction() {
     let temp = tempfile::tempdir().unwrap();
-    let store = ProviderProfileStore::new(temp.path().into(), Duration::from_secs(1));
+    let store = ProviderProfileStore::new(temp.path().into());
     store
         .add("prod".into(), profile(std::env::current_exe().unwrap()))
         .await
@@ -201,7 +209,7 @@ async fn referenced_profile_removal_is_checked_inside_registry_transaction() {
     std::fs::create_dir_all(&slot).unwrap();
     let write_reference = |solver_id: &str| {
         let config = serde_json::json!({"version":1,"cert":{"name":"test-cert","identifiers":["example.com"],"key_algorithm":"ecdsa-p256","account_name":"default","account_id":"account","directory":"https://ca.example/directory","challenge":"dns-01","solver_id":solver_id,"solver_config":{"provider_instance_id":"prod"}}});
-        crate::toml_file::atomic_write(
+        crate::state_file::atomic_write(
             &slot.join("cert.toml"),
             toml::to_string(&config).unwrap().as_bytes(),
         )
@@ -221,7 +229,7 @@ async fn referenced_profile_removal_is_checked_inside_registry_transaction() {
 #[tokio::test]
 async fn profile_named_registry_does_not_collide_with_registry_lock() {
     let temp = tempfile::tempdir().unwrap();
-    let store = ProviderProfileStore::new(temp.path().into(), Duration::from_millis(100));
+    let store = ProviderProfileStore::new(temp.path().into());
     store
         .add("registry".into(), profile(std::env::current_exe().unwrap()))
         .await
@@ -231,7 +239,7 @@ async fn profile_named_registry_does_not_collide_with_registry_lock() {
 #[tokio::test]
 async fn omitted_or_empty_profile_zones_mean_unrestricted_without_weakening_zone_validation() {
     let temp = tempfile::tempdir().unwrap();
-    let store = ProviderProfileStore::new(temp.path().into(), Duration::from_secs(1));
+    let store = ProviderProfileStore::new(temp.path().into());
     let profile =
         ProviderProfile::new(std::env::current_exe().unwrap(), Vec::new(), Vec::new()).unwrap();
     store.add("prod".into(), profile.clone()).await.unwrap();

@@ -12,14 +12,11 @@ use crate::common::{
 use aster_acme::storage::account::{AccountKeyStore, AccountStore};
 use aster_acme::storage::issuance::IssueStore as _;
 use aster_acme::{
-    issuance::{IssueError, IssueIdentity, IssueOutcome, IssueRecord, LeaseKind},
+    issuance::{IssueError, IssueIdentity, IssueOutcome, IssueRecord},
     solver::ExecutionContext,
 };
 use aster_acme_cli_storage::issuance::{CliIssueStore, RenewalPreparation};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Instant};
 
 pub(in crate::commands::cert) async fn transact(
     settings: CliSettings,
@@ -51,12 +48,7 @@ pub(in crate::commands::cert) async fn transact(
             aster_acme::storage::account::KeyAccess::Existing,
         )
         .await
-        .map_err(|error| match error.kind {
-            aster_acme::storage::account::AccountStoreErrorKind::LockUnavailable => {
-                IssueError::LeaseUnavailable(LeaseKind::Account)
-            }
-            aster_acme::storage::account::AccountStoreErrorKind::Other => IssueError::Store(error),
-        })?;
+        .map_err(IssueError::from)?;
     let thumbprint = signer.jwk()?.thumbprint()?;
     // Lock order is account, then certificate. Rotation/deactivation/removal cannot
     // change the account identity during challenge material derivation or signing.
@@ -64,23 +56,15 @@ pub(in crate::commands::cert) async fn transact(
         .store
         .lock_account(&context.directory, &thumbprint)
         .await
-        .map_err(|error| match error.kind {
-            aster_acme::storage::account::AccountStoreErrorKind::LockUnavailable => {
-                IssueError::LeaseUnavailable(LeaseKind::Account)
-            }
-            aster_acme::storage::account::AccountStoreErrorKind::Other => IssueError::Store(error),
-        })?;
+        .map_err(IssueError::from)?;
     let account = context
         .store
         .load(&context.directory, &thumbprint)
         .await?
         .ok_or("No registered account exists.")?;
-    let _providers = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        data_dir.clone(),
-        Duration::from_secs(5),
-    )
-    .lease()
-    .await?;
+    let _providers = aster_acme_cli_storage::provider::ProviderProfileStore::new(data_dir.clone())
+        .lease()
+        .await?;
     validate_new_provider_binding(&start, &data_dir).await?;
     let allow_chain_prompt = matches!(start, Start::Issue(_)) && matches!(mode, RunMode::Single(_));
     let mut session = match start {

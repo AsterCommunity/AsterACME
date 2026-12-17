@@ -3,8 +3,9 @@
 //! validation and promotion as one workflow stage, then ARI enrichment.
 //! No renewal query occurs before certificate commitment.
 
+use crate::issuance::ViolationKind;
 use crate::issuance::chain::{
-    self, ChainCandidate, ChainDecision, ChainFallback, ChainFallbackReason, ChainSelection,
+    self, ChainDecision, ChainFallback, ChainFallbackReason, ChainIdentity, ChainSelection,
 };
 use crate::issuance::progress::IssueEvent;
 use crate::issuance::service::IssueService;
@@ -14,7 +15,7 @@ use aster_acme_core::workflow::IssuancePhase;
 use aster_acme_protocol::url::AcmeUrl;
 
 struct DownloadedChain {
-    candidate: ChainCandidate,
+    identity: ChainIdentity,
     pem: Vec<u8>,
 }
 
@@ -31,7 +32,8 @@ impl IssueService {
         session.save(record).await?;
         let response = execution.context.run(self.post(url, b"")).await??;
         if !Self::is_chain_response(&response) {
-            return Err(IssueError::InvalidInput(
+            return Err(IssueError::ProtocolViolation(
+                ViolationKind::Certificate,
                 "CA returned an invalid certificate media type or status",
             ));
         }
@@ -39,13 +41,11 @@ impl IssueService {
         // The CA's default chain is the issuance baseline; a broken default
         // response fails the stage instead of quietly falling back to a
         // candidate the CA did not offer as the primary artifact.
-        crate::issuance::certificate::validate(&response.body, &key, &record.identifiers)?;
-        let default_identity = chain::chain_identity(&response.body)?;
+        crate::issuance::certificate::validate(&response.body, &key, &record.identifiers)
+            .map_err(downloaded)?;
+        let default_identity = chain::chain_identity(&response.body).map_err(downloaded)?;
         let default = DownloadedChain {
-            candidate: ChainCandidate {
-                is_default: true,
-                identity: default_identity,
-            },
+            identity: default_identity,
             pem: response.body,
         };
         let selection = record.chain_selection.as_ref();
@@ -67,7 +67,7 @@ impl IssueService {
         drop(key);
 
         record.phase = IssuancePhase::Completed;
-        record.selected_chain = Some(selected.candidate.identity);
+        record.selected_chain = Some(selected.identity);
         record.chain_selection = selection;
         record.chain_fallback = fallback;
         // Completion owns the durable transition. A failed or interrupted write
@@ -110,37 +110,34 @@ impl IssueService {
             ) => {
                 let identities = candidates
                     .iter()
-                    .map(|candidate| candidate.candidate.clone())
+                    .map(|candidate| candidate.identity.clone())
                     .collect::<Vec<_>>();
                 match chain::resolve_candidate(selection, &identities) {
                     chain::CandidateMatch::Matched(index) => (
                         index,
-                        Some(pin_selection(
-                            selection,
-                            &candidates[index].candidate.identity,
-                        )),
+                        Some(pin_selection(selection, &candidates[index].identity)),
                     ),
                     resolution if *remember => {
-                        let ambiguous = resolution == chain::CandidateMatch::Ambiguous;
+                        let reason = if resolution == chain::CandidateMatch::Ambiguous {
+                            ChainFallbackReason::Ambiguous
+                        } else {
+                            ChainFallbackReason::Unavailable
+                        };
                         fallback = Some(ChainFallback {
                             requested: chain.clone(),
-                            reason: if ambiguous {
-                                ChainFallbackReason::Ambiguous
-                            } else {
-                                ChainFallbackReason::Unavailable
-                            },
+                            reason,
                         });
                         self.observe(&IssueEvent::ChainSelectionUnavailable {
                             requested: chain.as_str().to_owned(),
-                            using: first.candidate.identity.dn.clone(),
-                            ambiguous,
+                            using: first.identity.dn.clone(),
+                            reason,
                         });
                         (0, Some(selection.clone()))
                     }
                     chain::CandidateMatch::Missing | chain::CandidateMatch::Ambiguous => {
                         return Err(IssueError::ChainUnavailable {
                             requested: chain.as_str().to_owned(),
-                            available: candidate_names(&candidates),
+                            available: candidate_identities(&candidates),
                         });
                     }
                 }
@@ -148,7 +145,7 @@ impl IssueService {
             Some(ChainSelection::Default) => (0, Some(ChainSelection::Default)),
             None => {
                 self.observe(&IssueEvent::ChainCandidatesObserved {
-                    available: candidate_names(&candidates),
+                    available: candidate_identities(&candidates),
                 });
                 self.decide_chain(&candidates, execution)?
             }
@@ -168,7 +165,7 @@ impl IssueService {
         default: DownloadedChain,
         execution: &IssueExecution,
     ) -> Result<Vec<DownloadedChain>, IssueError> {
-        let leaf = crate::issuance::certificate::leaf_der(&default.pem)?;
+        let leaf = crate::issuance::certificate::leaf_der(&default.pem).map_err(downloaded)?;
         let mut candidates = vec![default];
         for url in alternates {
             match execution
@@ -186,7 +183,7 @@ impl IssueService {
                     )
                     .and_then(|_| {
                         if crate::issuance::certificate::leaf_der(&response.body)? != leaf {
-                            return Err(IssueError::InvalidInput(
+                            return Err(crate::issuance::certificate::CertificateError(
                                 "alternate chain has a different leaf",
                             ));
                         }
@@ -196,7 +193,6 @@ impl IssueService {
                         Ok(identity) if identity.selection_name().is_ok() => {
                             if candidates.iter().any(|candidate| {
                                 candidate
-                                    .candidate
                                     .identity
                                     .fingerprint_sha256
                                     .eq_ignore_ascii_case(&identity.fingerprint_sha256)
@@ -204,10 +200,7 @@ impl IssueService {
                                 continue;
                             }
                             candidates.push(DownloadedChain {
-                                candidate: ChainCandidate {
-                                    is_default: false,
-                                    identity,
-                                },
+                                identity,
                                 pem: response.body,
                             });
                         }
@@ -244,13 +237,13 @@ impl IssueService {
         };
         let offered = candidates
             .iter()
-            .map(|chain| chain.candidate.clone())
+            .map(|chain| chain.identity.clone())
             .collect::<Vec<_>>();
         let decision = selector.select(&offered, execution)?;
         match decision {
             ChainDecision::DefaultChain => Ok((0, Some(ChainSelection::Default))),
             ChainDecision::Selected { index, remember } if index < candidates.len() => {
-                let identity = &candidates[index].candidate.identity;
+                let identity = &candidates[index].identity;
                 let name = identity.selection_name()?;
                 Ok((
                     index,
@@ -261,7 +254,7 @@ impl IssueService {
                     }),
                 ))
             }
-            ChainDecision::Selected { .. } => Err(IssueError::InvalidInput(
+            ChainDecision::Selected { .. } => Err(IssueError::SolverContract(
                 "chain selector returned an out-of-range candidate index",
             )),
             ChainDecision::Abandon => Err(IssueError::Cancelled),
@@ -307,15 +300,15 @@ impl IssueService {
     }
 }
 
-fn candidate_names(candidates: &[DownloadedChain]) -> Vec<String> {
+/// A downloaded chain that fails a certificate check is a CA protocol violation.
+fn downloaded(error: crate::issuance::certificate::CertificateError) -> IssueError {
+    IssueError::ProtocolViolation(ViolationKind::Certificate, error.0)
+}
+
+fn candidate_identities(candidates: &[DownloadedChain]) -> Vec<ChainIdentity> {
     candidates
         .iter()
-        .map(|chain| {
-            format!(
-                "{} — sha256:{}",
-                chain.candidate.identity.dn, chain.candidate.identity.fingerprint_sha256
-            )
-        })
+        .map(|chain| chain.identity.clone())
         .collect()
 }
 

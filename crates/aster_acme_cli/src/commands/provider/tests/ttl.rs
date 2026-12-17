@@ -34,10 +34,7 @@ async fn ttl_options_persist_show_and_update_without_changing_other_configuratio
     let text = render(&report, Format::plain(false)).unwrap();
     assert!(text.contains("Requested TTL (seconds):"));
     assert!(text.contains("0 (DNS service default)"));
-    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        temp.path().into(),
-        std::time::Duration::from_secs(1),
-    );
+    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(temp.path().into());
     store
         .edit("dns".into(), |profile| {
             profile.propagation_timeout = 17;

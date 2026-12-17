@@ -165,13 +165,13 @@ async fn unverifiable_ownership_keeps_history_and_reports_each_target_until_dire
         json["deployments"][0]["execution_error"]
             .as_str()
             .unwrap()
-            .contains("cannot resolve deployment directory")
+            .contains("cannot resolve the directory")
     );
+    let second = json["deployments"][1]["execution_error"].as_str().unwrap();
     assert!(
-        json["deployments"][1]["execution_error"]
-            .as_str()
-            .unwrap()
-            .contains("cannot prove deployment ownership")
+        second.contains("cannot resolve the directory")
+            && second.contains(first.file_name().unwrap().to_str().unwrap()),
+        "{second}"
     );
     assert_eq!(json["deployments"][1]["phase"], "deployed");
     let human = crate::commands::cert::render::render(
@@ -670,7 +670,7 @@ async fn concurrent_target_claims_allow_only_one_binding_and_failed_claim_keeps_
         timeout_seconds: 30,
         max_retries: 0,
     };
-    let store = CliIssueStore::new(fixture.temp.path().into(), Duration::from_secs(2));
+    let store = CliIssueStore::new(fixture.temp.path().into());
     let (left, right) = tokio::join!(
         store.add_deployment(&fixture.name, definition.clone()),
         store.add_deployment(&fixture.name, definition)

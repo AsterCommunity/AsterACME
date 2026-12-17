@@ -1,8 +1,5 @@
 //! Local account catalog queries: metadata snapshots only, without private keys.
-use crate::{
-    account::{read_record, store_error},
-    toml_file::ensure_real_dir,
-};
+use crate::account::{read_record, store_error};
 use aster_acme::storage::{account::AccountStoreError, query::AccountQuery};
 use aster_acme_protocol::url::AcmeUrl;
 use std::{fs, path::PathBuf};
@@ -46,7 +43,8 @@ pub async fn query_accounts(
         {
             return Ok(Vec::new());
         }
-        ensure_real_dir(&path)?;
+        crate::state_file::ensure_directory(&path)
+            .map_err(crate::account::file_error("accounts directory"))?;
         let mut paths = Vec::new();
         for (index, entry) in fs::read_dir(path)
             .map_err(|_| store_error("cannot list accounts"))?
@@ -82,7 +80,8 @@ pub async fn query_accounts(
             {
                 continue;
             }
-            ensure_real_dir(&path)?;
+            crate::state_file::ensure_directory(&path)
+                .map_err(crate::account::file_error("accounts directory"))?;
             if let Some(record) = read_record(&path.join("account.toml"))? {
                 if !query.matches(&record) {
                     continue;

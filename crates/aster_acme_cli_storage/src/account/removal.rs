@@ -1,7 +1,5 @@
 //! Local account deletion, serialized with protocol operations and isolated before cleanup.
-use crate::account::{
-    CliAccountStore, MAX_ACCOUNT_FILE, ensure_real_dir, private_dir, read_private, store_error,
-};
+use crate::account::{CliAccountStore, MAX_ACCOUNT_FILE, file_error, store_error};
 use aster_acme::storage::account::AccountStoreError;
 use std::{fs, path::Path};
 
@@ -22,11 +20,8 @@ impl CliAccountStore {
     ) -> Result<(), AccountStoreError> {
         let expected = expected.clone();
         let slot = self.account_slot();
-        ensure_real_dir(&slot)?;
-        let lease = self
-            .acquire(self.lock_path()?)
-            .await
-            .map_err(|error| store_error(&error.to_string()))?;
+        crate::state_file::ensure_directory(&slot).map_err(file_error("account directory"))?;
+        let lease = self.acquire().await?;
         let name = self.name.clone();
         tokio::task::spawn_blocking(move || {
             let _lease = lease;
@@ -35,8 +30,7 @@ impl CliAccountStore {
                 return Err(store_error("account identity changed after confirmation; select and confirm again"));
             }
             let parent = slot.parent().ok_or_else(|| store_error("account directory has no parent"))?;
-            ensure_real_dir(&slot)?;
-            private_dir(&slot)?;
+            crate::state_file::prepare_directory(&slot).map_err(file_error("account directory"))?;
             let hidden = parent.join(format!(".{name}.removing"));
             match fs::symlink_metadata(&hidden) {
                 Ok(_) => return Err(store_error("previous account cleanup requires inspection before removal")),
@@ -54,7 +48,7 @@ impl CliAccountStore {
                 }
                 // Enforce the same no-follow/owner/single-link policy even for corrupt
                 // keys. Removal does not require key decoding or a successful CA request.
-                let _bytes = zeroize::Zeroizing::new(read_private(&entry.path(), MAX_ACCOUNT_FILE).map_err(|_| store_error("account file is unsafe; refusing removal"))?);
+                let _bytes = zeroize::Zeroizing::new(crate::state_file::read_private(&entry.path(), MAX_ACCOUNT_FILE).map_err(|_| store_error("account file is unsafe; refusing removal"))?);
                 files.push(filename);
             }
             if has_user_entries {

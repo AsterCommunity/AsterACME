@@ -16,25 +16,25 @@
   "ChallengeKind": [
     {
       "json": "\"http-01\"",
-      "name": "HTTP-01",
+      "name": "http-01",
       "toml": "value = \"http-01\"\n",
       "variant": "Http01"
     },
     {
       "json": "\"dns-01\"",
-      "name": "DNS-01",
+      "name": "dns-01",
       "toml": "value = \"dns-01\"\n",
       "variant": "Dns01"
     },
     {
       "json": "\"dns-persist-01\"",
-      "name": "DNS-PERSIST-01",
+      "name": "dns-persist-01",
       "toml": "value = \"dns-persist-01\"\n",
       "variant": "DnsPersist01"
     },
     {
       "json": "\"tls-alpn-01\"",
-      "name": "TLS-ALPN-01",
+      "name": "tls-alpn-01",
       "toml": "value = \"tls-alpn-01\"\n",
       "variant": "TlsAlpn01"
     }

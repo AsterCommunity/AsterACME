@@ -329,9 +329,11 @@ impl IssueSession for EmbeddedIssueSession {
                     "example issuance cannot promote this generation",
                 ));
             }
-            certificate::validate(chain, &generation.key, &record.identifiers)?;
+            certificate::validate(chain, &generation.key, &record.identifiers)
+                .map_err(|error| IssueError::InvalidInput(error.0))?;
             let renewal = RenewalPlan::from_certificate(chain)?;
-            let artifacts = certificate::artifacts(chain, &generation.key)?;
+            let artifacts = certificate::artifacts(chain, &generation.key)
+                .map_err(|error| IssueError::InvalidInput(error.0))?;
             let output = self
                 .artifact_root
                 .join("certs")
@@ -572,22 +574,27 @@ impl ChallengeSolver for EmbeddedWebroot {
         for publication in publications {
             execution.check().map_err(IssueError::from)?;
             let Some((target, content)) = self.target(&publication.requirement) else {
-                return Err(IssueError::InvalidInput(
-                    "webroot solver received non-HTTP-01 material",
-                ));
+                return Err(PublicationError::Material {
+                    target: publication.requirement.target().to_owned(),
+                    detail: "webroot solver received non-HTTP-01 material",
+                }
+                .into());
             };
-            let directory = target.parent().ok_or_else(|| {
-                IssueError::InvalidInput("challenge target has no parent directory")
+            let directory = target.parent().ok_or_else(|| PublicationError::Webroot {
+                path: target.clone(),
+                detail: "has no parent directory".into(),
             })?;
             tokio::fs::create_dir_all(directory)
                 .await
                 .map_err(|error| PublicationError::Webroot {
-                    detail: format!("{}: {error}", directory.display()),
+                    path: directory.to_path_buf(),
+                    detail: error.to_string(),
                 })?;
             tokio::fs::write(&target, content.as_bytes())
                 .await
                 .map_err(|error| PublicationError::Webroot {
-                    detail: format!("{}: {error}", target.display()),
+                    path: target.clone(),
+                    detail: error.to_string(),
                 })?;
             println!("published challenge file: {}", target.display());
             newly.push((target, content));
@@ -627,7 +634,8 @@ impl ChallengeSolver for EmbeddedWebroot {
                 Ok(bytes) if bytes == content.as_bytes() => {
                     if let Err(error) = tokio::fs::remove_file(&target).await {
                         return Err(PublicationError::Webroot {
-                            detail: format!("{}: {error}", target.display()),
+                            path: target.clone(),
+                            detail: error.to_string(),
                         }
                         .into());
                     }
@@ -653,7 +661,7 @@ impl IssueObserver for ProgressPrinter {
     fn observe(&self, event: &IssueEvent) {
         let message = match event {
             IssueEvent::CreatingOrder { method, .. } => {
-                format!("creating {} order", method.name())
+                format!("creating {} order", method.as_str().to_ascii_uppercase())
             }
             IssueEvent::OrderCreated { .. } => "order created".to_owned(),
             IssueEvent::OrderObserved { status } => format!("order status: {status:?}"),
@@ -664,7 +672,7 @@ impl IssueObserver for ProgressPrinter {
                 format!("{count} publication(s) required")
             }
             IssueEvent::PublicationReady { method } => {
-                format!("{} publication ready", method.name())
+                format!("{} publication ready", method.as_str().to_ascii_uppercase())
             }
             IssueEvent::CleanupPending => "cleanup pending".to_owned(),
             IssueEvent::ValidationSubmitted { identifier } => {
@@ -683,14 +691,15 @@ impl IssueObserver for ProgressPrinter {
             IssueEvent::ChainSelectionUnavailable {
                 requested,
                 using,
-                ambiguous,
-            } => {
-                if *ambiguous {
+                reason,
+            } => match reason {
+                aster_acme::issuance::ChainFallbackReason::Ambiguous => {
                     format!("chain {requested} is ambiguous; using CA default {using}")
-                } else {
+                }
+                aster_acme::issuance::ChainFallbackReason::Unavailable => {
                     format!("chain {requested} unavailable; using CA default {using}")
                 }
-            }
+            },
             IssueEvent::ChainSelected { chain } => format!("chain: {chain}"),
             IssueEvent::Downloading => "downloading certificate".to_owned(),
             IssueEvent::CertificateSaved { name } => {

@@ -169,7 +169,7 @@ async fn manual_dns_yields_then_resumes_to_validated_certificate_without_recreat
         .mount(&fixture.server)
         .await;
     drop(session);
-    let restarted = CliIssueStore::new(fixture.temp.path().into(), Duration::from_secs(1));
+    let restarted = CliIssueStore::new(fixture.temp.path().into());
     let mut session = restarted
         .open(&record.name, &record.operation_id)
         .await
@@ -317,6 +317,7 @@ async fn cancellation_and_pending_finalization_never_replay_a_mutation() {
 #[cfg(unix)]
 #[tokio::test]
 async fn unsafe_material_and_unknown_journal_versions_fail_without_replacing_files() {
+    use aster_acme::storage::issuance::{CertStoreError, StoreFile};
     use std::os::unix::fs::{PermissionsExt, symlink};
     let fixture = fixture().await;
     let session = fixture
@@ -341,13 +342,17 @@ async fn unsafe_material_and_unknown_journal_versions_fail_without_replacing_fil
     let target = fixture.temp.path().join("external");
     atomic_write(&target, &backup).unwrap();
     symlink(&target, &csr).unwrap();
-    assert!(
+    assert!(matches!(
         fixture
             .store
             .open(&record.name, &record.operation_id)
             .await
-            .is_err()
-    );
+            .err(),
+        Some(IssueError::Store(CertStoreError::Unsafe {
+            file: StoreFile::Csr,
+            path,
+        })) if path == shown(&fixture, &csr)
+    ));
     assert_eq!(fs::read(&target).unwrap(), backup);
     fs::remove_file(&csr).unwrap();
     atomic_write(&csr, &backup).unwrap();
@@ -356,12 +361,24 @@ async fn unsafe_material_and_unknown_journal_versions_fail_without_replacing_fil
     let legacy_fields = version_one.replacen("new_order_intent_saved", "creation_submitted", 1);
     assert_ne!(legacy_fields, version_one);
     atomic_write(&journal, legacy_fields.as_bytes()).unwrap();
-    assert!(fixture.store.query(IssueQuery::default()).await.is_err());
+    assert!(matches!(
+        fixture.store.query(IssueQuery::default()).await,
+        Err(IssueError::Store(CertStoreError::Corrupt {
+            file: StoreFile::Journal,
+            ..
+        }))
+    ));
     assert_eq!(fs::read_to_string(&journal).unwrap(), legacy_fields);
     atomic_write(&journal, version_one.as_bytes()).unwrap();
     let text = version_one.replacen("version = 1", "version = 99", 1);
     atomic_write(&journal, text.as_bytes()).unwrap();
-    assert!(fixture.store.query(IssueQuery::default()).await.is_err());
+    assert!(matches!(
+        fixture.store.query(IssueQuery::default()).await,
+        Err(IssueError::Store(CertStoreError::Corrupt {
+            file: StoreFile::Journal,
+            ..
+        }))
+    ));
     assert_eq!(fs::read_to_string(&journal).unwrap(), text);
 }
 

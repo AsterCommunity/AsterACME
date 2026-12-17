@@ -6,7 +6,6 @@ use aster_acme::storage::{
 };
 use aster_acme_core::{account::AccountRecordState, protocol::AccountStatus};
 use aster_acme_protocol::url::AcmeUrl;
-use std::time::Duration;
 
 #[tokio::test]
 async fn account_queries_filter_before_return_and_reject_a_corrupt_catalog_entry() {
@@ -42,7 +41,7 @@ async fn seed() -> (tempfile::TempDir, AcmeUrl) {
     let temp = tempfile::tempdir().unwrap();
     let ca = AcmeUrl::new("https://ca.example/directory").unwrap();
     for name in ["active", "pending"] {
-        let store = CliAccountStore::open(temp.path(), name, Duration::from_secs(1)).unwrap();
+        let store = CliAccountStore::open(temp.path(), name).unwrap();
         let signer = store
             .signer(&ca, name, KeyAccess::Create(None))
             .await
@@ -77,7 +76,7 @@ async fn operation_filter_keeps_reconcilable_rotation_but_excludes_other_mutatio
         new_thumbprint: "n".repeat(43),
         phase: KeyRotationPhase::Pending,
     });
-    let store = CliAccountStore::open(temp.path(), "active", Duration::from_secs(1)).unwrap();
+    let store = CliAccountStore::open(temp.path(), "active").unwrap();
     store.save(&record).await.unwrap();
     for (operation, expected) in [
         (AccountOperation::RotateKey, 1),

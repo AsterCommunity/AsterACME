@@ -1,5 +1,7 @@
 //! Blocking file work stays owned until solver shutdown, even if ready is dropped.
+use crate::commands::cert::validation::webroot::failure;
 use aster_acme::issuance::IssueError;
+use std::path::Path;
 use std::sync::Mutex;
 use tokio::task::JoinHandle;
 
@@ -8,6 +10,7 @@ pub(in crate::commands::cert::validation) struct Workers(Mutex<Vec<JoinHandle<()
 impl Workers {
     pub(super) async fn run(
         &self,
+        root: &Path,
         work: impl FnOnce() -> Result<(), IssueError> + Send + 'static,
     ) -> Result<(), IssueError> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -15,7 +18,7 @@ impl Workers {
             let mut workers = self
                 .0
                 .lock()
-                .map_err(|_| IssueError::InvalidInput("webroot worker state poisoned"))?;
+                .map_err(|_| failure(root, "webroot worker state poisoned"))?;
             workers.retain(|worker| !worker.is_finished());
             workers.push(tokio::task::spawn_blocking(move || {
                 let _ = sender.send(work());
@@ -23,7 +26,7 @@ impl Workers {
         }
         receiver
             .await
-            .map_err(|_| IssueError::InvalidInput("webroot worker failed"))?
+            .map_err(|_| failure(root, "webroot worker failed"))?
     }
     pub(super) async fn shutdown(&self) {
         let workers = self
@@ -44,7 +47,7 @@ mod tests {
         let (entered, ready) = tokio::sync::oneshot::channel();
         let (release, blocked) = std::sync::mpsc::channel();
         {
-            let mut running = Box::pin(workers.run(move || {
+            let mut running = Box::pin(workers.run(Path::new("/srv/www"), move || {
                 let _ = entered.send(());
                 blocked.recv().unwrap();
                 Ok(())

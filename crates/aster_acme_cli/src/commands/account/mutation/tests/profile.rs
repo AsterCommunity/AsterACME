@@ -5,7 +5,6 @@ use crate::common::context::CommandContext;
 use aster_acme::storage::account::KeyAccess;
 use aster_acme_cli_storage::account::CliAccountStore;
 use aster_acme_protocol::url::AcmeUrl;
-use std::time::Duration;
 use wiremock::MockServer;
 
 #[tokio::test]
@@ -121,8 +120,7 @@ async fn unreachable_directory_blocks_change_without_silent_accept() {
     // A fresh server with zero mounts: discovery fails, nothing changes.
     let server = MockServer::start().await;
     let temp = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(CliAccountStore::open(temp.path(), "work", Duration::from_secs(1)).unwrap());
+    let store = Arc::new(CliAccountStore::open(temp.path(), "work").unwrap());
     let directory = AcmeUrl::new(&format!("{}/directory", server.uri())).unwrap();
     let signer = store
         .signer(&directory, "work", KeyAccess::Create(None))

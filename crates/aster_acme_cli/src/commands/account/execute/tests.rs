@@ -11,7 +11,6 @@ use aster_acme::transport::TransportOptions;
 use aster_acme_cli_storage::account::CliAccountStore;
 use aster_acme_protocol::jws::FlattenedJws;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use std::time::Duration;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path},
@@ -126,7 +125,7 @@ impl Fixture {
     }
 
     fn store(&self) -> CliAccountStore {
-        CliAccountStore::open(self.temp.path(), "work", Duration::from_secs(1)).unwrap()
+        CliAccountStore::open(self.temp.path(), "work").unwrap()
     }
 
     async fn context(&self) -> crate::common::context::CliContext {

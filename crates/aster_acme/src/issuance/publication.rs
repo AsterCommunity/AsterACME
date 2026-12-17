@@ -118,7 +118,7 @@ pub(super) fn apply_receipts(
     let mut changed = false;
     for update in updates {
         if !seen.insert(&update.publication_id) {
-            return Err(IssueError::InvalidInput(
+            return Err(IssueError::SolverContract(
                 "publication solver returned a duplicate receipt ID",
             ));
         }
@@ -126,7 +126,7 @@ pub(super) fn apply_receipts(
             .authorizations
             .iter_mut()
             .find(|auth| auth.publication_id.as_ref() == Some(&update.publication_id))
-            .ok_or(IssueError::InvalidInput(
+            .ok_or(IssueError::SolverContract(
                 "publication solver returned an unknown receipt ID",
             ))?;
         if auth.publication_plan.is_none()
@@ -139,7 +139,7 @@ pub(super) fn apply_receipts(
                 .as_ref()
                 .is_some_and(|previous| previous != &update.receipt)
         {
-            return Err(IssueError::InvalidInput(
+            return Err(IssueError::SolverContract(
                 "publication solver changed a saved provider receipt",
             ));
         }
@@ -240,7 +240,7 @@ pub(super) async fn cleanup_saved(
         .iter()
         .collect::<std::collections::BTreeSet<_>>();
     if completed.len() != result.completed.len() || !completed.is_subset(&expected) {
-        return Err(IssueError::InvalidInput(
+        return Err(IssueError::SolverContract(
             "solver returned unknown or duplicate cleanup identities",
         ));
     }

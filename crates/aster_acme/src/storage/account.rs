@@ -137,17 +137,20 @@ pub struct AccountStoreError {
 pub enum AccountStoreErrorKind {
     /// A competing operation held the account lease through the configured timeout.
     LockUnavailable,
+    /// No key is saved for the selected account name and CA, and the caller
+    /// asked for an existing identity only.
+    KeyMissing,
     /// Any other storage or key-access failure.
     Other,
 }
 
 impl AccountStoreError {
-    /// Build a storage failure that must not count as a failed renewal attempt.
+    /// Build a store failure of the given kind with a sanitized message.
     #[must_use]
-    pub fn lock_unavailable(message: impl Into<String>) -> Self {
+    pub fn new(kind: AccountStoreErrorKind, message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            kind: AccountStoreErrorKind::LockUnavailable,
+            kind,
         }
     }
 }

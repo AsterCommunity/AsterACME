@@ -29,7 +29,7 @@ async fn external_dns_renewal_uses_the_shared_automatic_deployment_path() {
         DeploymentDefinition, DeploymentPermissions, DeploymentTarget,
     };
     let temp = tempfile::tempdir().unwrap();
-    let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(2));
+    let store = CliIssueStore::new(temp.path().into());
     let account = allocation_account();
     let mut request = IssueRequest {
         chain_selection: None,
@@ -164,7 +164,7 @@ async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_cou
         (true, None, Some(60), None, false, None),
     ] {
         let temp = tempfile::tempdir().unwrap();
-        let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+        let store = CliIssueStore::new(temp.path().into());
         let account = allocation_account();
         let current = renewal_failure_predecessor(&store, temp.path(), &account).await;
         let mut attempt = store.renew(&current.name, &account).await.unwrap();
@@ -243,7 +243,7 @@ async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_cou
 #[tokio::test]
 async fn rejected_csr_guidance_names_cert_renew_only_for_renewals() {
     let temp = tempfile::tempdir().unwrap();
-    let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+    let store = CliIssueStore::new(temp.path().into());
     let account = allocation_account();
     let current = renewal_failure_predecessor(&store, temp.path(), &account).await;
     let rejection = aster_acme::issuance::RequestFailure {
@@ -380,7 +380,7 @@ async fn renewal_material_logs_name_before_ca_for_each_batch_item() {
         .account(&options.selection)
         .await
         .unwrap();
-    let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+    let store = CliIssueStore::new(temp.path().into());
     for json in [false, true] {
         let (output, stdout, stderr) = crate::common::session::tests::session(json);
         let progress = Progress::new(output);
@@ -458,7 +458,7 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
         .account(&options.selection)
         .await
         .unwrap();
-    let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+    let store = CliIssueStore::new(temp.path().into());
     let account = allocation_account();
     let request = IssueRequest {
         chain_selection: None,
@@ -562,7 +562,7 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
 #[tokio::test]
 async fn automatic_allocation_retries_only_name_collisions_while_explicit_names_refuse_reuse() {
     let temp = tempfile::tempdir().unwrap();
-    let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+    let store = CliIssueStore::new(temp.path().into());
     let account = allocation_account();
     let request = IssueRequest {
         chain_selection: None,
@@ -597,7 +597,7 @@ async fn automatic_allocation_retries_only_name_collisions_while_explicit_names_
 async fn allocation_propagates_unsafe_storage_errors_without_creating_another_random_name() {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
-    let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+    let store = CliIssueStore::new(temp.path().into());
     let account = allocation_account();
     let request = IssueRequest {
         chain_selection: None,
@@ -631,12 +631,8 @@ async fn renew_not_due_uses_saved_definition_and_never_contacts_ca_or_creates_a_
     use rcgen::{CertificateParams, Issuer, KeyPair};
     let temp = tempfile::tempdir().unwrap();
     let ca = aster_acme_protocol::url::AcmeUrl::new("https://127.0.0.1:1/directory").unwrap();
-    let accounts = aster_acme_cli_storage::account::CliAccountStore::open(
-        temp.path(),
-        "default",
-        Duration::from_secs(1),
-    )
-    .unwrap();
+    let accounts =
+        aster_acme_cli_storage::account::CliAccountStore::open(temp.path(), "default").unwrap();
     let signer = accounts
         .signer(
             &ca,
@@ -652,7 +648,7 @@ async fn renew_not_due_uses_saved_definition_and_never_contacts_ca_or_creates_a_
     account.account_url =
         Some(aster_acme_protocol::url::AcmeUrl::new("https://127.0.0.1:1/account").unwrap());
     accounts.save(&account).await.unwrap();
-    let store = CliIssueStore::new(temp.path().into(), Duration::from_secs(1));
+    let store = CliIssueStore::new(temp.path().into());
     let request = IssueRequest {
         chain_selection: None,
         challenge: aster_acme::challenge::ChallengeKind::Dns01,

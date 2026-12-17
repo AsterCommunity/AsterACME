@@ -1,16 +1,44 @@
 //! CA response parsing, retry scheduling and completed snapshots.
+use crate::issuance::ViolationKind;
 use crate::issuance::{IssueError, IssueOutcome, IssueRecord};
 use crate::{challenge::PublicationLifetime, identifier::Identifier, transport::AcmeResponse};
 use aster_acme_core::protocol::OrderStatus;
 use aster_acme_protocol::{order::OrderObject, url::AcmeUrl};
 use std::time::Duration;
 
+/// Reject a CA response whose status RFC 8555 fixes for this request.
+pub(super) fn require_status(
+    response: &AcmeResponse,
+    expected: reqwest::StatusCode,
+    kind: ViolationKind,
+) -> Result<(), IssueError> {
+    if response.status == expected {
+        Ok(())
+    } else {
+        Err(IssueError::ProtocolViolation(
+            kind,
+            "unexpected HTTP status",
+        ))
+    }
+}
+
+/// RFC 8555 §7.1.3: a valid order carries its certificate URL.
+pub(super) fn certificate_url(order: &OrderObject) -> Result<&AcmeUrl, IssueError> {
+    order
+        .certificate
+        .as_ref()
+        .ok_or(IssueError::ProtocolViolation(
+            ViolationKind::Order,
+            "valid order omitted certificate URL",
+        ))
+}
+
 pub(super) fn parse_order(
     response: &AcmeResponse,
     record: &IssueRecord,
 ) -> Result<OrderObject, IssueError> {
     let order: OrderObject = serde_json::from_slice(&response.body)
-        .map_err(|_| IssueError::InvalidInput("malformed order"))?;
+        .map_err(|_| IssueError::ProtocolViolation(ViolationKind::Order, "malformed order"))?;
     let expected = record
         .identifiers
         .iter()
@@ -20,7 +48,10 @@ pub(super) fn parse_order(
     for wire in &order.identifiers {
         let identifier = Identifier::try_from(wire.clone())?;
         if !actual.insert(identifier) {
-            return Err(IssueError::InvalidInput("duplicate order identifiers"));
+            return Err(IssueError::ProtocolViolation(
+                ViolationKind::Order,
+                "duplicate order identifiers",
+            ));
         }
     }
     // The order identity is fixed at request time. When the request carries
@@ -29,7 +60,8 @@ pub(super) fn parse_order(
     // under its default — rejected instead of silently downgraded. A profile
     // on a request that asked for none is informational.
     if record.profile.is_some() && order.profile.as_ref() != record.profile.as_ref() {
-        return Err(IssueError::InvalidInput(
+        return Err(IssueError::ProtocolViolation(
+            ViolationKind::Order,
             "CA order omitted or selected a different certificate profile than requested",
         ));
     }
@@ -45,14 +77,16 @@ pub(super) fn parse_order(
         || matches!(order.status, OrderStatus::Pending | OrderStatus::Valid)
             && order.expires.is_none()
     {
-        return Err(IssueError::InvalidInput(
+        return Err(IssueError::ProtocolViolation(
+            ViolationKind::Order,
             "CA order identifiers, authorization URLs or expiry are invalid",
         ));
     }
     if let Some(previous) = &record.order
         && (previous.finalize != order.finalize || previous.authorizations != order.authorizations)
     {
-        return Err(IssueError::InvalidInput(
+        return Err(IssueError::ProtocolViolation(
+            ViolationKind::Order,
             "order's immutable resource URLs changed",
         ));
     }
@@ -61,7 +95,8 @@ pub(super) fn parse_order(
     if let Some(expected) = &record.submitted_replaces
         && order.replaces.as_ref() != Some(expected)
     {
-        return Err(IssueError::InvalidInput(
+        return Err(IssueError::ProtocolViolation(
+            ViolationKind::Order,
             "CA order omitted or changed the renewal replaces identifier",
         ));
     }

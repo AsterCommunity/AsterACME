@@ -1,6 +1,8 @@
 //! Issuance order stage.
 
+use crate::issuance::ViolationKind;
 use crate::issuance::progress::IssueEvent;
+use crate::issuance::service::response::require_status;
 use crate::issuance::service::{
     IssueService,
     response::{parse_order, schedule, schedule_retry},
@@ -25,12 +27,15 @@ impl IssueService {
         if record.new_order_intent_saved {
             return Err(IssueError::CreationUncertain);
         }
-        let endpoint = self
-            .client
-            .directory()
-            .new_order
-            .as_ref()
-            .ok_or(IssueError::InvalidInput("CA directory omitted newOrder"))?;
+        let endpoint =
+            self.client
+                .directory()
+                .new_order
+                .as_ref()
+                .ok_or(IssueError::ProtocolViolation(
+                    ViolationKind::Directory,
+                    "CA directory omitted newOrder",
+                ))?;
         let identifiers = record
             .identifiers
             .iter()
@@ -91,9 +96,11 @@ impl IssueService {
             }
         };
         tracing::debug!(operation_id = %record.operation_id, status = response.status.as_u16(), elapsed_ms = started.elapsed().as_millis(), has_location = response.headers.contains_key(reqwest::header::LOCATION), "newOrder response received");
-        if response.status != reqwest::StatusCode::CREATED {
-            return Err(IssueError::InvalidInput("newOrder must return HTTP 201"));
-        }
+        require_status(
+            &response,
+            reqwest::StatusCode::CREATED,
+            ViolationKind::Order,
+        )?;
         // Save the Location before parsing its body; malformed JSON must not lose recovery.
         let location = self.client.location(&response)?;
         record.order_url = Some(location.clone());
@@ -159,9 +166,11 @@ impl IssueService {
                 return finalize_rejected(session, record, error, execution.poll_interval).await;
             }
         };
-        if response.status != reqwest::StatusCode::OK {
-            return Err(IssueError::InvalidInput("finalize must return 200"));
-        }
+        require_status(
+            &response,
+            reqwest::StatusCode::OK,
+            ViolationKind::Finalization,
+        )?;
         record.order = Some(parse_order(&response, record)?);
         record.phase = IssuancePhase::AwaitingCertificate;
         schedule(record, &response, execution.poll_interval);

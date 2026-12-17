@@ -16,10 +16,8 @@ pub(crate) async fn execute(
     let local = command.local().clone();
     let interactive = terminal::interactive(local.json);
     let settings = CliSettings::load(local.data_dir.as_deref()).await?;
-    let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        settings.data_dir.clone(),
-        Duration::from_secs(5),
-    );
+    let store =
+        aster_acme_cli_storage::provider::ProviderProfileStore::new(settings.data_dir.clone());
     match command {
         ProviderCommand::Backends(_) => {
             Ok(ProviderReport::Backends(runtime::registry()?.descriptors()))
@@ -225,10 +223,7 @@ async fn cleanup_profile(
     cli: &crate::common::context::CommandContext,
 ) -> CliResult<ProviderReport> {
     let _lease = store.lease().await?;
-    let issues = aster_acme_cli_storage::issuance::CliIssueStore::new(
-        root.to_path_buf(),
-        Duration::from_secs(5),
-    );
+    let issues = aster_acme_cli_storage::issuance::CliIssueStore::new(root.to_path_buf());
     let records = issues
         .query(aster_acme::storage::query::IssueQuery::default())
         .await?;
@@ -263,7 +258,7 @@ async fn cleanup_profile(
                     certificate: record.name.as_str().into(),
                     operation: record.operation_id,
                     completed: false,
-                    error: Some(error.to_string()),
+                    error: Some(crate::common::error::diagnostic(&error).0),
                 });
                 continue;
             }
@@ -285,7 +280,9 @@ async fn cleanup_profile(
                     .iter()
                     .all(|auth| !auth.cleanup_pending)
             }),
-            error: result.err().map(|error| error.to_string()),
+            error: result
+                .err()
+                .map(|error| crate::common::error::diagnostic(&error).0),
         });
     }
     let status = if incomplete {
@@ -306,12 +303,9 @@ pub(crate) async fn select(
     root: &std::path::Path,
     output: &crate::common::session::OutputSession,
 ) -> CliResult<String> {
-    let names = aster_acme_cli_storage::provider::ProviderProfileStore::new(
-        root.to_path_buf(),
-        Duration::from_secs(5),
-    )
-    .names()
-    .await?;
+    let names = aster_acme_cli_storage::provider::ProviderProfileStore::new(root.to_path_buf())
+        .names()
+        .await?;
     choose(&names, output)
 }
 
