@@ -226,14 +226,7 @@ async fn dns_persist_ack_parameter_changes_are_uncertain_and_not_replayed() {
     };
     execution.context.deadline =
         aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(3));
-    let record = fixture
-        .session
-        .as_ref()
-        .unwrap()
-        .generation()
-        .await
-        .unwrap()
-        .record;
+    let record = fixture.saved().await;
     let solver = adapter(&record, false, true, progress()).unwrap();
     assert!(
         fixture
@@ -362,17 +355,7 @@ async fn dns_persist_missing_or_invalid_hash_prefix_fails_before_creating_remote
         assert!(fixture.run(true).await.is_err());
         assert_eq!(fixture.count("/orders/create").await, 0);
         assert_eq!(fixture.count("/account/1").await, 0);
-        assert!(
-            !fixture
-                .session
-                .as_ref()
-                .unwrap()
-                .generation()
-                .await
-                .unwrap()
-                .record
-                .new_order_intent_saved
-        );
+        assert!(!fixture.saved().await.new_order_intent_saved);
     }
 }
 
@@ -427,14 +410,7 @@ async fn publication_lifetime_drives_restore_cleanup_and_completed_instructions(
             IssueOutcome::ActionRequired { .. }
         ));
         fixture.reopen().await;
-        let saved = fixture
-            .session
-            .as_ref()
-            .unwrap()
-            .generation()
-            .await
-            .unwrap()
-            .record;
+        let saved = fixture.saved().await;
         let restored = Arc::new(AtomicUsize::new(0));
         let cleaned = Arc::new(AtomicUsize::new(0));
         let solver = PublicationLifecycle {
@@ -477,14 +453,7 @@ async fn cancelled_persistent_publication_keeps_checkpoint_and_never_acknowledge
         fixture.run(true).await.unwrap(),
         IssueOutcome::ActionRequired { .. }
     ));
-    let saved = fixture
-        .session
-        .as_ref()
-        .unwrap()
-        .generation()
-        .await
-        .unwrap()
-        .record;
+    let saved = fixture.saved().await;
     let csr = fixture.session.as_ref().unwrap().csr().await.unwrap();
     let solver = adapter(&saved, false, true, progress()).unwrap();
     let context = execution();
@@ -509,16 +478,7 @@ async fn cancelled_persistent_publication_keeps_checkpoint_and_never_acknowledge
     assert_eq!(fixture.count("/orders/create").await, 1);
     assert_eq!(fixture.session.as_ref().unwrap().csr().await.unwrap(), csr);
     assert_eq!(
-        fixture
-            .session
-            .as_ref()
-            .unwrap()
-            .generation()
-            .await
-            .unwrap()
-            .record
-            .authorizations[0]
-            .validation_requirement,
+        fixture.saved().await.authorizations[0].validation_requirement,
         saved.authorizations[0].validation_requirement
     );
 }

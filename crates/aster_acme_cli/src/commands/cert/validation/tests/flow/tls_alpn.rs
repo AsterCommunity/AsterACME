@@ -33,14 +33,7 @@ async fn await_tls_alpn_validation<Fut>(
 async fn tls_alpn_completes_acme_order_and_resumes_without_reacknowledging() {
     for resume in [false, true] {
         let mut fixture = Fixture::new(ValidationMethod::TlsAlpn).await;
-        let original = fixture
-            .session
-            .as_ref()
-            .unwrap()
-            .generation()
-            .await
-            .unwrap()
-            .record;
+        let original = fixture.saved().await;
         let config: StandaloneConfig =
             serde_json::from_value(original.solver_config.clone()).unwrap();
         let address = config.listen_address;
@@ -51,14 +44,7 @@ async fn tls_alpn_completes_acme_order_and_resumes_without_reacknowledging() {
         let authorization_digest = material.authorization_digest;
 
         if resume {
-            let saved = fixture
-                .session
-                .as_ref()
-                .unwrap()
-                .generation()
-                .await
-                .unwrap()
-                .record;
+            let saved = fixture.saved().await;
             let solver = adapter(&saved, false, false, progress()).unwrap();
             assert!(matches!(
                 fixture
@@ -86,14 +72,7 @@ async fn tls_alpn_completes_acme_order_and_resumes_without_reacknowledging() {
             fixture.reopen().await;
         }
 
-        let saved = fixture
-            .session
-            .as_ref()
-            .unwrap()
-            .generation()
-            .await
-            .unwrap()
-            .record;
+        let saved = fixture.saved().await;
         let solver = adapter(&saved, false, false, progress()).unwrap();
         let stage = fixture.stage.clone();
         let controls = IssueExecution {
@@ -139,15 +118,12 @@ async fn tls_alpn_completes_acme_order_and_resumes_without_reacknowledging() {
         let rebound = tokio::net::TcpListener::bind(address).await.unwrap();
         drop(rebound);
         drop(fixture.session.take());
-        let renewal = fixture
+        let session = fixture
             .store
             .renew_now(&record.name, &fixture.account)
             .await
-            .unwrap()
-            .generation()
-            .await
-            .unwrap()
-            .record;
+            .unwrap();
+        let renewal = session.generation().await.unwrap().record;
         assert_eq!(renewal.solver_id, "tls_alpn");
         assert_eq!(renewal.solver_config, record.solver_config);
     }
@@ -162,14 +138,7 @@ async fn tls_alpn_ip_identifier_completes_loopback_issuance_with_reverse_name_sn
             None,
         )
         .await;
-        let original = fixture
-            .session
-            .as_ref()
-            .unwrap()
-            .generation()
-            .await
-            .unwrap()
-            .record;
+        let original = fixture.saved().await;
         let config: StandaloneConfig =
             serde_json::from_value(original.solver_config.clone()).unwrap();
         let address = config.listen_address;
@@ -180,14 +149,7 @@ async fn tls_alpn_ip_identifier_completes_loopback_issuance_with_reverse_name_sn
         let authorization_digest = material.authorization_digest;
 
         if resume {
-            let saved = fixture
-                .session
-                .as_ref()
-                .unwrap()
-                .generation()
-                .await
-                .unwrap()
-                .record;
+            let saved = fixture.saved().await;
             let solver = adapter(&saved, false, false, progress()).unwrap();
             assert!(matches!(
                 fixture
@@ -215,14 +177,7 @@ async fn tls_alpn_ip_identifier_completes_loopback_issuance_with_reverse_name_sn
             fixture.reopen().await;
         }
 
-        let saved = fixture
-            .session
-            .as_ref()
-            .unwrap()
-            .generation()
-            .await
-            .unwrap()
-            .record;
+        let saved = fixture.saved().await;
         let solver = adapter(&saved, false, false, progress()).unwrap();
         let stage = fixture.stage.clone();
         let controls = IssueExecution {
@@ -267,15 +222,12 @@ async fn tls_alpn_ip_identifier_completes_loopback_issuance_with_reverse_name_sn
         let rebound = tokio::net::TcpListener::bind(address).await.unwrap();
         drop(rebound);
         drop(fixture.session.take());
-        let renewal = fixture
+        let session = fixture
             .store
             .renew_now(&record.name, &fixture.account)
             .await
-            .unwrap()
-            .generation()
-            .await
-            .unwrap()
-            .record;
+            .unwrap();
+        let renewal = session.generation().await.unwrap().record;
         assert_eq!(renewal.solver_id, "tls_alpn");
         assert_eq!(renewal.solver_config, record.solver_config);
     }

@@ -10,14 +10,7 @@ async fn lost_present_response_reuses_saved_route_and_id_then_cleans_owned_recor
     let solver = solver(dns.clone());
     assert!(run(&mut fixture, &solver, &controls()).await.is_err());
     assert_eq!(fixture.count("/dns-challenge").await, 0);
-    let saved = fixture
-        .session
-        .as_ref()
-        .unwrap()
-        .generation()
-        .await
-        .unwrap()
-        .record;
+    let saved = fixture.saved().await;
     assert!(saved.authorizations[0].publication_plan.is_some());
     assert!(saved.authorizations[0].publication_receipt.is_none());
     let publication_id = saved.authorizations[0].publication_id.clone();
@@ -49,14 +42,7 @@ async fn cancellation_after_provider_success_persists_receipt_before_waiting() {
             .await
             .is_err()
     );
-    let saved = fixture
-        .session
-        .as_ref()
-        .unwrap()
-        .generation()
-        .await
-        .unwrap()
-        .record;
+    let saved = fixture.saved().await;
     assert!(saved.authorizations[0].publication_receipt.is_some());
     assert!(saved.authorizations[0].cleanup_pending);
     assert_eq!(fixture.count("/dns-challenge").await, 0);
@@ -109,14 +95,7 @@ async fn explicit_target_skips_cname_lookup_survives_restart_and_cleans_saved_ta
         .dns_targets
         .insert("example.com".into(), "explicit.validation.net.".into());
     assert!(run(&mut fixture, &solver, &controls()).await.is_err());
-    let saved = fixture
-        .session
-        .as_ref()
-        .unwrap()
-        .generation()
-        .await
-        .unwrap()
-        .record;
+    let saved = fixture.saved().await;
     let plan = saved.authorizations[0].publication_plan.as_ref().unwrap();
     assert_eq!(plan.name, "explicit.validation.net.");
     assert_eq!(plan.cname_chain, [] as [String; 0]);

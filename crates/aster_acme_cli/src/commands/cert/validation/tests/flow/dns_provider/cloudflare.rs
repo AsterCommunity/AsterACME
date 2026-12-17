@@ -224,14 +224,7 @@ async fn native_provider_survives_lost_response_and_restart_then_validates_and_c
     let first = solver(cloud.clone(), fixture.temp.path(), &config());
     assert!(run(&mut fixture, &first, &controls()).await.is_err());
     assert_eq!(fixture.count("/dns-challenge").await, 0);
-    let before = fixture
-        .session
-        .as_ref()
-        .unwrap()
-        .generation()
-        .await
-        .unwrap()
-        .record;
+    let before = fixture.saved().await;
     assert!(before.authorizations[0].publication_plan.is_some());
     assert!(before.authorizations[0].publication_receipt.is_none());
     fixture.reopen().await;
@@ -269,14 +262,7 @@ async fn saved_definition_allows_token_rotation_but_rejects_backend_or_zone_chan
     )
     .unwrap();
     store.add("native".into(), profile.clone()).await.unwrap();
-    let mut record = fixture
-        .session
-        .as_ref()
-        .unwrap()
-        .generation()
-        .await
-        .unwrap()
-        .record;
+    let mut record = fixture.saved().await;
     record.solver_config =
         crate::commands::cert::validation::provider::bound_provider_configuration(
             Some("native"),
@@ -512,14 +498,7 @@ async fn provider_adapter_rejects_mapping_profile_and_saved_backend_boundaries()
         )
         .await
         .unwrap();
-    let mut record = fixture
-        .session
-        .as_ref()
-        .unwrap()
-        .generation()
-        .await
-        .unwrap()
-        .record;
+    let mut record = fixture.saved().await;
     record.solver_config =
         crate::commands::cert::validation::provider::bound_provider_configuration(
             Some("native"),
@@ -653,14 +632,7 @@ async fn provider_adapter_rejects_unknown_profiles_and_invalid_saved_profile_lim
         .unwrap();
     invalid_profile.insert("propagation_interval".into(), toml::Value::Integer(0));
     std::fs::write(&profile_path, toml::to_string(&invalid_profile).unwrap()).unwrap();
-    let mut record = fixture
-        .session
-        .as_ref()
-        .unwrap()
-        .generation()
-        .await
-        .unwrap()
-        .record;
+    let mut record = fixture.saved().await;
     record.solver_config =
         crate::commands::cert::validation::provider::provider_configuration(Some("missing"))
             .unwrap();
@@ -706,14 +678,7 @@ async fn new_request_provider_binding_rejects_profile_drift_and_accepts_pinned_t
         )
         .await
         .unwrap();
-    let mut request = fixture
-        .session
-        .as_ref()
-        .unwrap()
-        .generation()
-        .await
-        .unwrap()
-        .record;
+    let mut request = fixture.saved().await;
     request.solver_config =
         crate::commands::cert::validation::provider::bound_provider_configuration(
             Some("native"),
@@ -778,14 +743,7 @@ async fn cancellation_after_native_api_success_saves_receipt_and_resumes_without
     cloud.cancel_after_write.store(true, Ordering::SeqCst);
     let first = solver(cloud.clone(), fixture.temp.path(), &config());
     assert!(run(&mut fixture, &first, &controls()).await.is_err());
-    let saved = fixture
-        .session
-        .as_ref()
-        .unwrap()
-        .generation()
-        .await
-        .unwrap()
-        .record;
+    let saved = fixture.saved().await;
     assert!(saved.authorizations[0].publication_receipt.is_some());
     assert!(saved.authorizations[0].cleanup_pending);
     assert_eq!(fixture.count("/dns-challenge").await, 0);

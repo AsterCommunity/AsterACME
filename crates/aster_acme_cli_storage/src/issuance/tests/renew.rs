@@ -64,17 +64,8 @@ async fn renewal_fallback_and_ari_selection_survive_reopen_without_new_get_or_ke
         .open(&record.name, &record.operation_id)
         .await
         .unwrap();
-    assert_eq!(
-        reopened
-            .generation()
-            .await
-            .unwrap()
-            .record
-            .renewal
-            .unwrap()
-            .renew_at,
-        fallback.renew_at
-    );
+    let saved = reopened.generation().await.unwrap().record;
+    assert_eq!(saved.renewal.unwrap().renew_at, fallback.renew_at);
     let refreshed = service
         .refresh(reopened.as_ref(), &execution().context)
         .await

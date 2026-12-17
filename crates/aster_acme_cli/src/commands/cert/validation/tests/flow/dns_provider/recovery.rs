@@ -195,27 +195,13 @@ async fn rate_limit_backoff_is_saved_and_resume_cannot_reinvoke_before_it() {
     dns.rate_limited.store(true, Ordering::SeqCst);
     let solver = solver(dns.clone());
     assert!(run(&mut fixture, &solver, &controls()).await.is_err());
-    let saved = fixture
-        .session
-        .as_ref()
-        .unwrap()
-        .generation()
-        .await
-        .unwrap()
-        .record;
+    let saved = fixture.saved().await;
     assert!(saved.authorizations[0].publication_retry_at.is_some());
     fixture.reopen().await;
     assert!(run(&mut fixture, &solver, &controls()).await.is_err());
     assert_eq!(dns.present_calls.load(Ordering::SeqCst), 1);
     assert_eq!(dns.writes.load(Ordering::SeqCst), 0);
-    let mut saved = fixture
-        .session
-        .as_ref()
-        .unwrap()
-        .generation()
-        .await
-        .unwrap()
-        .record;
+    let mut saved = fixture.saved().await;
     saved.authorizations[0].publication_retry_at =
         Some(time::OffsetDateTime::now_utc() - time::Duration::seconds(1));
     fixture

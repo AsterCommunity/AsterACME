@@ -119,6 +119,17 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// The open session's saved journal.
+    async fn saved(&self) -> aster_acme::issuance::IssueRecord {
+        self.session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record
+    }
+
     async fn new(implementation: ValidationMethod) -> Self {
         Self::for_identifier(
             implementation,
