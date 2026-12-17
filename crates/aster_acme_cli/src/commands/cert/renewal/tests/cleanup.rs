@@ -124,7 +124,10 @@ async fn run_once_keeps_the_configured_number_of_versions_of_every_certificate()
         }
         assert_eq!(fixture.saved(&web[0]).await, ids(&web[old..]), "{setting}");
         assert_eq!(fixture.saved(&api[0]).await, ids(&api));
-        assert_eq!(fixture.saved(&pending).await, ids(&[pending.clone()]));
+        assert_eq!(
+            fixture.saved(&pending).await,
+            ids(std::slice::from_ref(&pending))
+        );
         assert_eq!(
             crate::commands::daemon::exit_status(&report),
             ExitStatus::Success
@@ -294,7 +297,7 @@ async fn the_preview_lists_exactly_what_is_deleted_and_what_stays() {
         ids
     };
     assert_eq!(listed("Delete: "), ids(&newer[..2]));
-    assert_eq!(listed("Retained: "), ids(&[needed.clone()]));
+    assert_eq!(listed("Retained: "), ids(std::slice::from_ref(&needed)));
     assert!(
         preview.contains("its DNS records are not cleaned up; run provider cleanup"),
         "{preview}"

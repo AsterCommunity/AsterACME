@@ -94,7 +94,7 @@ async fn the_newest_issued_versions_stay_and_in_use_is_one_of_them() {
         let mut expected = ids(&versions[..4_usize.saturating_sub(keep)]);
         expected.reverse();
         assert_eq!(ids(removal.records()), expected, "keep {keep}");
-        assert!(removal.retained().is_empty());
+        assert_eq!(removal.retained(), []);
         assert!(!removal.removes_in_use());
         removal.remove().await.unwrap();
         let mut remaining = ids(&versions[4_usize.saturating_sub(keep)..]);
@@ -111,7 +111,7 @@ async fn keeping_more_versions_than_exist_deletes_nothing() {
     for keep in [2, 3, usize::MAX] {
         let removal = cleanup(&fixture, keep).await;
         assert_eq!(removal.generations(), 0, "keep {keep}");
-        assert!(removal.retained().is_empty());
+        assert_eq!(removal.retained(), []);
         removal.remove().await.unwrap();
         let mut all = ids(&versions);
         all.sort_unstable();

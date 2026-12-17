@@ -6,23 +6,36 @@ use crate::common::output;
 use crate::common::output::field;
 use crate::common::session::Format;
 use aster_acme::issuance::IssueRecord;
+use aster_acme_cli_storage::issuance::removal::{RemovalScope, RetainedGeneration, RetainedReason};
 use aster_acme_core::revocation::RevocationState;
 use serde::Serialize;
 
+#[derive(Serialize)]
+struct RetainedOutput<'a> {
+    operation_id: &'a str,
+    reason: &'static str,
+}
+
+fn retained_output(version: &RetainedGeneration) -> RetainedOutput<'_> {
+    RetainedOutput {
+        operation_id: &version.operation_id,
+        reason: match version.reason {
+            RetainedReason::RevocationUnconfirmed => "revocation_unconfirmed",
+            RetainedReason::Deployment => "deployment",
+            RetainedReason::UnfinishedRenewal => "unfinished_renewal",
+            RetainedReason::DnsCleanup => "dns_cleanup",
+        },
+    }
+}
+
 pub(in crate::commands::cert) fn removed(
     name: &str,
-    scope: &aster_acme_cli_storage::issuance::removal::RemovalScope,
+    scope: &RemovalScope,
     ids: &[String],
-    retained: &[aster_acme_cli_storage::issuance::removal::RetainedGeneration],
+    retained: &[RetainedGeneration],
     in_use_removed: bool,
     format: Format,
 ) -> CliResult<String> {
-    use aster_acme_cli_storage::issuance::removal::{RemovalScope, RetainedReason};
-    #[derive(Serialize)]
-    struct RetainedOutput<'a> {
-        operation_id: &'a str,
-        reason: &'static str,
-    }
     #[derive(Serialize)]
     struct CertificateDeletionOutput<'a> {
         name: &'a str,
@@ -47,20 +60,8 @@ pub(in crate::commands::cert) fn removed(
             name,
             scope: scope_label,
             operation_ids: ids,
-            retained: matches!(scope, RemovalScope::History { .. }).then(|| {
-                retained
-                    .iter()
-                    .map(|version| RetainedOutput {
-                        operation_id: &version.operation_id,
-                        reason: match version.reason {
-                            RetainedReason::RevocationUnconfirmed => "revocation_unconfirmed",
-                            RetainedReason::Deployment => "deployment",
-                            RetainedReason::UnfinishedRenewal => "unfinished_renewal",
-                            RetainedReason::DnsCleanup => "dns_cleanup",
-                        },
-                    })
-                    .collect()
-            }),
+            retained: matches!(scope, RemovalScope::History { .. })
+                .then(|| retained.iter().map(retained_output).collect()),
             removed_locally: !ids.is_empty() || matches!(scope, RemovalScope::All),
             generations: ids.len(),
             in_use_removed,
