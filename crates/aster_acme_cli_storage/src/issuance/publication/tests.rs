@@ -216,3 +216,112 @@ fn copy_stage_partial_fixed_files_recover_without_accepting_unknown_entries() {
         assert!(!stage.exists());
     }
 }
+
+/// Every refusal names the file or view that disagrees, relative to the data
+/// directory, and leaves it in place.
+#[test]
+fn copy_views_name_the_marker_or_swap_that_disagrees() {
+    use aster_acme::storage::issuance::{CertStoreError, StoreFile};
+    let publication = Publication {
+        kind: ViewKind::Copy,
+    };
+    for (case, kind, location, failed) in [
+        (
+            "stage",
+            StoreFile::Marker,
+            ".generation",
+            "the staging marker names another generation",
+        ),
+        (
+            "marker",
+            StoreFile::Marker,
+            "in_use",
+            "the copy marker is invalid",
+        ),
+        (
+            "backup",
+            StoreFile::View,
+            PREVIOUS,
+            "the previous view does not match the selection",
+        ),
+        (
+            "swap",
+            StoreFile::View,
+            PREVIOUS,
+            "the view swap does not match the selection",
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let slot = temp.path().join("certs/example.com");
+        fs::create_dir_all(&slot).unwrap();
+        let first = generation(&slot, 'a');
+        let second = generation(&slot, 'b');
+        let third = generation(&slot, 'c');
+        let stage = format!(".in_use-{}", second.operation_id);
+        publication.publish(&slot, &first).unwrap();
+        let location = match case {
+            "stage" => Path::new(&stage).join(location),
+            _ => PathBuf::from(location),
+        };
+        let result = match case {
+            "stage" => {
+                fs::create_dir(slot.join(&stage)).unwrap();
+                prepare_directory(&slot.join(&stage)).unwrap();
+                let marker = first.generation_name();
+                atomic_write(&slot.join(&location), marker.as_bytes()).unwrap();
+                publication.publish(&slot, &second)
+            }
+            "marker" => {
+                atomic_write(&slot.join("in_use/.generation"), b"\xff").unwrap();
+                publication.target(&slot.join("in_use")).map(drop)
+            }
+            "backup" => {
+                fs::rename(slot.join("in_use"), slot.join(PREVIOUS)).unwrap();
+                publication.recover(&slot, Some(&third.generation_name()))
+            }
+            _ => {
+                publication.publish(&slot, &second).unwrap();
+                publication.recover(&slot, Some(&third.generation_name()))
+            }
+        };
+        let error = result.unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                IssueError::Store(CertStoreError::Corrupt { file, path, detail })
+                    if *file == kind
+                        && *path == Path::new("certs/example.com").join(&location)
+                        && *detail == failed
+            ),
+            "{case}: {error:?}"
+        );
+        assert!(slot.join(&location).exists(), "{case}");
+    }
+}
+
+#[test]
+fn a_copy_is_not_published_over_an_unfinished_swap() {
+    use aster_acme::storage::issuance::{CertStoreError, StoreFile};
+    let temp = tempfile::tempdir().unwrap();
+    let slot = temp.path().join("certs/example.com");
+    fs::create_dir_all(&slot).unwrap();
+    let publication = Publication {
+        kind: ViewKind::Copy,
+    };
+    let [first, second, third] = ['a', 'b', 'c'].map(|letter| generation(&slot, letter));
+    publication.publish(&slot, &first).unwrap();
+    publication.publish(&slot, &second).unwrap();
+    let error = publication.publish(&slot, &third).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            IssueError::Store(CertStoreError::Io {
+                file: StoreFile::View,
+                path,
+                ..
+            }) if *path == Path::new("certs/example.com").join(PREVIOUS)
+        ),
+        "{error:?}"
+    );
+    assert!(publication.matches(&slot, &second).unwrap());
+}

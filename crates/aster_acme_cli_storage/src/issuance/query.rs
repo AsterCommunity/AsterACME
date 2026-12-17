@@ -63,7 +63,7 @@ pub(super) fn names(root: &Path) -> Result<Vec<CertificateName>, IssueError> {
     }
     let mut names = Vec::new();
     for slot in directories(data, root, 1024)? {
-        if managed_file_present(data, &slot.join("cert.toml"))? {
+        if managed_file_present(data, &slot.join("cert.toml"), StoreFile::Configuration)? {
             names.push(slot_name(data, &slot)?);
         }
     }
@@ -97,7 +97,7 @@ fn due(
     now: OffsetDateTime,
 ) -> Result<Vec<Generation>, IssueError> {
     let data = data_dir(slot);
-    if !managed_file_present(data, &slot.join("cert.toml"))? {
+    if !managed_file_present(data, &slot.join("cert.toml"), StoreFile::Configuration)? {
         return Ok(Vec::new());
     }
     let name = slot_name(data, slot)?;
@@ -151,7 +151,7 @@ fn read_identity(
     scanned: &mut usize,
 ) -> Result<Vec<Generation>, IssueError> {
     let data = data_dir(slot);
-    if !managed_file_present(data, &slot.join("cert.toml"))? {
+    if !managed_file_present(data, &slot.join("cert.toml"), StoreFile::Configuration)? {
         return Ok(Vec::new());
     }
     let (config, name) = definition(data, slot)?;
@@ -181,7 +181,7 @@ fn read_identity(
                 continue;
             }
         }
-        if !managed_file_present(data, &path.join("operation.toml"))? {
+        if !managed_file_present(data, &path.join("operation.toml"), StoreFile::Journal)? {
             continue;
         }
         *scanned += 1;

@@ -154,6 +154,10 @@ pub(super) fn linked(metadata: &Metadata) -> bool {
 pub(super) fn linked(metadata: &Metadata) -> bool {
     metadata.file_type().is_symlink()
 }
+/// This platform inherits directory permissions and does not judge them.
+pub(super) const fn owner_controlled(_directory: &Metadata) -> bool {
+    true
+}
 /// The caller already verified the directory; this platform inherits its ACL.
 #[expect(
     clippy::unnecessary_wraps,

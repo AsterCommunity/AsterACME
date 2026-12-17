@@ -28,11 +28,13 @@ pub(super) fn check_private(metadata: &Metadata) -> io::Result<()> {
     }
     Ok(())
 }
+/// The rule `Directory::open` applies: owned by this user, not writable by others.
+pub(super) fn owner_controlled(directory: &Metadata) -> bool {
+    directory.uid() == rustix::process::geteuid().as_raw()
+        && directory.permissions().mode() & 0o022 == 0
+}
 pub(super) fn prepare_directory(path: &Path) -> io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
-    if metadata.uid() != rustix::process::geteuid().as_raw()
-        || metadata.permissions().mode() & 0o022 != 0
-    {
+    if !owner_controlled(&fs::symlink_metadata(path)?) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "storage directory must be owner-controlled",

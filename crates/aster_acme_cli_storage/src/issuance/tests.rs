@@ -4,6 +4,7 @@ mod artifacts;
 mod chain;
 mod challenge_material;
 mod cleanup;
+mod corrupt_state;
 mod create;
 mod deployment_checkpoint;
 mod failed_removal;
