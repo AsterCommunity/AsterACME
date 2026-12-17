@@ -3,13 +3,13 @@
 //! inspection all evaluate admission over this snapshot, never over a read of
 //! their own.
 use crate::issuance::{
-    CertificateConfig, CliIssueStore, IssueError, IssueRecord, corrupt, data_dir, generation_of,
-    publication, read_generations, removal, selection, session, shown,
+    CertificateConfig, CliIssueStore, IssueError, IssueRecord, corrupt, data_dir, generation,
+    generation_of, publication, read_generations, removal, selection, session, shown,
 };
 use aster_acme::account::AccountRecord;
 use aster_acme::issuance::{CertificateName, Generation, Selection};
 use aster_acme::renewal::admission::{RenewalAdmission, RenewalRequest, evaluate};
-use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreFile};
+use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreEntry, StoreFile};
 use aster_acme_core::renewal::RenewalTiming;
 use aster_acme_core::workflow::IssuancePhase;
 use std::path::{Path, PathBuf};
@@ -251,12 +251,16 @@ impl RenewalSnapshot {
         Ok(())
     }
 
+    /// Why there is no `in_use` generation to decide from.
     pub(super) fn missing_in_use(&self) -> IssueError {
-        CertStoreError::Missing {
-            file: StoreFile::Generation,
-            path: shown(data_dir(&self.slot), &self.slot),
+        match &self.config.cert.in_use {
+            Some(operation) => generation::missing_in_use(&self.slot, operation),
+            None => CertStoreError::NotFound {
+                entry: StoreEntry::InUse,
+                path: shown(data_dir(&self.slot), self.slot.join("cert.toml")),
+            }
+            .into(),
         }
-        .into()
     }
 }
 

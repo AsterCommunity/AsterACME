@@ -518,8 +518,6 @@ impl ChallengeSolver for ManualWithDeadline {
                         record_id: "record-1".into(),
                         effective_ttl_seconds: None,
                         ownership: aster_acme_dns::RecordOwnership::Created,
-                        record_name: "_acme-challenge.example.com.".into(),
-                        cname_chain: vec![],
                     },
                 })
                 .collect();

@@ -5,7 +5,7 @@ use std::{
 };
 
 #[tokio::test]
-async fn updates_fail_atomically_and_share_the_initialization_lock() {
+async fn updates_fail_atomically_and_wait_for_the_sidecar_lock() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("config.toml");
     load_or_create(path.clone(), "version=1\n[config]\n".into())
@@ -26,16 +26,26 @@ async fn updates_fail_atomically_and_share_the_initialization_lock() {
     );
     assert_eq!(fs::read(&path).unwrap(), before);
     let sidecar = path.with_file_name("config.toml.lock");
+    // While another holder has the sidecar lock, an update waits and writes nothing.
     let held = lock(&sidecar, LockMode::Exclusive).unwrap();
-    // The editor uses this sidecar lease; another handle sees it held.
-    assert_eq!(
-        round(&open_lock(&sidecar).unwrap(), LockMode::Exclusive),
-        Ok(Round::Held)
+    let observed = sidecar.clone();
+    let mut pending = Box::pin(update(path.clone(), move |text| {
+        // The edit runs while the update itself holds the sidecar lock.
+        assert_eq!(
+            round(&open_lock(&observed)?, LockMode::Exclusive),
+            Ok(Round::Held)
+        );
+        Ok(format!("# changed\n{text}"))
+    }));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut pending)
+            .await
+            .is_err(),
+        "an update must wait for the sidecar lock"
     );
+    assert_eq!(fs::read(&path).unwrap(), before);
     drop(held);
-    update(path.clone(), |text| Ok(format!("# changed\n{text}")))
-        .await
-        .unwrap();
+    pending.await.unwrap();
     assert!(fs::read_to_string(path).unwrap().starts_with("# changed"));
 }
 

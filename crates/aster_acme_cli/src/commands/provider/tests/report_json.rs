@@ -91,3 +91,36 @@ fn provider_json_output_matches_the_recorded_snapshot() {
         panic!("provider JSON output changed");
     }
 }
+
+#[test]
+fn backend_json_derives_executable_from_the_mutation_model() {
+    // A literal descriptor, so the check does not depend on which vendors are compiled.
+    let descriptor = |mutation_model| aster_acme_dns::backend::BackendDescriptor {
+        id: "com.example.dns.test",
+        label: "Test",
+        config_version: 1,
+        mutation_model,
+        fields: &[],
+    };
+    for (mutation_model, executable) in [
+        (
+            aster_acme_dns::backend::MutationModel::IndividualRecords,
+            false,
+        ),
+        (
+            aster_acme_dns::backend::MutationModel::BestEffortRrsets,
+            false,
+        ),
+        (
+            aster_acme_dns::backend::MutationModel::ExternalProtocol,
+            true,
+        ),
+    ] {
+        let report = ProviderReport::Backends(vec![descriptor(mutation_model)]);
+        let output: serde_json::Value = serde_json::from_str(&json(&report)).unwrap();
+        assert_eq!(
+            output["backends"][0]["executable"], executable,
+            "{mutation_model:?}"
+        );
+    }
+}

@@ -23,7 +23,7 @@ fn request(url: String) -> HttpRequest {
         url,
         headers: vec![("X-Signed".into(), "exact-value".into())],
         body: b"exact signed bytes".to_vec(),
-        mutation: true,
+        kind: aster_acme_dns::operation::RequestKind::Mutation,
     }
 }
 /// Skip `validated_url` entirely (its pure tests cover it) and exercise only

@@ -275,6 +275,7 @@ name = "aster_acme_dns_adpp"
 version = "0.1.0-alpha.4"
 dependencies = [
  "aster_acme_dns",
+ "aster_forge_macros",
  "aster_forge_process",
  "async-trait",
  "aws-lc-rs",
@@ -292,6 +293,7 @@ name = "aster_acme_dns_builtin"
 version = "0.1.0-alpha.4"
 dependencies = [
  "aster_acme_dns",
+ "aster_forge_macros",
  "aws-lc-rs",
  "httpdate",
  "linkme",

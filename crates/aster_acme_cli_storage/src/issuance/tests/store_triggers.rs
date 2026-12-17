@@ -39,10 +39,9 @@ async fn an_in_use_generation_missing_on_disk_is_missing_not_unselected() {
         assert!(
             matches!(
                 &error,
-                CertStoreError::Missing {
-                    file: StoreFile::Generation,
-                    path,
-                } if *path == shown(&fixture, &slot)
+                CertStoreError::InUseMissing { path, operation }
+                    if *path == shown(&fixture, slot.join("cert.toml"))
+                        && *operation == current.operation_id
             ),
             "{error:?}"
         );
@@ -425,5 +424,56 @@ async fn an_unavailable_pkcs12_password_names_the_deployment() {
             CertStoreError::Pkcs12Password { deployment, .. } if deployment == "bundle"
         ),
         "{error:?}"
+    );
+}
+
+/// Conflicts are decided on resolved paths but reported with the destination
+/// as configured, so the resolved data directory never appears in the message.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_destination_inside_the_data_directory_is_reported_as_configured() {
+    let fixture = fixture().await;
+    let current = completed_generation(&fixture).await;
+    let outside = tempfile::tempdir().unwrap();
+    let alias = outside.path().join("alias");
+    std::os::unix::fs::symlink(fixture.temp.path(), &alias).unwrap();
+    let configured = alias.join("certs/managed.pem");
+    let error = store_error(
+        fixture
+            .store
+            .add_deployment(
+                &current.name,
+                DeploymentDefinition {
+                    permissions: DeploymentPermissions::default(),
+                    name: Some("inside".into()),
+                    target: DeploymentTarget::Files {
+                        certificate: Some(configured.clone()),
+                        private_key: None,
+                        ca_chain: None,
+                        fullchain: None,
+                        pkcs12: None,
+                        pkcs12_password_env: None,
+                        pkcs12_password_file: None,
+                    },
+                    reload_command: vec![],
+                    timeout_seconds: 1,
+                    max_retries: 0,
+                },
+            )
+            .await
+            .err(),
+    );
+    let resolved = fs::canonicalize(fixture.temp.path()).unwrap();
+    let CertStoreError::InvalidDeployment { deployment, detail } = &error else {
+        panic!("expected an invalid deployment, got {error:?}");
+    };
+    assert_eq!(deployment, "inside");
+    assert!(
+        detail.contains(&configured.display().to_string()),
+        "{detail}"
+    );
+    assert!(
+        !detail.contains(&resolved.display().to_string()),
+        "{detail}"
     );
 }

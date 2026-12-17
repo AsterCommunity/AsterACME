@@ -55,11 +55,37 @@ pub(crate) enum CleanupStatus {
     Incomplete,
 }
 
+/// One backend in the machine output. `executable` predates the mutation model and is
+/// derived from it, keeping the published JSON byte-for-byte.
+#[derive(Serialize)]
+struct BackendJson {
+    id: &'static str,
+    label: &'static str,
+    config_version: u32,
+    executable: bool,
+    mutation_model: aster_acme_dns::backend::MutationModel,
+    fields: &'static [aster_acme_dns::backend::ConfigField],
+}
+
+impl From<&aster_acme_dns::backend::BackendDescriptor> for BackendJson {
+    fn from(descriptor: &aster_acme_dns::backend::BackendDescriptor) -> Self {
+        Self {
+            id: descriptor.id,
+            label: descriptor.label,
+            config_version: descriptor.config_version,
+            executable: descriptor.mutation_model
+                == aster_acme_dns::backend::MutationModel::ExternalProtocol,
+            mutation_model: descriptor.mutation_model,
+            fields: descriptor.fields,
+        }
+    }
+}
+
 // The machine output predates the enum; this projection keeps it byte-for-byte.
 #[derive(Serialize)]
 struct ReportJson<'a> {
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    backends: &'a [aster_acme_dns::backend::BackendDescriptor],
+    backends: Vec<BackendJson>,
     operation: &'static str,
     profiles: &'a [ProfileView],
     removed: Option<&'a str>,
@@ -74,7 +100,7 @@ struct ReportJson<'a> {
 impl Serialize for ProviderReport {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut json = ReportJson {
-            backends: &[],
+            backends: Vec::new(),
             operation: "",
             profiles: &[],
             removed: None,
@@ -85,7 +111,7 @@ impl Serialize for ProviderReport {
         match self {
             Self::Backends(backends) => {
                 json.operation = "backends";
-                json.backends = backends;
+                json.backends = backends.iter().map(BackendJson::from).collect();
             }
             Self::Listed(profiles) => {
                 json.operation = "listed";

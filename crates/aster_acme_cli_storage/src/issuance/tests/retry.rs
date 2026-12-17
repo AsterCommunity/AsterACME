@@ -126,20 +126,20 @@ async fn preparation_failure_waits_for_the_certificate_lease_and_then_counts_onc
         .observe(&current.name, &current.operation_id)
         .await
         .unwrap();
-    // The open session holds the certificate lease the retry update needs.
+    // The open session holds the certificate lease the retry update needs:
+    // the update waits and records nothing while it is held.
     let before = session.generation().await.unwrap().record;
-    let lock = crate::toml_file::object_lock(
-        &f.store.root,
-        crate::toml_file::ObjectKind::Certificate,
-        current.name.as_str(),
-    )
-    .unwrap();
-    assert_eq!(
-        crate::toml_file::round(
-            &crate::toml_file::open_lock(&lock).unwrap(),
-            crate::toml_file::LockMode::Exclusive
-        ),
-        Ok(crate::toml_file::Round::Held)
+    let now = OffsetDateTime::now_utc();
+    let request = renewal(&current.operation_id, true, None);
+    let mut pending = Box::pin(
+        f.store
+            .record_renewal_preparation_failure(&current, &request, now),
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut pending)
+            .await
+            .is_err(),
+        "the retry update must wait for the certificate lease"
     );
     let after = session.generation().await.unwrap().record;
     assert_eq!(after.operation_id, before.operation_id);
@@ -147,18 +147,8 @@ async fn preparation_failure_waits_for_the_certificate_lease_and_then_counts_onc
     assert_eq!(std::fs::read(&key).unwrap(), b"unavailable key");
     drop(session);
 
-    // Dropping the lease must let the same store complete the update; timeout
-    // does not consume a failure count or leave a lease behind.
-    let updated = f
-        .store
-        .record_renewal_preparation_failure(
-            &current,
-            &renewal(&current.operation_id, true, None),
-            OffsetDateTime::now_utc(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    // Releasing the lease lets the waiting update count the failure once.
+    let updated = pending.await.unwrap().unwrap();
     assert_eq!(updated.failures, 1);
 }
 

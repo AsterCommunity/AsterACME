@@ -12,7 +12,7 @@
 )]
 use aster_acme_dns::{
     ProviderErrorCode, ProviderExecution, SideEffect,
-    operation::{HttpExecutor, HttpFailure, HttpMethod, HttpRequest, HttpResponse},
+    operation::{HttpExecutor, HttpFailure, HttpMethod, HttpRequest, HttpResponse, RequestKind},
 };
 use async_trait::async_trait;
 use std::{sync::Arc, time::Duration};
@@ -30,14 +30,10 @@ const BEFORE: HttpFailure = HttpFailure {
 };
 
 /// The request may have reached the provider; a mutation's effect is unknown.
-const fn after(mutation: bool) -> HttpFailure {
+const fn after(kind: RequestKind) -> HttpFailure {
     HttpFailure {
         code: ProviderErrorCode::ProviderUnavailable,
-        side_effect: if mutation {
-            SideEffect::Unknown
-        } else {
-            SideEffect::None
-        },
+        side_effect: kind.side_effect_if_failed(),
     }
 }
 
@@ -80,7 +76,7 @@ impl ForgeDnsHttp {
         request: HttpRequest,
         execution: &ProviderExecution,
     ) -> Result<HttpResponse, HttpFailure> {
-        let uncertain = after(request.mutation);
+        let uncertain = after(request.kind);
         let method = match request.method {
             HttpMethod::Get => reqwest::Method::GET,
             HttpMethod::Post => reqwest::Method::POST,
@@ -130,18 +126,16 @@ impl ForgeDnsHttp {
                 body,
             })
         };
-        if execution.cancellation.is_cancelled() || std::time::Instant::now() >= execution.deadline
-        {
+        if execution.expired() {
             return Err(HttpFailure {
                 code: ProviderErrorCode::ProviderTimeout,
                 ..BEFORE
             });
         }
-        tokio::select! {
-            biased;
-            () = execution.cancellation.cancelled() => Err(HttpFailure { code: ProviderErrorCode::ProviderTimeout, ..uncertain }),
-            result = tokio::time::timeout_at(execution.deadline.into(), exchange) => result.unwrap_or(Err(HttpFailure { code: ProviderErrorCode::ProviderTimeout, ..uncertain })),
-        }
+        execution.run(exchange).await.unwrap_or(Err(HttpFailure {
+            code: ProviderErrorCode::ProviderTimeout,
+            ..uncertain
+        }))
     }
 }
 

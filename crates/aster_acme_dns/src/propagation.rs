@@ -99,17 +99,15 @@ async fn delay(duration: Duration, execution: &ProviderExecution) -> Result<(), 
     let until = Instant::now()
         .checked_add(duration)
         .ok_or(PropagationError::InvalidPolicy)?;
-    tokio::select! {
-        biased;
-        () = execution.cancellation.cancelled() => return Err(PropagationError::Interrupted),
-        () = tokio::time::sleep_until(execution.deadline.into()) => return Err(PropagationError::Interrupted),
-        () = tokio::time::sleep_until(until.into()) => {},
-    }
+    execution
+        .sleep_until(until)
+        .await
+        .map_err(|_| PropagationError::Interrupted)?;
     check_execution(execution)
 }
 
 fn check_execution(execution: &ProviderExecution) -> Result<(), PropagationError> {
-    if execution.cancellation.is_cancelled() || Instant::now() >= execution.deadline {
+    if execution.expired() {
         Err(PropagationError::Interrupted)
     } else {
         Ok(())

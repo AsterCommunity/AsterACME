@@ -2,12 +2,14 @@
 //! an unsafe registry is still a storage failure that advances backoff.
 
 use crate::commands::cert::renewal::tests::LocalFixture;
+use crate::commands::cert::renewal::{BatchMode, BatchRun, run_batch};
 use crate::commands::cert::report::RenewalResult;
 use crate::commands::cert::validation::ValidationMethod;
 use aster_acme::issuance::{IssueError, IssueRecord, LeaseKind};
 use aster_acme::storage::issuance::IssueStore as _;
 use aster_acme::storage::query::IssueQuery;
 use std::path::Path;
+use tokio_util::sync::CancellationToken;
 
 /// Hold the registry exclusively, as `provider add/edit/remove` does, for the
 /// whole renewal so every shared lease attempt waits through its deadline.
@@ -75,24 +77,74 @@ async fn manual_renew_waiting_on_provider_registry_keeps_failure_count_and_retry
     );
 }
 
+/// The daemon runs renewals through the same transaction as `cert renew`, so
+/// the timeout case above covers its backoff rule. Here the daemon is only
+/// observed waiting on the held registry without recording anything; the batch
+/// is then cancelled instead of waiting out the lock deadline a second time.
 #[tokio::test]
-async fn daemon_renewal_waiting_on_provider_registry_keeps_failure_count_and_retry_time() {
+async fn daemon_renewal_waits_on_provider_registry_without_recording_a_failure() {
     let fixture = LocalFixture::create().await;
     let current = fixture
         .seed_with_validation("registry-busy", true, ValidationMethod::Webroot)
         .await;
     fixture.make_due(&current).await;
     let before = saved(&fixture, &current).await;
-    let _registry = hold_registry(&fixture.settings.data_dir).await;
-    let report = fixture.daemon_run_once().await;
-    assert_eq!(report.summary().failed, 1);
-    let RenewalResult::Failed { message, .. } = &report.entries[0].result else {
-        panic!("a busy provider registry must fail this renewal attempt");
+    let registry = hold_registry(&fixture.settings.data_dir).await;
+    let cancellation = CancellationToken::new();
+    let due = fixture
+        .store
+        .query(IssueQuery {
+            in_use: Some(true),
+            renewal_due_at: Some(time::OffsetDateTime::now_utc()),
+            ..IssueQuery::default()
+        })
+        .await
+        .unwrap();
+    let host = fixture.host();
+    let automatic = BatchRun {
+        mode: BatchMode::Automatic,
+        cancellation: &cancellation,
     };
-    assert_eq!(
-        message,
-        "provider registry execution lock is unavailable: lock wait timed out"
+    let mut batch = Box::pin(run_batch(&host, automatic, due));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(500), &mut batch)
+            .await
+            .is_err(),
+        "the daemon renewal must wait for the provider registry"
     );
+    // Still waiting on the registry: the certificate lease taken after it is
+    // free and no renewal generation was created.
+    let probe = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(
+            fixture
+                .settings
+                .data_dir
+                .join(".locks/certificates")
+                .join(format!("{}.lock", current.name.as_str())),
+        )
+        .unwrap();
+    probe.try_lock().unwrap();
+    drop(probe);
+    assert_eq!(
+        fixture
+            .store
+            .query(IssueQuery::default())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        saved(&fixture, &current).await.renewal_retry,
+        before.renewal_retry
+    );
+    cancellation.cancel();
+    drop(registry);
+    let report = batch.await;
+    assert_eq!(report.summary().failed, 0);
+    assert!(matches!(report.entries[0].result, RenewalResult::Cancelled));
     let after = saved(&fixture, &current).await;
     assert_eq!(after.renewal_retry, before.renewal_retry);
     assert!(after.renewal_retry.is_none());

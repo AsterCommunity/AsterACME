@@ -21,18 +21,13 @@ impl ChallengeSolver for ReceiptRecovery {
     ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
         let receipts = publications
             .iter()
-            .map(|publication| {
-                let plan = publication.plan.as_ref().unwrap();
-                PublicationReceiptUpdate {
-                    publication_id: publication.publication_id.clone(),
-                    receipt: PublicationReceipt {
-                        effective_ttl_seconds: None,
-                        record_id: format!("recovered-{}", publication.publication_id),
-                        ownership: RecordOwnership::Created,
-                        record_name: plan.name.clone(),
-                        cname_chain: plan.cname_chain.clone(),
-                    },
-                }
+            .map(|publication| PublicationReceiptUpdate {
+                publication_id: publication.publication_id.clone(),
+                receipt: PublicationReceipt {
+                    effective_ttl_seconds: None,
+                    record_id: format!("recovered-{}", publication.publication_id),
+                    ownership: RecordOwnership::Created,
+                },
             })
             .collect();
         Ok(PublicationReport {

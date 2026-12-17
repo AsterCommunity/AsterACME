@@ -56,6 +56,15 @@ pub enum CertStoreError {
         /// Its path.
         path: PathBuf,
     },
+    /// The certificate configuration selects an `in_use` generation that is
+    /// not on disk.
+    #[error("{} selects generation {operation}, which is missing", path.display())]
+    InUseMissing {
+        /// The certificate configuration (`cert.toml`) holding the selection.
+        path: PathBuf,
+        /// Operation ID of the selected generation.
+        operation: String,
+    },
     /// A managed path is linked, a special file, or not private.
     #[error("{file} {} is linked, not a regular entry, or not private", path.display())]
     Unsafe {

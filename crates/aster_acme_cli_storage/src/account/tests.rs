@@ -117,21 +117,22 @@ async fn removal_lease_and_cleanup_collision_preserve_account() {
         .unwrap();
     let key_path = store.account_slot().join("account-key.pk8");
     let before = fs::read(&key_path).unwrap();
-    let held = store.lock_account(&ca, &thumb).await.unwrap();
-    // Removal takes the same account lease, so it would wait here.
-    assert_eq!(
-        crate::toml_file::round(
-            &crate::toml_file::open_lock(&store.lock_path().unwrap()).unwrap(),
-            crate::toml_file::LockMode::Exclusive
-        ),
-        Ok(crate::toml_file::Round::Held)
-    );
-    drop(held);
     fs::create_dir(temp.path().join("accounts/.personal.removing")).unwrap();
-    let error = store
-        .remove(&store.metadata().await.unwrap().unwrap())
-        .await
-        .unwrap_err();
+    let record = store.metadata().await.unwrap().unwrap();
+    // While another operation holds the account lease, removal waits and
+    // touches nothing.
+    let held = store.lock_account(&ca, &thumb).await.unwrap();
+    let mut pending = Box::pin(store.remove(&record));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut pending)
+            .await
+            .is_err(),
+        "removal must wait for the account lease"
+    );
+    assert_eq!(fs::read(&key_path).unwrap(), before);
+    drop(held);
+    // Once the lease is free, the retained cleanup marker stops removal.
+    let error = pending.await.unwrap_err();
     assert_eq!(
         error.kind,
         aster_acme::storage::account::AccountStoreErrorKind::Other,
@@ -482,8 +483,16 @@ async fn locks_are_exclusive_release_and_allow_waiting_contenders() {
         lock_error(crate::toml_file::LockError::Io).kind,
         AccountStoreErrorKind::Other
     );
+    // A contender waits for the held lease and gets it once it is released.
+    let mut contender = Box::pin(store.lock_account(&directory, &thumb));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut contender)
+            .await
+            .is_err(),
+        "a contender must wait for the account lease"
+    );
     drop(held);
-    let held = store.lock_account(&directory, &thumb).await.unwrap();
+    let held = contender.await.unwrap();
     drop(held);
     let long_store = CliAccountStore::open(temp.path(), "default").unwrap();
     let held = long_store.lock_account(&directory, &thumb).await.unwrap();

@@ -193,27 +193,30 @@ fn rate_limit_guidance_formats_delays_dates_and_missing_headers() {
 
 #[test]
 fn dns_provider_diagnostics_keep_safe_provider_codes_and_hide_raw_messages() {
+    let mut provider = aster_acme_dns::ProviderError::new(
+        aster_acme_dns::ProviderErrorCode::InvalidRequest,
+        "DNS API rejected or did not confirm the request",
+        aster_acme_dns::SideEffect::None,
+    );
+    provider.api_operation = Some("DescribeRecordList".into());
+    provider.provider_code = Some("InvalidParameterValue.DomainId".into());
     let error = aster_acme::issuance::IssueError::DnsProvider(
-        aster_acme_dns::ProviderFailure::Provider(aster_acme_dns::ProviderError {
-            code: aster_acme_dns::ProviderErrorCode::InvalidRequest,
-            message: "DNS API rejected (API request: DescribeRecordList)".into(),
-            side_effect: aster_acme_dns::SideEffect::None,
-            retry_after_seconds: None,
-            provider_code: Some("InvalidParameterValue.DomainId".into()),
-        }),
+        aster_acme_dns::ProviderFailure::Provider(provider),
     );
     let (message, hint) = diagnostic(&error);
-    assert!(message.contains("InvalidParameterValue.DomainId"));
+    // The context is rendered once, by the provider error itself.
+    assert_eq!(message.matches("InvalidParameterValue.DomainId").count(), 1);
+    assert!(message.contains("API request: DescribeRecordList"));
     assert!(hint.unwrap().contains("API request"));
     assert!(!message.contains("secret"));
+    let mut provider = aster_acme_dns::ProviderError::new(
+        aster_acme_dns::ProviderErrorCode::InvalidRequest,
+        "DNS API rejected",
+        aster_acme_dns::SideEffect::None,
+    );
+    provider.provider_code = Some("bad code\nsecret".into());
     let unsafe_provider = aster_acme::issuance::IssueError::DnsProvider(
-        aster_acme_dns::ProviderFailure::Provider(aster_acme_dns::ProviderError {
-            code: aster_acme_dns::ProviderErrorCode::InvalidRequest,
-            message: "DNS API rejected".into(),
-            side_effect: aster_acme_dns::SideEffect::None,
-            retry_after_seconds: None,
-            provider_code: Some("bad code\nsecret".into()),
-        }),
+        aster_acme_dns::ProviderFailure::Provider(provider),
     );
     let (message, _) = diagnostic(&unsafe_provider);
     assert!(!message.contains("bad code"));
@@ -273,21 +276,16 @@ fn cancellation_timeout_and_uncertain_mutations_share_recovery_guidance() {
 fn maintenance_readback_renders_both_causes_with_their_provider_codes_once() {
     use aster_acme::issuance::IssueError;
     let provider = || {
-        IssueError::DnsProvider(aster_acme_dns::ProviderFailure::Provider(
-            aster_acme_dns::ProviderError {
-                code: aster_acme_dns::ProviderErrorCode::InvalidRequest,
-                message: "DNS API rejected or did not confirm the request".into(),
-                side_effect: aster_acme_dns::SideEffect::None,
-                retry_after_seconds: None,
-                provider_code: Some("Record.Conflict".into()),
-            },
-        ))
+        let mut error = aster_acme_dns::ProviderError::new(
+            aster_acme_dns::ProviderErrorCode::InvalidRequest,
+            "DNS API rejected or did not confirm the request",
+            aster_acme_dns::SideEffect::None,
+        );
+        error.provider_code = Some("Record.Conflict".into());
+        IssueError::DnsProvider(aster_acme_dns::ProviderFailure::Provider(error))
     };
     let (message, _) = diagnostic(&provider());
-    assert_eq!(
-        message.matches("(provider code: Record.Conflict)").count(),
-        1
-    );
+    assert_eq!(message.matches("provider code: Record.Conflict").count(), 1);
     let readback = IssueError::MaintenanceReadback {
         operation: Box::new(provider()),
         readback: Box::new(IssueError::Store(
@@ -298,7 +296,7 @@ fn maintenance_readback_renders_both_causes_with_their_provider_codes_once() {
     };
     let (message, _) = diagnostic(&readback);
     assert_eq!(
-        message.matches("(provider code: Record.Conflict)").count(),
+        message.matches("provider code: Record.Conflict").count(),
         1,
         "{message}"
     );

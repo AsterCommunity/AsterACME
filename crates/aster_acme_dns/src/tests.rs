@@ -609,6 +609,215 @@ fn requested_ttl_reads_zero_as_service_default_and_keeps_the_integer_shape() {
 }
 
 #[test]
+fn provider_error_code_serde_and_display_spell_every_variant_alike() {
+    use crate::ProviderErrorCode as Code;
+    // Exhaustive: a new variant fails to compile until it is listed here.
+    let all = |code: Code| match code {
+        Code::InvalidRequest
+        | Code::UnsupportedVersion
+        | Code::UnsupportedAction
+        | Code::ProviderNotConfigured
+        | Code::CredentialsUnavailable
+        | Code::AuthenticationFailed
+        | Code::AuthorizationDenied
+        | Code::ZoneNotFound
+        | Code::ZoneAmbiguous
+        | Code::RecordConflict
+        | Code::RateLimited
+        | Code::ProviderUnavailable
+        | Code::ProviderTimeout
+        | Code::RecordNotOwned
+        | Code::InternalError => code,
+    };
+    for code in [
+        Code::InvalidRequest,
+        Code::UnsupportedVersion,
+        Code::UnsupportedAction,
+        Code::ProviderNotConfigured,
+        Code::CredentialsUnavailable,
+        Code::AuthenticationFailed,
+        Code::AuthorizationDenied,
+        Code::ZoneNotFound,
+        Code::ZoneAmbiguous,
+        Code::RecordConflict,
+        Code::RateLimited,
+        Code::ProviderUnavailable,
+        Code::ProviderTimeout,
+        Code::RecordNotOwned,
+        Code::InternalError,
+    ] {
+        assert_eq!(
+            serde_json::to_value(all(code)).unwrap(),
+            serde_json::Value::String(code.to_string())
+        );
+    }
+}
+
+#[test]
+fn cleanup_status_keeps_the_published_checkpoint_spelling() {
+    use crate::CleanupStatus;
+    // Golden bytes written by the Huawei checkpoint mirror enum since v0.1.0-alpha.3.
+    for (status, wire) in [
+        (CleanupStatus::Removed, "\"removed\""),
+        (CleanupStatus::Retained, "\"retained\""),
+        (CleanupStatus::AlreadyAbsent, "\"already_absent\""),
+    ] {
+        assert_eq!(serde_json::to_string(&status).unwrap(), wire);
+        assert_eq!(serde_json::from_str::<CleanupStatus>(wire).unwrap(), status);
+    }
+}
+
+#[test]
+fn provider_error_renders_its_context_once_in_a_fixed_order() {
+    use crate::{ProviderError, ProviderErrorCode, SideEffect};
+    let mut error = ProviderError::new(
+        ProviderErrorCode::RateLimited,
+        "DNS API rejected or did not confirm the request",
+        SideEffect::None,
+    );
+    assert_eq!(
+        error.to_string(),
+        "rate_limited: DNS API rejected or did not confirm the request"
+    );
+    error.request_id = Some("req-1".into());
+    error.provider_code = Some("Throttling".into());
+    error.http_status = Some(429);
+    error.api_operation = Some("DescribeDomains".into());
+    assert_eq!(
+        error.to_string(),
+        "rate_limited: DNS API rejected or did not confirm the request (API request: DescribeDomains; HTTP 429; provider code: Throttling; request ID: req-1)"
+    );
+}
+
+#[test]
+fn provider_error_renders_owners_up_to_the_dns_name_length() {
+    use crate::{ProviderError, ProviderErrorCode, SideEffect};
+    let rendered = |owner: &str| {
+        let mut error = ProviderError::new(ProviderErrorCode::InternalError, "x", SideEffect::None);
+        error.owner = Some(owner.into());
+        error.to_string()
+    };
+    // A 240-byte owner: `_acme-challenge.` plus labels of at most 63 bytes.
+    let long = format!(
+        "_acme-challenge.{}.{}.{}.{}.example.",
+        "a".repeat(63),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(23)
+    );
+    assert_eq!(long.len(), 240);
+    let long = long.as_str();
+    assert_eq!(rendered(long), format!("internal_error: x (owner: {long})"));
+    let longest = format!("{}.", "a".repeat(253));
+    assert_eq!(
+        rendered(&longest),
+        format!("internal_error: x (owner: {longest})")
+    );
+    assert_eq!(rendered(&format!("{longest}a")), "internal_error: x");
+}
+
+#[test]
+fn provider_error_drops_context_that_is_not_identifier_shaped() {
+    use crate::{ProviderError, ProviderErrorCode, SideEffect};
+    let rendered = |request_id: &str| {
+        let mut error = ProviderError::new(ProviderErrorCode::InternalError, "x", SideEffect::None);
+        error.request_id = Some(request_id.into());
+        error.to_string()
+    };
+    let kept = "a".repeat(160);
+    assert_eq!(
+        rendered(&kept),
+        format!("internal_error: x (request ID: {kept})")
+    );
+    for dropped in [
+        String::new(),
+        "a".repeat(161),
+        " leading".into(),
+        "trailing ".into(),
+        "line\nbreak".into(),
+        "token=secret".into(),
+    ] {
+        assert_eq!(rendered(&dropped), "internal_error: x", "{dropped:?}");
+    }
+}
+
+fn name<'a>(zone: &'a (&'static str, &'static str)) -> &'a str {
+    zone.1
+}
+
+#[test]
+fn zone_matching_respects_labels_and_reports_missing_or_ambiguous_zones() {
+    use crate::routing::{ZoneMatch, longest_zone, zone_contains};
+    assert!(zone_contains("example.com.", "example.com."));
+    assert!(zone_contains(
+        "example.com.",
+        "_acme-challenge.a.example.com."
+    ));
+    assert!(!zone_contains("example.com.", "badexample.com."));
+    let zones = [
+        ("1", "com."),
+        ("2", "example.com."),
+        ("3", "a.example.com."),
+        ("4", "b.example.com."),
+    ];
+    assert_eq!(
+        longest_zone(&zones, name, "_acme-challenge.a.example.com.")
+            .unwrap()
+            .0,
+        "3"
+    );
+    assert_eq!(longest_zone(&zones, name, "x.example.com.").unwrap().0, "2");
+    assert_eq!(
+        longest_zone(&zones, name, "example.net.").unwrap_err(),
+        ZoneMatch::NotFound
+    );
+    let twins = [("1", "example.com."), ("2", "example.com.")];
+    assert_eq!(
+        longest_zone(&twins, name, "x.example.com.").unwrap_err(),
+        ZoneMatch::Ambiguous
+    );
+    // A longer unique match resolves an ambiguity among shorter ones.
+    let nested = [
+        ("1", "example.com."),
+        ("2", "example.com."),
+        ("3", "x.example.com."),
+    ];
+    assert_eq!(
+        longest_zone(&nested, name, "y.x.example.com.").unwrap().0,
+        "3"
+    );
+}
+
+#[tokio::test]
+async fn execution_helpers_stop_at_cancellation_or_deadline() {
+    let active = execution();
+    assert!(!active.expired());
+    assert_eq!(active.run(async { 7 }).await, Ok(7));
+    let cancelled = execution();
+    cancelled.cancellation.cancel();
+    assert!(cancelled.expired());
+    assert!(cancelled.run(async { 7 }).await.is_err());
+    let short = ProviderExecution {
+        cancellation: CancellationToken::new(),
+        deadline: Instant::now() + Duration::from_millis(10),
+    };
+    let started = Instant::now();
+    assert!(
+        short
+            .sleep_until(Instant::now() + Duration::from_secs(5))
+            .await
+            .is_err()
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(
+        active
+            .sleep_until(Instant::now() + Duration::from_millis(1))
+            .await
+            .is_ok()
+    );
+}
+
+#[test]
 fn publication_ids_follow_the_rfc_0001_bounds() {
     use crate::PublicationId;
     for valid in ["a".to_owned(), "A-z_09".to_owned(), "x".repeat(128)] {

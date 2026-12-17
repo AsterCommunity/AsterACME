@@ -14,18 +14,19 @@ readme = "README.md"
 
 [features]
 default = []
-cloudflare = ["_http", "_publication-markers"]
-aliyun = ["_individual-records"]
-tencent_cloud = ["_individual-records"]
+cloudflare = ["_individual-records"]
+aliyun = ["_individual-records", "_signed-api", "dep:aster_forge_macros"]
+tencent_cloud = ["_individual-records", "_signed-api", "dep:aster_forge_macros"]
 huawei_cloud = ["_signed-api", "_publication-markers", "dep:url"]
 # Implementation capabilities: selected automatically by vendor features.
 _publication-markers = []
-_http = ["dep:linkme"]
-_signed-api = ["_http", "dep:aws-lc-rs", "dep:httpdate", "dep:time", "dep:zeroize"]
-_individual-records = ["_signed-api", "_publication-markers"]
+_http = ["dep:linkme", "dep:httpdate", "dep:time", "dep:zeroize"]
+_signed-api = ["_http", "dep:aws-lc-rs"]
+_individual-records = ["_http", "_publication-markers"]
 
 [dependencies]
 aster_acme_dns.workspace = true
+aster_forge_macros = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 aws-lc-rs = { workspace = true, optional = true }

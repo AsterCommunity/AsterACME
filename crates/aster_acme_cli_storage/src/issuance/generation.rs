@@ -224,6 +224,15 @@ fn inactive(account: String) -> IssueError {
     CertStoreError::InactiveAccount { account }.into()
 }
 
+/// `cert.toml` selects an `in_use` generation that is not on disk.
+pub(super) fn missing_in_use(slot: &Path, operation: &str) -> IssueError {
+    CertStoreError::InUseMissing {
+        path: shown(data_dir(slot), slot.join("cert.toml")),
+        operation: operation.to_owned(),
+    }
+    .into()
+}
+
 fn validate_request(request: &IssueRequest, account: &AccountRecord) -> Result<(), IssueError> {
     request.validate()?;
     if !account.is_usable() {

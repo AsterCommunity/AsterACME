@@ -13,16 +13,35 @@ async fn daemon_lease_is_exclusive_and_released_on_drop() {
     let root = temp.path().to_path_buf();
     let lease = DaemonLease::acquire(root.clone()).await.unwrap();
     assert_eq!(held(&root), Round::Held);
+    // A second daemon waits for the held lease and starts once it is released.
+    let mut second = Box::pin(DaemonLease::acquire(root.clone()));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut second)
+            .await
+            .is_err(),
+        "a second daemon must wait for the lease"
+    );
     drop(lease);
-    assert!(DaemonLease::acquire(root).await.is_ok());
+    assert!(second.await.is_ok());
 }
 
 #[tokio::test]
 async fn a_second_process_cannot_start_a_resident_daemon_for_the_same_root() {
     const ROOT: &str = "ASTER_ACME_DAEMON_LOCK_TEST_ROOT";
     if let Some(root) = std::env::var_os(ROOT) {
-        assert_eq!(held(std::path::Path::new(&root)), Round::Held);
-        return;
+        let root = std::path::PathBuf::from(root);
+        assert_eq!(held(&root), Round::Held);
+        // This process's daemon cannot start while the parent's runs.
+        let mut second = Box::pin(DaemonLease::acquire(root));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(200), &mut second)
+                .await
+                .is_err(),
+            "a second daemon must wait for the lease"
+        );
+        // Exiting directly skips the runtime shutdown, which would otherwise
+        // wait out the abandoned lease attempt.
+        std::process::exit(0);
     }
 
     let temp = tempfile::tempdir().unwrap();

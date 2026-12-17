@@ -1,12 +1,16 @@
 use aster_acme_dns::{
     CleanupRequest, DnsRecord, ProviderError, PublicationReceipt,
     operation::{
-        HttpRequest, HttpResponse, ProviderEffect, ProviderEvent, ProviderOperation,
-        ProviderOutcome, RecoveryState,
+        HttpRequest, HttpResponse, OperationError, ProviderEffect, ProviderEvent,
+        ProviderOperation, ProviderOutcome, RecoveryState, RequestKind,
     },
 };
 use serde_json::Value;
 
+#[cfg_attr(
+    not(any(feature = "aliyun", feature = "tencent_cloud")),
+    expect(dead_code, reason = "used by the signed-RPC vendor tests")
+)]
 pub(in crate::provider) fn record() -> DnsRecord {
     DnsRecord {
         publication_id: "publication-1".parse().unwrap(),
@@ -21,14 +25,21 @@ pub(in crate::provider) fn record() -> DnsRecord {
     }
 }
 
+#[cfg_attr(
+    not(any(feature = "aliyun", feature = "tencent_cloud")),
+    expect(dead_code, reason = "used by the signed-RPC vendor tests")
+)]
 pub(in crate::provider) fn cleanup(receipt: PublicationReceipt) -> CleanupRequest {
     CleanupRequest {
-        publication_id: record().publication_id,
         record: record(),
         receipt,
     }
 }
 
+#[cfg_attr(
+    not(any(feature = "aliyun", feature = "tencent_cloud")),
+    expect(dead_code, reason = "used by the signed-RPC vendor tests")
+)]
 pub(in crate::provider) fn response(status: u16, body: &Value) -> HttpResponse {
     HttpResponse {
         status,
@@ -37,13 +48,21 @@ pub(in crate::provider) fn response(status: u16, body: &Value) -> HttpResponse {
     }
 }
 
+#[cfg_attr(
+    not(any(feature = "aliyun", feature = "tencent_cloud")),
+    expect(dead_code, reason = "used by the signed-RPC vendor tests")
+)]
 pub(in crate::provider) fn reply(
     machine: &mut dyn ProviderOperation,
     body: &Value,
-) -> Result<ProviderEffect, ProviderError> {
+) -> Result<ProviderEffect, OperationError> {
     machine.advance(ProviderEvent::Http(Ok(response(200, body))))
 }
 
+#[cfg_attr(
+    not(any(feature = "aliyun", feature = "tencent_cloud")),
+    expect(dead_code, reason = "used by the signed-RPC vendor tests")
+)]
 pub(in crate::provider) fn http(
     effect: ProviderEffect,
     action_header: &str,
@@ -53,7 +72,7 @@ pub(in crate::provider) fn http(
     let ProviderEffect::Http(request) = effect else {
         panic!("expected request for {action}");
     };
-    assert_eq!(request.mutation, mutation, "{action}");
+    assert_eq!(request.kind == RequestKind::Mutation, mutation, "{action}");
     assert!(
         request
             .headers
@@ -63,6 +82,10 @@ pub(in crate::provider) fn http(
     request
 }
 
+#[cfg_attr(
+    not(any(feature = "aliyun", feature = "tencent_cloud")),
+    expect(dead_code, reason = "used by the signed-RPC vendor tests")
+)]
 pub(in crate::provider) fn saved(effect: ProviderEffect, phase: &str) -> RecoveryState {
     let ProviderEffect::Checkpoint(state) = effect else {
         panic!("expected checkpoint for {phase}");
@@ -75,6 +98,10 @@ pub(in crate::provider) fn saved(effect: ProviderEffect, phase: &str) -> Recover
     loaded
 }
 
+#[cfg_attr(
+    not(any(feature = "aliyun", feature = "tencent_cloud")),
+    expect(dead_code, reason = "used by the signed-RPC vendor tests")
+)]
 pub(in crate::provider) fn receipt(effect: ProviderEffect) -> PublicationReceipt {
     let ProviderEffect::Complete(ProviderOutcome::Presented(receipt)) = effect else {
         panic!("expected publication receipt");
@@ -82,6 +109,56 @@ pub(in crate::provider) fn receipt(effect: ProviderEffect) -> PublicationReceipt
     receipt
 }
 
-pub(in crate::provider) fn fail(result: Result<ProviderEffect, ProviderError>) -> ProviderError {
-    result.err().expect("expected typed provider failure")
+pub(in crate::provider) fn fail(result: Result<ProviderEffect, OperationError>) -> ProviderError {
+    match result {
+        Err(OperationError::Provider(error)) => error,
+        Err(OperationError::Local(failure)) => panic!("unexpected local failure: {failure:?}"),
+        Err(OperationError::Invariant(message)) => panic!("unexpected invariant: {message}"),
+        Ok(_) => panic!("expected typed provider failure"),
+    }
+}
+
+/// The error an operation refused to start with.
+#[cfg_attr(
+    not(feature = "_individual-records"),
+    expect(dead_code, reason = "used by the individual-record tests")
+)]
+pub(in crate::provider) fn refused(
+    result: Result<Box<dyn aster_acme_dns::operation::ProviderOperation>, OperationError>,
+) -> OperationError {
+    match result {
+        Err(error) => error,
+        Ok(_) => panic!("expected the operation to refuse to start"),
+    }
+}
+
+/// A saved checkpoint for the publication owner in `zone`.
+#[cfg_attr(
+    not(feature = "_individual-records"),
+    expect(dead_code, reason = "used by the individual-record vendor tests")
+)]
+pub(in crate::provider) fn saved_zone(
+    id: &str,
+    name: &str,
+) -> aster_acme_dns::operation::RecoveryState {
+    aster_acme_dns::operation::RecoveryState {
+        version: 1,
+        data: serde_json::json!({"zone": {"id": id, "name": name}, "phase": {"state": "resolved"}}),
+    }
+}
+
+/// An invariant break, which the runner reports with the side effect it knows.
+#[cfg_attr(
+    not(feature = "cloudflare"),
+    expect(dead_code, reason = "used by the Cloudflare tests")
+)]
+pub(in crate::provider) fn invariant(
+    result: Result<ProviderEffect, OperationError>,
+) -> &'static str {
+    match result {
+        Err(OperationError::Invariant(message)) => message,
+        Err(OperationError::Provider(error)) => panic!("unexpected provider error: {error}"),
+        Err(OperationError::Local(failure)) => panic!("unexpected local failure: {failure:?}"),
+        Ok(_) => panic!("expected an invariant break"),
+    }
 }

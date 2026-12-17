@@ -38,6 +38,27 @@ impl HttpMethod {
     }
 }
 
+/// Whether a request can change remote DNS state. Some DNS APIs read over POST, so the
+/// verb does not answer this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestKind {
+    /// Observes remote state only.
+    Read,
+    /// May change remote DNS state.
+    Mutation,
+}
+
+impl RequestKind {
+    /// What a failed exchange of this kind proves about remote DNS state.
+    #[must_use]
+    pub const fn side_effect_if_failed(self) -> SideEffect {
+        match self {
+            Self::Read => SideEffect::None,
+            Self::Mutation => SideEffect::Unknown,
+        }
+    }
+}
+
 /// Fully prepared request. Headers/body may contain credentials; deliberately no Debug.
 pub struct HttpRequest {
     /// Optional provider-owned API operation name; the host validates it before display.
@@ -50,8 +71,8 @@ pub struct HttpRequest {
     pub headers: Vec<(String, String)>,
     /// Raw request body; may carry credentials and is never logged by the host.
     pub body: Vec<u8>,
-    /// Explicit operation semantics: a POST may be a read on some DNS APIs.
-    pub mutation: bool,
+    /// Whether the request can change remote DNS state.
+    pub kind: RequestKind,
 }
 
 /// Bounded raw response, interpreted exclusively by the provider.
@@ -144,6 +165,48 @@ pub enum ProviderEffect {
     Complete(ProviderOutcome),
 }
 
+/// Failure of one provider state-machine step.
+#[derive(Debug)]
+pub enum OperationError {
+    /// A failure the DNS service's answer proves, carrying that answer's side-effect
+    /// evidence; the host runner keeps it unchanged.
+    Provider(ProviderError),
+    /// A failure the provider produced locally, without the DNS service. The host runner
+    /// reports side effect `unknown` once the publication may already have written DNS,
+    /// `none` otherwise.
+    Local(LocalFailure),
+    /// The implementation broke its own invariant (an impossible event or saved state).
+    /// The host runner reports it as [`ProviderErrorCode::InternalError`] whose side effect
+    /// says whether this publication may already have written DNS.
+    Invariant(&'static str),
+}
+
+/// A failure a provider produces without the DNS service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalFailure {
+    /// Configuration found unusable while running; reported as `invalid_request`.
+    Configuration(&'static str),
+    /// The host's runtime cannot provide what a request needs, such as its random source;
+    /// reported as `internal_error`.
+    Runtime(&'static str),
+}
+
+impl LocalFailure {
+    fn error(self) -> ProviderError {
+        let (code, message) = match self {
+            Self::Configuration(message) => (ProviderErrorCode::InvalidRequest, message),
+            Self::Runtime(message) => (ProviderErrorCode::InternalError, message),
+        };
+        ProviderError::new(code, message, SideEffect::None)
+    }
+}
+
+impl From<ProviderError> for OperationError {
+    fn from(error: ProviderError) -> Self {
+        Self::Provider(error)
+    }
+}
+
 /// Invocation-local state machine, reconstructed from durable observations on restart.
 ///
 /// Implementations own the provider API protocol; the host drives effects and owns
@@ -151,7 +214,7 @@ pub enum ProviderEffect {
 pub trait ProviderOperation: Send {
     /// # Errors
     /// Rejects invalid events and reports provider failures with side-effect evidence.
-    fn advance(&mut self, event: ProviderEvent) -> Result<ProviderEffect, ProviderError>;
+    fn advance(&mut self, event: ProviderEvent) -> Result<ProviderEffect, OperationError>;
 }
 
 /// Creates provider operations for one native backend implementation.
@@ -162,7 +225,7 @@ pub trait OperationFactory: Send + Sync {
         &self,
         action: ProviderAction,
         saved: Option<RecoveryState>,
-    ) -> Result<Box<dyn ProviderOperation>, ProviderError>;
+    ) -> Result<Box<dyn ProviderOperation>, OperationError>;
 }
 
 /// Transport boundary between the host and provider APIs; requests may carry credentials.
@@ -256,12 +319,14 @@ impl RegisteredProvider {
         }
     }
 
-    async fn native(
+    async fn native<T>(
         &self,
         factory: &dyn OperationFactory,
         action: ProviderAction,
         execution: &ProviderExecution,
-    ) -> Result<ProviderOutcome, ProviderError> {
+        outcome: fn(ProviderOutcome) -> Option<T>,
+    ) -> Result<T, ProviderError> {
+        // Runs before the session opens: nothing can have been written by this invocation.
         check(execution, false)?;
         let record = match &action {
             ProviderAction::Present(record) => record,
@@ -272,69 +337,58 @@ impl RegisteredProvider {
             .publications
             .open(&self.backend, &self.binding, record, execution)
             .await?;
-        let mut operation = factory.start(action, session.state())?;
+        let saved = session.state();
+        // A saved checkpoint means an earlier invocation may already have written DNS.
+        let mut mutated = saved.is_some();
+        let mut operation = factory
+            .start(action, saved)
+            .map_err(|error| step_error(error, mutated))?;
         let mut event = ProviderEvent::Start;
-        // Bounds even a buggy provider that emits effects without making progress.
-        let mut mutated = session.state().is_some();
         let mut write_permitted = false;
         let mut draining = 0;
         let mut request_context = None;
+        // Bounds even a buggy provider that emits effects without making progress.
         for _ in 0..1024 {
             // Preserve an already observed response and its durable result on
             // cancellation, but never start more I/O. Bound even a buggy drain.
-            if check(execution, mutated).is_err() {
+            if execution.expired() {
                 draining += 1;
                 if draining > 8 {
                     return Err(interrupted(mutated));
                 }
             }
-            let effect = advance_with_context(operation.as_mut(), event, &mut request_context)?;
+            let effect = advance_with_context(operation.as_mut(), event, &mut request_context)
+                .map_err(|error| step_error(error, mutated))?;
             match effect {
                 ProviderEffect::Http(request) => {
-                    if request.mutation && !write_permitted {
-                        return Err(configuration_error(
+                    let kind = request.kind;
+                    if kind == RequestKind::Mutation && !write_permitted {
+                        return Err(invariant(
                             "DNS mutation requires a durably acknowledged checkpoint",
+                            side_effect(mutated),
                         ));
                     }
-                    let mutation = request.mutation;
                     request_context = Some(request_diagnostic(&request));
-                    if mutation {
+                    if kind == RequestKind::Mutation {
                         write_permitted = false;
                     }
-                    if check(execution, mutated).is_err() {
-                        event = ProviderEvent::Http(Err(HttpFailure {
-                            code: ProviderErrorCode::ProviderTimeout,
-                            side_effect: SideEffect::None,
-                        }));
-                        continue;
-                    }
-                    mutated |= mutation;
-                    let failure = HttpFailure {
-                        code: ProviderErrorCode::ProviderTimeout,
-                        side_effect: if mutation {
-                            SideEffect::Unknown
-                        } else {
-                            SideEffect::None
-                        },
-                    };
-                    event = ProviderEvent::Http(tokio::select! {
-                        biased;
-                        () = execution.cancellation.cancelled() => Err(failure),
-                        result = tokio::time::timeout_at(execution.deadline.into(), self.host.http.execute(request, execution)) => result.unwrap_or(Err(failure)),
-                    });
+                    // An expired invocation never dispatches, so nothing can have changed.
+                    mutated |= kind == RequestKind::Mutation && !execution.expired();
+                    event = ProviderEvent::Http(self.exchange(request, execution).await);
                 }
                 ProviderEffect::Checkpoint(state) => {
                     if state.version == 0
                         || serde_json::to_vec(&state.data).map_or(true, |bytes| bytes.len() > 32768)
                     {
-                        return Err(configuration_error("invalid DNS recovery checkpoint"));
+                        return Err(invariant(
+                            "invalid DNS recovery checkpoint",
+                            side_effect(mutated),
+                        ));
                     }
-                    session.save(state).await.map_err(|mut error| {
-                        if mutated {
-                            error.side_effect = SideEffect::Unknown;
-                        }
-                        error
-                    })?;
+                    session
+                        .save(state)
+                        .await
+                        .map_err(|error| with_mutation(error, mutated))?;
                     write_permitted = true;
                     event = ProviderEvent::CheckpointSaved;
                 }
@@ -344,22 +398,53 @@ impl RegisteredProvider {
                         .host
                         .credentials
                         .as_ref()
-                        .ok_or_else(missing_credentials)?;
-                    event = ProviderEvent::Secret(reader.read(&path, execution).await?);
+                        .ok_or_else(|| with_mutation(missing_credentials(), mutated))?;
+                    event = ProviderEvent::Secret(
+                        reader
+                            .read(&path, execution)
+                            .await
+                            .map_err(|error| with_mutation(error, mutated))?,
+                    );
                 }
                 ProviderEffect::WaitUntil(until) => {
                     check(execution, mutated)?;
-                    tokio::select! {
-                        biased;
-                        () = execution.cancellation.cancelled() => return Err(interrupted(mutated)),
-                        () = tokio::time::sleep_until(execution.deadline.into()) => return Err(interrupted(mutated)),
-                        () = tokio::time::sleep_until(until.into()) => event = ProviderEvent::Timer,
-                    }
+                    execution
+                        .sleep_until(until)
+                        .await
+                        .map_err(|_| interrupted(mutated))?;
+                    event = ProviderEvent::Timer;
                 }
-                ProviderEffect::Complete(outcome) => return Ok(outcome),
+                ProviderEffect::Complete(completed) => {
+                    return outcome(completed).ok_or_else(|| {
+                        invariant(
+                            "DNS provider returned the wrong operation outcome",
+                            side_effect(mutated),
+                        )
+                    });
+                }
             }
         }
         Err(interrupted(mutated))
+    }
+
+    /// Send one request within the execution bounds; an expired invocation sends nothing.
+    async fn exchange(
+        &self,
+        request: HttpRequest,
+        execution: &ProviderExecution,
+    ) -> Result<HttpResponse, HttpFailure> {
+        let timeout = |side_effect| HttpFailure {
+            code: ProviderErrorCode::ProviderTimeout,
+            side_effect,
+        };
+        if execution.expired() {
+            return Err(timeout(SideEffect::None));
+        }
+        let kind = request.kind;
+        execution
+            .run(self.host.http.execute(request, execution))
+            .await
+            .unwrap_or(Err(timeout(kind.side_effect_if_failed())))
     }
 
     async fn bind_external(
@@ -384,7 +469,7 @@ fn advance_with_context(
     operation: &mut dyn ProviderOperation,
     event: ProviderEvent,
     request_context: &mut Option<String>,
-) -> Result<ProviderEffect, ProviderError> {
+) -> Result<ProviderEffect, OperationError> {
     let response_status = match &event {
         ProviderEvent::Http(Ok(response)) => Some(response.status),
         _ => None,
@@ -396,11 +481,67 @@ fn advance_with_context(
             }
             Ok(effect)
         }
-        Err(error) => Err(annotate_provider_error(
-            error,
-            request_context.take(),
-            response_status,
-        )),
+        Err(OperationError::Provider(mut error)) => {
+            // The runner only fills context the provider left empty; it never rewrites.
+            if let Some(context) = request_context.take() {
+                error.api_operation.get_or_insert(context);
+                if let Some(status) = response_status {
+                    error.http_status.get_or_insert(status);
+                }
+            }
+            Err(OperationError::Provider(error))
+        }
+        Err(invariant) => Err(invariant),
+    }
+}
+
+fn step_error(error: OperationError, mutated: bool) -> ProviderError {
+    match error {
+        OperationError::Provider(error) => error,
+        OperationError::Local(failure) => with_mutation(failure.error(), mutated),
+        OperationError::Invariant(message) => {
+            with_mutation(invariant(message, SideEffect::None), mutated)
+        }
+    }
+}
+
+/// An implementation broke its own invariant (an impossible event or an inconsistent
+/// state after a write); `side_effect` says whether a write may already have happened.
+fn invariant(message: &'static str, side_effect: SideEffect) -> ProviderError {
+    ProviderError::new(ProviderErrorCode::InternalError, message, side_effect)
+}
+
+/// Name the publication's DNS owner on a failure that does not name one yet.
+fn with_owner(error: &mut ProviderError, owner: &str) {
+    error.owner.get_or_insert_with(|| owner.to_owned());
+}
+
+/// Name the owner on an external provider's failure for `publication`, keeping an owner
+/// the provider set itself; the batch was validated, so the record is among `records`.
+fn locate<'r, T>(
+    result: &mut Result<T, ProviderError>,
+    publication: &crate::PublicationId,
+    mut records: impl Iterator<Item = &'r DnsRecord>,
+) {
+    let owner = records.find(|record| record.publication_id == *publication);
+    if let (Err(error), Some(record)) = (result.as_mut(), owner) {
+        with_owner(error, &record.name);
+    }
+}
+
+/// A host failure after DNS may have been written cannot claim that nothing changed.
+fn with_mutation(mut error: ProviderError, mutated: bool) -> ProviderError {
+    if mutated {
+        error.side_effect = SideEffect::Unknown;
+    }
+    error
+}
+
+const fn side_effect(mutated: bool) -> SideEffect {
+    if mutated {
+        SideEffect::Unknown
+    } else {
+        SideEffect::None
     }
 }
 
@@ -422,9 +563,12 @@ fn request_diagnostic(request: &HttpRequest) -> String {
                 && path
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"/-_.{}".contains(&byte))
-        })
-        .map_or_else(|| "<path unavailable>".into(), str::to_owned);
-    format!("{} {path}", request.method.as_str())
+        });
+    // Without a renderable path the method alone still passes the Display filter.
+    path.map_or_else(
+        || request.method.as_str().to_owned(),
+        |path| format!("{} {path}", request.method.as_str()),
+    )
 }
 
 fn safe_action(action: &str) -> bool {
@@ -432,19 +576,6 @@ fn safe_action(action: &str) -> bool {
         && action
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-}
-
-fn annotate_provider_error(
-    mut error: ProviderError,
-    request_context: Option<String>,
-    response_status: Option<u16>,
-) -> ProviderError {
-    if let Some(context) = request_context {
-        // Provider messages never carry the status themselves; it is added here once.
-        let status = response_status.map_or_else(String::new, |status| format!("; HTTP {status}"));
-        error.message = format!("{} (API request: {context}{status})", error.message);
-    }
-    error
 }
 
 #[async_trait]
@@ -464,25 +595,30 @@ impl DnsProvider for RegisteredProvider {
         match &self.implementation {
             BackendImplementation::External(provider) => {
                 self.bind_external(records.iter(), execution).await?;
-                provider.present(context, records, execution).await
+                let mut results = provider.present(context, records, execution).await?;
+                for item in &mut results {
+                    locate(&mut item.result, &item.publication_id, records.iter());
+                }
+                Ok(results)
             }
             BackendImplementation::Native(factory) => {
                 let mut results = Vec::new();
                 for record in records {
-                    let result = match self
+                    let result = self
                         .native(
                             factory.as_ref(),
                             ProviderAction::Present(record.clone()),
                             execution,
+                            |outcome| match outcome {
+                                ProviderOutcome::Presented(receipt) => Some(receipt),
+                                ProviderOutcome::Cleaned(_) => None,
+                            },
                         )
                         .await
-                    {
-                        Ok(ProviderOutcome::Presented(receipt)) => Ok(receipt),
-                        Ok(ProviderOutcome::Cleaned(_)) => Err(configuration_error(
-                            "DNS provider returned wrong operation outcome",
-                        )),
-                        Err(error) => Err(error),
-                    };
+                        .map_err(|mut error| {
+                            with_owner(&mut error, &record.name);
+                            error
+                        });
                     results.push(PresentResult {
                         publication_id: record.publication_id.clone(),
                         result,
@@ -500,12 +636,6 @@ impl DnsProvider for RegisteredProvider {
         execution: &ProviderExecution,
     ) -> Result<Vec<CleanupResult>, ProviderFailure> {
         validate_batch(records.iter().map(|request| &request.record))?;
-        if records
-            .iter()
-            .any(|request| request.publication_id != request.record.publication_id)
-        {
-            return Err(configuration_error("DNS cleanup publication identity mismatch").into());
-        }
         let bounded = ProviderExecution {
             cancellation: execution.cancellation.clone(),
             deadline: execution.deadline.min(Instant::now() + self.host.timeout),
@@ -515,27 +645,33 @@ impl DnsProvider for RegisteredProvider {
             BackendImplementation::External(provider) => {
                 self.bind_external(records.iter().map(|request| &request.record), execution)
                     .await?;
-                provider.cleanup(context, records, execution).await
+                let mut results = provider.cleanup(context, records, execution).await?;
+                for item in &mut results {
+                    let planned = records.iter().map(|request| &request.record);
+                    locate(&mut item.result, &item.publication_id, planned);
+                }
+                Ok(results)
             }
             BackendImplementation::Native(factory) => {
                 let mut results = Vec::new();
                 for request in records {
-                    let result = match self
+                    let result = self
                         .native(
                             factory.as_ref(),
                             ProviderAction::Cleanup(request.clone()),
                             execution,
+                            |outcome| match outcome {
+                                ProviderOutcome::Cleaned(status) => Some(status),
+                                ProviderOutcome::Presented(_) => None,
+                            },
                         )
                         .await
-                    {
-                        Ok(ProviderOutcome::Cleaned(status)) => Ok(status),
-                        Ok(ProviderOutcome::Presented(_)) => Err(configuration_error(
-                            "DNS provider returned wrong operation outcome",
-                        )),
-                        Err(error) => Err(error),
-                    };
+                        .map_err(|mut error| {
+                            with_owner(&mut error, &request.record.name);
+                            error
+                        });
                     results.push(CleanupResult {
-                        publication_id: request.publication_id.clone(),
+                        publication_id: request.record.publication_id.clone(),
                         result,
                     });
                 }
@@ -563,31 +699,23 @@ fn validate_batch<'a>(
 }
 
 fn missing_credentials() -> ProviderError {
-    ProviderError {
-        code: ProviderErrorCode::CredentialsUnavailable,
-        message: "host does not provide private credential-file access".into(),
-        side_effect: SideEffect::None,
-        retry_after_seconds: None,
-        provider_code: None,
-    }
+    ProviderError::new(
+        ProviderErrorCode::CredentialsUnavailable,
+        "host does not provide private credential-file access",
+        SideEffect::None,
+    )
 }
 
 fn interrupted(mutated: bool) -> ProviderError {
-    ProviderError {
-        code: ProviderErrorCode::ProviderTimeout,
-        message: "DNS provider execution interrupted".into(),
-        side_effect: if mutated {
-            SideEffect::Unknown
-        } else {
-            SideEffect::None
-        },
-        retry_after_seconds: None,
-        provider_code: None,
-    }
+    ProviderError::new(
+        ProviderErrorCode::ProviderTimeout,
+        "DNS provider execution interrupted",
+        side_effect(mutated),
+    )
 }
 
 fn check(execution: &ProviderExecution, mutated: bool) -> Result<(), ProviderError> {
-    if execution.cancellation.is_cancelled() || Instant::now() >= execution.deadline {
+    if execution.expired() {
         Err(interrupted(mutated))
     } else {
         Ok(())
