@@ -42,13 +42,12 @@ pub(super) async fn run(
     spec.args = command[1..].iter().cloned().map(Into::into).collect();
     spec.stdout_limit = MAX_OUTPUT;
     spec.stderr_limit = MAX_OUTPUT;
+    // The saved reload timeout is at most 3600 s, so now + timeout cannot overflow.
     let now = std::time::Instant::now();
-    if let Some(limit) = now.checked_add(spec.timeout) {
-        spec.timeout = execution
-            .deadline
-            .at_most(limit)
-            .saturating_duration_since(now);
-    }
+    spec.timeout = execution
+        .deadline
+        .at_most(now + spec.timeout)
+        .saturating_duration_since(now);
     let stdout_text = Arc::new(Mutex::new(StreamText::default()));
     let stderr_text = Arc::new(Mutex::new(StreamText::default()));
     let stdout_callback = stdout_text.clone();

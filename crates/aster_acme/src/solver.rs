@@ -128,7 +128,8 @@ impl Deadline {
     }
 }
 
-/// Bounded execution scope, provided separately for preparation, readiness, and cleanup.
+/// Execution scope with its cancellation and time budget, provided separately
+/// for preparation, readiness, and cleanup.
 #[derive(Debug, Clone)]
 pub struct ExecutionContext {
     /// Cooperative cancellation signal; solvers must observe it during I/O and waits.

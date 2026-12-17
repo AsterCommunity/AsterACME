@@ -100,7 +100,10 @@ pub fn renewal_decision<T: Ord + Copy>(
     timing: RenewalTiming,
 ) -> RenewalDecision {
     use crate::revocation::RevocationState;
-    let immediate = timing == RenewalTiming::Now;
+    let immediate = match timing {
+        RenewalTiming::Now => true,
+        RenewalTiming::Scheduled => false,
+    };
     match revocation {
         RevocationState::Pending => RenewalDecision::RevocationUncertain,
         RevocationState::NotRequested | RevocationState::Confirmed
@@ -140,11 +143,15 @@ pub fn retry_admission<T: Ord + Copy>(
     now: T,
     timing: RenewalTiming,
 ) -> RetryAdmission {
+    let local_backoff_applies = match timing {
+        RenewalTiming::Scheduled => true,
+        RenewalTiming::Now => false,
+    };
     if evidence == RetryEvidence::Uncertain {
         RetryAdmission::Uncertain
     } else if ca_deadline.is_some_and(|at| at > now) {
         RetryAdmission::CaBackoff
-    } else if timing == RenewalTiming::Scheduled && local_deadline.is_some_and(|at| at > now) {
+    } else if local_backoff_applies && local_deadline.is_some_and(|at| at > now) {
         RetryAdmission::LocalBackoff
     } else {
         RetryAdmission::Ready

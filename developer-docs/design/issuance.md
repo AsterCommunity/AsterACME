@@ -4,7 +4,7 @@
 
 ## 一个状态机，多种发布方式
 
-IssueService接收dyn IssueSession、dyn ChallengeSolver和IssueExecution。core决定下一步动作，protocol提供wire模型，服务推导材料、保存检查点、通知CA和轮询。CLI实现manual_dns、dns_persist、dns_provider、manual_http、webroot、standalone、tls_alpn，不再维护第二套协议流程。
+`Workflow::run`接收IssueIdentity、dyn IssueSession、dyn ChallengeSolver、IssueExecution和可选的OrderAdvice，是唯一的签发入口。core决定下一步动作，protocol提供wire模型，服务推导材料、保存检查点、通知CA和轮询。CLI实现manual_dns、dns_persist、dns_provider、manual_http、webroot、standalone、tls_alpn，不再维护第二套协议流程。
 
 四种`ChallengeMaterial`均为具名子模块类型：`dns01::Dns01Record`、`dns_persist::DnsPersistRecord`、`http01::Http01Response`和`tls_alpn01::TlsAlpn01Response`；各模块拥有材料定义、派生和方法约束（含IP标识符的HTTP Host括号形式与TLS反向名SNI），公共`KeyAuthorization`只拥有token与账户绑定及共享摘要。DNS Persist的`issuer`与`account_uri`子模块分别拥有issuer集合规则和哈希URI规则，记录本身拥有TXT格式及复用范围。
 
@@ -76,7 +76,7 @@ restore只重建临时响应服务，不重发ack；run每个返回路径await�
 
 ## 外部 DNS 发布检查点
 
-`issuance::publication`拥有发布计划、逐授权回执、限流下限及终态清理的持久化顺序；`IssueService`不解析provider JSON。`ChallengeSolver`只有一套带`ChallengePublication`的prepare/restore/ready/wait_ready/cleanup契约：prepare只读，返回的最终DNS路由先保存，再允许ready产生副作用。ready逐条返回回执和部分错误，先保存成功回执与provider retry_at，再运行独立wait_ready。外部DNS要求全部回执齐全才允许ack；本地TXT检查仅作建议，发布后等5秒检查一次，未确认时额外等10秒再交给CA验证，具体可配预算见[Provider操作](../dns-providers.md)。manual/HTTP/TLS不生成DNS回执。
+`issuance::publication`拥有发布计划、逐授权回执、限流下限及终态清理的持久化顺序；`IssueService`不解析provider JSON。`ChallengeSolver`只有一套带`ChallengePublication`的restore/ready/wait_ready/cleanup契约；DNS发布的prepare属于`DnsPublication`子trait：prepare只读，返回的最终DNS路由先保存，再允许ready产生副作用。回执只由提供`DnsPublication`的solver返回，其他solver返回回执即违约；cleanup只返回完成项、失败与provider retry_at，不产生回执。ready逐条返回回执和部分错误，先保存成功回执与provider retry_at，再运行独立wait_ready。外部DNS要求全部回执齐全才允许ack；本地TXT检查仅作建议，发布后等5秒检查一次，未确认时额外等10秒再交给CA验证，具体可配预算见[Provider操作](../dns-providers.md)。manual/HTTP/TLS不生成DNS回执。
 
 DNS solver的正常取消由拥有子进程的runner处理，服务不从外层丢弃正在终止/回收子进程的future。HTTP/webroot/manual保持各自的shutdown与worker/终端恢复约束。返回后服务仍检查同一执行期限，CA提交规则不变。
 
