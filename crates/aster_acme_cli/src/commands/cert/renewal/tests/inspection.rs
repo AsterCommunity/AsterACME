@@ -168,8 +168,13 @@ async fn unreadable_certificates_stop_neither_the_listing_nor_renew_all() {
         fixture.settings.data_dir.join("moved-away"),
     )
     .unwrap();
+    // Messages show the path with the platform's separator.
     let selection = format!(
-        "certs/missing/cert.toml selects generation {}, which is missing",
+        "{} selects generation {}, which is missing",
+        std::path::Path::new("certs")
+            .join("missing")
+            .join("cert.toml")
+            .display(),
         missing.operation_id
     );
 

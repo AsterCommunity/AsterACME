@@ -589,14 +589,17 @@ async fn uncertain_acknowledgement_retry_after_survives_reopen_and_blocks_early_
         "[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT",
     )
     .unwrap();
-    for retry_after in [
-        "120".to_owned(),
-        (time::OffsetDateTime::now_utc() + time::Duration::seconds(120))
-            .format(&http_date)
-            .unwrap(),
-    ] {
+    for dated in [false, true] {
         let fixture = fixture().await;
         mount_flow(&fixture).await;
+        // The date is taken in its own round, so a slow first round cannot age it.
+        let retry_after = if dated {
+            (time::OffsetDateTime::now_utc() + time::Duration::seconds(120))
+                .format(&http_date)
+                .unwrap()
+        } else {
+            "120".to_owned()
+        };
         Mock::given(method("POST"))
             .and(path("/challenge/0"))
             .respond_with(

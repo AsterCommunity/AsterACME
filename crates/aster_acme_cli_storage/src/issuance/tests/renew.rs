@@ -759,6 +759,11 @@ async fn renewing_an_expired_predecessor_does_not_try_to_reschedule_the_old_cert
     params.not_after = time::OffsetDateTime::now_utc() - time::Duration::days(1);
     let leaf = params.self_signed(&key).unwrap().pem();
     atomic_write(&generation.join("fullchain.pem"), leaf.as_bytes()).unwrap();
+    // Publish the rewritten certificate too: a copy view does not follow its
+    // generation the way a link does.
+    let slot = fixture.store.slot(&old.name);
+    publication::NATIVE.remove(&slot.join("in_use")).unwrap();
+    publication::NATIVE.publish(&slot, &old).unwrap();
     let next = fixture
         .store
         .renew_now(&old.name, &fixture.account)
