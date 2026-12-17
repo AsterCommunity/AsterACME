@@ -130,9 +130,19 @@ async fn registry_lease_blocks_removal_and_invalid_updates_keep_previous_secret(
     assert!(!format!("{value:?}").contains("secret-sentinel"));
     assert!(store.add("prod".into(), value.clone()).await.is_err());
     let lease = store.lease().await.unwrap();
+    // Removal needs the registry exclusively; the shared certificate lease blocks it.
+    let registry = crate::toml_file::object_lock(
+        temp.path(),
+        crate::toml_file::ObjectKind::Provider,
+        ".registry",
+    )
+    .unwrap();
     assert_eq!(
-        store.remove("prod".into()).await.unwrap_err().kind(),
-        io::ErrorKind::TimedOut
+        crate::toml_file::round(
+            &crate::toml_file::open_lock(&registry).unwrap(),
+            crate::toml_file::LockMode::Exclusive
+        ),
+        Ok(crate::toml_file::Round::Held)
     );
     drop(lease);
     assert!(

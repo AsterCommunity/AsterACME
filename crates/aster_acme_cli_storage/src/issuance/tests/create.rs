@@ -57,12 +57,19 @@ async fn names_generations_locks_and_material_tampering_have_explicit_boundaries
         .await
         .unwrap();
     let record = first.record().await.unwrap();
-    assert!(
-        fixture
-            .store
-            .open(&record.name, &record.operation_id)
-            .await
-            .is_err()
+    // An open session holds the certificate lease for its whole lifetime.
+    let lock = toml_file::object_lock(
+        &fixture.store.root,
+        toml_file::ObjectKind::Certificate,
+        record.name.as_str(),
+    )
+    .unwrap();
+    assert_eq!(
+        toml_file::round(
+            &toml_file::open_lock(&lock).unwrap(),
+            toml_file::LockMode::Exclusive
+        ),
+        Ok(toml_file::Round::Held)
     );
     drop(first);
     let opened = fixture

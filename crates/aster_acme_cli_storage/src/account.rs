@@ -92,13 +92,7 @@ impl CliAccountStore {
         tokio::task::spawn_blocking(move || toml_file::lock(&path, LockMode::Exclusive))
             .await
             .map_err(|_| store_error("account lock worker failed"))?
-            .map_err(|error| match error {
-                LockError::Busy => AccountStoreError::new(
-                    AccountStoreErrorKind::LockUnavailable,
-                    "account storage lock timed out",
-                ),
-                LockError::Io => store_error(&error.to_string()),
-            })
+            .map_err(lock_error)
     }
 }
 
@@ -277,6 +271,17 @@ fn write_record(path: &Path, record: &AccountRecord) -> Result<(), AccountStoreE
     }
     toml_file::write_text(path, &text, 256 * 1024)
         .map_err(|_| store_error("cannot persist account metadata"))
+}
+
+/// Contention through the lock timeout is `LockUnavailable`, never `Other`.
+pub(crate) fn lock_error(error: LockError) -> AccountStoreError {
+    match error {
+        LockError::Busy => AccountStoreError::new(
+            AccountStoreErrorKind::LockUnavailable,
+            "account storage lock timed out",
+        ),
+        LockError::Io => store_error(&error.to_string()),
+    }
 }
 
 pub(crate) fn store_error(message: &str) -> AccountStoreError {

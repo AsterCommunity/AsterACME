@@ -1,7 +1,7 @@
 //! Private issuance generations, fixed key/CSR, and atomic `in_use`-generation selection.
 use crate::{
     state_file::{FileError, atomic_write, read_private},
-    toml_file::{self, FileLease, LockError, LockMode},
+    toml_file::{self, FileLease, LockMode},
 };
 use aster_acme::issuance::LeaseKind;
 use aster_acme::renewal::admission::RenewalRequest;
@@ -108,11 +108,8 @@ impl CliIssueStore {
         .map_err(file_error(StoreFile::Lock))?;
         let slot = self.slot(name);
         let lease = tokio::task::spawn_blocking(move || {
-            let lease =
-                toml_file::lock(&path, LockMode::Exclusive).map_err(|error| match error {
-                    LockError::Busy => IssueError::LeaseUnavailable(LeaseKind::Certificate),
-                    LockError::Io => io_error(StoreFile::Lock, "cannot lock the certificate"),
-                })?;
+            let lease = toml_file::lock(&path, LockMode::Exclusive)
+                .map_err(|error| toml_file::lease_error(error, LeaseKind::Certificate))?;
             if slot.join("cert.toml").is_file() {
                 removal::ensure_idle(&slot)?;
                 publication::recover_selection(&slot)?;

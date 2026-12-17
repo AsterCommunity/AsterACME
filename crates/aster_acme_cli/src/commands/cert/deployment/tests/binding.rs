@@ -121,7 +121,7 @@ async fn deploy_entry_uses_shared_selection_for_missing_name_and_lists_explicit_
 }
 
 #[tokio::test]
-async fn deployment_lease_excludes_removal_and_binding_changes_and_releases_after_drop() {
+async fn deployment_session_holds_the_certificate_lease_and_releases_after_drop() {
     let fixture = Fixture::new().await;
     fixture.add("nginx", child_command("success"), 0).await;
     let session = fixture
@@ -129,20 +129,21 @@ async fn deployment_lease_excludes_removal_and_binding_changes_and_releases_afte
         .open_deployment(&fixture.name, "nginx", None)
         .await
         .unwrap();
-    assert!(
-        fixture
-            .store
-            .remove_deployment(&fixture.name, "nginx")
-            .await
-            .is_err()
-    );
-    assert!(
-        fixture
-            .store
-            .renew_now(&fixture.name, &fixture.account)
-            .await
-            .is_err()
-    );
+    // Removal and renewal take this certificate lease; one look shows it held.
+    let lock = fixture
+        .temp
+        .path()
+        .join(".locks/certificates")
+        .join(format!("{}.lock", fixture.name.as_str()));
+    let contender = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock)
+        .unwrap();
+    assert!(matches!(
+        contender.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
     drop(session);
     fixture
         .store

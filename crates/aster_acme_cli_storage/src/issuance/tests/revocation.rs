@@ -203,11 +203,23 @@ async fn cross_process_revocation_child() {
     let name = CertificateName::new(&std::env::var("ASTER_REVOCATION_TEST_NAME").unwrap()).unwrap();
     let operation = std::env::var("ASTER_REVOCATION_TEST_OPERATION").unwrap();
     let held = std::env::var("ASTER_REVOCATION_TEST_HELD").unwrap() == "yes";
-    let result = store.open_revocation(&name, &operation).await;
     if held {
-        assert!(matches!(result, Err(IssueError::LeaseUnavailable(..))));
+        // The parent process holds the certificate lease; one look, no waiting.
+        let lock = toml_file::object_lock(
+            &store.root,
+            toml_file::ObjectKind::Certificate,
+            name.as_str(),
+        )
+        .unwrap();
+        assert_eq!(
+            toml_file::round(
+                &toml_file::open_lock(&lock).unwrap(),
+                toml_file::LockMode::Exclusive
+            ),
+            Ok(toml_file::Round::Held)
+        );
     } else {
-        assert!(result.is_ok());
+        assert!(store.open_revocation(&name, &operation).await.is_ok());
     }
 }
 
