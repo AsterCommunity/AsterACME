@@ -152,16 +152,18 @@ fn contention_is_a_lease_wait_and_an_unusable_lock_a_store_error() {
         LeaseKind::ProviderRegistry,
         LeaseKind::DeploymentConfiguration,
     ] {
+        let lock = std::path::Path::new(".locks/certificates/web.lock");
         assert!(matches!(
-            lease_error(LockError::Busy, kind),
+            lease_error(LockError::Busy, lock, kind),
             IssueError::LeaseUnavailable(actual) if actual == kind
         ));
         assert!(matches!(
-            lease_error(LockError::Io, kind),
+            lease_error(LockError::Io, lock, kind),
             IssueError::Store(CertStoreError::Io {
                 file: StoreFile::Lock,
+                path,
                 ..
-            })
+            }) if path == lock
         ));
     }
 }

@@ -17,6 +17,7 @@ mod retry;
 mod revocation;
 mod rfc_errors;
 mod store_errors;
+mod store_triggers;
 mod submission;
 mod workflow;
 use crate::issuance::*;

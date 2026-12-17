@@ -136,8 +136,9 @@ async fn removal_drop_missing_target_and_lease_exclusion_leave_saved_material_un
             .await
             .err(),
         Some(IssueError::Store(CertStoreError::Missing {
-            file: StoreFile::Catalog
-        }))
+            file: StoreFile::Catalog,
+            path,
+        })) if path == fixture.store.slot(&missing)
     ));
     assert!(!fixture.store.slot(&missing).exists());
     let session = fixture
@@ -232,25 +233,32 @@ async fn removal_rejects_unsafe_managed_files_links_and_interrupted_markers_befo
             .unwrap();
         let expected = match case {
             0..=2 => matches!(
-                error,
+                &error,
                 IssueError::Store(CertStoreError::Unsafe {
-                    file: StoreFile::Artifacts
-                })
+                    file: StoreFile::Artifacts,
+                    path,
+                }) if *path == key
             ),
             3 => matches!(
-                error,
+                &error,
                 IssueError::Store(CertStoreError::Corrupt {
                     file: StoreFile::View,
+                    path,
                     ..
-                })
+                }) if *path == slot.join("in_use")
             ),
             4 => matches!(
-                error,
+                &error,
                 IssueError::Store(CertStoreError::Unsafe {
-                    file: StoreFile::View
-                })
+                    file: StoreFile::View,
+                    path,
+                }) if *path == slot.join("in_use")
             ),
-            _ => matches!(error, IssueError::Store(CertStoreError::RemovalIncomplete)),
+            _ => matches!(
+                &error,
+                IssueError::Store(CertStoreError::RemovalIncomplete { path })
+                    if *path == slot.join(".removing")
+            ),
         };
         assert!(expected, "case {case}: {error:?}");
         assert_eq!(fs::read(slot.join("cert.toml")).unwrap(), metadata);

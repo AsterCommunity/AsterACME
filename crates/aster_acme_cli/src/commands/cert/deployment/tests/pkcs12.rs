@@ -4,7 +4,7 @@ use crate::commands::cert::deployment::tests::{Fixture, manage_binding, managed_
 use crate::common::session::{ExitStatus, Format};
 use aster_acme::deployment::DeploymentPhase;
 use aster_acme::issuance::IssueError;
-use aster_acme::storage::issuance::{CertStoreError, StoreFile};
+use aster_acme::storage::issuance::{CertStoreError, DeploymentStage};
 use aster_acme_cli_storage::issuance::DeploymentTarget;
 use std::time::Duration;
 
@@ -78,7 +78,7 @@ async fn unsafe_password_ancestors_fail_before_configuration() {
                         fullchain: None,
                         pkcs12: Some(root.join("bundle.p12")),
                         pkcs12_password_env: None,
-                        pkcs12_password_file: Some(source),
+                        pkcs12_password_file: Some(source.clone()),
                     },
                     permissions: aster_acme_cli_storage::issuance::DeploymentPermissions::default(),
                     reload_command: vec![],
@@ -90,11 +90,12 @@ async fn unsafe_password_ancestors_fail_before_configuration() {
             .unwrap_err();
         assert!(
             matches!(
-                error,
-                IssueError::Store(CertStoreError::Io {
-                    file: StoreFile::Deployment,
+                &error,
+                IssueError::Store(CertStoreError::Destination {
+                    path,
+                    stage: DeploymentStage::Prepare,
                     ..
-                })
+                }) if source.starts_with(path)
             ),
             "{error:?}"
         );
@@ -133,10 +134,11 @@ async fn uninspectable_destination_identity_is_not_treated_as_an_unrelated_file(
     assert!(
         matches!(
             error.downcast_ref::<IssueError>(),
-            Some(IssueError::Store(CertStoreError::Io {
-                file: StoreFile::Deployment,
+            Some(IssueError::Store(CertStoreError::Destination {
+                path,
+                stage: DeploymentStage::Prepare,
                 ..
-            }))
+            })) if path.file_name() == target.file_name()
         ),
         "{error}"
     );

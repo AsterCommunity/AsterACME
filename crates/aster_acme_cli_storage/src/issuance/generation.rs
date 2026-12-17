@@ -8,9 +8,7 @@ use crate::issuance::{
 use crate::issuance::{corrupt, file_error, io_error, read_private};
 use crate::issuance::{publication, removal};
 use crate::state_file::FileError;
-use aster_acme::storage::issuance::{
-    CertStoreError, StaleState, StoreEntry, StoreFile, StoreLimit,
-};
+use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreFile, StoreLimit};
 
 use std::path::Path;
 
@@ -31,8 +29,12 @@ impl CliIssueStore {
         let lease = self.lease(name).await?;
         let slot = self.slot(name);
         let account = account.clone();
+        let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
             let _provider_registry = provider_registry;
+            if !matches!(input, Initialization::New(_)) && !account.is_usable() {
+                return Err(inactive(selection(&slot)?.cert.account_name));
+            }
             if let Some(in_use) = recover_and_check_schedule(&slot, &input)? {
                 return Ok(RenewalPreparation::NotDue(Box::new(in_use)));
             }
@@ -55,7 +57,11 @@ impl CliIssueStore {
                 ))));
             }
             if generations.len() >= 1024 {
-                return Err(CertStoreError::Limit(StoreLimit::Generations).into());
+                return Err(CertStoreError::Limit {
+                    limit: StoreLimit::Generations,
+                    path: slot,
+                }
+                .into());
             }
             let operation_id = new_operation_id()?;
             let material = certificate::generate(&request.identifiers, request.key_algorithm)?;
@@ -68,22 +74,22 @@ impl CliIssueStore {
             )?;
             let generation = slot.join(record.generation_name());
             fs::create_dir(&generation)
-                .map_err(|_| io_error(StoreFile::Generation, "cannot create it"))?;
+                .map_err(|_| io_error(&generation, StoreFile::Generation, "cannot create it"))?;
             crate::state_file::prepare_directory(&generation)
-                .map_err(file_error(StoreFile::Generation))?;
+                .map_err(file_error(&generation, StoreFile::Generation))?;
             // Make the generation visible before writing private material. An interrupted
             // initialization is listed and fails closed on resume, never generates a new key.
             write_journal(&generation.join("operation.toml"), &record)?;
             write_material(&generation, &material)?;
             crate::state_file::sync_directory(&slot)
-                .map_err(|_| io_error(StoreFile::Catalog, "cannot sync a new generation"))?;
+                .map_err(|_| io_error(&slot, StoreFile::Catalog, "cannot sync a new generation"))?;
             write_journal(&generation.join("operation.toml"), &record)?;
             Ok(RenewalPreparation::Ready(Box::new(Session::new(
                 slot, generation, lease, record,
             ))))
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))?
+        .map_err(|_| crate::issuance::worker(&task_slot))?
     }
 }
 
@@ -107,17 +113,19 @@ fn recover_and_check_schedule(
     }
 }
 
+/// A renewal checks the account once it has read the definition naming it.
 fn validate_initialization(
     input: &Initialization,
     account: &AccountRecord,
 ) -> Result<(), IssueError> {
     match input {
         Initialization::New(request) => validate_request(request, account),
-        Initialization::Renewal(_) | Initialization::Scheduled { .. } if !account.is_usable() => {
-            Err(IssueError::from(CertStoreError::InactiveAccount))
-        }
         Initialization::Renewal(_) | Initialization::Scheduled { .. } => Ok(()),
     }
+}
+
+fn inactive(account: String) -> IssueError {
+    CertStoreError::InactiveAccount { account }.into()
 }
 
 /// Apply the renewal admission to the live `in_use` generation.
@@ -144,22 +152,35 @@ fn live_in_use(
     removal::ensure_idle(slot)?;
     let config = selection(slot)?;
     if config.cert.in_use.as_deref() != Some(expected_in_use) {
-        return Err(IssueError::from(CertStoreError::Stale(StaleState::InUse)));
+        return Err(IssueError::from(CertStoreError::Stale {
+            state: StaleState::InUse,
+            path: slot.join("cert.toml"),
+        }));
     }
     let records = read_generations(slot, &config.cert.name)?;
     let mut in_use = records
         .iter()
         .find(|record| record.operation_id == expected_in_use)
         .cloned()
-        .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::InUse)))?;
+        .ok_or_else(|| missing_in_use(slot))?;
     if in_use.unfinished() || !publication::NATIVE.matches(slot, &in_use)? {
         return Err(corrupt(
+            slot.join("cert.toml"),
             StoreFile::Configuration,
             "the in_use selection is inconsistent",
         ));
     }
     in_use.is_in_use = true;
     Ok((in_use, records))
+}
+
+/// `cert.toml` selects an `in_use` generation that is not on disk.
+fn missing_in_use(slot: &Path) -> IssueError {
+    CertStoreError::Missing {
+        file: StoreFile::Generation,
+        path: slot.to_path_buf(),
+    }
+    .into()
 }
 
 // Validate the live selection under the object lease before key generation.
@@ -170,11 +191,12 @@ fn prepare_initialization(
 ) -> Result<Option<aster_acme::issuance::RenewalPredecessor>, IssueError> {
     match input {
         Initialization::New(_) => {
-            crate::toml_file::durable_private_dir(slot).map_err(file_error(StoreFile::Catalog))?;
+            crate::toml_file::durable_private_dir(slot)
+                .map_err(file_error(&slot, StoreFile::Catalog))?;
         }
         Initialization::Renewal(_) | Initialization::Scheduled { .. } => {}
     }
-    crate::state_file::prepare_directory(slot).map_err(file_error(StoreFile::Catalog))?;
+    crate::state_file::prepare_directory(slot).map_err(file_error(&slot, StoreFile::Catalog))?;
     removal::ensure_idle(slot)?;
     let renewal_of = match input {
         Initialization::New(_) => None,
@@ -191,15 +213,20 @@ fn write_material(
     generation: &Path,
     material: &certificate::CertificateMaterial,
 ) -> Result<(), IssueError> {
-    atomic_write(&generation.join("private-key.pk8"), &material.key)
-        .map_err(|_| io_error(StoreFile::CertificateKey, "cannot persist the key"))?;
+    atomic_write(&generation.join("private-key.pk8"), &material.key).map_err(file_error(
+        generation.join("private-key.pk8"),
+        StoreFile::CertificateKey,
+    ))?;
     atomic_write(&generation.join("request.der"), &material.csr)
-        .map_err(|_| io_error(StoreFile::Csr, "cannot persist the CSR"))?;
+        .map_err(file_error(generation.join("request.der"), StoreFile::Csr))?;
     atomic_write(
         &generation.join("material.sha256"),
         material_digest(&material.key, &material.csr).as_bytes(),
     )
-    .map_err(|_| io_error(StoreFile::Manifest, "cannot persist the manifest"))?;
+    .map_err(file_error(
+        generation.join("material.sha256"),
+        StoreFile::Manifest,
+    ))?;
     Ok(())
 }
 
@@ -214,17 +241,22 @@ fn predecessor(
     let record = read_generations(slot, &config.cert.name)?
         .into_iter()
         .find(|record| record.operation_id == in_use)
-        .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::InUse)))?;
+        .ok_or_else(|| missing_in_use(slot))?;
     if Some(&record.account_url) != account.account_url.as_ref() {
-        return Err(IssueError::from(CertStoreError::Stale(
-            StaleState::RenewalPredecessor,
-        )));
+        return Err(corrupt(
+            slot.join(record.generation_name()).join("operation.toml"),
+            StoreFile::Journal,
+            "the in_use generation belongs to another account URL",
+        ));
     }
     let chain = read_private(
         &slot.join(record.generation_name()).join("fullchain.pem"),
         1024 * 1024,
     )
-    .map_err(file_error(StoreFile::Artifacts))?;
+    .map_err(file_error(
+        &slot.join(record.generation_name()).join("fullchain.pem"),
+        StoreFile::Artifacts,
+    ))?;
     let certificate_id = aster_acme::renewal::identifier_from_certificate(&chain)?;
     Ok(Some(aster_acme::issuance::RenewalPredecessor {
         retained_validation: record.retained_validation_requirements(),
@@ -258,7 +290,7 @@ impl Initialization {
 fn validate_request(request: &IssueRequest, account: &AccountRecord) -> Result<(), IssueError> {
     request.validate()?;
     if !account.is_usable() {
-        return Err(IssueError::from(CertStoreError::InactiveAccount));
+        return Err(inactive(request.account_name.clone()));
     }
     Ok(())
 }
@@ -277,10 +309,10 @@ fn initialize_definition(
                     return Err(IssueError::NameAlreadyExists(request.name.clone()));
                 }
                 Err(FileError::NotFound) => {}
-                Err(_) => {
-                    return Err(IssueError::from(CertStoreError::Unsafe {
-                        file: StoreFile::Configuration,
-                    }));
+                Err(error) => {
+                    return Err(
+                        file_error(slot.join("cert.toml"), StoreFile::Configuration)(error),
+                    );
                 }
             }
             if !read_generations(slot, &request.name)?.is_empty() {
@@ -319,6 +351,7 @@ fn initialize_definition(
                 || config.cert.directory != account.directory_url
             {
                 return Err(corrupt(
+                    slot.join("cert.toml"),
                     StoreFile::Configuration,
                     "the certificate definition does not match the selected account",
                 ));
@@ -328,6 +361,7 @@ fn initialize_definition(
                 .any(|record| config.cert.identity() != record.definition_identity())
             {
                 return Err(corrupt(
+                    slot.join("cert.toml"),
                     StoreFile::Configuration,
                     "saved generations do not match the certificate definition",
                 ));

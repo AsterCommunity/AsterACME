@@ -13,22 +13,23 @@ use std::{
 };
 
 pub(super) fn read(root: &Path, query: &IssueQuery) -> Result<Vec<IssueRecord>, IssueError> {
-    if query
+    if let Some(id) = query
         .operation_id
         .as_deref()
-        .is_some_and(|id| !valid_operation_id(id))
+        .filter(|id| !valid_operation_id(id))
     {
-        return Err(IssueError::from(CertStoreError::NotFound(
-            StoreEntry::Request,
-        )));
+        return Err(IssueError::from(CertStoreError::NotFound {
+            entry: StoreEntry::Request(id.escape_debug().to_string()),
+            path: root.to_path_buf(),
+        }));
     }
     if !root
         .try_exists()
-        .map_err(|_| io_error(StoreFile::Catalog, "cannot inspect the catalog"))?
+        .map_err(|_| io_error(root, StoreFile::Catalog, "cannot inspect the catalog"))?
     {
         return Ok(Vec::new());
     }
-    crate::state_file::ensure_directory(root).map_err(file_error(StoreFile::Catalog))?;
+    crate::state_file::ensure_directory(root).map_err(file_error(&root, StoreFile::Catalog))?;
     let slots = match &query.name {
         Some(name) => vec![root.join(name.as_str())],
         None => directories(root, 1024)?,
@@ -57,17 +58,19 @@ fn read_identity(
     if !managed_file_present(&slot.join("cert.toml"))? {
         return Ok(Vec::new());
     }
-    crate::state_file::ensure_directory(slot).map_err(file_error(StoreFile::Catalog))?;
+    crate::state_file::ensure_directory(slot).map_err(file_error(&slot, StoreFile::Catalog))?;
     let config = selection(slot)?;
     let name =
         CertificateName::new(slot.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
             corrupt(
+                slot,
                 StoreFile::Catalog,
                 "a certificate directory name is invalid",
             )
         })?)?;
     if config.cert.name != name {
         return Err(corrupt(
+            slot.join("cert.toml"),
             StoreFile::Configuration,
             "the saved name does not match its directory",
         ));
@@ -103,19 +106,24 @@ fn read_identity(
         }
         *scanned += 1;
         if *scanned > 4096 {
-            return Err(IssueError::from(CertStoreError::Limit(StoreLimit::Scan)));
+            return Err(IssueError::from(CertStoreError::Limit {
+                limit: StoreLimit::Scan,
+                path: slot.to_path_buf(),
+            }));
         }
         let mut record = read_journal(&path.join("operation.toml"))?;
         if record.name != name
             || path.file_name().and_then(|n| n.to_str()) != Some(record.generation_name().as_str())
         {
             return Err(corrupt(
+                path.join("operation.toml"),
                 StoreFile::Journal,
                 "the generation does not match the certificate definition",
             ));
         }
         if !seen.insert(record.operation_id.clone()) {
             return Err(corrupt(
+                path,
                 StoreFile::Generation,
                 "two generations share one operation ID",
             ));
@@ -130,9 +138,10 @@ fn read_identity(
             .iter()
             .any(|record| &record.operation_id == selected)
     {
-        return Err(IssueError::from(CertStoreError::NotFound(
-            StoreEntry::InUse,
-        )));
+        return Err(IssueError::from(CertStoreError::Missing {
+            file: StoreFile::Generation,
+            path: slot.to_path_buf(),
+        }));
     }
     Ok(query
         .view
@@ -145,16 +154,20 @@ fn read_identity(
 fn directories(root: &Path, limit: usize) -> Result<Vec<PathBuf>, IssueError> {
     let mut paths = Vec::new();
     for (index, entry) in fs::read_dir(root)
-        .map_err(|_| io_error(StoreFile::Catalog, "cannot enumerate entries"))?
+        .map_err(|_| io_error(root, StoreFile::Catalog, "cannot enumerate entries"))?
         .enumerate()
     {
         if index >= limit {
-            return Err(IssueError::from(CertStoreError::Limit(StoreLimit::Scan)));
+            return Err(IssueError::from(CertStoreError::Limit {
+                limit: StoreLimit::Scan,
+                path: root.to_path_buf(),
+            }));
         }
-        let entry = entry.map_err(|_| corrupt(StoreFile::Catalog, "an entry name is invalid"))?;
+        let entry =
+            entry.map_err(|_| corrupt(root, StoreFile::Catalog, "an entry name is invalid"))?;
         if entry
             .file_type()
-            .map_err(|_| io_error(StoreFile::Catalog, "cannot inspect an entry"))?
+            .map_err(|_| io_error(root, StoreFile::Catalog, "cannot inspect an entry"))?
             .is_dir()
         {
             paths.push(entry.path());

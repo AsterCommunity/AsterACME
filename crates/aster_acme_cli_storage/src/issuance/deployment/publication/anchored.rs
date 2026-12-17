@@ -1,10 +1,9 @@
 //! Unix publication stays relative to opened directories, never reopens by path.
-use crate::issuance::IssueError;
 use crate::issuance::deployment::publication::{
     ExpectedFile, inspect_destination, parent, path_error, verify_contents,
 };
+use aster_acme::storage::issuance::CertStoreError;
 use aster_acme::storage::issuance::DeploymentStage;
-use aster_acme::storage::issuance::{CertStoreError, StaleState};
 use rustix::fs::{AtFlags, Mode, OFlags, fstat, open, openat, renameat, statat, unlinkat};
 use std::{
     ffi::OsString,
@@ -30,7 +29,11 @@ pub(super) struct Published {
 }
 
 impl Published {
-    pub(super) fn verify(&self, path: &Path, expected: &ExpectedFile) -> Result<(), IssueError> {
+    pub(super) fn verify(
+        &self,
+        path: &Path,
+        expected: &ExpectedFile,
+    ) -> Result<(), CertStoreError> {
         self.check_identity(path)?;
         // Retain the staged read/write handle so requested mode 000 or write-only
         // permissions do not prevent readback. The pathname must still identify it.
@@ -44,7 +47,7 @@ impl Published {
         self.check_identity(path)
     }
 
-    fn check_identity(&self, path: &Path) -> Result<(), IssueError> {
+    fn check_identity(&self, path: &Path) -> Result<(), CertStoreError> {
         inspect_destination(path)
             .map_err(|error| path_error(DeploymentStage::Verify, path, &error))?;
         let parent_metadata = fs::metadata(parent(path)?)
@@ -54,9 +57,11 @@ impl Published {
             .metadata()
             .map_err(|error| path_error(DeploymentStage::Verify, path, &error))?;
         if (parent_metadata.dev(), parent_metadata.ino()) != (opened.dev(), opened.ino()) {
-            return Err(IssueError::from(CertStoreError::Stale(
-                StaleState::DeploymentDestination,
-            )));
+            return Err(path_error(
+                DeploymentStage::Verify,
+                path,
+                &"the parent directory was replaced",
+            ));
         }
         let stat = statat(
             &self.directory,
@@ -78,7 +83,7 @@ impl Published {
 }
 
 impl Temporary {
-    pub(super) fn create(path: &Path) -> Result<Self, IssueError> {
+    pub(super) fn create(path: &Path) -> Result<Self, CertStoreError> {
         // Initial resolution requires trusted ancestors, as before. Open only
         // the final directory: the kernel needs search permission on ancestors,
         // not read permission. O_NOFOLLOW rejects replacement of the final
@@ -94,10 +99,14 @@ impl Temporary {
             .map_err(io::Error::from)
             .map_err(|error| path_error(DeploymentStage::Prepare, path, &error))?,
         );
-        let name = OsString::from(format!(
-            ".aster-acme-deploy-{}",
-            crate::issuance::new_operation_id()?
-        ));
+        let random = crate::issuance::new_operation_id().map_err(|_| {
+            path_error(
+                DeploymentStage::Prepare,
+                path,
+                &"cannot generate a temporary file name",
+            )
+        })?;
+        let name = OsString::from(format!(".aster-acme-deploy-{random}"));
         let file = File::from(
             openat(
                 &directory,
@@ -114,11 +123,7 @@ impl Temporary {
             name,
             destination: path
                 .file_name()
-                .ok_or_else(|| {
-                    IssueError::from(CertStoreError::InvalidDeployment(
-                        "deployment destination has no filename".into(),
-                    ))
-                })?
+                .ok_or_else(|| path_error(DeploymentStage::Prepare, path, &"names no file"))?
                 .into(),
             committed: false,
         })
@@ -131,7 +136,7 @@ impl Temporary {
         &mut self.file
     }
 
-    pub(super) fn inspect(&self, path: &Path) -> Result<(), IssueError> {
+    pub(super) fn inspect(&self, path: &Path) -> Result<(), CertStoreError> {
         // Rechecking the configured path catches visible replacements early;
         // security comes from the retained descriptor, not this path check.
         inspect_destination(path)?;
@@ -142,9 +147,11 @@ impl Temporary {
             .metadata()
             .map_err(|error| path_error(DeploymentStage::Prepare, path, &error))?;
         if (current.dev(), current.ino()) != (opened.dev(), opened.ino()) {
-            return Err(IssueError::from(CertStoreError::Stale(
-                StaleState::DeploymentDestination,
-            )));
+            return Err(path_error(
+                DeploymentStage::Prepare,
+                path,
+                &"the parent directory was replaced",
+            ));
         }
         match statat(
             &self.directory,
@@ -152,15 +159,17 @@ impl Temporary {
             AtFlags::SYMLINK_NOFOLLOW,
         ) {
             Ok(stat) if rustix::fs::FileType::from_raw_mode(stat.st_mode).is_file() => Ok(()),
-            Ok(_) => Err(IssueError::from(CertStoreError::InvalidDeployment(
-                "deployment destination is not a regular file".into(),
-            ))),
+            Ok(_) => Err(path_error(
+                DeploymentStage::Prepare,
+                path,
+                &"not a regular file",
+            )),
             Err(rustix::io::Errno::NOENT) => Ok(()),
             Err(error) => Err(path_error(DeploymentStage::Prepare, path, &error)),
         }
     }
 
-    pub(super) fn persist(mut self, path: &Path) -> Result<Published, IssueError> {
+    pub(super) fn persist(mut self, path: &Path) -> Result<Published, CertStoreError> {
         let directory = self
             .directory
             .try_clone()

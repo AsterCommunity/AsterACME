@@ -11,8 +11,9 @@ async fn inactive_account_is_rejected_before_any_generation_is_written() {
     let error = fixture.store.create(&request(), &account).await.err();
     assert!(
         matches!(
-            error,
-            Some(IssueError::Store(CertStoreError::InactiveAccount))
+            &error,
+            Some(IssueError::Store(CertStoreError::InactiveAccount { account }))
+                if *account == request().account_name
         ),
         "{error:?}"
     );
@@ -45,10 +46,11 @@ async fn an_unknown_operation_is_not_found_rather_than_a_storage_fault() {
         .err();
     assert!(
         matches!(
-            error,
-            Some(IssueError::Store(CertStoreError::NotFound(
-                StoreEntry::Request
-            )))
+            &error,
+            Some(IssueError::Store(CertStoreError::NotFound {
+                entry: StoreEntry::Request(operation),
+                path,
+            })) if *operation == "A".repeat(43) && *path == fixture.store.slot(&record.name)
         ),
         "{error:?}"
     );
@@ -92,11 +94,12 @@ async fn a_session_holds_the_certificate_lease_and_an_unusable_lock_is_a_store_e
     let error = fixture.store.create(&blocked, &fixture.account).await.err();
     assert!(
         matches!(
-            error,
+            &error,
             Some(IssueError::Store(CertStoreError::Io {
                 file: StoreFile::Lock,
+                path,
                 ..
-            }))
+            })) if *path == lock
         ),
         "{error:?}"
     );
@@ -131,11 +134,12 @@ async fn a_saved_chain_that_fails_its_checks_is_corrupt_artifacts() {
         .err();
     assert!(
         matches!(
-            error,
+            &error,
             Some(IssueError::Store(CertStoreError::Corrupt {
                 file: StoreFile::Artifacts,
+                path,
                 ..
-            }))
+            })) if *path == generation.join("fullchain.pem")
         ),
         "{error:?}"
     );

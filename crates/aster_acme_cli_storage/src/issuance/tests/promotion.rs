@@ -178,7 +178,10 @@ async fn no_predecessor_generation_cannot_promote_over_a_later_selected_certific
             .complete(&attempted, leaf.as_bytes())
             .await
             .unwrap_err(),
-        IssueError::Store(CertStoreError::Stale(StaleState::InUse))
+        IssueError::Store(CertStoreError::Stale {
+            state: StaleState::InUse,
+            path,
+        }) if path.ends_with("cert.toml")
     ));
     assert_eq!(
         selection(&fixture.temp.path().join("certs").join(stale.name.as_str()))

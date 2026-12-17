@@ -4,7 +4,23 @@ use crate::issuance::{
     DeploymentDefinition, DeploymentPermissions, DeploymentTarget, selection, write_selection,
 };
 use aster_acme::deployment::DeploymentPhase;
+use aster_acme::issuance::IssueError;
+use aster_acme::storage::issuance::{CertStoreError, DeploymentStage, StaleState};
+use std::path::Path;
 use time::OffsetDateTime;
+
+/// A concurrent change is reported as stale state at the certificate's `cert.toml`.
+fn stale<T: std::fmt::Debug>(
+    result: Result<T, IssueError>,
+    expected: StaleState,
+    slot: &Path,
+) -> bool {
+    matches!(
+        result,
+        Err(IssueError::Store(CertStoreError::Stale { state, path }))
+            if state == expected && path == slot.join("cert.toml")
+    )
+}
 
 #[tokio::test]
 async fn retry_updates_reject_changed_binding_and_selection_without_overwriting_disk() {
@@ -40,11 +56,13 @@ async fn retry_updates_reject_changed_binding_and_selection_without_overwriting_
                 .unwrap();
             let slot = f.store.slot(&current.name);
             let mut config = selection(&slot).unwrap();
-            if changed_selection {
+            let expected = if changed_selection {
                 config.cert.in_use = None;
+                StaleState::InUse
             } else {
                 config.cert.deployments[0].last_error = Some("new observation".into());
-            }
+                StaleState::DeploymentCheckpoint
+            };
             write_selection(&slot, &config).unwrap();
             let before = std::fs::read(slot.join("cert.toml")).unwrap();
             let result = if scheduling {
@@ -59,10 +77,47 @@ async fn retry_updates_reject_changed_binding_and_selection_without_overwriting_
                     )
                     .await
             };
-            assert!(result.is_err());
+            assert!(stale(result, expected, &slot), "{expected:?}");
             assert_eq!(std::fs::read(slot.join("cert.toml")).unwrap(), before);
         }
     }
+}
+
+#[tokio::test]
+async fn a_binding_removed_during_execution_is_stale_and_not_recreated() {
+    let f = fixture().await;
+    let current = completed_generation(&f).await;
+    let target = f.temp.path().join("deployment");
+    std::fs::create_dir(&target).unwrap();
+    let binding = f
+        .store
+        .add_deployment(
+            &current.name,
+            DeploymentDefinition {
+                permissions: DeploymentPermissions::default(),
+                name: Some("service".into()),
+                target: DeploymentTarget::Directory { path: target },
+                reload_command: vec![],
+                timeout_seconds: 1,
+                max_retries: 0,
+            },
+        )
+        .await
+        .unwrap();
+    let mut session = f
+        .store
+        .open_deployment(&current.name, &binding.id, None)
+        .await
+        .unwrap();
+    let slot = f.store.slot(&current.name);
+    let mut config = selection(&slot).unwrap();
+    config.cert.deployments.clear();
+    write_selection(&slot, &config).unwrap();
+    let result = session
+        .save_state(DeploymentPhase::PublicationComplete, 0, None)
+        .await;
+    assert!(stale(result, StaleState::DeploymentBinding, &slot));
+    assert_eq!(selection(&slot).unwrap().cert.deployments, Vec::new());
 }
 
 #[tokio::test]
@@ -97,13 +152,12 @@ async fn retry_checkpoint_cannot_attribute_an_old_attempt_to_the_current_generat
         .await
         .unwrap();
     let before = std::fs::read(slot.join("cert.toml")).unwrap();
-    assert!(
-        session
-            .schedule_retry(OffsetDateTime::now_utc())
-            .await
-            .is_err()
-    );
-    assert!(
+    assert!(stale(
+        session.schedule_retry(OffsetDateTime::now_utc()).await,
+        StaleState::DeploymentCheckpoint,
+        &slot
+    ));
+    assert!(stale(
         session
             .record_failure(
                 DeploymentPhase::ReloadFailed,
@@ -111,9 +165,10 @@ async fn retry_checkpoint_cannot_attribute_an_old_attempt_to_the_current_generat
                 "old attempt".into(),
                 OffsetDateTime::now_utc()
             )
-            .await
-            .is_err()
-    );
+            .await,
+        StaleState::DeploymentCheckpoint,
+        &slot
+    ));
     assert_eq!(std::fs::read(slot.join("cert.toml")).unwrap(), before);
 }
 
@@ -241,11 +296,17 @@ async fn unavailable_existing_destination_blocks_configuration_and_execution_unt
         .store
         .add_deployment(&current.name, definition("new", available.clone()))
         .await
-        .unwrap_err()
-        .to_string();
+        .unwrap_err();
     assert!(
-        error.contains("cannot prove deployment ownership") && error.contains("existing"),
-        "{error}"
+        matches!(
+            &error,
+            IssueError::Store(CertStoreError::Destination {
+                path,
+                stage: DeploymentStage::Prepare,
+                ..
+            }) if *path == existing
+        ),
+        "{error:?}"
     );
     assert_eq!(std::fs::read(slot.join("cert.toml")).unwrap(), before);
     assert!(std::fs::read_dir(&available).unwrap().next().is_none());
@@ -255,15 +316,17 @@ async fn unavailable_existing_destination_blocks_configuration_and_execution_unt
         .await
         .unwrap();
     std::fs::remove_dir(&existing).unwrap();
-    assert!(
+    assert!(matches!(
         f.store
             .open_deployment(&current.name, "new", None)
             .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("cannot prove deployment ownership")
-    );
+            .err(),
+        Some(IssueError::Store(CertStoreError::Destination {
+            path,
+            stage: DeploymentStage::Prepare,
+            ..
+        })) if path == existing
+    ));
     assert!(std::fs::read_dir(&available).unwrap().next().is_none());
     std::fs::create_dir(&existing).unwrap();
     let session = f
@@ -302,7 +365,16 @@ async fn canonical_ancestor_alias_cannot_claim_an_existing_deployment() {
         if index == 0 {
             result.unwrap();
         } else {
-            assert!(result.unwrap_err().to_string().contains("conflicts"));
+            let error = result.unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    IssueError::Store(CertStoreError::InvalidDeployment { deployment, detail })
+                        if deployment == "service-1"
+                            && detail.contains("deployment 'service-0'")
+                ),
+                "{error:?}"
+            );
         }
     }
 }

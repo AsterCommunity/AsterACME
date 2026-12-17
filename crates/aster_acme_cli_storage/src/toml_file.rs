@@ -139,11 +139,12 @@ pub(crate) fn round(file: &File, mode: LockMode) -> Result<Round, LockError> {
 
 /// Contention through the lock timeout is a lease wait that never counts as a
 /// failed attempt; an unusable lock file is a storage failure.
-pub(crate) fn lease_error(error: LockError, kind: LeaseKind) -> IssueError {
+pub(crate) fn lease_error(error: LockError, path: &Path, kind: LeaseKind) -> IssueError {
     match error {
         LockError::Busy => IssueError::LeaseUnavailable(kind),
         LockError::Io => CertStoreError::Io {
             file: StoreFile::Lock,
+            path: path.to_path_buf(),
             detail: "cannot open or lock the lock file",
         }
         .into(),

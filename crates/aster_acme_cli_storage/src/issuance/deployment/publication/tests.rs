@@ -1,17 +1,14 @@
 //! Complete-set preparation, failure cleanup and explicit commit/retry boundaries.
 use crate::issuance::deployment::publication::*;
 use aster_acme::issuance::IssueError;
-use aster_acme::storage::issuance::{CertStoreError, StaleState};
+use aster_acme::storage::issuance::CertStoreError;
 
 /// Unwrap a partial-set failure into its completed paths and the store cause.
 fn partial(error: IssueError) -> (Vec<PathBuf>, CertStoreError) {
     let IssueError::Store(CertStoreError::PartialDeployment { completed, cause }) = error else {
         panic!("expected a partial deployment, got {error:?}");
     };
-    let IssueError::Store(cause) = *cause else {
-        panic!("expected a store cause, got {cause:?}");
-    };
-    (completed, cause)
+    (completed, *cause)
 }
 
 const FILES: [&str; 4] = ["fullchain.pem", "cert.pem", "ca.pem", "private-key.pem"];
@@ -77,6 +74,7 @@ fn preparation_keeps_live_files_unchanged_until_explicit_commit_and_drop_cleans_
     let bytes = artifacts();
     for commit in [false, true] {
         let prepared = PreparedPublication::prepare(
+            "web",
             &DeploymentTarget::Directory {
                 path: root.path().into(),
             },
@@ -133,7 +131,7 @@ fn late_preparation_errors_preserve_live_files_and_clean_all_prepared_files() {
                 })
                 .into();
             let mut calls = 0;
-            let result = stage_all(files, |file| {
+            let result = stage_all("web", files, |file| {
                 calls += 1;
                 let temporary = stage_file(file)?;
                 if calls == 4 {
@@ -147,13 +145,11 @@ fn late_preparation_errors_preserve_live_files_and_clean_all_prepared_files() {
             });
             let error = result.err().unwrap();
             assert_eq!(calls, 4);
-            let aster_acme::issuance::IssueError::Store(
-                aster_acme::storage::issuance::CertStoreError::Destination {
-                    path,
-                    stage: failed,
-                    ..
-                },
-            ) = error
+            let aster_acme::storage::issuance::CertStoreError::Destination {
+                path,
+                stage: failed,
+                ..
+            } = error
             else {
                 panic!("expected a destination failure, got {error:?}");
             };
@@ -177,6 +173,7 @@ fn changed_destination_is_rejected_before_committing_any_prepared_file() {
     let root = tempfile::tempdir().unwrap();
     old_files(root.path());
     let prepared = PreparedPublication::prepare(
+        "web",
         &DeploymentTarget::Directory {
             path: root.path().into(),
         },
@@ -202,6 +199,7 @@ fn symlink_created_during_preparation_is_not_replaced_or_followed() {
     let root = tempfile::tempdir().unwrap();
     old_files(root.path());
     let prepared = PreparedPublication::prepare(
+        "web",
         &DeploymentTarget::Directory {
             path: root.path().into(),
         },
@@ -228,9 +226,13 @@ fn commit_failure_can_leave_a_partial_set_but_releases_staging_and_explicit_retr
     let target = DeploymentTarget::Directory {
         path: root.path().into(),
     };
-    let prepared =
-        PreparedPublication::prepare(&target, &artifacts(), &DeploymentPermissions::default())
-            .unwrap();
+    let prepared = PreparedPublication::prepare(
+        "web",
+        &target,
+        &artifacts(),
+        &DeploymentPermissions::default(),
+    )
+    .unwrap();
     // Remove a later staged file to produce a real persist failure after the first replacement.
     fs::remove_file(staged_path(
         root.path(),
@@ -251,10 +253,15 @@ fn commit_failure_can_leave_a_partial_set_but_releases_staging_and_explicit_retr
         assert_eq!(fs::read(root.path().join(file)).unwrap(), b"old");
     }
     assert_no_temporaries(root.path());
-    PreparedPublication::prepare(&target, &artifacts(), &DeploymentPermissions::default())
-        .unwrap()
-        .commit()
-        .unwrap();
+    PreparedPublication::prepare(
+        "web",
+        &target,
+        &artifacts(),
+        &DeploymentPermissions::default(),
+    )
+    .unwrap()
+    .commit()
+    .unwrap();
     assert_eq!(
         fs::read(root.path().join("private-key.pem")).unwrap(),
         b"new-key"
@@ -272,6 +279,7 @@ fn post_commit_verification_rejects_changed_missing_and_replaced_files() {
     for fault in faults {
         let root = tempfile::tempdir().unwrap();
         let prepared = PreparedPublication::prepare(
+            "web",
             &DeploymentTarget::Directory {
                 path: root.path().into(),
             },
@@ -318,6 +326,7 @@ fn post_commit_verification_rejects_permissions_and_link_replacements() {
     for link in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let prepared = PreparedPublication::prepare(
+            "web",
             &DeploymentTarget::Directory {
                 path: root.path().into(),
             },
@@ -356,6 +365,7 @@ fn configured_permissions_are_applied_to_staged_files_before_commit() {
         (Some(0), Some(0o600)),
     ] {
         let prepared = PreparedPublication::prepare(
+            "web",
             &DeploymentTarget::Directory {
                 path: root.path().into(),
             },
@@ -405,10 +415,16 @@ fn empty_duplicate_relative_destinations_and_invalid_modes_fail_before_staging()
                 mode: None,
             })
             .collect();
-        assert!(stage_all(files, |_| panic!("invalid plan must not stage files")).is_err());
+        assert!(
+            stage_all("web", files, |_| panic!(
+                "invalid plan must not stage files"
+            ))
+            .is_err()
+        );
     }
     assert!(
         PreparedPublication::prepare(
+            "web",
             &DeploymentTarget::Directory {
                 path: root.path().into()
             },
@@ -436,6 +452,7 @@ fn renamed_parent_never_redirects_commit_or_cleanup_to_a_replacement() {
         old_files(&target);
         old_files(&unrelated);
         let prepared = PreparedPublication::prepare(
+            "web",
             &DeploymentTarget::Directory {
                 path: target.clone(),
             },
@@ -507,6 +524,7 @@ fn ancestors_need_search_permission_but_not_directory_read_permission() {
     fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o111)).unwrap();
     let _restore = Restore(ancestor);
     PreparedPublication::prepare(
+        "web",
         &DeploymentTarget::Directory {
             path: target.clone(),
         },
@@ -530,6 +548,7 @@ fn readback_retains_requested_zero_and_write_only_modes() {
     for mode in [0, 0o200, 0o600, 0o777] {
         let root = tempfile::tempdir().unwrap();
         PreparedPublication::prepare(
+            "web",
             &DeploymentTarget::Directory {
                 path: root.path().into(),
             },
@@ -563,6 +582,7 @@ fn post_commit_verification_detects_parent_renames_without_touching_replacement_
     let moved = root.path().join("moved");
     fs::create_dir(&target).unwrap();
     let prepared = PreparedPublication::prepare(
+        "web",
         &DeploymentTarget::Directory {
             path: target.clone(),
         },
@@ -583,8 +603,12 @@ fn post_commit_verification_detects_parent_renames_without_touching_replacement_
     let (_, cause) = partial(error);
     assert!(
         matches!(
-            cause,
-            CertStoreError::Stale(StaleState::DeploymentDestination)
+            &cause,
+            CertStoreError::Destination {
+                path,
+                stage: aster_acme::storage::issuance::DeploymentStage::Verify,
+                detail,
+            } if path.starts_with(&target) && detail == "the parent directory was replaced"
         ),
         "{cause:?}"
     );

@@ -4,10 +4,10 @@ use crate::issuance::{
     publication, read_generations, read_journal, read_private, selection, write_journal,
     write_selection,
 };
-use crate::issuance::{corrupt, file_error, io_error};
+use crate::issuance::{corrupt, file_error};
 use aster_acme::issuance::RenewalRetryState;
 use aster_acme::storage::issuance::IssueSession;
-use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreEntry, StoreFile};
+use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreFile};
 use async_trait::async_trait;
 use std::path::Path;
 
@@ -39,7 +39,7 @@ impl IssueSession for Session {
             Ok::<_, IssueError>(record)
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))??;
+        .map_err(|_| crate::issuance::worker(&self.generation))??;
         self.verify_identity(&record)?;
         Ok(record)
     }
@@ -56,7 +56,7 @@ impl IssueSession for Session {
             write_journal(&generation.join("operation.toml"), &record)
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))?
+        .map_err(|_| crate::issuance::worker(&self.generation))?
     }
 
     async fn record_renewal_failure(
@@ -64,10 +64,13 @@ impl IssueSession for Session {
         retry_evidence: aster_acme::renewal::admission::RenewalFailure,
     ) -> Result<RenewalRetryState, IssueError> {
         let child = self.record().await?;
-        let predecessor = child
-            .renewal_of
-            .as_ref()
-            .ok_or_else(|| corrupt(StoreFile::Journal, "the failed operation is not a renewal"))?;
+        let predecessor = child.renewal_of.as_ref().ok_or_else(|| {
+            corrupt(
+                self.generation.join("operation.toml"),
+                StoreFile::Journal,
+                "the failed operation is not a renewal",
+            )
+        })?;
         let expected_in_use = predecessor.operation_id.clone();
         let slot = self.slot.clone();
         let name = child.name.clone();
@@ -78,22 +81,27 @@ impl IssueSession for Session {
             let _lease = lease;
             let config = selection(&slot)?;
             if config.cert.in_use.as_deref() != Some(expected_in_use.as_str()) {
-                return Err(IssueError::from(CertStoreError::Stale(
-                    StaleState::RenewalPredecessor,
-                )));
+                return Err(IssueError::from(CertStoreError::Stale {
+                    state: StaleState::RenewalPredecessor,
+                    path: slot.join("cert.toml"),
+                }));
             }
             let predecessor = read_generations(&slot, &name)?
                 .into_iter()
                 .find(|record| record.operation_id == expected_in_use)
                 .ok_or_else(|| {
-                    IssueError::from(CertStoreError::Stale(StaleState::RenewalPredecessor))
+                    IssueError::from(CertStoreError::Stale {
+                        state: StaleState::RenewalPredecessor,
+                        path: slot.clone(),
+                    })
                 })?;
             let generation = slot.join(predecessor.generation_name());
             let mut previous = read_journal(&generation.join("operation.toml"))?;
             if previous.operation_id != expected_in_use || previous.name != name {
-                return Err(IssueError::from(CertStoreError::Stale(
-                    StaleState::RenewalPredecessor,
-                )));
+                return Err(IssueError::from(CertStoreError::Stale {
+                    state: StaleState::RenewalPredecessor,
+                    path: generation.join("operation.toml"),
+                }));
             }
             let state = RenewalRetryState::after_failure(
                 previous.renewal_retry.as_ref(),
@@ -106,7 +114,7 @@ impl IssueSession for Session {
             Ok(state)
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))?
+        .map_err(|_| crate::issuance::worker(&self.generation))?
     }
 
     async fn csr(&self) -> Result<Vec<u8>, IssueError> {
@@ -119,10 +127,10 @@ impl IssueSession for Session {
             let _lease = lease;
             check_material(&generation, &record)?;
             read_private(&generation.join("request.der"), 64 * 1024)
-                .map_err(file_error(StoreFile::Csr))
+                .map_err(file_error(&generation.join("request.der"), StoreFile::Csr))
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))?
+        .map_err(|_| crate::issuance::worker(&self.generation))?
     }
 
     async fn certificate_key(&self) -> Result<Vec<u8>, IssueError> {
@@ -134,11 +142,13 @@ impl IssueSession for Session {
             let _permit = permit;
             let _lease = lease;
             check_material(&generation, &record)?;
-            read_private(&generation.join("private-key.pk8"), 64 * 1024)
-                .map_err(file_error(StoreFile::CertificateKey))
+            read_private(&generation.join("private-key.pk8"), 64 * 1024).map_err(file_error(
+                &generation.join("private-key.pk8"),
+                StoreFile::CertificateKey,
+            ))
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))?
+        .map_err(|_| crate::issuance::worker(&self.generation))?
     }
 
     async fn complete(
@@ -159,7 +169,7 @@ impl IssueSession for Session {
             complete_generation(&slot, &generation, record, &chain)
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))?
+        .map_err(|_| crate::issuance::worker(&self.generation))?
     }
 }
 
@@ -178,23 +188,25 @@ fn complete_generation(
         return Ok(committed);
     }
     let key = zeroize::Zeroizing::new(
-        read_private(&generation.join("private-key.pk8"), 64 * 1024).map_err(|_| {
-            IssueError::from(CertStoreError::Missing {
-                file: StoreFile::CertificateKey,
-            })
-        })?,
+        read_private(&generation.join("private-key.pk8"), 64 * 1024).map_err(file_error(
+            generation.join("private-key.pk8"),
+            StoreFile::CertificateKey,
+        ))?,
     );
-    let leaf_not_after = certificate::validate(chain, &key, &record.identifiers)
-        .map_err(crate::issuance::artifact_check)?;
-    let identity = aster_acme::issuance::chain::chain_identity(chain)
-        .map_err(crate::issuance::artifact_check)?;
+    let leaf_not_after = certificate::validate(chain, &key, &record.identifiers).map_err(
+        crate::issuance::artifact_check(&generation.join("fullchain.pem")),
+    )?;
+    let identity = aster_acme::issuance::chain::chain_identity(chain).map_err(
+        crate::issuance::artifact_check(&generation.join("fullchain.pem")),
+    )?;
     if record
         .selected_chain
         .as_ref()
         .is_some_and(|saved| saved != &identity)
     {
         return Err(corrupt(
-            StoreFile::Artifacts,
+            generation.join("operation.toml"),
+            StoreFile::Journal,
             "the selected chain does not match the certificate",
         ));
     }
@@ -210,12 +222,14 @@ fn complete_generation(
         .is_none_or(|plan| plan.not_after != leaf_not_after)
     {
         return Err(corrupt(
+            generation.join("operation.toml"),
             StoreFile::Journal,
             "the renewal plan expiry does not match the certificate",
         ));
     }
     if !matches!(record.phase, IssuancePhase::Completed) {
         return Err(corrupt(
+            generation.join("operation.toml"),
             StoreFile::Journal,
             "an incomplete generation cannot be promoted",
         ));
@@ -228,7 +242,10 @@ fn complete_generation(
             .map(|previous| previous.operation_id.as_str())
         && config.cert.in_use.as_deref() != Some(record.operation_id.as_str())
     {
-        return Err(IssueError::from(CertStoreError::Stale(StaleState::InUse)));
+        return Err(IssueError::from(CertStoreError::Stale {
+            state: StaleState::InUse,
+            path: slot.join("cert.toml"),
+        }));
     }
     persist_generation_artifacts(generation, chain, &key)?;
     promote_generation(slot, generation, &mut record)?;
@@ -240,7 +257,9 @@ fn persist_generation_artifacts(
     chain: &[u8],
     key: &[u8],
 ) -> Result<(), IssueError> {
-    let artifacts = certificate::artifacts(chain, key).map_err(crate::issuance::artifact_check)?;
+    let artifacts = certificate::artifacts(chain, key).map_err(crate::issuance::artifact_check(
+        &generation.join("fullchain.pem"),
+    ))?;
     for (name, bytes) in [
         ("fullchain.pem", chain),
         ("cert.pem", artifacts.certificate.as_bytes()),
@@ -248,7 +267,7 @@ fn persist_generation_artifacts(
         ("private-key.pem", artifacts.private_key.as_bytes()),
     ] {
         atomic_write(&generation.join(name), bytes)
-            .map_err(|_| io_error(StoreFile::Artifacts, "cannot persist the artifact set"))?;
+            .map_err(file_error(generation.join(name), StoreFile::Artifacts))?;
     }
     Ok(())
 }
@@ -298,7 +317,12 @@ pub(super) fn recover_catalog_download(slot: &Path) -> Result<(), IssueError> {
     let mut committed = read_generations(slot, &config.cert.name)?
         .into_iter()
         .find(|record| &record.operation_id == id)
-        .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::InUse)))?;
+        .ok_or_else(|| {
+            IssueError::from(CertStoreError::Missing {
+                file: StoreFile::Generation,
+                path: slot.to_path_buf(),
+            })
+        })?;
     if committed.phase == IssuancePhase::Downloading {
         let generation = slot.join(committed.generation_name());
         recover_committed_download(slot, &generation, &mut committed)?;
@@ -323,6 +347,7 @@ pub(super) fn recover_committed_download(
         || config.cert.identity() != committed.definition_identity()
     {
         return Err(corrupt(
+            generation.join("operation.toml"),
             StoreFile::Journal,
             "the committed generation does not match its journal",
         ));
@@ -331,6 +356,7 @@ pub(super) fn recover_committed_download(
     publication::recover_selection(slot)?;
     if !publication::NATIVE.matches(slot, &committed)? {
         return Err(corrupt(
+            slot.join("in_use"),
             StoreFile::View,
             "the in_use view does not match its generation",
         ));
@@ -340,6 +366,7 @@ pub(super) fn recover_committed_download(
         IssuancePhase::Downloading | IssuancePhase::Completed
     ) {
         return Err(corrupt(
+            slot.join("cert.toml"),
             StoreFile::Configuration,
             "in_use names an incomplete generation",
         ));
@@ -360,22 +387,29 @@ pub(super) fn validate_generation_artifacts(
         IssuancePhase::Downloading | IssuancePhase::Completed
     ) {
         return Err(corrupt(
-            StoreFile::Configuration,
+            generation.join("operation.toml"),
+            StoreFile::Journal,
             "in_use names a generation outside publication",
         ));
     }
     check_material(generation, record)?;
     let key = zeroize::Zeroizing::new(
-        read_private(&generation.join("private-key.pk8"), 64 * 1024)
-            .map_err(file_error(StoreFile::CertificateKey))?,
+        read_private(&generation.join("private-key.pk8"), 64 * 1024).map_err(file_error(
+            &generation.join("private-key.pk8"),
+            StoreFile::CertificateKey,
+        ))?,
     );
-    let chain = read_private(&generation.join("fullchain.pem"), 1024 * 1024)
-        .map_err(file_error(StoreFile::Artifacts))?;
+    let chain = read_private(&generation.join("fullchain.pem"), 1024 * 1024).map_err(
+        file_error(&generation.join("fullchain.pem"), StoreFile::Artifacts),
+    )?;
     let not_after = certificate::validate_integrity(&chain, &key, &record.identifiers)
-        .map_err(crate::issuance::artifact_check)?
+        .map_err(crate::issuance::artifact_check(
+            &generation.join("fullchain.pem"),
+        ))?
         .not_after;
-    let identity = aster_acme::issuance::chain::chain_identity(&chain)
-        .map_err(crate::issuance::artifact_check)?;
+    let identity = aster_acme::issuance::chain::chain_identity(&chain).map_err(
+        crate::issuance::artifact_check(&generation.join("fullchain.pem")),
+    )?;
     if record
         .selected_chain
         .as_ref()
@@ -383,6 +417,7 @@ pub(super) fn validate_generation_artifacts(
         || (record.selected_chain.is_none() && matches!(record.phase, IssuancePhase::Downloading))
     {
         return Err(corrupt(
+            generation.join("fullchain.pem"),
             StoreFile::Artifacts,
             "the chain does not match the journal",
         ));
@@ -393,12 +428,14 @@ pub(super) fn validate_generation_artifacts(
         .is_none_or(|plan| plan.not_after != not_after)
     {
         return Err(corrupt(
+            generation.join("operation.toml"),
             StoreFile::Journal,
             "the renewal plan is inconsistent",
         ));
     }
-    let artifacts =
-        certificate::artifacts(&chain, &key).map_err(crate::issuance::artifact_check)?;
+    let artifacts = certificate::artifacts(&chain, &key).map_err(
+        crate::issuance::artifact_check(&generation.join("fullchain.pem")),
+    )?;
     for (name, expected) in [
         ("cert.pem", artifacts.certificate.as_bytes()),
         ("ca.pem", artifacts.ca_chain.as_bytes()),
@@ -406,10 +443,11 @@ pub(super) fn validate_generation_artifacts(
     ] {
         let actual = zeroize::Zeroizing::new(
             read_private(&generation.join(name), 1024 * 1024)
-                .map_err(file_error(StoreFile::Artifacts))?,
+                .map_err(file_error(&generation.join(name), StoreFile::Artifacts))?,
         );
         if actual.as_slice() != expected {
             return Err(corrupt(
+                generation.join(name),
                 StoreFile::Artifacts,
                 "the artifacts do not match the chain",
             ));

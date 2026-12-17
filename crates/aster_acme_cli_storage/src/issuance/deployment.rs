@@ -202,11 +202,16 @@ pub struct DeploymentSession {
 pub fn validate_id(id: &str) -> Result<(), IssueError> {
     id.parse::<aster_acme_core::local_name::DeploymentId>()
         .map(drop)
-        .map_err(|_| {
-            IssueError::from(CertStoreError::InvalidDeployment(
-                "invalid deployment ID".into(),
-            ))
-        })
+        .map_err(|_| invalid(&id.escape_debug().to_string(), "invalid deployment name"))
+}
+
+/// Reject a deployment definition before anything is written, naming the deployment.
+fn invalid(deployment: &str, detail: impl Into<String>) -> IssueError {
+    CertStoreError::InvalidDeployment {
+        deployment: deployment.to_owned(),
+        detail: detail.into(),
+    }
+    .into()
 }
 
 #[cfg(test)]

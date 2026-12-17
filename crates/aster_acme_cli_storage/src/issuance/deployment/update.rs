@@ -21,6 +21,7 @@ impl CliIssueStore {
         let root = self.root.clone();
         let name = name.clone();
         let id = id.to_owned();
+        let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
             let _ownership = ownership;
             let _lease = lease;
@@ -31,7 +32,10 @@ impl CliIssueStore {
                 .iter_mut()
                 .find(|item| item.id == id)
                 .ok_or_else(|| {
-                    IssueError::from(CertStoreError::NotFound(StoreEntry::Deployment))
+                    IssueError::from(CertStoreError::NotFound {
+                        entry: StoreEntry::Deployment(id.clone()),
+                        path: slot.join("cert.toml"),
+                    })
                 })?;
             let old = binding.clone();
             if let Some(target) = patch.target {
@@ -62,7 +66,7 @@ impl CliIssueStore {
             Ok(updated)
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))?
+        .map_err(|_| crate::issuance::worker(&task_slot))?
     }
 }
 

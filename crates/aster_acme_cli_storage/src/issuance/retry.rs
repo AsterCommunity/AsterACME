@@ -1,7 +1,6 @@
 //! Compare-and-update renewal failure checkpoints for errors before a generation opens.
 use crate::issuance::{CliIssueStore, IssueError, IssueRecord, query, write_journal};
 use aster_acme::issuance::RenewalRetryState;
-use aster_acme::storage::issuance::CertStoreError;
 use aster_acme::storage::query::IssueQuery;
 
 impl CliIssueStore {
@@ -21,6 +20,7 @@ impl CliIssueStore {
         let slot = self.slot(&snapshot.name);
         let root = self.root.join("certs");
         let snapshot = snapshot.clone();
+        let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
             let _lease = lease;
             let Some(mut current) = query::read(
@@ -54,6 +54,6 @@ impl CliIssueStore {
             Ok(Some(state))
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))?
+        .map_err(|_| crate::issuance::worker(&task_slot))?
     }
 }
