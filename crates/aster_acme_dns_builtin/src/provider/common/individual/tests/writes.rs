@@ -139,3 +139,34 @@ fn a_write_that_cannot_be_built_saves_no_intent() {
     );
     assert!(api.delete_ids.lock().unwrap().is_empty());
 }
+
+#[test]
+fn a_remark_that_cannot_be_built_saves_no_intent() {
+    let api = Arc::new(FakeApi::remarking_after_create());
+    let factory = IndividualFactory(api.clone());
+    // A created record without its marker yet: the next step is the remark.
+    *api.remote.lock().unwrap() = Some(json!({
+        "id":"123", "relative":"_acme-challenge", "kind":"TXT", "value":"challenge-value",
+        "ttl":300, "enabled":true, "default_line":true
+    }));
+    let remark_intent = saved_phase(json!({"state":"remark_intent","id":"123"}));
+    let mut op = factory
+        .start(
+            ProviderAction::Present(record()),
+            Some(remark_intent.clone()),
+        )
+        .unwrap();
+    advance_http(op.as_mut(), ProviderEvent::Start, "inspect", false);
+    checkpoint(respond(op.as_mut(), json!({})), "remark_intent");
+    advance_http(op.as_mut(), ProviderEvent::CheckpointSaved, "remark", true);
+
+    *api.unbuildable_writes.lock().unwrap() = true;
+    let mut op = factory
+        .start(ProviderAction::Present(record()), Some(remark_intent))
+        .unwrap();
+    advance_http(op.as_mut(), ProviderEvent::Start, "inspect", false);
+    assert!(
+        op.advance(ProviderEvent::Http(Ok(FakeApi::response(&json!({})))))
+            .is_err()
+    );
+}

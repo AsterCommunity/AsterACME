@@ -779,6 +779,14 @@ fn registry_binds_once_and_refuses_a_changed_binding_or_settings_kind() {
         registry.check("com.example.dns.test", &native_config(), &changed),
         Err(crate::backend::BindingError::Changed)
     ));
+    let error = registry
+        .check("com.example.dns.test", &native_config(), &changed)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "DNS provider backend or remote scope differs from the saved binding"
+    );
+    assert!(std::error::Error::source(&error).is_none());
     let unsupported = BackendConfig {
         version: 2,
         ..native_config()
@@ -788,6 +796,14 @@ fn registry_binds_once_and_refuses_a_changed_binding_or_settings_kind() {
         Err(crate::backend::BindingError::Configuration(ref error))
             if error.code == ProviderErrorCode::InvalidRequest
     ));
+    let error = registry
+        .check("com.example.dns.test", &unsupported, &binding)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "invalid_request: unsupported DNS backend configuration version"
+    );
+    assert!(std::error::Error::source(&error).is_some());
     let external = BackendConfig {
         version: 1,
         settings: BackendSettings::External {

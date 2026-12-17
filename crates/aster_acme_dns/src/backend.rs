@@ -146,6 +146,26 @@ pub enum BindingError {
     Changed,
 }
 
+impl std::fmt::Display for BindingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Configuration(error) => error.fmt(f),
+            Self::Changed => {
+                f.write_str("DNS provider backend or remote scope differs from the saved binding")
+            }
+        }
+    }
+}
+
+impl std::error::Error for BindingError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Configuration(error) => Some(error),
+            Self::Changed => None,
+        }
+    }
+}
+
 /// Statically collected factories. Runtime registry instances remain caller-owned.
 pub struct BackendRegistration {
     /// Constructs the backend instance linked into this binary.

@@ -1,7 +1,7 @@
 use crate::provider::common::{
     individual::{
         api::{
-            BeforeCreate, IndividualApi, Marking, Page, Record, Zone, ZoneList, ZoneSource,
+            BeforeCreate, IndividualApi, Marking, Page, Record, Remark, Zone, ZoneList, ZoneSource,
             decimal_id,
         },
         lifecycle::IndividualFactory,
@@ -30,6 +30,8 @@ pub(super) struct FakeApi {
     pub(super) delete_ids: Mutex<Vec<String>>,
     /// Whether create needs a zone read first; its facts are the response's `facts`.
     read_zone: bool,
+    /// Whether the marker is set by a separate request after create.
+    remark_after_create: bool,
     /// Whether building a write request fails locally.
     pub(super) unbuildable_writes: Mutex<bool>,
 }
@@ -42,7 +44,15 @@ impl FakeApi {
             zones: Mutex::new(vec![Zone::new("zone-1".into(), ZONE).unwrap()]),
             delete_ids: Mutex::new(Vec::new()),
             read_zone: false,
+            remark_after_create: false,
             unbuildable_writes: Mutex::new(false),
+        }
+    }
+
+    pub(super) fn remarking_after_create() -> Self {
+        Self {
+            remark_after_create: true,
+            ..Self::new()
         }
     }
 
@@ -111,7 +121,20 @@ impl IndividualApi for FakeApi {
     type ZoneFacts = u64;
 
     fn marking(&self) -> Marking<Self> {
-        Marking::Inline
+        if !self.remark_after_create {
+            return Marking::Inline;
+        }
+        Marking::AfterCreate(Remark {
+            request: |api, _, _| {
+                if *api.unbuildable_writes.lock().unwrap() {
+                    return Err(aster_acme_dns::backend::configuration_error(
+                        "fake remark cannot be built",
+                    ));
+                }
+                Ok(Self::request("remark", RequestKind::Mutation))
+            },
+            parse: |_, _| Ok(()),
+        })
     }
 
     fn zone_source(&self) -> Result<ZoneSource<Self>, ProviderError> {
