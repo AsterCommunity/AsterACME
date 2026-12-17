@@ -41,8 +41,9 @@ impl IssueService {
         // The CA's default chain is the issuance baseline; a broken default
         // response fails the stage instead of quietly falling back to a
         // candidate the CA did not offer as the primary artifact.
-        crate::issuance::certificate::validate(&response.body, &key, &record.identifiers)?;
-        let default_identity = chain::chain_identity(&response.body)?;
+        crate::issuance::certificate::validate(&response.body, &key, &record.identifiers)
+            .map_err(downloaded)?;
+        let default_identity = chain::chain_identity(&response.body).map_err(downloaded)?;
         let default = DownloadedChain {
             identity: default_identity,
             pem: response.body,
@@ -164,7 +165,7 @@ impl IssueService {
         default: DownloadedChain,
         execution: &IssueExecution,
     ) -> Result<Vec<DownloadedChain>, IssueError> {
-        let leaf = crate::issuance::certificate::leaf_der(&default.pem)?;
+        let leaf = crate::issuance::certificate::leaf_der(&default.pem).map_err(downloaded)?;
         let mut candidates = vec![default];
         for url in alternates {
             match execution
@@ -182,8 +183,7 @@ impl IssueService {
                     )
                     .and_then(|_| {
                         if crate::issuance::certificate::leaf_der(&response.body)? != leaf {
-                            return Err(IssueError::ProtocolViolation(
-                                ViolationKind::Certificate,
+                            return Err(crate::issuance::certificate::CertificateError(
                                 "alternate chain has a different leaf",
                             ));
                         }
@@ -318,6 +318,11 @@ impl IssueService {
             }
         }
     }
+}
+
+/// A downloaded chain that fails a certificate check is a CA protocol violation.
+fn downloaded(error: crate::issuance::certificate::CertificateError) -> IssueError {
+    IssueError::ProtocolViolation(ViolationKind::Certificate, error.0)
 }
 
 fn candidate_identities(candidates: &[DownloadedChain]) -> Vec<ChainIdentity> {

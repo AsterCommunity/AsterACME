@@ -68,3 +68,27 @@ async fn an_authorization_answered_with_202_is_an_authorization_violation() {
         .await;
     assert_eq!(violation(&mut f).await.0, ViolationKind::Authorization);
 }
+
+#[tokio::test]
+async fn a_downloaded_chain_that_fails_its_checks_is_a_certificate_violation() {
+    let mut f = Fixture::new().await;
+    f.issued_chain = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n".to_vec();
+    mount_complete_ca(&f).await;
+    let solver = Solver(AtomicUsize::new(0), true);
+    let mut context = execution();
+    context.context.deadline =
+        crate::solver::Deadline::At(Instant::now() + Duration::from_secs(30));
+    let error = f
+        .workflow()
+        .run(f.identity(), &mut f.session, &solver, &context, None)
+        .await
+        .err()
+        .expect("an invalid chain must not be published");
+    assert!(
+        matches!(
+            error,
+            IssueError::ProtocolViolation(ViolationKind::Certificate, _)
+        ),
+        "{error:?}"
+    );
+}

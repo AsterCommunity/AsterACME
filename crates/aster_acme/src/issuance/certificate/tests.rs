@@ -4,7 +4,7 @@
 use crate::{
     crypto::key_algorithm::KeyAlgorithm,
     identifier::{DnsIdentifier, Identifier, IpIdentifier},
-    issuance::{IssueError, certificate},
+    issuance::certificate,
 };
 use rcgen::{CertificateParams, DistinguishedName, Issuer, KeyPair, SanType};
 use x509_parser::prelude::FromDer as _;
@@ -175,7 +175,7 @@ fn wrong_ip_wrong_key_and_dns_instead_of_ip_never_validate() {
     let pem = leaf_pem(&sans_from(&substituted), &material.key);
     assert!(matches!(
         certificate::validate(pem.as_bytes(), &material.key, &identifiers),
-        Err(IssueError::InvalidInput(_))
+        Err(certificate::CertificateError(_))
     ));
 
     // A DNS name standing in for the requested address is not equivalent:
@@ -219,7 +219,7 @@ fn requested_ipv6_never_accepts_a_four_byte_address_san() {
     );
     assert!(matches!(
         certificate::validate(pem.as_bytes(), &material.key, &identifiers),
-        Err(IssueError::InvalidInput(_))
+        Err(certificate::CertificateError(_))
     ));
 }
 
@@ -255,10 +255,7 @@ fn parse_san_address_decodes_ipv4_ipv6_and_rejects_other_lengths() {
         assert!(
             matches!(
                 parse_san_address(bytes),
-                Err(IssueError::ProtocolViolation(
-                    crate::issuance::ViolationKind::Certificate,
-                    _
-                ))
+                Err(certificate::CertificateError(_))
             ),
             "accepted {} bytes",
             bytes.len()

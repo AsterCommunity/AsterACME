@@ -62,8 +62,10 @@ impl CliIssueStore {
                 read_private(&path.join("private-key.pk8"), 64 * 1024)
                     .map_err(file_error(StoreFile::CertificateKey))?,
             );
-            certificate::validate(&fullchain, &der, &record.identifiers)?;
-            let artifacts = certificate::artifacts(&fullchain, &der)?;
+            certificate::validate(&fullchain, &der, &record.identifiers)
+                .map_err(crate::issuance::artifact_check)?;
+            let artifacts = certificate::artifacts(&fullchain, &der)
+                .map_err(crate::issuance::artifact_check)?;
             let pkcs12 = pkcs12_bundle(
                 &definition,
                 &artifacts,
@@ -120,7 +122,8 @@ fn pkcs12_bundle(
             pkcs12_password_file.as_deref(),
         )?,
     };
-    let leaf = certificate::leaf_der(artifacts.certificate.as_bytes())?;
+    let leaf = certificate::leaf_der(artifacts.certificate.as_bytes())
+        .map_err(crate::issuance::artifact_check)?;
     Ok(Some(super::pkcs12::build_pkcs12(
         &leaf,
         artifacts.ca_chain.as_bytes(),
