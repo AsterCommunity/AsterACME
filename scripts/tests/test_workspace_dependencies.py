@@ -19,6 +19,28 @@ class DependencyOwnership(unittest.TestCase):
             policy.check({"dependencies": {"example": definition}}, "member")
             self.assertTrue(policy.errors)
 
+    def test_tokio_test_util_is_the_only_local_feature_and_only_for_dev_dependencies(self):
+        def errors(section, name, definition):
+            policy.errors.clear()
+            policy.check({section: {name: definition}}, "member")
+            return list(policy.errors)
+
+        paused_clock = {"workspace": True, "features": ["test-util"]}
+        self.assertEqual(errors("dev-dependencies", "tokio", paused_clock), [])
+        self.assertEqual(errors("dev-dependencies", "tokio", {**paused_clock, "optional": False}), [])
+        self.assertEqual(policy.errors, [])
+        policy.check({"target": {"cfg(unix)": {"dev-dependencies": {"tokio": paused_clock}}}}, "member")
+        self.assertEqual(policy.errors, [])
+        # Another dependency, or another tokio feature, in dev-dependencies.
+        self.assertTrue(errors("dev-dependencies", "tokio-util", paused_clock))
+        self.assertTrue(errors("dev-dependencies", "example", {"workspace": True, "features": ["precheck"]}))
+        self.assertTrue(errors("dev-dependencies", "tokio", {"workspace": True, "features": ["test-util", "full"]}))
+        self.assertTrue(errors("dev-dependencies", "tokio", {"workspace": True, "features": ["full"]}))
+        self.assertTrue(errors("dev-dependencies", "tokio", {"workspace": True, "features": []}))
+        # The paused clock in any dependency table that reaches a normal build.
+        self.assertTrue(errors("dependencies", "tokio", paused_clock))
+        self.assertTrue(errors("build-dependencies", "tokio", paused_clock))
+
 
 if __name__ == "__main__":
     unittest.main()
