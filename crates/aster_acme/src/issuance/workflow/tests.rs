@@ -3,6 +3,7 @@
 mod advisory;
 mod chain;
 mod lifecycle;
+mod protocol;
 use crate::{
     account::AccountRecord,
     challenge::ChallengeKind,

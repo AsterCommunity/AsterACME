@@ -220,7 +220,7 @@ fn contact_update_diagnostic(
 fn issue_diagnostic(issue: &aster_acme::issuance::IssueError) -> (String, Option<String>) {
     use aster_acme::issuance::IssueError;
     match issue {
-        IssueError::MaintenanceReadback { .. } => (issue.to_string(), Some("Inspect certificate storage and permissions. The latest saved renewal state is unavailable; other certificates are processed independently.".into())),
+        IssueError::MaintenanceReadback { operation, readback } => (format!("maintenance failed: {}; latest saved state could not be read: {}", diagnostic(operation.as_ref()).0, diagnostic(readback.as_ref()).0), Some("Inspect certificate storage and permissions. The latest saved renewal state is unavailable; other certificates are processed independently.".into())),
         IssueError::LeaseUnavailable(..) => (issue.to_string(), Some("Let the running operation finish, then check the saved certificate state and lock permissions. Lock contention does not advance renewal backoff.".into())),
         IssueError::AuthorizationFailed { status, problem } => self::problem::authorization_failed(status, problem.as_deref()),
         IssueError::DnsProvider(failure) => dns_provider_diagnostic(issue, failure),
@@ -233,7 +233,7 @@ fn issue_diagnostic(issue: &aster_acme::issuance::IssueError) -> (String, Option
         IssueError::Store(error) => (issue.to_string(), Some(store::certificate_hint(error).into())),
         IssueError::AccountStore(error) => store::account(error),
         IssueError::ProtocolViolation(..) => (issue.to_string(), Some("The CA's response broke RFC 8555; nothing was decided from it. The saved request is retained: resume it later with cert issue --resume <CERTIFICATE>, and report persistent failures to the CA.".into())),
-        IssueError::IdentifierKindMismatch { .. } => (issue.to_string(), Some("IP identifiers need an HTTP-01 or TLS-ALPN-01 method (RFC 8738): -c webroot, standalone, manual_http or tls_alpn. No order was created for a new request.".into())),
+        IssueError::IdentifierKindMismatch { method } => (format!("{} cannot validate IP identifiers.", crate::common::output::challenge_label(*method)), Some("IP identifiers need an HTTP-01 or TLS-ALPN-01 method (RFC 8738): -c webroot, standalone, manual_http or tls_alpn. No order was created for a new request.".into())),
         IssueError::SolverContract(_) => (issue.to_string(), Some("This is a defect in a validation adapter, not in your configuration. The saved request is retained; report it with the command and its output.".into())),
         IssueError::Profile(_) => (issue.to_string(), Some("Run account show --profiles to list the profiles this CA advertises, then pass the exact name with cert issue --profile or account update --profile. Let's Encrypt IP identifiers require the shortlived profile. No order was created.".into())),
         IssueError::ChainUnavailable { requested, .. } => (format!("No unique certificate chain matches {requested:?}. The CA issued the certificate, and it is awaiting publication."), Some("Run cert issue --resume <CERTIFICATE> --chain <CHAIN> to choose one available validated chain by its displayed DN or common name.".into())),

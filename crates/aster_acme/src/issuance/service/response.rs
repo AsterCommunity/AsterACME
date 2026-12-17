@@ -22,6 +22,17 @@ pub(super) fn require_status(
     }
 }
 
+/// RFC 8555 §7.1.3: a valid order carries its certificate URL.
+pub(super) fn certificate_url(order: &OrderObject) -> Result<&AcmeUrl, IssueError> {
+    order
+        .certificate
+        .as_ref()
+        .ok_or(IssueError::ProtocolViolation(
+            ViolationKind::Order,
+            "valid order omitted certificate URL",
+        ))
+}
+
 pub(super) fn parse_order(
     response: &AcmeResponse,
     record: &IssueRecord,

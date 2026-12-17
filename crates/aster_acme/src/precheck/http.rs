@@ -71,4 +71,38 @@ mod tests {
             Err(Failure::UnsupportedInput)
         );
     }
+
+    #[tokio::test]
+    async fn an_unreachable_challenge_url_is_an_http_lookup_failure() {
+        // Saved HTTP-01 material always targets port 80 of its identifier, so
+        // an ephemeral closed port cannot be used. Loopback port 80 is closed on
+        // developer machines and CI runners, and loopback bypasses any
+        // configured proxy that would otherwise answer for the name.
+        let pool = HttpPool::default();
+        let context = ExecutionContext {
+            cancellation: tokio_util::sync::CancellationToken::new(),
+            deadline: crate::solver::Deadline::At(
+                std::time::Instant::now() + std::time::Duration::from_secs(5),
+            ),
+        };
+        let material = crate::challenge::http01::Http01Response::derive(
+            &crate::identifier::Identifier::new("127.0.0.1").unwrap(),
+            &crate::challenge::ChallengeToken::new("AAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+            "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+        )
+        .unwrap();
+        let result = Http::new(&pool)
+            .observe(&ChallengeMaterial::Http01(material), &context)
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(Failure::LookupFailed {
+                    cause: crate::precheck::LookupCause::Http,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+    }
 }

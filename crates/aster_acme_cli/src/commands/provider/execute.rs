@@ -266,7 +266,7 @@ async fn cleanup_profile(
                     certificate: record.name.as_str().into(),
                     operation: record.operation_id,
                     completed: false,
-                    error: Some(error.to_string()),
+                    error: Some(crate::common::error::diagnostic(&error).0),
                 });
                 continue;
             }
@@ -288,7 +288,9 @@ async fn cleanup_profile(
                     .iter()
                     .all(|auth| !auth.cleanup_pending)
             }),
-            error: result.err().map(|error| error.to_string()),
+            error: result
+                .err()
+                .map(|error| crate::common::error::diagnostic(&error).0),
         });
     }
     let status = if incomplete {
