@@ -337,7 +337,7 @@ impl std::fmt::Display for ProviderErrorCode {
 
 /// Structured provider failure. Messages are diagnostic and must be sanitized.
 ///
-/// The diagnostic context (API operation, HTTP status, provider code, request ID) lives in
+/// The diagnostic context (owner, API operation, HTTP status, provider code, request ID) lives in
 /// typed fields and is rendered once by `Display`; nothing parses the message. `Display`
 /// renders only identifier-shaped context; the message is the provider's own sanitized text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -364,6 +364,10 @@ pub struct ProviderError {
     /// Safe provider request ID for support correlation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// DNS owner of the publication that failed. The host runner fills it for every
+    /// per-publication failure it reports, keeping one a provider already set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 impl ProviderError {
@@ -383,6 +387,7 @@ impl ProviderError {
             http_status: None,
             api_operation: None,
             request_id: None,
+            owner: None,
         }
     }
 }
@@ -394,6 +399,7 @@ impl std::fmt::Display for ProviderError {
         // identifier-shaped values, so a context field never adds free text.
         let text = |value: Option<&'a str>| value.filter(|value| safe_context(value));
         let context = [
+            text(self.owner.as_deref()).map(|value| ("owner: ", Context::Text(value))),
             text(self.api_operation.as_deref())
                 .map(|value| ("API request: ", Context::Text(value))),
             self.http_status

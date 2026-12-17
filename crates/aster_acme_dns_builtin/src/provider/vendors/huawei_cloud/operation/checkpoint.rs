@@ -1,7 +1,7 @@
 //! Durable Huawei publication state: one project, one zone, one phase.
 use crate::provider::vendors::huawei_cloud::{operation::valid_id, valid_project_id};
 use aster_acme_dns::{
-    CleanupStatus, DnsRecord, RecordOwnership,
+    CleanupStatus, RecordOwnership,
     operation::{OperationError, RecoveryState},
     routing::{absolute_name, zone_contains},
 };
@@ -77,8 +77,9 @@ impl Checkpoint {
         })
     }
 
-    /// Load and validate a saved checkpoint for `record`.
-    pub(super) fn load(state: RecoveryState, record: &DnsRecord) -> Result<Self, OperationError> {
+    /// Load and validate a saved checkpoint for the publication at `owner`, which the
+    /// operation already checked.
+    pub(super) fn load(state: RecoveryState, owner: &str) -> Result<Self, OperationError> {
         if state.version != 1 {
             return Err(INVALID);
         }
@@ -89,12 +90,11 @@ impl Checkpoint {
             serde_json::from_value::<Self>(state.data).map_err(|_| INVALID)?
         };
         checkpoint.project_id.make_ascii_lowercase();
-        let owner = absolute_name(&record.name).map_err(|_| INVALID)?;
         let zone_ok = match &checkpoint.zone {
             Some(zone) => {
                 valid_id(&zone.id)
                     && absolute_name(&zone.name).ok().as_deref() == Some(zone.name.as_str())
-                    && zone_contains(&zone.name, &owner)
+                    && zone_contains(&zone.name, owner)
             }
             None => matches!(checkpoint.phase, Phase::Resolved | Phase::Cleaned { .. }),
         };

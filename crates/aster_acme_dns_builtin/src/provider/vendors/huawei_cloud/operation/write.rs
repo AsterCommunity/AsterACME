@@ -158,7 +158,7 @@ impl Operation {
             };
         if !valid_id(&observed.id)
             || observed.zone_id != self.zone()?.id
-            || absolute_name(&observed.name).ok() != absolute_name(&self.record().name).ok()
+            || absolute_name(&observed.name).ok().as_deref() != Some(self.owner.as_str())
             || observed.kind != "TXT"
         {
             return Ok(Err(invalid(WRITE)));

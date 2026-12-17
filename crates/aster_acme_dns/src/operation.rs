@@ -511,6 +511,20 @@ fn invariant(message: &'static str, side_effect: SideEffect) -> ProviderError {
     ProviderError::new(ProviderErrorCode::InternalError, message, side_effect)
 }
 
+/// Name the publication's DNS owner on a failure, keeping one the provider already set.
+fn with_owner(mut error: ProviderError, owner: &str) -> ProviderError {
+    error.owner.get_or_insert_with(|| owner.to_owned());
+    error
+}
+
+/// Name the owner on an external provider's per-publication failure; the batch was
+/// validated, so every returned publication ID belongs to one of the records.
+fn locate<T>(result: &mut Result<T, ProviderError>, owner: Option<&str>) {
+    if let (Err(error), Some(owner)) = (result.as_mut(), owner) {
+        error.owner.get_or_insert_with(|| owner.to_owned());
+    }
+}
+
 /// A host failure after DNS may have been written cannot claim that nothing changed.
 fn with_mutation(mut error: ProviderError, mutated: bool) -> ProviderError {
     if mutated {
@@ -577,7 +591,15 @@ impl DnsProvider for RegisteredProvider {
         match &self.implementation {
             BackendImplementation::External(provider) => {
                 self.bind_external(records.iter(), execution).await?;
-                provider.present(context, records, execution).await
+                let mut results = provider.present(context, records, execution).await?;
+                for item in &mut results {
+                    let owner = records
+                        .iter()
+                        .find(|record| record.publication_id == item.publication_id)
+                        .map(|record| record.name.as_str());
+                    locate(&mut item.result, owner);
+                }
+                Ok(results)
             }
             BackendImplementation::Native(factory) => {
                 let mut results = Vec::new();
@@ -592,7 +614,8 @@ impl DnsProvider for RegisteredProvider {
                                 ProviderOutcome::Cleaned(_) => None,
                             },
                         )
-                        .await;
+                        .await
+                        .map_err(|error| with_owner(error, &record.name));
                     results.push(PresentResult {
                         publication_id: record.publication_id.clone(),
                         result,
@@ -619,7 +642,15 @@ impl DnsProvider for RegisteredProvider {
             BackendImplementation::External(provider) => {
                 self.bind_external(records.iter().map(|request| &request.record), execution)
                     .await?;
-                provider.cleanup(context, records, execution).await
+                let mut results = provider.cleanup(context, records, execution).await?;
+                for item in &mut results {
+                    let owner = records
+                        .iter()
+                        .find(|request| request.record.publication_id == item.publication_id)
+                        .map(|request| request.record.name.as_str());
+                    locate(&mut item.result, owner);
+                }
+                Ok(results)
             }
             BackendImplementation::Native(factory) => {
                 let mut results = Vec::new();
@@ -634,7 +665,8 @@ impl DnsProvider for RegisteredProvider {
                                 ProviderOutcome::Presented(_) => None,
                             },
                         )
-                        .await;
+                        .await
+                        .map_err(|error| with_owner(error, &request.record.name));
                     results.push(CleanupResult {
                         publication_id: request.record.publication_id.clone(),
                         result,

@@ -114,7 +114,7 @@ impl OperationFactory for Factory {
             )));
         }
         let saved = saved
-            .map(|state| Checkpoint::load(state, record))
+            .map(|state| Checkpoint::load(state, &owner))
             .transpose()?;
         let mut config = self.config.clone();
         if let Some(saved) = &saved {

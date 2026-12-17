@@ -212,7 +212,7 @@ fn listed(action: Action, rrset: Rrset, phase: &Phase, target: &str) -> Decision
             }
         }
         (Action::Present, None) => match phase {
-            // Adding the marker would truncate text another writer owns.
+            // Adding the marker would exceed the 255-byte description another writer shares.
             Phase::Resolved | Phase::Rejected if observed.as_ref().is_some_and(|set| !set.room) => {
                 Decision::Reject(conflict(
                     "Huawei DNS RRset description has no room for the publication marker",

@@ -47,7 +47,8 @@ pub(super) fn add_marker(description: &str, marker: &str) -> String {
     }
 }
 
-/// Whether the marker can be added to `description` without truncating anything.
+/// Whether the marker can be added to `description` without it exceeding the 255-byte
+/// description.
 pub(super) fn marker_fits(description: &str, marker: &str) -> bool {
     add_marker(description, marker).len() <= MAX_DESCRIPTION
 }

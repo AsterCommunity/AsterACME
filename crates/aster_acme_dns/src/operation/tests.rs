@@ -14,6 +14,8 @@ use crate::{
     },
 };
 use async_trait::async_trait;
+mod owner;
+
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -65,7 +67,7 @@ enum CancellationPoint {
 }
 
 #[derive(Clone, Copy)]
-enum SpecialMode {
+pub(super) enum SpecialMode {
     Secret,
     Wait,
     InvalidCheckpoint,
@@ -229,7 +231,7 @@ fn special_provider(mode: SpecialMode, credentials: bool) -> Arc<dyn crate::DnsP
     special_provider_on(mode, credentials, Arc::new(Host::default()))
 }
 
-fn special_provider_on(
+pub(super) fn special_provider_on(
     mode: SpecialMode,
     credentials: bool,
     host: Arc<Host>,
@@ -254,7 +256,7 @@ fn special_provider_on(
         .unwrap()
 }
 #[derive(Default)]
-struct Host {
+pub(super) struct Host {
     trace: Mutex<Vec<&'static str>>,
     states: Mutex<BTreeMap<String, RecoveryState>>,
     fail_save: bool,
@@ -267,7 +269,7 @@ struct Session {
     id: String,
     cancellation: tokio_util::sync::CancellationToken,
 }
-struct Store(Arc<Host>);
+pub(super) struct Store(pub(super) Arc<Host>);
 #[async_trait]
 impl PublicationStore for Store {
     async fn open(
@@ -412,7 +414,7 @@ impl ProviderOperation for Operation {
         }
     }
 }
-fn record(id: &str) -> DnsRecord {
+pub(super) fn record(id: &str) -> DnsRecord {
     DnsRecord {
         publication_id: id.parse().unwrap(),
         challenge_name: "_acme-challenge.example.com.".into(),
@@ -422,13 +424,13 @@ fn record(id: &str) -> DnsRecord {
         ttl_seconds: crate::RequestedTtl::ServiceDefault,
     }
 }
-fn scope() -> ProviderExecution {
+pub(super) fn scope() -> ProviderExecution {
     ProviderExecution {
         cancellation: tokio_util::sync::CancellationToken::new(),
         deadline: Instant::now() + Duration::from_secs(2),
     }
 }
-fn context() -> ProviderContext {
+pub(super) fn context() -> ProviderContext {
     ProviderContext {
         provider_instance_id: "test".into(),
         provider_profile_version: 1,
@@ -476,7 +478,7 @@ async fn writes_follow_durable_binding_and_checkpoint_and_partial_success_is_pre
     assert_eq!(error.message, "provider operation failed");
     assert_eq!(
         error.to_string(),
-        "invalid_request: provider operation failed (API request: POST /second; HTTP 403)"
+        "invalid_request: provider operation failed (owner: _acme-challenge.example.com.; API request: POST /second; HTTP 403)"
     );
     assert_eq!(
         *host.trace.lock().unwrap(),
@@ -689,7 +691,7 @@ async fn special_operations_cover_secret_wait_checkpoint_and_outcome_boundaries(
 }
 
 /// A host whose publication already holds a checkpoint from an earlier invocation.
-fn resumed_host(id: &str) -> Arc<Host> {
+pub(super) fn resumed_host(id: &str) -> Arc<Host> {
     let host = Host::default();
     host.states.lock().unwrap().insert(
         record(id).publication_id.to_string(),
