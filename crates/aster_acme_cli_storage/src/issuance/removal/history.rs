@@ -223,13 +223,16 @@ fn delete(slot: &Path, version: &Path, original: &Path) -> Result<(), IssueError
         )
     };
     // Enumerate first: deleting while reading a directory may skip entries.
-    let files = fs::read_dir(version)
+    // Sorted, so which file a failure leaves behind does not depend on
+    // directory order.
+    let mut files = fs::read_dir(version)
         .and_then(|entries| {
             entries
                 .map(|entry| entry.map(|entry| entry.path()))
                 .collect::<io::Result<Vec<_>>>()
         })
         .map_err(|_| incomplete(version))?;
+    files.sort();
     for file in files {
         if file
             .file_name()
