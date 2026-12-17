@@ -90,7 +90,7 @@ aster-acme cert revoke --operation <FULL-ID> --yes --json
 ## 本地删除
 
 - cert remove [NAME]：选择一个申请及其产物；多候选时交互选择，脚本显式 --operation ID，--yes 不猜目标。
-- cert remove NAME --history：删除非 in_use 的已签发版本，保留 in_use 和未完成申请；没有一致的 in_use 时拒绝，不猜应保留哪个。
+- cert remove NAME --history [--keep N]：保留最近 N 个已签发版本（按创建时间，in_use 始终计入，缺省 N=1），删除更旧的；未完成申请不占名额也不删除；没有一致的 in_use 时拒绝，不猜应保留哪个。以下旧版本始终保留，预览和结果逐个说明原因（JSON 的 `retained`）：吊销 pending（`revocation_unconfirmed`）、部署检查点的 generation/pending_generation 引用（`deployment`）、未完成申请的 renewal_of 引用（`unfinished_renewal`）、DNS provider 记录未清理（`dns_cleanup`，journal 是唯一的清理依据）。已确认吊销的旧版本按普通版本处理。
 - cert remove NAME --revoked：只删除保存了 CA 吊销确认的版本；pending 不是 revoked。若匹配 in_use，会在确认中说明清空 in_use。
 - cert remove NAME --all：明确删除该名称下全部申请、版本和密钥。
 
@@ -98,7 +98,13 @@ aster-acme cert revoke --operation <FULL-ID> --yes --json
 
 确认显示范围、名称、数量、目录，单次删除还显示申请 ID/时间/域名；明确提醒不会吊销 CA 证书、清理 DNS 或撤回已部署副本，且密钥无备份不可恢复。无需账户存在或加载账户密钥，不发网络请求。JSON 包含 scope、operation_ids、in_use_removed 和 ca_request_performed=false，描述本次操作，不推断远端证书状态。
 
-准备与确认期间持有根目录 .locks/certificates/<name>.lock，预检托管文件、目录和 in_use/临时链接的 no-follow、权限、owner 和硬链接边界；不解码私钥。用户额外文件/目录/链接保留原位，外置锁 inode 始终保留。阻塞清理保留租约至结束；先落盘 .removing 标记，中断后阻止新建复用残留；成功后移除标记。没有额外内容的版本目录会删除，无额外内容时名称目录也删除；锁载体只留在根目录 .locks。
+准备与确认期间持有根目录 .locks/certificates/<name>.lock，预检托管文件、目录和 in_use/临时链接的 no-follow、权限、owner 和硬链接边界；不解码私钥。用户额外文件/目录/链接保留原位，外置锁 inode 始终保留。阻塞清理保留租约至结束；先落盘 .removing 标记，中断后阻止新建复用残留；成功后移除标记。--history 例外：它与 daemon 自动清理共用一条路径，不使用 .removing。没有额外内容的版本目录会删除，无额外内容时名称目录也删除；锁载体只留在根目录 .locks。
+
+### 旧版本清理
+
+`cert remove --history` 与 daemon 由同一个存储函数选择版本（`RemovalScope::History { keep }`）。删除分两步：先把每个版本目录原子改名到证书目录下的 `.removed/`，再逐个删除其中的托管文件。改名后该版本不再属于证书：所有扫描只认证书目录的直接子目录中含 operation.toml 的目录。中断后的残留不阻止证书租约、续期或发布，由下一次历史清理删完，`--all` 也会删完；某个残留删不掉不影响其他残留，错误给出路径。含用户文件的目录在托管文件删除后改名回原位。
+
+daemon 在一轮的续期和部署都结束后重新取得证书租约再清理，因此新版本部署成功后旧版本不再被检查点引用。`run-once` 每次覆盖全部证书；常驻 daemon 第一个成功的周期覆盖全部证书，之后只覆盖本轮晋升了新版本的证书。没有 in_use 的证书跳过；租约被占用记为 busy；失败记为 failed。三者都不影响续期结果、退避和周期状态。
 
 account show 的核验输出统一为 CA query: account refreshed / not performed (local data only)，JSON 为 ca_query.account_refreshed。证书查询范围为 order_refreshed/authorizations_refreshed，吊销依据单列 saved CA response，不将整条记录笼统标为 verified。
 

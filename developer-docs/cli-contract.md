@@ -93,7 +93,7 @@
 | cert list | -n 筛选；默认每个托管证书一行，--history 展开版本；读不出的证书单独成一行错误（JSON 为 name 与 error），命令仍返回 0；不访问 CA |
 | cert show | [NAME] / -n、--operation 或 --history、--verify；默认 in_use，HTTP 参数要求 verify |
 | cert revoke | [NAME] / -n、--operation、--sign-with account/certificate-key、可选 --reason、-y、HTTP、--operation-timeout；不删除本地文件 |
-| cert remove | [NAME] / -n、--operation 或 --history/--revoked/--failed/--all、-y；纯本地，无 HTTP 参数 |
+| cert remove | [NAME] / -n、--operation 或 --history/--revoked/--failed/--all、-y；--keep N（N ≥ 1，默认 1）只与 --history 同用；纯本地，无 HTTP 参数 |
 | version | 仅 --json，不读取配置或初始化状态 |
 
 已有账户的显式 CA 选择只用于匹配其绑定，不能修改绑定。--name 表示当前子命令的目标；--account 专门表示证书申请使用的账户，避免两个名字含混。
@@ -102,6 +102,7 @@
 
 - `--data-dir PATH`：唯一状态根覆盖；也可设置 `ASTER_ACME_DATA_DIR`。命令行参数优先于环境变量，未设置时使用平台默认目录；配置固定为状态根中的 config.toml。所有账户/证书操作共用；version/help 不加载状态。
 - 常驻 `daemon run` 的周期默认60秒，可设置 `[config].daemon_interval` 或传入 `--interval SECONDS` 覆盖（1–86400秒；CLI优先于配置）。值在启动时加载，修改配置后重启daemon生效。
+- `[config].keep_generations`（0–1024，缺省 5，越界拒绝启动）是 daemon 为每份证书保留的已签发版本数，in_use 计入；0 关闭自动清理，手动 `cert remove --history` 不受影响。清理结果只出现在周期报告（JSON 为 `cleanup` 数组，每项 `name`、`status`=removed/busy/failed、`operation_ids`、`error`），不改变周期状态和退出码。
 - `--ca` 与 `--ca-directory` 互斥；内置只有公开生产提供商 letsencrypt/zerossl/google。已有账户始终绑定原 CA，显式不同 CA 拒绝，不因选项换成新账户。
 - `--user-agent` 与 `--request-timeout`：只在确实需要 HTTP 的命令暴露。show/list 的这些参数要求 --verify。timeout 为单请求 1–300 秒；--operation-timeout 为签发前台总预算 1–86400 秒，与 CA expires 独立。
 - 显式 register User-Agent 保存为账户偏好；其他命令覆盖只影响本次。内置默认值不落盘，config 不拥有全局 User-Agent。
@@ -279,7 +280,7 @@ RFC错误证据与恢复：newOrder完整错误响应保存creation_failure（�
 | issue 相似申请 | unfinished + 完整域名/账户/CA/密钥/solver 定义匹配及显式 now |
 | renew | 单次 name 可选 + in_use；--all 为 Managed，缺当前版本仍记录 skipped |
 | revoke | name/operation 可选，只选择 completed 版本 |
-| remove | name/operation 可选；history 为非当前 completed，revoked 为已确认吊销，all 为 Managed；删除 scope 持锁后重新计算 |
+| remove | name/operation 可选；history 为超出 --keep 的非当前 completed 且不含仍被引用的版本，revoked 为已确认吊销，all 为 Managed；删除 scope 持锁后重新计算 |
 | deploy | name 可选 + in_use + completed + 无吊销意图；添加/执行时持锁复核 |
 
 查询不代替执行前资格验证；storage 不接受 SQL 字符串或 CLI 交互策略。默认投影先确定版本，再按状态筛选，避免被条件过滤后意外选回旧证书。

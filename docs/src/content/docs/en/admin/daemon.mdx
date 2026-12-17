@@ -3,11 +3,12 @@ title: Daemon and Scheduling
 description: daemon run, daemon run-once, systemd, cron, and failure retries.
 ---
 
-Unattended maintenance lives in the `daemon` command group. Each maintenance cycle does three things in order:
+Unattended maintenance lives in the `daemon` command group. Each maintenance cycle does four things in order:
 
 1. **ARI refresh** — refresh ARI suggestions for in-use, completed, non-revoked certificates whose check deadline has passed
 2. **Automatic renewal** — renew certificates that are due and satisfy the [admission rules](/en/using/renewal/)
 3. **Deployment retry** — republish bindings whose deployment failed (publish/reload) and whose retry deadline has passed
+4. **Cleanup** — delete certificate generations beyond the retention count, see [Automatic cleanup](#automatic-cleanup-of-old-generations)
 
 One item failing never blocks the others; the cycle report summarizes the results.
 
@@ -38,6 +39,15 @@ Runs one non-interactive maintenance cycle and exits — the shape for cron. Ast
 ```
 
 Cron frequency only decides when saved deadlines are checked; it never bypasses CA Retry-After or the renewal plan. When there is no renewal or deployment work, run-once simply reports an empty cycle, so higher frequencies are fine.
+
+## Automatic cleanup of old generations
+
+Every renewal creates a generation. The daemon keeps the newest 5 issued generations of each certificate, counting the current one, and deletes older ones with their keys. `keep_generations` in `config.toml` sets the number (0–1024); `0` disables automatic cleanup.
+
+- `run-once` checks every certificate each time. A resident daemon checks every certificate in its first cycle, then only the certificates it renewed. Cleanup runs after the renewals and deployments of the cycle
+- Old generations that are still needed are kept, by the same rules as [`cert remove --history`](/en/using/revocation/#local-removal)
+- A failed cleanup, or a certificate another command is using, is only mentioned in the cycle report; renewal results, retry times and the exit code do not change
+- An interrupted cleanup does not affect renewals; the next cleanup, automatic or manual, deletes the remaining files
 
 ## systemd example
 

@@ -6,6 +6,13 @@
 
 ### 新增
 
+- **清理旧的证书版本（#100）** — 每次续期都会新建一个版本，此前只增不减，同名证书到 1024 个后无法再续期。
+  - daemon 现在为每份证书保留最近 5 个已签发版本（当前版本算在内），**删除更旧的版本及其私钥**。`config.toml` 的 `keep_generations` 设置数量（0–1024），`0` 关闭自动清理；没有这个键的旧配置按 5 处理。`run-once` 每次检查全部证书；常驻 daemon 第一轮检查全部证书，之后只清理本轮续期成功的证书。清理失败只写入周期报告（JSON 为 `cleanup`），不影响续期结果、重试时间和退出码。
+  - `cert remove NAME --history --keep N` 保留最近 N 个已签发版本。确认前逐个列出将要删除的版本。
+  - 行为变化：`--history` 不再删除仍被使用的旧版本，即吊销未得到确认、部署仍引用、未完成的申请正在续期，或 DNS 记录未清理的版本，并说明每个版本保留的原因（JSON 为 `retained`）。此前只要有一个版本的 DNS 记录未清理，整次 `--history` 都会被拒绝。
+  - 行为变化：`--history` 中断后不再用 `.removing` 锁住证书；续期照常，下一次清理删完剩余文件。
+  - 库 API 破坏性变更：`RemovalScope::History` 改为 `RemovalScope::History { keep: NonZeroUsize }`；新增 `CertificateRemoval::retained()`、`RetainedGeneration` 和 `RetainedReason`。
+
 - **续期更换证书密钥算法（#72）** — `cert renew NAME -k/--key-type` 显式更换托管证书的密钥算法。算法不同时像 `--now` 一样立即签发新世代；指定当前算法时仍按已保存续期时间判断，除非同时给出 `--now`。未确认的吊销、CA Retry-After 和结果未知的上次尝试仍会拒绝请求。新世代按所选算法生成，旧 `in_use` 世代保留各自记录的算法、key/CSR 与产物。`cert.toml` 只在新证书完整校验并晋升为 `in_use` 时（同一次写入）采用新算法；中断的换算法续期即使不带 `-k` 也按其自身算法恢复（失败尝试的本地退避期内需加 `--now`；daemon 在证书到期后恢复）；若其订单先过期，这次更换作废，续期继续沿用原算法。续期启动日志显示新算法，算法变化时同时显示上一代算法。存在不同算法的未完成续期时拒绝换算法请求（同算法则恢复该未完成续期），该拒绝不计为续期失败；`--all`、daemon 和普通到期续期仍沿用已保存定义。`badCSR` 拒绝按原样保留在该世代上且不再恢复；由于 `cert.toml` 从未改变，之后的自动续期无需干预即沿用原算法。其他明确 4xx 的 finalize 拒绝会在同一订单上重试，直到订单失效或过期，之后同样回到原算法。续期 CSR 被拒时提示改为 `cert renew NAME -k`，首次签发仍提示新建 `cert issue`。库 API 破坏性变更：`renewal::admission::request` 与 `renewal::admission::existing` 增加显式算法参数（`Option<KeyAlgorithm>`），由库统一判定“换算法视为提前请求”和 `AdmissionError::KeyAlgorithmConflict`。
 
 ### 变更

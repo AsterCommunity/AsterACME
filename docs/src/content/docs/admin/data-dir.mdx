@@ -43,6 +43,7 @@ description: 默认位置、目录布局、config.toml、备份与迁移。
 | `max_polls` | `30` | 订单轮询轮数(1–1000) |
 | `poll_interval` | `5` | 轮询间隔(秒,1–300) |
 | `daemon_interval` | `60` | 常驻 daemon 周期间隔(秒,1–86400) |
+| `keep_generations` | `5` | daemon 为每份证书保留的已签发版本数,当前版本算在内(0–1024);`0` 不自动清理 |
 
 CLI 显式参数优先于配置,配置缺省回退内置默认;CLI 不把单次覆盖写回配置。
 
