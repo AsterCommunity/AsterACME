@@ -117,6 +117,35 @@ pub(in crate::provider) fn fail(result: Result<ProviderEffect, OperationError>) 
     }
 }
 
+/// The error an operation refused to start with.
+#[cfg_attr(
+    not(feature = "_individual-records"),
+    expect(dead_code, reason = "used by the individual-record tests")
+)]
+pub(in crate::provider) fn refused(
+    result: Result<Box<dyn aster_acme_dns::operation::ProviderOperation>, OperationError>,
+) -> OperationError {
+    match result {
+        Err(error) => error,
+        Ok(_) => panic!("expected the operation to refuse to start"),
+    }
+}
+
+/// A saved checkpoint for the publication owner in `zone`.
+#[cfg_attr(
+    not(feature = "_individual-records"),
+    expect(dead_code, reason = "used by the individual-record vendor tests")
+)]
+pub(in crate::provider) fn saved_zone(
+    id: &str,
+    name: &str,
+) -> aster_acme_dns::operation::RecoveryState {
+    aster_acme_dns::operation::RecoveryState {
+        version: 1,
+        data: serde_json::json!({"zone": {"id": id, "name": name}, "phase": {"state": "resolved"}}),
+    }
+}
+
 /// An invariant break, which the runner reports with the side effect it knows.
 #[cfg_attr(
     not(feature = "cloudflare"),

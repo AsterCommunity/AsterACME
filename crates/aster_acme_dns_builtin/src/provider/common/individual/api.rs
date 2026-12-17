@@ -63,7 +63,7 @@ pub(in crate::provider) type Marking<A> = Mark<Remark<A>>;
 /// The separate request that sets the marker on an existing record.
 pub(in crate::provider) struct Remark<A> {
     /// Build the request marking record `id` with `marker`.
-    pub request: fn(&A, &str, &str) -> Result<HttpRequest, ProviderError>,
+    pub request: fn(&A, &str, &str) -> Result<HttpRequest, OperationError>,
     /// Check the vendor acknowledged the marker.
     pub parse: Parse<A, ()>,
 }
@@ -130,7 +130,7 @@ pub(in crate::provider) enum ZoneSource<A> {
 /// Paged listing of every zone the credentials can see.
 pub(in crate::provider) struct ZoneList<A> {
     /// Build the request for one 1-based page.
-    pub request: fn(&A, u32) -> Result<HttpRequest, ProviderError>,
+    pub request: fn(&A, u32) -> Result<HttpRequest, OperationError>,
     /// Decode one page; the argument is the page that was requested.
     pub parse: fn(&A, HttpResponse, u32) -> Result<Page<Zone>, ProviderError>,
 }
@@ -138,11 +138,26 @@ pub(in crate::provider) struct ZoneList<A> {
 /// Exact lookup of one candidate zone name.
 pub(in crate::provider) struct ZoneLookup<A> {
     /// Build the lookup for an absolute candidate name.
-    pub request: fn(&A, &str) -> Result<HttpRequest, ProviderError>,
+    pub request: fn(&A, &str) -> Result<HttpRequest, OperationError>,
     /// Every zone the answer lists; the lifecycle checks count and name.
     pub parse: Parse<A, Vec<Zone>>,
 }
 
+/// Request builders (`zone_source`, `before_create`, `list`, `inspect`, `create`,
+/// `delete` and the request functions of the capability values) fail only in three ways:
+///
+/// - **Configuration** the user can fix: refused when the backend is configured or the
+///   operation starts, as `configuration_error` (`invalid_request`, side effect `none`);
+///   never while a request is built.
+/// - **Saved state** that cannot be used: a saved zone or record ID is checked once, by
+///   [`IndividualApi::valid_zone_id`] and [`IndividualApi::valid_record_id`], when the
+///   operation starts. Parsing such a checked value again, or encoding a request
+///   structure of our own, cannot fail, so a failure is `OperationError::Invariant`.
+/// - **Local runtime**: the host's clock or random source is unavailable, reported as
+///   `internal_error` with side effect `none`.
+///
+/// Every write request is built before its intent is saved, so none of these leaves a
+/// saved intent that blocks the publication.
 pub(in crate::provider) trait IndividualApi: Send + Sync + Sized {
     /// Marker prefix; the marker is the prefix followed by the publication ID.
     const MARKER_PREFIX: &'static str;
@@ -152,26 +167,27 @@ pub(in crate::provider) trait IndividualApi: Send + Sync + Sized {
     const PAGE_SIZE: u32;
     /// What `create` needs from the zone; opaque to the lifecycle.
     type ZoneFacts: Send + Sync;
-    /// Whether `id` has the vendor's record ID shape.
+    /// Whether `id` has the vendor's record ID shape; saved IDs are checked once with it.
     fn valid_record_id(id: &str) -> bool;
+    /// Whether `id` has the vendor's zone ID shape; saved IDs are checked once with it.
+    fn valid_zone_id(id: &str) -> bool;
     fn marking(&self) -> Marking<Self>;
-    fn zone_source(&self) -> Result<ZoneSource<Self>, ProviderError>;
+    fn zone_source(&self) -> Result<ZoneSource<Self>, OperationError>;
     /// Called once per operation, right before the first create request is built.
-    fn before_create(&self, zone: &Zone) -> Result<BeforeCreate<Self>, ProviderError>;
-    fn list(&self, zone: &Zone, relative: &str, page: u32) -> Result<HttpRequest, ProviderError>;
+    fn before_create(&self, zone: &Zone) -> Result<BeforeCreate<Self>, OperationError>;
+    fn list(&self, zone: &Zone, relative: &str, page: u32) -> Result<HttpRequest, OperationError>;
     fn records(
         &self,
         response: HttpResponse,
         zone: &Zone,
         page: u32,
     ) -> Result<Page<Record>, ProviderError>;
-    fn inspect(&self, zone: &Zone, id: &str) -> Result<HttpRequest, ProviderError>;
+    fn inspect(&self, zone: &Zone, id: &str) -> Result<HttpRequest, OperationError>;
     fn inspected(
         &self,
         response: HttpResponse,
         zone: &Zone,
     ) -> Result<Option<Record>, ProviderError>;
-    /// Build the create request; local failures are invariants, not vendor answers.
     fn create(
         &self,
         zone: &Zone,
@@ -185,8 +201,8 @@ pub(in crate::provider) trait IndividualApi: Send + Sync + Sized {
     fn deleted(&self, response: HttpResponse, id: &str) -> Result<CleanupStatus, ProviderError>;
 }
 
-/// Decimal record IDs as issued by Alibaba Cloud DNS and `DNSPod`.
-#[cfg(any(feature = "aliyun", feature = "tencent_cloud", test))]
+/// Decimal record IDs as issued by Alibaba Cloud DNS.
+#[cfg(any(feature = "aliyun", test))]
 pub(in crate::provider) fn decimal_id(id: &str) -> bool {
     id.len() <= 24
         && id.bytes().all(|b| b.is_ascii_digit())

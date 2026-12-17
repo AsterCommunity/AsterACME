@@ -4,10 +4,7 @@
 //! TC3-HMAC-SHA256 signing: <https://cloud.tencent.com/document/product/213/30654>
 use crate::provider::common::{
     individual::{
-        api::{
-            BeforeCreate, IndividualApi, Marking, Page, Record, Zone, ZoneList, ZoneSource,
-            decimal_id,
-        },
+        api::{BeforeCreate, IndividualApi, Marking, Page, Record, Zone, ZoneList, ZoneSource},
         lifecycle::IndividualFactory,
     },
     marker::ASTERACME,
@@ -20,7 +17,7 @@ use aster_acme_dns::{
     CleanupStatus, DnsRecord, ProviderError, ProviderErrorCode, RequestedTtl,
     backend::{
         BackendDescriptor, BackendImplementation, BackendRegistration, BackendSettings, Configured,
-        DnsBackend, MutationModel, configuration_error,
+        DnsBackend, MutationModel,
     },
     operation::{HttpMethod, HttpRequest, HttpResponse, OperationError, RequestKind},
 };
@@ -171,11 +168,13 @@ impl Keys {
         action: DnsPodAction,
         body: &impl Serialize,
         kind: RequestKind,
-    ) -> Result<HttpRequest, ProviderError> {
+    ) -> Result<HttpRequest, OperationError> {
+        // Our own request structures always encode.
         let body = serde_json::to_vec(body)
-            .map_err(|_| configuration_error("cannot encode DNSPod request"))?;
-        let timestamp = OffsetDateTime::now_utc().unix_timestamp();
-        let authorization = self.authorization(HOST, SERVICE, action.as_str(), timestamp, &body)?;
+            .map_err(|_| OperationError::Invariant("cannot encode DNSPod request"))?;
+        let now = OffsetDateTime::now_utc();
+        let timestamp = now.unix_timestamp();
+        let authorization = self.authorization(HOST, SERVICE, action.as_str(), now, &body);
         Ok(HttpRequest {
             operation: Some(action.as_str().into()),
             method: HttpMethod::Post,
@@ -201,16 +200,15 @@ impl Keys {
         host: &str,
         service: &str,
         action: &str,
-        timestamp: i64,
+        now: OffsetDateTime,
         body: &[u8],
-    ) -> Result<String, ProviderError> {
+    ) -> String {
         // TC3-HMAC-SHA256 canonical request (step 1) and signing key chain
         // (steps 2-3) follow the v3 signing reference in the module docs; only
         // headers present in the canonical form are listed as signed.
         const SIGNED: &str = "content-type;host;x-tc-action";
-        let date = OffsetDateTime::from_unix_timestamp(timestamp)
-            .map_err(|_| configuration_error("invalid TC3 request time"))?
-            .date();
+        let timestamp = now.unix_timestamp();
+        let date = now.date();
         let action = action.to_ascii_lowercase();
         let canonical = format!(
             "POST\n/\n\ncontent-type:application/json; charset=utf-8\nhost:{host}\nx-tc-action:{action}\n\n{SIGNED}\n{}",
@@ -226,10 +224,10 @@ impl Keys {
         let service_key = hmac256(date_key.as_ref(), service.as_bytes());
         let signing_key = hmac256(service_key.as_ref(), b"tc3_request");
         let signature = hex(hmac256(signing_key.as_ref(), to_sign.as_bytes()).as_ref());
-        Ok(format!(
+        format!(
             "TC3-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={SIGNED}, Signature={signature}",
             self.secret_id
-        ))
+        )
     }
 }
 
@@ -293,8 +291,14 @@ impl IndividualApi for Keys {
     const MARKER_MAX: usize = 200;
     const PAGE_SIZE: u32 = PAGE_SIZE;
 
+    // API 3.0 takes DomainId and RecordId as positive integers.
+    // <https://cloud.tencent.com/document/api/1427/56166>
     fn valid_record_id(id: &str) -> bool {
-        decimal_id(id)
+        number(id).is_some()
+    }
+
+    fn valid_zone_id(id: &str) -> bool {
+        number(id).is_some()
     }
 
     type ZoneFacts = ();
@@ -303,23 +307,23 @@ impl IndividualApi for Keys {
         Marking::Inline
     }
 
-    fn zone_source(&self) -> Result<ZoneSource<Self>, ProviderError> {
+    fn zone_source(&self) -> Result<ZoneSource<Self>, OperationError> {
         Ok(ZoneSource::Discover(ZoneList {
             request: Self::discover,
             parse: |_, response, _| Self::zones(&response),
         }))
     }
 
-    fn before_create(&self, _: &Zone) -> Result<BeforeCreate<Self>, ProviderError> {
+    fn before_create(&self, _: &Zone) -> Result<BeforeCreate<Self>, OperationError> {
         Ok(BeforeCreate::Ready(()))
     }
 
-    fn list(&self, zone: &Zone, relative: &str, page: u32) -> Result<HttpRequest, ProviderError> {
+    fn list(&self, zone: &Zone, relative: &str, page: u32) -> Result<HttpRequest, OperationError> {
         self.request(
             DnsPodAction::DescribeRecordList,
             &DescribeRecordListRequest {
                 domain: zone.name.strip_suffix('.').unwrap_or(&zone.name),
-                domain_id: number(&zone.id)?,
+                domain_id: saved_number(&zone.id)?,
                 sub_domain: relative,
                 record_type: "TXT",
                 offset: (page - 1) * PAGE_SIZE,
@@ -375,13 +379,13 @@ impl IndividualApi for Keys {
         })
     }
 
-    fn inspect(&self, zone: &Zone, id: &str) -> Result<HttpRequest, ProviderError> {
+    fn inspect(&self, zone: &Zone, id: &str) -> Result<HttpRequest, OperationError> {
         self.request(
             DnsPodAction::DescribeRecord,
             &DescribeRecordRequest {
                 domain: zone.name.strip_suffix('.').unwrap_or(&zone.name),
-                domain_id: number(&zone.id)?,
-                record_id: number(id)?,
+                domain_id: saved_number(&zone.id)?,
+                record_id: saved_number(id)?,
             },
             RequestKind::Read,
         )
@@ -397,7 +401,8 @@ impl IndividualApi for Keys {
         }
         let mut body = payload(&response, RequestKind::Read)?;
         let record: InspectedRecord = decode(body["RecordInfo"].take(), RequestKind::Read)?;
-        if record.domain_id != number(&zone.id)? {
+        // Saved zone IDs are canonical decimals (`valid_zone_id`), so text comparison is exact.
+        if record.domain_id.to_string() != zone.id {
             return Err(invalid(RequestKind::Read));
         }
         Ok(Some(Record {
@@ -420,7 +425,7 @@ impl IndividualApi for Keys {
         marker: &str,
         (): &(),
     ) -> Result<HttpRequest, OperationError> {
-        Ok(self.request(
+        self.request(
             DnsPodAction::CreateTxtRecord,
             &CreateTxtRecordRequest {
                 domain: zone.name.strip_suffix('.').unwrap_or(&zone.name),
@@ -434,7 +439,7 @@ impl IndividualApi for Keys {
                 remark: marker,
             },
             RequestKind::Mutation,
-        )?)
+        )
     }
 
     fn created(&self, response: HttpResponse) -> Result<String, ProviderError> {
@@ -447,7 +452,7 @@ impl IndividualApi for Keys {
     }
 
     fn delete(&self, zone: &Zone, id: &str) -> Result<HttpRequest, OperationError> {
-        Ok(self.request(
+        self.request(
             DnsPodAction::DeleteRecord,
             &DeleteRecordRequest {
                 domain: zone.name.strip_suffix('.').unwrap_or(&zone.name),
@@ -455,7 +460,7 @@ impl IndividualApi for Keys {
                 record_id: saved_number(id)?,
             },
             RequestKind::Mutation,
-        )?)
+        )
     }
 
     fn deleted(&self, response: HttpResponse, _: &str) -> Result<CleanupStatus, ProviderError> {
@@ -468,7 +473,7 @@ impl IndividualApi for Keys {
 }
 
 impl Keys {
-    fn discover(&self, page: u32) -> Result<HttpRequest, ProviderError> {
+    fn discover(&self, page: u32) -> Result<HttpRequest, OperationError> {
         self.request(
             DnsPodAction::DescribeDomainList,
             &DescribeDomainListRequest {
@@ -514,17 +519,19 @@ impl Keys {
     }
 }
 
-/// A zone or record ID this operation already validated, rebuilt into a write request;
-/// a failure here is a broken invariant, not something the DNS service said.
+/// A saved zone or record ID, which the operation checked with `valid_*_id` when it
+/// started; parsing it again cannot fail, so a failure is a broken invariant.
 fn saved_number(id: &str) -> Result<u64, OperationError> {
-    number(id).map_err(|_| OperationError::Invariant("saved DNSPod ID is not a decimal ID"))
+    number(id).ok_or(OperationError::Invariant(
+        "saved DNSPod ID is not a decimal ID",
+    ))
 }
 
-fn number(id: &str) -> Result<u64, ProviderError> {
+/// A positive integer in canonical decimal form.
+fn number(id: &str) -> Option<u64> {
     id.parse::<u64>()
         .ok()
         .filter(|n| *n > 0 && n.to_string() == id)
-        .ok_or_else(|| invalid(RequestKind::Read))
 }
 
 /// `ResourceNotFound.NoDataOfRecord` ("记录列表为空") means the record is gone. API 3.0

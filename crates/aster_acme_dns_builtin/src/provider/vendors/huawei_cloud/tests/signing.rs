@@ -2,10 +2,24 @@
 use crate::provider::common::rpc::canonical_query;
 use crate::provider::vendors::huawei_cloud::tests::marker;
 use crate::provider::vendors::huawei_cloud::{
-    api::SignedRequest, api::canonical_uri, txt::add_marker, txt::remove_marker, txt::txt_decode,
-    txt::txt_encode,
+    api::HwsDate, api::SignedRequest, api::canonical_uri, txt::add_marker, txt::remove_marker,
+    txt::txt_decode, txt::txt_encode,
 };
 use aster_acme_dns::operation::RequestKind;
+
+/// 2006-01-02T15:04:05Z, the official example's `X-Sdk-Date`.
+fn date() -> HwsDate {
+    HwsDate::at(time::OffsetDateTime::from_unix_timestamp(1_136_214_245).unwrap())
+}
+
+#[test]
+fn hws_dates_are_utc_to_the_second() {
+    let offset = time::UtcOffset::from_hms(8, 0, 0).unwrap();
+    let local = time::OffsetDateTime::from_unix_timestamp(1_136_214_245)
+        .unwrap()
+        .to_offset(offset);
+    assert_eq!(HwsDate::at(local).as_str(), "20060102T150405Z");
+}
 
 #[test]
 fn official_hws_get_and_post_signatures_use_exact_wire_bytes() {
@@ -18,8 +32,7 @@ fn official_hws_get_and_post_signatures_use_exact_wire_bytes() {
         kind: RequestKind::Read,
         project_id: None,
     }
-    .sign("AccessKey", "SecretKey", "20060102T150405Z")
-    .unwrap();
+    .sign("AccessKey", "SecretKey", &date());
     assert_eq!(
         get.headers.last().unwrap().1,
         "SDK-HMAC-SHA256 Access=AccessKey, SignedHeaders=x-sdk-date, Signature=5a2ce64c865e0e6046321c6f3d5a77ba8413eeaf355c3166c03d58d02ac79624"
@@ -33,8 +46,7 @@ fn official_hws_get_and_post_signatures_use_exact_wire_bytes() {
         kind: RequestKind::Mutation,
         project_id: None,
     }
-    .sign("AccessKey", "SecretKey", "20060102T150405Z")
-    .unwrap();
+    .sign("AccessKey", "SecretKey", &date());
     assert_eq!(
         post.headers.last().unwrap().1,
         "SDK-HMAC-SHA256 Access=AccessKey, SignedHeaders=x-sdk-date, Signature=cecc2af119b18ab70b4d094c0750f3b42c02f254903179a0fc2cc72fc9db4f59"
@@ -58,26 +70,12 @@ fn official_hws_get_and_post_signatures_use_exact_wire_bytes() {
         kind: RequestKind::Read,
         project_id: Some("project-id"),
     }
-    .sign("AccessKey", "SecretKey", "20060102T150405Z")
-    .unwrap();
+    .sign("AccessKey", "SecretKey", &date());
     assert!(
         with_project
             .headers
             .iter()
             .any(|(name, value)| name == "x-project-id" && value == "project-id")
-    );
-    assert!(
-        SignedRequest {
-            endpoint: "https://example.huaweicloud.com",
-            method: aster_acme_dns::operation::HttpMethod::Get,
-            path: "/path",
-            query: &[],
-            body: &[],
-            kind: RequestKind::Read,
-            project_id: None,
-        }
-        .sign("AccessKey", "SecretKey", "bad")
-        .is_err()
     );
 }
 

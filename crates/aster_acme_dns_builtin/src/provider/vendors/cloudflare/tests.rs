@@ -1,5 +1,5 @@
 use crate::provider::{
-    common::tests::{fail, invariant},
+    common::tests::{fail, invariant, refused, saved_zone},
     vendors::cloudflare::{BACKEND_ID, CloudflareBackend},
 };
 use aster_acme_dns::{
@@ -679,4 +679,14 @@ fn requested_ttls_follow_the_documented_range_and_automatic_reads_as_300() {
         receipt(step(op.as_mut(), ok(automatic))).effective_ttl_seconds,
         Some(300)
     );
+}
+
+#[test]
+fn a_saved_zone_id_that_is_not_a_cloudflare_id_is_refused_as_saved_state() {
+    // The shared shape accepts `zone-a`; Cloudflare zone IDs are 32 hex digits.
+    let error = refused(factory(Some(ZONE)).start(
+        ProviderAction::Present(record()),
+        Some(saved_zone("zone-a", "example.com.")),
+    ));
+    assert!(matches!(error, OperationError::Invariant(_)), "{error:?}");
 }

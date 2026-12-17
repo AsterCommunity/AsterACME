@@ -86,6 +86,7 @@ impl<A: IndividualApi + 'static> IndividualFactory<A> {
                     .ok()
                     .as_ref()
                     != Some(&checkpoint.zone)
+                    || !A::valid_zone_id(&checkpoint.zone.id)
                     || checkpoint.zone.relative(&owner).is_none()
                 {
                     return Err(OperationError::Invariant(INVALID_CHECKPOINT));

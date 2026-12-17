@@ -17,10 +17,10 @@ use crate::provider::common::{
     rpc::{canonical_query, hex, hmac256, key_field, sha256, validate_keys},
 };
 use aster_acme_dns::{
-    CleanupStatus, DnsRecord, ProviderError, ProviderErrorCode, RequestedTtl,
+    CleanupStatus, DnsRecord, ProviderError, ProviderErrorCode, RequestedTtl, SideEffect,
     backend::{
         BackendDescriptor, BackendImplementation, BackendRegistration, BackendSettings, Configured,
-        DnsBackend, MutationModel, configuration_error,
+        DnsBackend, MutationModel,
     },
     operation::{HttpMethod, HttpRequest, HttpResponse, OperationError, RequestKind},
     routing::absolute_name,
@@ -116,17 +116,17 @@ impl Keys {
         action: AliyunAction,
         parameters: &[(&str, &str)],
         kind: RequestKind,
-    ) -> Result<HttpRequest, ProviderError> {
-        let now = OffsetDateTime::now_utc()
-            .replace_nanosecond(0)
-            .map_err(|_| configuration_error("invalid ACS3 request time"))?;
-        let date = now
-            .format(&time::format_description::well_known::Rfc3339)
-            .map_err(|_| configuration_error("cannot format ACS3 request time"))?;
+    ) -> Result<HttpRequest, OperationError> {
         let mut nonce = [0; 16];
         aws_lc_rs::rand::fill(&mut nonce)
-            .map_err(|_| configuration_error("cannot generate ACS3 request nonce"))?;
-        Ok(self.signed(action, parameters, &date, &hex(&nonce), kind))
+            .map_err(|_| local_runtime("the local random source is unavailable"))?;
+        Ok(self.signed(
+            action,
+            parameters,
+            &acs3_date(OffsetDateTime::now_utc()),
+            &hex(&nonce),
+            kind,
+        ))
     }
 
     fn signed(
@@ -288,6 +288,27 @@ impl Pagination {
     }
 }
 
+/// `x-acs-date`: RFC 3339 UTC to the second. Writing the fields directly cannot fail.
+/// <https://help.aliyun.com/zh/sdk/product-overview/v3-request-structure-and-signature>
+fn acs3_date(now: OffsetDateTime) -> String {
+    let now = now.to_offset(time::UtcOffset::UTC);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second()
+    )
+}
+
+/// The host could not provide what signing needs (clock or random source). Nothing was
+/// sent, and the user cannot fix it in the configuration.
+fn local_runtime(message: &'static str) -> ProviderError {
+    ProviderError::new(ProviderErrorCode::InternalError, message, SideEffect::None)
+}
+
 impl IndividualApi for Keys {
     const MARKER_PREFIX: &'static str = "acme-";
     // The record management guide caps record remarks at 50 characters ("备注信息输入字符
@@ -298,6 +319,12 @@ impl IndividualApi for Keys {
 
     fn valid_record_id(id: &str) -> bool {
         decimal_id(id)
+    }
+
+    // `DomainId` is an opaque string; the shared zone ID shape is the only rule.
+    // <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-describedomains>
+    fn valid_zone_id(_: &str) -> bool {
+        true
     }
 
     type ZoneFacts = ZoneLimits;
@@ -311,14 +338,14 @@ impl IndividualApi for Keys {
         })
     }
 
-    fn zone_source(&self) -> Result<ZoneSource<Self>, ProviderError> {
+    fn zone_source(&self) -> Result<ZoneSource<Self>, OperationError> {
         Ok(ZoneSource::Discover(ZoneList {
             request: Self::discover,
             parse: |_, response, page| Self::zones(&response, page),
         }))
     }
 
-    fn before_create(&self, zone: &Zone) -> Result<BeforeCreate<Self>, ProviderError> {
+    fn before_create(&self, zone: &Zone) -> Result<BeforeCreate<Self>, OperationError> {
         Ok(BeforeCreate::ReadZone {
             request: self.request(
                 AliyunAction::DescribeDomainInfo,
@@ -332,7 +359,7 @@ impl IndividualApi for Keys {
         })
     }
 
-    fn list(&self, zone: &Zone, relative: &str, page: u32) -> Result<HttpRequest, ProviderError> {
+    fn list(&self, zone: &Zone, relative: &str, page: u32) -> Result<HttpRequest, OperationError> {
         self.request(
             AliyunAction::DescribeDomainRecords,
             &[
@@ -377,7 +404,7 @@ impl IndividualApi for Keys {
         })
     }
 
-    fn inspect(&self, _: &Zone, id: &str) -> Result<HttpRequest, ProviderError> {
+    fn inspect(&self, _: &Zone, id: &str) -> Result<HttpRequest, OperationError> {
         self.request(
             AliyunAction::DescribeDomainRecordInfo,
             &[("RecordId", id)],
@@ -419,11 +446,11 @@ impl IndividualApi for Keys {
         if let Some(ttl) = &ttl {
             parameters.push(("TTL", ttl));
         }
-        Ok(self.request(
+        self.request(
             AliyunAction::AddDomainRecord,
             &parameters,
             RequestKind::Mutation,
-        )?)
+        )
     }
 
     fn created(&self, response: HttpResponse) -> Result<String, ProviderError> {
@@ -431,11 +458,11 @@ impl IndividualApi for Keys {
     }
 
     fn delete(&self, _: &Zone, id: &str) -> Result<HttpRequest, OperationError> {
-        Ok(self.request(
+        self.request(
             AliyunAction::DeleteDomainRecord,
             &[("RecordId", id)],
             RequestKind::Mutation,
-        )?)
+        )
     }
 
     fn deleted(&self, response: HttpResponse, id: &str) -> Result<CleanupStatus, ProviderError> {
@@ -450,7 +477,7 @@ impl IndividualApi for Keys {
 }
 
 impl Keys {
-    fn discover(&self, page: u32) -> Result<HttpRequest, ProviderError> {
+    fn discover(&self, page: u32) -> Result<HttpRequest, OperationError> {
         self.request(
             AliyunAction::DescribeDomains,
             &[
@@ -486,7 +513,7 @@ impl Keys {
         })
     }
 
-    fn set_remark(&self, id: &str, marker: &str) -> Result<HttpRequest, ProviderError> {
+    fn set_remark(&self, id: &str, marker: &str) -> Result<HttpRequest, OperationError> {
         self.request(
             AliyunAction::UpdateDomainRecordRemark,
             &[("RecordId", id), ("Remark", marker)],

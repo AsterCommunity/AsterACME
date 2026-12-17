@@ -1,13 +1,14 @@
+use crate::provider::common::individual::api::{IndividualApi, Zone};
 use crate::provider::common::{
     individual::lifecycle::IndividualFactory,
-    tests::{cleanup, fail, http, receipt, record, reply, response, saved},
+    tests::{cleanup, fail, http, receipt, record, refused, reply, response, saved, saved_zone},
 };
 use crate::provider::vendors::tencent_cloud::{Keys, payload};
 use aster_acme_dns::{
     CleanupStatus, ProviderErrorCode, RecordOwnership, SideEffect,
     operation::{
-        HttpFailure, OperationFactory, ProviderAction, ProviderEffect, ProviderEvent,
-        ProviderOperation, ProviderOutcome, RecoveryState,
+        HttpFailure, OperationError, OperationFactory, ProviderAction, ProviderEffect,
+        ProviderEvent, ProviderOperation, ProviderOutcome, RecoveryState,
     },
 };
 use serde_json::{Value, json};
@@ -115,34 +116,34 @@ fn create_intent(machine: &mut dyn ProviderOperation, ttl: u32) -> RecoveryState
     cp
 }
 
+fn at(timestamp: i64) -> time::OffsetDateTime {
+    time::OffsetDateTime::from_unix_timestamp(timestamp).unwrap()
+}
+
 #[test]
 fn tc3_signs_the_exact_json_bytes_with_utc_date_scope() {
     // Independent Python hashlib/hmac reference, with non-ASCII and JSON escape bytes.
     let body = r#"{"Value":"前 +/=\"end"}"#.as_bytes();
-    let authorization = keys()
-        .authorization(
-            "dnspod.tencentcloudapi.com",
-            "dnspod",
-            "CreateTXTRecord",
-            1_551_113_065,
-            body,
-        )
-        .unwrap();
+    let authorization = keys().authorization(
+        "dnspod.tencentcloudapi.com",
+        "dnspod",
+        "CreateTXTRecord",
+        at(1_551_113_065),
+        body,
+    );
     assert_eq!(
         authorization,
         "TC3-HMAC-SHA256 Credential=AKID-example/2019-02-25/dnspod/tc3_request, SignedHeaders=content-type;host;x-tc-action, Signature=07ec967d2f8162c47e6d81785393aad535d8148fe19de841c78ed6c686fbac5c"
     );
     assert_ne!(
         authorization,
-        keys()
-            .authorization(
-                "dnspod.tencentcloudapi.com",
-                "dnspod",
-                "CreateTXTRecord",
-                1_551_113_065,
-                &[body, b"\n"].concat()
-            )
-            .unwrap()
+        keys().authorization(
+            "dnspod.tencentcloudapi.com",
+            "dnspod",
+            "CreateTXTRecord",
+            at(1_551_113_065),
+            &[body, b"\n"].concat()
+        )
     );
 }
 
@@ -508,4 +509,34 @@ fn the_longest_publication_marker_fits_the_remark_limit() {
             .start(ProviderAction::Present(longest), None)
             .is_ok()
     );
+}
+
+#[test]
+fn saved_ids_that_are_not_dnspod_integers_are_refused_as_saved_state() {
+    // `zone-a` fits the shared shape; a 21-digit record ID passes the decimal check but
+    // not DNSPod's integer range.
+    for (zone, phase) in [
+        ("zone-a", json!({"state":"resolved"})),
+        (
+            "42",
+            json!({"state":"created","id":"999999999999999999999"}),
+        ),
+    ] {
+        let mut state = saved_zone(zone, "child.validation.net.");
+        state.data["phase"] = phase;
+        let error = refused(factory().start(ProviderAction::Present(record()), Some(state)));
+        assert!(matches!(error, OperationError::Invariant(_)), "{error:?}");
+    }
+}
+
+#[test]
+fn rebuilding_a_request_from_an_unchecked_id_is_an_invariant_not_a_vendor_answer() {
+    let zone = Zone::new("zone-a".into(), "child.validation.net.").unwrap();
+    for result in [
+        keys().list(&zone, "target", 1),
+        keys().inspect(&zone, "7"),
+        keys().delete(&zone, "7"),
+    ] {
+        assert!(matches!(result, Err(OperationError::Invariant(_))));
+    }
 }

@@ -143,13 +143,17 @@ impl IndividualApi for Cloudflare {
         valid_hex_id(id)
     }
 
+    fn valid_zone_id(id: &str) -> bool {
+        valid_hex_id(id)
+    }
+
     type ZoneFacts = ();
 
     fn marking(&self) -> Marking<Self> {
         Marking::Inline
     }
 
-    fn zone_source(&self) -> Result<ZoneSource<Self>, ProviderError> {
+    fn zone_source(&self) -> Result<ZoneSource<Self>, OperationError> {
         Ok(match &self.zone {
             Some(id) => ZoneSource::Pinned {
                 request: self.request(
@@ -170,11 +174,11 @@ impl IndividualApi for Cloudflare {
         })
     }
 
-    fn before_create(&self, _: &Zone) -> Result<BeforeCreate<Self>, ProviderError> {
+    fn before_create(&self, _: &Zone) -> Result<BeforeCreate<Self>, OperationError> {
         Ok(BeforeCreate::Ready(()))
     }
 
-    fn list(&self, zone: &Zone, relative: &str, page: u32) -> Result<HttpRequest, ProviderError> {
+    fn list(&self, zone: &Zone, relative: &str, page: u32) -> Result<HttpRequest, OperationError> {
         // Owners are validated DNS names, so they carry no query delimiters.
         let zone_name = zone.name.trim_end_matches('.');
         let owner = if relative == "@" {
@@ -213,7 +217,7 @@ impl IndividualApi for Cloudflare {
         })
     }
 
-    fn inspect(&self, zone: &Zone, id: &str) -> Result<HttpRequest, ProviderError> {
+    fn inspect(&self, zone: &Zone, id: &str) -> Result<HttpRequest, OperationError> {
         Ok(self.request(
             HttpMethod::Get,
             &format!("/zones/{}/dns_records/{id}", zone.id),

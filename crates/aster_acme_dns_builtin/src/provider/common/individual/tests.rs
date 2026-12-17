@@ -118,6 +118,10 @@ impl IndividualApi for FakeApi {
         decimal_id(id)
     }
 
+    fn valid_zone_id(_: &str) -> bool {
+        true
+    }
+
     type ZoneFacts = u64;
 
     fn marking(&self) -> Marking<Self> {
@@ -127,9 +131,7 @@ impl IndividualApi for FakeApi {
         Marking::AfterCreate(Remark {
             request: |api, _, _| {
                 if *api.unbuildable_writes.lock().unwrap() {
-                    return Err(aster_acme_dns::backend::configuration_error(
-                        "fake remark cannot be built",
-                    ));
+                    return Err(OperationError::Invariant("fake remark cannot be built"));
                 }
                 Ok(Self::request("remark", RequestKind::Mutation))
             },
@@ -137,14 +139,14 @@ impl IndividualApi for FakeApi {
         })
     }
 
-    fn zone_source(&self) -> Result<ZoneSource<Self>, ProviderError> {
+    fn zone_source(&self) -> Result<ZoneSource<Self>, OperationError> {
         Ok(ZoneSource::Discover(ZoneList {
             request: |_, _| Ok(Self::request("discover", RequestKind::Read)),
             parse: |api, _, _| Ok(api.zones_page()),
         }))
     }
 
-    fn before_create(&self, _: &Zone) -> Result<BeforeCreate<Self>, ProviderError> {
+    fn before_create(&self, _: &Zone) -> Result<BeforeCreate<Self>, OperationError> {
         if !self.read_zone {
             return Ok(BeforeCreate::Ready(0));
         }
@@ -157,7 +159,7 @@ impl IndividualApi for FakeApi {
         })
     }
 
-    fn list(&self, _: &Zone, _: &str, _: u32) -> Result<HttpRequest, ProviderError> {
+    fn list(&self, _: &Zone, _: &str, _: u32) -> Result<HttpRequest, OperationError> {
         Ok(Self::request("list", RequestKind::Read))
     }
 
@@ -176,7 +178,7 @@ impl IndividualApi for FakeApi {
         Ok(Page { entries, total })
     }
 
-    fn inspect(&self, _: &Zone, _: &str) -> Result<HttpRequest, ProviderError> {
+    fn inspect(&self, _: &Zone, _: &str) -> Result<HttpRequest, OperationError> {
         Ok(Self::request("inspect", RequestKind::Read))
     }
 
@@ -567,5 +569,24 @@ fn cleanup_retry_rereads_marker_and_never_deletes_changed_ownership() {
                 Some(saved_phase(json!({"state":"created","id":"123"})))
             )
             .is_err()
+    );
+}
+
+#[test]
+fn an_owner_the_user_configured_badly_is_a_configuration_error() {
+    let mut publication = record();
+    publication.name = "bad name.example.test.".into();
+    let error = crate::provider::common::tests::refused(
+        IndividualFactory(Arc::new(FakeApi::new()))
+            .start(ProviderAction::Present(publication), None),
+    );
+    assert!(
+        matches!(
+            error,
+            OperationError::Provider(ref error)
+                if error.code == aster_acme_dns::ProviderErrorCode::InvalidRequest
+                    && error.side_effect == SideEffect::None
+        ),
+        "{error:?}"
     );
 }

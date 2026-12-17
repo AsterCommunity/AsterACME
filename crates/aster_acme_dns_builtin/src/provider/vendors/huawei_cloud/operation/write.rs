@@ -14,7 +14,6 @@ use crate::provider::{
 };
 use aster_acme_dns::{
     ProviderError,
-    backend::configuration_error,
     operation::{
         HttpFailure, HttpMethod, HttpResponse, OperationError, ProviderAction, ProviderEffect,
         RequestKind,
@@ -70,8 +69,9 @@ impl Operation {
         };
         let request = match kind {
             WriteKind::Create => {
+                // The owner was checked when the operation started.
                 let owner = absolute_name(&self.record().name)
-                    .map_err(|_| configuration_error("invalid Huawei DNS owner"))?;
+                    .map_err(|_| OperationError::Invariant("invalid Huawei DNS owner"))?;
                 let body = serde_json::to_vec(&RecordsetCreateBody {
                     name: &owner,
                     kind: "TXT",
@@ -79,28 +79,28 @@ impl Operation {
                     records: desired,
                     description: &description,
                 })
-                .map_err(|_| configuration_error("cannot encode Huawei DNS request"))?;
+                .map_err(|_| OperationError::Invariant("cannot encode Huawei DNS request"))?;
                 self.request(
                     HttpMethod::Post,
                     &format!("/v2/zones/{zone_id}/recordsets"),
                     &[],
                     &body,
                     WRITE,
-                )?
+                )
             }
             WriteKind::Update => {
                 let body = serde_json::to_vec(&RecordsetUpdateBody {
                     records: desired,
                     description: &description,
                 })
-                .map_err(|_| configuration_error("cannot encode Huawei DNS request"))?;
+                .map_err(|_| OperationError::Invariant("cannot encode Huawei DNS request"))?;
                 self.request(
                     HttpMethod::Put,
                     &format!("/v2/zones/{zone_id}/recordsets/{}", existing()?),
                     &[],
                     &body,
                     WRITE,
-                )?
+                )
             }
             WriteKind::Delete => self.request(
                 HttpMethod::Delete,
@@ -108,7 +108,7 @@ impl Operation {
                 &[],
                 &[],
                 WRITE,
-            )?,
+            ),
         };
         let phase = if cleanup {
             Phase::CleanupIntent {

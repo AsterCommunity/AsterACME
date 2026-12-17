@@ -10,7 +10,6 @@ use crate::provider::common::{
 };
 use aster_acme_dns::{
     ProviderError, ProviderErrorCode, RequestedTtl,
-    backend::configuration_error,
     operation::{HttpMethod, HttpRequest, HttpResponse, RequestKind},
 };
 use serde::Deserialize;
@@ -43,15 +42,8 @@ pub(super) struct SignedRequest<'a> {
 }
 
 impl SignedRequest<'_> {
-    pub(super) fn sign(
-        &self,
-        access_key: &str,
-        secret: &str,
-        date: &str,
-    ) -> Result<HttpRequest, ProviderError> {
-        if date.len() != 16 || !date.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return Err(configuration_error("invalid HWS signature date"));
-        }
+    pub(super) fn sign(&self, access_key: &str, secret: &str, date: &HwsDate) -> HttpRequest {
+        let date = date.as_str();
         let canonical_query = canonical_query(self.query);
         let content_hash = sha256(self.body);
         let (signed_headers, canonical_headers) = self.project_id.map_or_else(
@@ -88,14 +80,14 @@ impl SignedRequest<'_> {
         if let Some(id) = self.project_id {
             headers.push(("x-project-id".into(), id.into()));
         }
-        Ok(HttpRequest {
+        HttpRequest {
             operation: None,
             method: self.method,
             url,
             headers,
             body: self.body.to_vec(),
             kind: self.kind,
-        })
+        }
     }
 }
 
@@ -208,15 +200,29 @@ pub(super) fn safe_huawei_error_code(code: &str) -> Option<String> {
     }
 }
 
-pub(super) fn hws_date() -> String {
-    let now = OffsetDateTime::now_utc();
-    format!(
-        "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
-        now.year(),
-        u8::from(now.month()),
-        now.day(),
-        now.hour(),
-        now.minute(),
-        now.second()
-    )
+/// `X-Sdk-Date`, `YYYYMMDDTHHMMSSZ` in UTC. It is only ever built from a time, so signing
+/// never has to check its shape.
+pub(super) struct HwsDate(String);
+
+impl HwsDate {
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub(super) fn at(time: OffsetDateTime) -> Self {
+        let time = time.to_offset(time::UtcOffset::UTC);
+        Self(format!(
+            "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+            time.year(),
+            u8::from(time.month()),
+            time.day(),
+            time.hour(),
+            time.minute(),
+            time.second()
+        ))
+    }
+
+    pub(super) fn now() -> Self {
+        Self::at(OffsetDateTime::now_utc())
+    }
 }

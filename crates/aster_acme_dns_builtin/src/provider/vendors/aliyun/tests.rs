@@ -6,15 +6,17 @@ use crate::provider::{
         },
         marker::marker,
         native::safe_request_id,
-        tests::{cleanup, fail, http, receipt, record, reply, response, saved},
+        tests::{
+            cleanup, fail, http, receipt, record, refused, reply, response, saved, saved_zone,
+        },
     },
-    vendors::aliyun::{Keys, classify, payload},
+    vendors::aliyun::{Keys, acs3_date, classify, local_runtime, payload},
 };
 use aster_acme_dns::{
     CleanupStatus, ProviderErrorCode, RecordOwnership, SideEffect,
     operation::{
-        HttpFailure, OperationFactory, ProviderAction, ProviderEffect, ProviderEvent,
-        ProviderOperation, ProviderOutcome, RecoveryState,
+        HttpFailure, OperationError, OperationFactory, ProviderAction, ProviderEffect,
+        ProviderEvent, ProviderOperation, ProviderOutcome, RecoveryState,
     },
 };
 use serde_json::{Value, json};
@@ -870,4 +872,25 @@ fn requested_ttls_are_clamped_to_the_zone_minimum_read_before_create() {
             .unwrap();
         create_intent_in(present.as_mut(), ttl_query, min_ttl);
     }
+}
+
+#[test]
+fn a_saved_zone_id_outside_the_shared_shape_is_refused_as_saved_state() {
+    let error = refused(factory().start(
+        ProviderAction::Present(record()),
+        Some(saved_zone("bad/id", "child.validation.net.")),
+    ));
+    assert!(matches!(error, OperationError::Invariant(_)), "{error:?}");
+}
+
+#[test]
+fn signing_time_is_written_directly_and_runtime_failures_are_not_configuration() {
+    let offset = time::UtcOffset::from_hms(8, 0, 0).unwrap();
+    let time = time::OffsetDateTime::from_unix_timestamp(1_136_214_245)
+        .unwrap()
+        .to_offset(offset);
+    assert_eq!(acs3_date(time), "2006-01-02T15:04:05Z");
+    let error = local_runtime("the local random source is unavailable");
+    assert_eq!(error.code, ProviderErrorCode::InternalError);
+    assert_eq!(error.side_effect, SideEffect::None);
 }

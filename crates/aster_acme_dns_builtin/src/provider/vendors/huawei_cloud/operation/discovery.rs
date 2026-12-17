@@ -2,7 +2,7 @@
 use crate::provider::{
     common::native::{decode, invalid},
     vendors::huawei_cloud::{
-        api::{IAM_ENDPOINT, MAX_TTL, SignedRequest, hws_date, marker_from_next, payload},
+        api::{HwsDate, IAM_ENDPOINT, MAX_TTL, SignedRequest, marker_from_next, payload},
         operation::{
             After, MAX_PAGES, Operation, Recordset, Stage,
             checkpoint::{Phase, Zone},
@@ -29,7 +29,7 @@ use std::collections::BTreeSet;
 const READ: RequestKind = RequestKind::Read;
 
 impl Operation {
-    pub(super) fn discover_project(&mut self) -> Result<ProviderEffect, OperationError> {
+    pub(super) fn discover_project(&mut self) -> ProviderEffect {
         self.stage = Stage::Project;
         // KeystoneListProjects filtered by the region name, which is the project name.
         // <https://support.huaweicloud.com/api-iam/iam_06_0001.html>
@@ -45,9 +45,9 @@ impl Operation {
         .sign(
             &self.config.access_key_id,
             &self.config.access_key_secret,
-            &hws_date(),
-        )?;
-        Ok(ProviderEffect::Http(request))
+            &HwsDate::now(),
+        );
+        ProviderEffect::Http(request)
     }
 
     pub(super) fn project_response(
@@ -78,7 +78,7 @@ impl Operation {
         self.save(None, Phase::Resolved, After::DiscoverZones)
     }
 
-    pub(super) fn discover(&mut self, page: usize) -> Result<ProviderEffect, OperationError> {
+    pub(super) fn discover(&mut self, page: usize) -> ProviderEffect {
         if page == 1 {
             self.zones.clear();
             self.next_marker = None;
@@ -97,8 +97,8 @@ impl Operation {
             ],
             &[],
             READ,
-        )?;
-        Ok(ProviderEffect::Http(request))
+        );
+        ProviderEffect::Http(request)
     }
 
     pub(super) fn parse_zones(
@@ -119,7 +119,7 @@ impl Operation {
             self.zones.push(Zone { id: zone.id, name });
         }
         if self.next_page(&body, page)? {
-            return self.discover(page + 1);
+            return Ok(self.discover(page + 1));
         }
         let owner = absolute_name(&self.record().name).map_err(|_| invalid(READ))?;
         let zone = longest_zone(&self.zones, |zone: &Zone| zone.name.as_str(), &owner)
@@ -184,7 +184,7 @@ impl Operation {
             ],
             &[],
             READ,
-        )?;
+        );
         Ok(ProviderEffect::Http(request))
     }
 

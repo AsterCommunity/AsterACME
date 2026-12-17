@@ -15,7 +15,7 @@ use crate::provider::{
     },
     vendors::huawei_cloud::{
         Config,
-        api::{SignedRequest, hws_date},
+        api::{HwsDate, SignedRequest},
         operation::{
             checkpoint::{Checkpoint, Phase},
             plan::{Action, Context, Decision, Observation, Then, WriteKind, not_owned},
@@ -221,7 +221,7 @@ impl Operation {
         query: &[(&str, &str)],
         body: &[u8],
         kind: RequestKind,
-    ) -> Result<HttpRequest, ProviderError> {
+    ) -> HttpRequest {
         SignedRequest {
             endpoint: &self.endpoint(),
             method,
@@ -234,7 +234,7 @@ impl Operation {
         .sign(
             &self.config.access_key_id,
             &self.config.access_key_secret,
-            &hws_date(),
+            &HwsDate::now(),
         )
     }
 
@@ -264,7 +264,7 @@ impl Operation {
 
     fn after(&mut self, after: After) -> Result<ProviderEffect, OperationError> {
         match after {
-            After::DiscoverZones => self.discover(1),
+            After::DiscoverZones => Ok(self.discover(1)),
             After::List => self.list_recordsets(1),
             After::Write(request, kind) => {
                 self.writes += 1;
@@ -336,9 +336,9 @@ impl Operation {
         if self.zone().is_ok() {
             self.list_recordsets(1)
         } else if self.config.project_id.is_some() {
-            self.discover(1)
+            Ok(self.discover(1))
         } else {
-            self.discover_project()
+            Ok(self.discover_project())
         }
     }
 }
