@@ -37,7 +37,16 @@ pub(super) fn read(root: &Path, query: &IssueQuery) -> Result<Vec<Generation>, I
     let mut records = Vec::new();
     let mut scanned = 0;
     for slot in slots {
-        records.extend(read_identity(&slot, query, &mut scanned)?);
+        // A due query reads every generation of each certificate, as renewal
+        // admission does; its budget is per certificate, like `renew`'s own
+        // read, so another certificate's history cannot exhaust it.
+        let mut own = 0;
+        let budget = if query.renewal_due_at.is_some() {
+            &mut own
+        } else {
+            &mut scanned
+        };
+        records.extend(read_identity(&slot, query, budget)?);
     }
     records.sort_by(|a, b| {
         b.record

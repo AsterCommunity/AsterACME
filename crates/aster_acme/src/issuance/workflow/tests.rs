@@ -32,19 +32,26 @@ use wiremock::{
 };
 
 /// Journal, committed chain, fixed key, one injected completion failure, and
-/// failing saves once the generation is committed.
+/// what fails once the generation is committed: 1 = saves, 2 = saves and reads.
 struct Session(
     Mutex<IssueRecord>,
     Mutex<Option<Vec<u8>>>,
     Vec<u8>,
     std::sync::atomic::AtomicBool,
-    std::sync::atomic::AtomicBool,
+    std::sync::atomic::AtomicU8,
 );
 #[async_trait]
 impl ObservationSession for Session {
     // The completed generation is the one this fixture selects.
     async fn generation(&self) -> Result<crate::issuance::Generation, IssueError> {
         let record = self.0.lock().unwrap().clone();
+        if self.4.load(Ordering::SeqCst) == 2 && !record.unfinished() {
+            return Err(IssueError::Store(
+                crate::storage::issuance::CertStoreError::Worker {
+                    path: std::path::PathBuf::from("operation.toml"),
+                },
+            ));
+        }
         let selection = if record.unfinished() {
             crate::issuance::Selection::Historical
         } else {
@@ -57,7 +64,7 @@ impl ObservationSession for Session {
         })
     }
     async fn save(&self, record: &IssueRecord) -> Result<(), IssueError> {
-        if self.4.load(Ordering::SeqCst) && !record.unfinished() {
+        if self.4.load(Ordering::SeqCst) > 0 && !record.unfinished() {
             return Err(IssueError::Store(
                 crate::storage::issuance::CertStoreError::Worker {
                     path: std::path::PathBuf::from("operation.toml"),
@@ -312,7 +319,7 @@ impl Fixture {
                 Mutex::new(None),
                 material.key.to_vec(),
                 std::sync::atomic::AtomicBool::new(false),
-                std::sync::atomic::AtomicBool::new(false),
+                std::sync::atomic::AtomicU8::new(0),
             ),
             observer: Arc::new(Observer::default()),
             issued_chain,

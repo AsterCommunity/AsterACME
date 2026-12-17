@@ -79,10 +79,11 @@ impl IssueService {
             });
         }
         self.observe(&IssueEvent::CertificateSaved {
-            name: committed.name,
+            name: committed.name.clone(),
         });
-        self.plan_renewal_after_commit(session, &execution.context)
-            .await
+        Ok(self
+            .plan_renewal_after_commit(session, committed, &execution.context)
+            .await)
     }
 
     fn select_candidate(
@@ -299,22 +300,30 @@ impl IssueService {
     /// Refresh the renewal plan of a certificate that is already committed.
     /// No refresh failure, including a failed save, turns that issuance into
     /// a failure: the saved plan stays and the next maintenance pass retries.
+    /// The latest saved record is returned, or `committed` when it cannot be
+    /// read back.
     pub(super) async fn plan_renewal_after_commit(
         &self,
         session: &mut dyn IssueSession,
+        committed: IssueRecord,
         execution: &crate::solver::ExecutionContext,
-    ) -> Result<IssueRecord, IssueError> {
-        match self.plan_renewal(session, execution).await {
-            Ok(record) => Ok(record),
-            Err(error) => {
+    ) -> IssueRecord {
+        let error = match self.plan_renewal(session, execution).await {
+            Ok(record) => return record,
+            Err(error) => error,
+        };
+        tracing::warn!(
+            error = %error,
+            "renewal plan was not refreshed after the certificate was committed"
+        );
+        match session.generation().await {
+            Ok(generation) => generation.record,
+            Err(readback) => {
                 tracing::warn!(
-                    error = %error,
-                    "renewal plan was not refreshed after the certificate was committed"
+                    error = %readback,
+                    "the committed record could not be read back; reporting it as committed"
                 );
-                session
-                    .generation()
-                    .await
-                    .map(|generation| generation.record)
+                committed
             }
         }
     }

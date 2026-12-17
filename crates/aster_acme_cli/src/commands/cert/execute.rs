@@ -6,7 +6,7 @@ use crate::commands::cert::execute::issuance::issue;
 use crate::common::args::HttpArgs;
 use crate::common::{context::CliSettings, error::CliResult};
 use crate::config::LimitOverrides;
-use aster_acme::issuance::{CertificateName, IssueRecord, IssueRequest};
+use aster_acme::issuance::{CertificateName, Generation, IssueRecord, IssueRequest};
 use aster_acme::storage::issuance::IssueStore;
 use aster_acme::storage::query::{IssueQuery, IssueView};
 use aster_acme_cli_storage::issuance::CliIssueStore;
@@ -57,6 +57,42 @@ pub(super) enum RunMode {
     Batch(CancellationToken),
 }
 
+/// The generations `cert list` shows and, for JSON, every saved generation of
+/// those certificates. "renewal_due" needs a certificate's unfinished
+/// renewals, so JSON rereads each listed certificate once and shows its
+/// generation from that same snapshot; a history listing already holds them.
+/// The text table does not report due-ness and keeps the single narrow read.
+async fn list_snapshot(
+    store: &CliIssueStore,
+    listed: Vec<Generation>,
+    history: bool,
+    json: bool,
+) -> CliResult<(Vec<Generation>, Vec<IssueRecord>)> {
+    if !json {
+        return Ok((listed, Vec::new()));
+    }
+    if history {
+        let saved = listed
+            .iter()
+            .map(|generation| generation.record.clone())
+            .collect();
+        return Ok((listed, saved));
+    }
+    let mut generations = Vec::with_capacity(listed.len());
+    let mut saved = Vec::new();
+    for generation in listed {
+        let snapshot = store
+            .query(IssueQuery {
+                name: Some(generation.record.name),
+                ..IssueQuery::default()
+            })
+            .await?;
+        generations.extend(IssueView::Managed.project(snapshot.clone())?);
+        saved.extend(snapshot.into_iter().map(|generation| generation.record));
+    }
+    Ok((generations, saved))
+}
+
 pub(crate) async fn execute(
     command: CertCommand,
     cli: &crate::common::context::CommandContext,
@@ -100,9 +136,9 @@ pub(crate) async fn execute(
             let settings = CliSettings::load(local.data_dir.as_deref()).await?;
             let store = CliIssueStore::new(settings.data_dir);
             let filter = name.as_deref().map(CertificateName::new).transpose()?;
-            let generations = store
+            let listed = store
                 .query(IssueQuery {
-                    name: filter.clone(),
+                    name: filter,
                     view: if history {
                         IssueView::All
                     } else {
@@ -111,15 +147,7 @@ pub(crate) async fn execute(
                     ..IssueQuery::default()
                 })
                 .await?;
-            let saved = store
-                .query(IssueQuery {
-                    name: filter,
-                    ..IssueQuery::default()
-                })
-                .await?
-                .into_iter()
-                .map(|generation| generation.record)
-                .collect();
+            let (generations, saved) = list_snapshot(&store, listed, history, local.json).await?;
             Ok(crate::commands::cert::report::CertificateReport::List { generations, saved })
         }
         CertCommand::Show {

@@ -64,15 +64,22 @@ pub(super) async fn show(
     } else {
         render::inspection::DetailView::InUse
     };
-    let saved = store
+    // "renewal_due" needs the certificate's unfinished renewals; take the
+    // shown generation's selection from the same snapshot so a promotion
+    // between the two reads cannot mix them.
+    let snapshot = store
         .query(IssueQuery {
             name: Some(generation.record.name.clone()),
             ..IssueQuery::default()
         })
-        .await?
-        .into_iter()
-        .map(|saved| saved.record)
-        .collect();
+        .await?;
+    if let Some(current) = snapshot
+        .iter()
+        .find(|saved| saved.record.operation_id == generation.record.operation_id)
+    {
+        generation.selection = current.selection;
+    }
+    let saved = snapshot.into_iter().map(|saved| saved.record).collect();
     Ok(crate::commands::cert::report::CertificateReport::Show {
         record: Box::new(generation),
         saved,

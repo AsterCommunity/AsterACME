@@ -582,30 +582,33 @@ async fn receipts_from_a_solver_without_dns_publication_are_refused() {
 }
 
 // The certificate is committed before the renewal plan is refreshed; a failed
-// plan save must not turn that issuance into a failure.
+// plan save, even with a failed read-back, must not turn that issuance into a
+// failure.
 #[tokio::test]
 async fn a_failed_renewal_plan_save_after_commit_keeps_the_issuance_completed() {
-    let mut f = Fixture::new().await;
-    mount_complete_ca(&f).await;
-    f.session.0.lock().unwrap().renewal = None;
-    f.session.4.store(true, Ordering::SeqCst);
-    let solver = Solver(AtomicUsize::new(0), true);
-    let workflow = f.workflow();
-    let identity = f.identity();
-    let result = tokio::time::timeout(
-        Duration::from_secs(10),
-        workflow.run(identity, &mut f.session, &solver, &execution(), None),
-    )
-    .await
-    .expect("the workflow must not wait on ARI after a failed save");
-    assert!(
-        matches!(result, Ok(IssueOutcome::Completed { .. })),
-        "{:?}",
-        result.as_ref().err()
-    );
-    assert_eq!(
-        f.session.1.lock().unwrap().as_deref(),
-        Some(f.issued_chain.as_slice())
-    );
-    assert_eq!(f.count("/ari/aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE").await, 0);
+    for failure in [1, 2] {
+        let mut f = Fixture::new().await;
+        mount_complete_ca(&f).await;
+        f.session.0.lock().unwrap().renewal = None;
+        f.session.4.store(failure, Ordering::SeqCst);
+        let solver = Solver(AtomicUsize::new(0), true);
+        let workflow = f.workflow();
+        let identity = f.identity();
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            workflow.run(identity, &mut f.session, &solver, &execution(), None),
+        )
+        .await
+        .expect("the workflow must not wait on ARI after a failed save");
+        assert!(
+            matches!(result, Ok(IssueOutcome::Completed { .. })),
+            "{failure}: {:?}",
+            result.as_ref().err()
+        );
+        assert_eq!(
+            f.session.1.lock().unwrap().as_deref(),
+            Some(f.issued_chain.as_slice())
+        );
+        assert_eq!(f.count("/ari/aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE").await, 0);
+    }
 }

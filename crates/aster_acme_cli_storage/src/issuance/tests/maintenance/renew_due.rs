@@ -245,3 +245,57 @@ async fn due_query_follows_unfinished_renewals_like_admission() {
         .unwrap();
     assert!(f.store.query(due_query()).await.unwrap().is_empty());
 }
+
+// A due query reads every generation of each certificate. Its read budget is
+// per certificate, so retained history spread over many certificates does not
+// stop the scheduler, while an inventory-wide read keeps its global budget.
+#[cfg(unix)]
+#[tokio::test]
+async fn due_query_budget_is_per_certificate() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = fixture().await;
+    for name in ["a", "b", "c", "d", "e"] {
+        let current = completed(&f, name).await;
+        let slot = f.store.slot(&current.name);
+        // Historical copies differ only in their operation ID; plain writes keep
+        // thousands of journals fast to create.
+        let journal =
+            fs::read_to_string(slot.join(current.generation_name()).join("operation.toml"))
+                .unwrap();
+        for _ in 0..850 {
+            let mut copy = current.clone();
+            copy.operation_id = crate::issuance::new_operation_id().unwrap();
+            let generation = slot.join(copy.generation_name());
+            fs::create_dir(&generation).unwrap();
+            fs::set_permissions(&generation, fs::Permissions::from_mode(0o700)).unwrap();
+            let file = generation.join("operation.toml");
+            fs::write(
+                &file,
+                journal.replace(&current.operation_id, &copy.operation_id),
+            )
+            .unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+    let now = OffsetDateTime::now_utc();
+    assert!(
+        f.store
+            .query(IssueQuery {
+                in_use: Some(true),
+                renewal_due_at: Some(now),
+                ..IssueQuery::default()
+            })
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        f.store.query(IssueQuery::default()).await,
+        Err(aster_acme::issuance::IssueError::Store(
+            aster_acme::storage::issuance::CertStoreError::Limit {
+                limit: aster_acme::storage::issuance::StoreLimit::Scan,
+                ..
+            }
+        ))
+    ));
+}

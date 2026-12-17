@@ -73,17 +73,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unreachable_challenge_url_is_an_http_lookup_failure() {
-        // Saved HTTP-01 material always targets port 80 of its identifier, so
-        // an ephemeral closed port cannot be used. Loopback port 80 is closed on
-        // developer machines and CI runners, and loopback bypasses any
-        // configured proxy that would otherwise answer for the name.
+    async fn an_http_transport_failure_is_an_http_lookup_failure() {
+        // An elapsed budget fails in the transport before any request is
+        // sent, so the mapping is checked without depending on a host port.
         let pool = HttpPool::default();
         let context = ExecutionContext {
             cancellation: tokio_util::sync::CancellationToken::new(),
-            deadline: crate::solver::Deadline::At(
-                std::time::Instant::now() + std::time::Duration::from_secs(5),
-            ),
+            deadline: crate::solver::Deadline::At(std::time::Instant::now()),
         };
         let material = crate::challenge::http01::Http01Response::derive(
             &crate::identifier::Identifier::new("127.0.0.1").unwrap(),
