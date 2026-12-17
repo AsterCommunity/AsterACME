@@ -90,7 +90,7 @@
 | cert renew | [NAME] / -n 或 --all；--now、-k/--key-type、-y、HTTP、--operation-timeout；定义固定，未到期返回 not_due；指定不同算法时等同 --now 立即签发新版本，新版本晋升为 in_use 时定义随之更新，与 --all 互斥 |
 | cert deploy | run/add/list/show/update/remove [CERT_NAME]；show 另接受位置 DEPLOY_NAME，其余部署名称用 -n/--name；add/update 提供目标、reload、权限配置 |
 | cert issue | -n、重复 -d、重复 --ip、-a、-c manual_dns/dns_persist/dns_provider/manual_http/webroot/standalone/tls_alpn、webroot的-w、监听的--listen-address、-k/--key-type、--profile、--chain / --preferred-chain / --default-chain；或 --resume NAME / --operation ID；-y、HTTP、--operation-timeout |
-| cert list | -n 筛选；默认每个托管证书一行，--history 展开版本；不访问 CA |
+| cert list | -n 筛选；默认每个托管证书一行，--history 展开版本；读不出的证书单独成一行错误（JSON 为 name 与 error），命令仍返回 0；不访问 CA |
 | cert show | [NAME] / -n、--operation 或 --history、--verify；默认 in_use，HTTP 参数要求 verify |
 | cert revoke | [NAME] / -n、--operation、--sign-with account/certificate-key、可选 --reason、-y、HTTP、--operation-timeout；不删除本地文件 |
 | cert remove | [NAME] / -n、--operation 或 --history/--revoked/--failed/--all、-y；纯本地，无 HTTP 参数 |

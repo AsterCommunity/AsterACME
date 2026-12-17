@@ -1,6 +1,6 @@
 //! `cert list` and `cert show` report `renewal_due` with the scheduler's meaning.
 use crate::commands::cert::renewal::tests::LocalFixture;
-use crate::commands::cert::report::CertificateReport;
+use crate::commands::cert::report::{CertificateReport, RenewalResult};
 use crate::commands::cert::test_support::RenewNow as _;
 use crate::common::session::Format;
 
@@ -134,4 +134,82 @@ async fn list_shows_an_unreadable_certificate_as_an_error_row() {
     .unwrap();
     assert!(text.contains("healthy"));
     assert!(text.contains("broken: cannot be read:"));
+}
+
+// Neither a never-issued certificate with a corrupt journal nor one whose
+// selected generation is gone stops `cert list` or `cert renew --all`: each is
+// its own error, and the healthy certificate is still listed and checked.
+#[tokio::test]
+async fn unreadable_certificates_stop_neither_the_listing_nor_renew_all() {
+    let fixture = LocalFixture::create().await;
+    let corrupt = fixture.seed("corrupt", false).await;
+    let healthy = fixture.seed("healthy", true).await;
+    let missing = fixture.seed("missing", true).await;
+    let child = fixture
+        .store
+        .renew_now(&missing.name, &fixture.account)
+        .await
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
+    let certs = fixture.settings.data_dir.join("certs");
+    std::fs::write(
+        certs
+            .join("corrupt")
+            .join(corrupt.generation_name())
+            .join("operation.toml"),
+        b"not a journal",
+    )
+    .unwrap();
+    std::fs::rename(
+        certs.join("missing").join(missing.generation_name()),
+        fixture.settings.data_dir.join("moved-away"),
+    )
+    .unwrap();
+    let selection = format!(
+        "certs/missing/cert.toml selects generation {}, which is missing",
+        missing.operation_id
+    );
+
+    let rows = json(&inspect(&fixture, &["list"], true).await);
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["operation_id"], healthy.operation_id);
+    assert_eq!(rows[1]["name"], "corrupt");
+    assert_eq!(rows[2]["name"], "missing");
+    let message = rows[2]["error"]["message"].as_str().unwrap();
+    assert!(message.contains(&selection), "{message}");
+
+    // The history still shows the generations that remain.
+    let history = json(&inspect(&fixture, &["list", "--history"], true).await);
+    let history = history.as_array().unwrap();
+    assert_eq!(history.len(), 4);
+    assert!(
+        history
+            .iter()
+            .any(|row| row["operation_id"] == child.operation_id && row["renewal_due"] == false)
+    );
+
+    let CertificateReport::Batch { report, .. } = fixture.renew_command(&["--all"]).await.unwrap()
+    else {
+        panic!("expected a batch report");
+    };
+    assert_eq!(report.summary().failed, 2);
+    assert_eq!(report.summary().not_due, 1);
+    let failed = report
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.result {
+            RenewalResult::Failed { message, hint } => {
+                assert!(hint.is_some());
+                Some((entry.name.as_str(), message.as_str()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(failed[0].0, "corrupt");
+    assert_eq!(failed[1].0, "missing");
+    assert!(failed[1].1.contains(&selection), "{}", failed[1].1);
 }

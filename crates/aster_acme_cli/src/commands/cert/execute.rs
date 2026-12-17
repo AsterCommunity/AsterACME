@@ -8,8 +8,7 @@ use crate::common::args::HttpArgs;
 use crate::common::{context::CliSettings, error::CliResult};
 use crate::config::LimitOverrides;
 use aster_acme::issuance::{CertificateName, IssueRecord, IssueRequest};
-use aster_acme::storage::issuance::IssueStore;
-use aster_acme::storage::query::{IssueQuery, IssueView};
+use aster_acme::storage::query::IssueView;
 use aster_acme_cli_storage::issuance::CliIssueStore;
 use tokio_util::sync::CancellationToken;
 
@@ -58,27 +57,23 @@ pub(super) enum RunMode {
     Batch(CancellationToken),
 }
 
-/// The rows of `cert list`. The inventory query names the certificates; each
-/// one's generations and due-ness come from its own renewal snapshot, so the
-/// scheduler and the listing agree. A certificate whose snapshot cannot be
-/// read is one row with its error instead of failing the listing.
+/// The rows of `cert list`. Each certificate's generations and due-ness come
+/// from its own renewal snapshot, so the scheduler and the listing agree. A
+/// certificate that cannot be read is one row with its error instead of
+/// failing the listing.
 async fn list(
     store: &CliIssueStore,
     name: Option<CertificateName>,
     history: bool,
 ) -> CliResult<Listing> {
-    let certificates = store
-        .query(IssueQuery {
-            name,
-            view: IssueView::Managed,
-            ..IssueQuery::default()
-        })
-        .await?;
+    let mut names = store.certificate_names().await?;
+    if let Some(only) = name {
+        names.retain(|name| *name == only);
+    }
     let now = time::OffsetDateTime::now_utc();
-    let mut rows = Vec::with_capacity(certificates.len());
+    let mut rows = Vec::with_capacity(names.len());
     let mut unreadable = Vec::new();
-    for certificate in certificates {
-        let name = certificate.record.name;
+    for name in names {
         let snapshot = match store.renewal_snapshot(&name).await {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -87,12 +82,23 @@ async fn list(
                 continue;
             }
         };
+        let due = match snapshot.due(now) {
+            Ok(due) => due,
+            // The selected generation is gone: name that, and keep showing the
+            // generations that remain when the whole history is asked for.
+            Err(error) => {
+                unreadable.push(Unreadable::new(name.as_str(), &error));
+                if !history {
+                    continue;
+                }
+                false
+            }
+        };
         let generations = if history {
             snapshot.generations().to_vec()
         } else {
             IssueView::Managed.project(snapshot.generations().to_vec())?
         };
-        let due = snapshot.due(now);
         rows.extend(generations.into_iter().map(|generation| Inspected {
             renewal_due: due && generation.in_use(),
             generation,

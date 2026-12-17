@@ -113,7 +113,6 @@ fn deployment_list_uses_shared_alignment_and_semantic_styles_for_every_phase() {
     }
 }
 
-/// The definition's selected generation.
 /// Generations as inspection shows them, due as the scheduler decides
 /// without unfinished renewals.
 pub(crate) fn inspected(generations: &[aster_acme::issuance::Generation]) -> Vec<Inspected> {

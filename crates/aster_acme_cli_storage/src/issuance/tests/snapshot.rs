@@ -210,3 +210,50 @@ async fn the_preview_of_a_committed_download_matches_renew() {
         }
     }
 }
+
+// A crash between publishing a renewed view and committing the catalog leaves
+// `in_use` one generation ahead. Every lease restores the selected view first,
+// so `renew` resumes the unfinished renewal; the preview and the due query say so.
+#[tokio::test]
+async fn the_preview_of_a_view_ahead_of_the_catalog_matches_renew() {
+    let fixture = fixture().await;
+    let current = completed_generation(&fixture).await;
+    let child = fixture
+        .store
+        .renew_now(&current.name, &fixture.account)
+        .await
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
+    let slot = fixture.store.slot(&current.name);
+    for file in ["fullchain.pem", "cert.pem", "ca.pem", "private-key.pem"] {
+        let bytes = std::fs::read(slot.join(current.generation_name()).join(file)).unwrap();
+        atomic_write(&slot.join(child.generation_name()).join(file), &bytes).unwrap();
+    }
+    publication::NATIVE.publish(&slot, &child).unwrap();
+    assert!(!publication::NATIVE.matches(&slot, &current).unwrap());
+
+    let now = time::OffsetDateTime::now_utc();
+    let request = renewal(&current.operation_id, false, None);
+    let snapshot = fixture.store.renewal_snapshot(&current.name).await.unwrap();
+    assert!(snapshot.due(now).unwrap());
+    assert!(matches!(
+        snapshot.preview(&request, &fixture.account, now),
+        Ok(RenewalPreview::Due)
+    ));
+    let RenewalPreparation::Ready(session) = fixture
+        .store
+        .renew(&current.name, &request, &fixture.account)
+        .await
+        .unwrap()
+    else {
+        panic!("the unfinished renewal must resume");
+    };
+    assert_eq!(
+        session.generation().await.unwrap().record.operation_id,
+        child.operation_id
+    );
+    assert!(publication::NATIVE.matches(&slot, &current).unwrap());
+}

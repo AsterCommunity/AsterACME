@@ -30,7 +30,7 @@ impl CliIssueStore {
             let _lease = lease;
             crate::issuance::session::recover_catalog_download(&slot)?;
             let renewal = RenewalSnapshot::read(&slot, &snapshot.name)?;
-            let Some(current) = renewal.current() else {
+            let Some(current) = renewal.current()? else {
                 return Ok(None);
             };
             // Compare under the same lease as issue/renew. Do not count the
@@ -41,7 +41,7 @@ impl CliIssueStore {
                 return Ok(None);
             }
             let Some(state) = renewal
-                .admission(request.timing, request.key_algorithm, now)
+                .admission(current, request.timing, request.key_algorithm, now)
                 .ok()
                 .and_then(|admitted| preparation_failure(&current.record, &admitted, now))
             else {

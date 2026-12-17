@@ -36,19 +36,15 @@ pub(super) async fn execute(
             .or(args.target.named_name.as_deref()),
     ) {
         (true, _) => {
-            let records = store
-                .query(IssueQuery {
-                    view: IssueView::Managed,
-                    ..IssueQuery::default()
-                })
-                .await?;
+            let (records, unreadable) = managed(&store).await?;
             let host = Host {
                 settings: &settings,
                 store: &store,
                 run: &run,
                 cli,
             };
-            let work = preview(&host, timing(args.now), &records).await;
+            let mut work = preview(&host, timing(args.now), &records).await;
+            work.unreadable.extend(unreadable.iter().cloned());
             if work.scheduled > 0 || work.failed > 0 || !work.unreadable.is_empty() {
                 cli.output.progress(
                     crate::common::output::MessageKind::Info,
@@ -57,7 +53,7 @@ pub(super) async fn execute(
             }
             let cancellation = CancellationToken::new();
             let _signal = crate::common::signal::InterruptGuard::new(cancellation.clone());
-            let report = run_batch(
+            let mut report = run_batch(
                 &host,
                 BatchRun {
                     mode: BatchMode::Manual(timing(args.now)),
@@ -66,6 +62,15 @@ pub(super) async fn execute(
                 records,
             )
             .await;
+            report
+                .entries
+                .extend(unreadable.into_iter().map(|failed| RenewalEntry {
+                    name: failed.name,
+                    result: RenewalResult::Failed {
+                        message: failed.message,
+                        hint: failed.hint,
+                    },
+                }));
             Ok(crate::commands::cert::report::CertificateReport::Batch {
                 report,
                 data_dir: settings.data_dir,
@@ -113,6 +118,26 @@ pub(super) async fn execute(
             })
         }
     }
+}
+
+/// The version `cert renew --all` considers for each certificate, read one
+/// certificate at a time: one that cannot be read becomes a failed entry and
+/// does not stop the others.
+async fn managed(store: &CliIssueStore) -> CliResult<(Vec<Generation>, Vec<Unreadable>)> {
+    let mut records = Vec::new();
+    let mut unreadable = Vec::new();
+    for name in store.certificate_names().await? {
+        let query = IssueQuery {
+            name: Some(name.clone()),
+            view: IssueView::Managed,
+            ..IssueQuery::default()
+        };
+        match store.query(query).await {
+            Ok(found) => records.extend(found),
+            Err(error) => unreadable.push(Unreadable::new(name.as_str(), &error)),
+        }
+    }
+    Ok((records, unreadable))
 }
 
 /// What every renewal transaction of one command shares.

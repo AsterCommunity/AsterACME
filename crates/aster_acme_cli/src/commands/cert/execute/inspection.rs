@@ -24,7 +24,6 @@ pub(super) async fn show(
 ) -> CliResult<crate::commands::cert::report::CertificateReport> {
     let settings = CliSettings::load(local.data_dir.as_deref()).await?;
     let store = CliIssueStore::new(settings.data_dir.clone());
-    let slot = settings.data_dir.join("certs");
     let selected = selected_record(
         &store,
         &target,
@@ -75,11 +74,11 @@ pub(super) async fn show(
                     entry: aster_acme::storage::issuance::StoreEntry::Request(
                         selected.operation_id.clone(),
                     ),
-                    path: slot.join(selected.name.as_str()),
+                    path: std::path::Path::new("certs").join(selected.name.as_str()),
                 },
             )
         })?;
-    let renewal_due = generation.in_use() && snapshot.due(time::OffsetDateTime::now_utc());
+    let renewal_due = generation.in_use() && snapshot.due(time::OffsetDateTime::now_utc())?;
     Ok(crate::commands::cert::report::CertificateReport::Show {
         record: Box::new(crate::commands::cert::report::Inspected {
             generation,

@@ -28,17 +28,9 @@ pub(super) fn read(root: &Path, query: &IssueQuery) -> Result<Vec<Generation>, I
             path: shown(data, root),
         }));
     }
-    if !root
-        .try_exists()
-        .map_err(|_| io_error(data, root, StoreFile::Catalog, "cannot inspect the catalog"))?
-    {
+    if !catalog_exists(data, root)? {
         return Ok(Vec::new());
     }
-    crate::state_file::ensure_directory(root).map_err(file_error(
-        data,
-        &root,
-        StoreFile::Catalog,
-    ))?;
     let slots = match &query.name {
         Some(name) => vec![root.join(name.as_str())],
         None => directories(data, root, 1024)?,
@@ -63,11 +55,42 @@ pub(super) fn read(root: &Path, query: &IssueQuery) -> Result<Vec<Generation>, I
     Ok(records)
 }
 
+/// Names of the managed certificates in the catalog, sorted.
+pub(super) fn names(root: &Path) -> Result<Vec<CertificateName>, IssueError> {
+    let data = root.parent().unwrap_or(root);
+    if !catalog_exists(data, root)? {
+        return Ok(Vec::new());
+    }
+    let mut names = Vec::new();
+    for slot in directories(data, root, 1024)? {
+        if managed_file_present(data, &slot.join("cert.toml"))? {
+            names.push(slot_name(data, &slot)?);
+        }
+    }
+    names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    Ok(names)
+}
+
+fn catalog_exists(data: &Path, root: &Path) -> Result<bool, IssueError> {
+    if !root
+        .try_exists()
+        .map_err(|_| io_error(data, root, StoreFile::Catalog, "cannot inspect the catalog"))?
+    {
+        return Ok(false);
+    }
+    crate::state_file::ensure_directory(root).map_err(file_error(
+        data,
+        &root,
+        StoreFile::Catalog,
+    ))?;
+    Ok(true)
+}
+
 // The scheduler's view of one certificate: its renewal snapshot decides due-ness,
 // as `renew` decides admission, with the same per-certificate read budget. A
 // certificate whose history cannot be read is not dropped and does not stop the
 // others: its in_use generation goes to `renew`, which reports the error under
-// its lease.
+// its lease. An in_use generation that is itself missing is an error.
 fn due(
     slot: &Path,
     query: &IssueQuery,
@@ -83,7 +106,7 @@ fn due(
         ..query.clone()
     };
     let candidates = match RenewalSnapshot::read(slot, &name) {
-        Ok(snapshot) if snapshot.due(now) => snapshot
+        Ok(snapshot) if snapshot.due(now)? => snapshot
             .generations()
             .iter()
             .filter(|generation| generation.in_use())

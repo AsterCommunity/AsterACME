@@ -77,13 +77,12 @@ impl CliIssueStore {
             ))?;
             removal::ensure_idle(&slot)?;
             let snapshot = RenewalSnapshot::read(&slot, &name)?;
-            match snapshot.admit(&request, &account, time::OffsetDateTime::now_utc())? {
-                RenewalAdmission::NotDue => Ok(RenewalPreparation::NotDue(Box::new(
-                    snapshot
-                        .current()
-                        .map(|current| current.record.clone())
-                        .ok_or_else(|| snapshot.missing_in_use())?,
-                ))),
+            let (in_use, admission) =
+                snapshot.admit(&request, &account, time::OffsetDateTime::now_utc())?;
+            match admission {
+                RenewalAdmission::NotDue => {
+                    Ok(RenewalPreparation::NotDue(Box::new(in_use.record.clone())))
+                }
                 RenewalAdmission::Resume(child) => {
                     let generation = slot.join(child.generation_name());
                     check_material(&generation, child)?;
@@ -95,9 +94,6 @@ impl CliIssueStore {
                     ))))
                 }
                 RenewalAdmission::Start => {
-                    let in_use = snapshot
-                        .current()
-                        .ok_or_else(|| snapshot.missing_in_use())?;
                     let renewal_of = predecessor(&slot, &in_use.record)?;
                     let issue =
                         renewal_request(&snapshot.config().cert, request.key_algorithm, &account)?;

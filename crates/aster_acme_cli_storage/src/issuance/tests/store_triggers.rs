@@ -30,6 +30,16 @@ async fn an_in_use_generation_missing_on_disk_is_missing_not_unselected() {
                 time::OffsetDateTime::now_utc(),
             )
             .err(),
+        snapshot.due(time::OffsetDateTime::now_utc()).err(),
+        fixture
+            .store
+            .query(IssueQuery {
+                in_use: Some(true),
+                renewal_due_at: Some(time::OffsetDateTime::now_utc()),
+                ..IssueQuery::default()
+            })
+            .await
+            .err(),
         fixture
             .store
             .renew_now(&current.name, &fixture.account)

@@ -150,9 +150,9 @@ renew 只接受托管名称（位置 NAME / -n 互斥），缺省在终端选择
 
 ## 批量续期
 
-`cert renew --all` 按托管名称排序顺序执行，每份托管证书只处理选用的 in_use 版本，历史版本不单独调度。--all 与位置 NAME / --name 互斥，--now、--yes、HTTP 参数和 --operation-timeout 保持单次含义；operation-timeout 是每项执行预算，不是整个批次预算。开场提示 "Renewing N certificates; M not due." 来自与执行相同的检查：按事务相同方式离线解析本地账户，再由该证书的续期快照（`CliIssueStore::renewal_snapshot`，不取租约、不写入）给出 renew 的判定；会失败的证书计为 "K cannot be renewed (see results)"，快照读不出的证书连同错误列为 "NAME cannot be read: ..."。到期查询、续期、退避检查点、`cert show` 与 `cert list` 都从同一个快照判定；处在 catalog 提交后崩溃窗口里的 in_use 下载按恢复前的只读检查视为已完成，只有 in_use 视图被外部改动时报 Corrupt（运行时恢复会重新发布视图）。
+`cert renew --all` 按托管名称排序顺序执行，每份托管证书只处理选用的 in_use 版本，历史版本不单独调度。--all 与位置 NAME / --name 互斥，--now、--yes、HTTP 参数和 --operation-timeout 保持单次含义；operation-timeout 是每项执行预算，不是整个批次预算。开场提示 "Renewing N certificates; M not due." 来自与执行相同的检查：按事务相同方式离线解析本地账户，再由该证书的续期快照（`CliIssueStore::renewal_snapshot`，不取租约、不写入）给出 renew 的判定；会失败的证书计为 "K cannot be renewed (see results)"，快照读不出的证书连同错误列为 "NAME cannot be read: ..."。到期查询、续期、退避检查点、`cert show` 与 `cert list` 都从同一个快照判定；处在 catalog 提交后崩溃窗口里的 in_use 下载按恢复前的只读检查视为已完成；视图已切换但 catalog 尚未提交时，按租约恢复后的视图判定，与运行结果一致。
 
-批量复用单份证书的事务执行入口、账户→证书锁序、到期检查、未完成恢复、ARI/replaces 和产物校验，不另写签发逻辑。一项失败继续后续项；无 in_use 的托管证书标记 skipped，不隐式完成初次申请。目录损坏等无法安全枚举的库存错误在批次开始前整体报错。
+批量复用单份证书的事务执行入口、账户→证书锁序、到期检查、未完成恢复、ARI/replaces 和产物校验，不另写签发逻辑。一项失败继续后续项；无 in_use 的托管证书标记 skipped，不隐式完成初次申请。读不出的证书各自计为一项 failed，不影响其他证书；只有 certs 目录本身无法枚举时才在批次开始前整体报错。历史读不出或留有 .removing 的证书无法写入退避检查点，每次运行都会报告一次，直到修复。
 
 批量不弹逐项确认问题。手动 DNS 首次新材料始终先返回 action_required 并保存 TXT；已有材料则调用正常 DNS 检查（除非明确），不会因为 --all 自动假设已发布。逐项 action_required 不阻塞后续证书，也不计为完成。仍可用 `cert renew NAME` 或带完整 operation ID 的 issue --resume 继续。
 

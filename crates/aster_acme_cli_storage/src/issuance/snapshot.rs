@@ -4,12 +4,12 @@
 //! their own.
 use crate::issuance::{
     CertificateConfig, CliIssueStore, IssueError, IssueRecord, corrupt, data_dir, generation,
-    generation_of, publication, read_generations, removal, selection, session, shown,
+    generation_of, publication, query, read_generations, removal, selection, session, shown,
 };
 use aster_acme::account::AccountRecord;
 use aster_acme::issuance::{CertificateName, Generation, Selection};
 use aster_acme::renewal::admission::{RenewalAdmission, RenewalRequest, evaluate};
-use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreEntry, StoreFile};
+use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreFile};
 use aster_acme_core::renewal::RenewalTiming;
 use aster_acme_core::workflow::IssuancePhase;
 use std::path::{Path, PathBuf};
@@ -38,7 +38,8 @@ pub struct RenewalSnapshot {
     /// the catalog before a crash counts as completed once its journal and
     /// artifacts pass the checks recovery makes before it finishes them.
     current: Option<Generation>,
-    /// Whether the visible `in_use` view shows `current`.
+    /// Whether the visible `in_use` view shows `current` once the recovery
+    /// every lease runs has finished.
     view_matches: bool,
     /// An unfinished removal holds the certificate.
     removing: bool,
@@ -58,11 +59,9 @@ impl RenewalSnapshot {
     /// Read the definition and every generation of the certificate in `slot`.
     ///
     /// A committed download that a crash left before its final journal write
-    /// is verified read-only, as recovery verifies it before finishing it. The
-    /// one repair this cannot model is a visible view that no longer shows the
-    /// committed generation: publication writes the view before the catalog,
-    /// so only an external change produces it, and the snapshot reports it as
-    /// `Corrupt` where recovery under the lease would republish the view.
+    /// is verified read-only, as recovery verifies it before finishing it. A
+    /// view that a crash left ahead of the catalog counts as recovered too, so
+    /// the snapshot decides what `renew` decides under its lease.
     pub(super) fn read(slot: &Path, name: &CertificateName) -> Result<Self, IssueError> {
         let removing = match removal::ensure_idle(slot) {
             Ok(()) => false,
@@ -85,7 +84,7 @@ impl RenewalSnapshot {
             .map(|record| committed(slot, &config, record.clone()))
             .transpose()?;
         let view_matches = match &current {
-            Some(current) => publication::NATIVE.matches(slot, &current.record)?,
+            Some(current) => publication::NATIVE.matches_after_recovery(slot, &current.record)?,
             None => false,
         };
         let generations = records
@@ -112,13 +111,19 @@ impl RenewalSnapshot {
     }
 
     /// Whether the scheduler renews this certificate at `now`: a scheduled
-    /// admission starts or resumes a renewal.
-    #[must_use]
-    pub fn due(&self, now: OffsetDateTime) -> bool {
-        matches!(
-            self.admission(RenewalTiming::Scheduled, None, now),
+    /// admission starts or resumes a renewal. A certificate without an
+    /// `in_use` generation is never due.
+    ///
+    /// # Errors
+    /// Returns `InUseMissing` when the selected generation is not on disk.
+    pub fn due(&self, now: OffsetDateTime) -> Result<bool, IssueError> {
+        let Some(current) = self.current()? else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            self.admission(current, RenewalTiming::Scheduled, None, now),
             Ok(RenewalAdmission::Start | RenewalAdmission::Resume(_))
-        )
+        ))
     }
 
     /// What `renew` decides for this request and account at `now`, with
@@ -132,43 +137,48 @@ impl RenewalSnapshot {
         account: &AccountRecord,
         now: OffsetDateTime,
     ) -> Result<RenewalPreview, IssueError> {
-        Ok(match self.admit(request, account, now)? {
+        Ok(match self.admit(request, account, now)?.1 {
             RenewalAdmission::NotDue => RenewalPreview::NotDue,
             RenewalAdmission::Start | RenewalAdmission::Resume(_) => RenewalPreview::Due,
         })
     }
 
-    /// The one admission evaluation every renewal decision reads.
+    /// The one admission evaluation every renewal decision reads, over the
+    /// [`Self::current`] generation.
     pub(super) fn admission(
         &self,
+        current: &Generation,
         timing: RenewalTiming,
         key_algorithm: Option<aster_acme::crypto::key_algorithm::KeyAlgorithm>,
         now: OffsetDateTime,
     ) -> Result<RenewalAdmission<'_>, IssueError> {
-        evaluate(
-            self.current.as_ref().ok_or_else(|| self.missing_in_use())?,
-            &self.records,
-            timing,
-            key_algorithm,
-            now,
-        )
+        evaluate(current, &self.records, timing, key_algorithm, now)
     }
 
     /// `renew`'s decision: the definition, selection and account checks, then
-    /// [`Self::admission`] for the request.
+    /// [`Self::admission`] for the request. Returns the `in_use` generation it
+    /// decided for with the decision.
     pub(super) fn admit(
         &self,
         request: &RenewalRequest,
         account: &AccountRecord,
         now: OffsetDateTime,
-    ) -> Result<RenewalAdmission<'_>, IssueError> {
-        self.preconditions(request, account)?;
-        self.admission(request.timing, request.key_algorithm, now)
+    ) -> Result<(&Generation, RenewalAdmission<'_>), IssueError> {
+        let current = self.preconditions(request, account)?;
+        let admission = self.admission(current, request.timing, request.key_algorithm, now)?;
+        Ok((current, admission))
     }
 
-    /// The `in_use` generation admission evaluated, if the definition selects one.
-    pub(super) const fn current(&self) -> Option<&Generation> {
-        self.current.as_ref()
+    /// The `in_use` generation admission evaluates, or `None` when the
+    /// definition selects none.
+    ///
+    /// # Errors
+    /// Returns `InUseMissing` when the selected generation is not on disk.
+    pub(super) fn current(&self) -> Result<Option<&Generation>, IssueError> {
+        match (&self.config.cert.in_use, &self.current) {
+            (Some(operation), None) => Err(generation::missing_in_use(&self.slot, operation)),
+            (_, current) => Ok(current.as_ref()),
+        }
     }
 
     pub(super) const fn config(&self) -> &CertificateConfig {
@@ -188,7 +198,7 @@ impl RenewalSnapshot {
         &self,
         request: &RenewalRequest,
         account: &AccountRecord,
-    ) -> Result<(), IssueError> {
+    ) -> Result<&Generation, IssueError> {
         if self.removing {
             return Err(IssueError::from(CertStoreError::RemovalIncomplete {
                 path: shown(data_dir(&self.slot), self.slot.join(".removing")),
@@ -211,12 +221,15 @@ impl RenewalSnapshot {
                 "the certificate definition does not match the selected account",
             ));
         }
-        if cert.in_use.as_deref() != Some(request.expected_in_use.as_str()) {
+        let Some(current) = self
+            .current()?
+            .filter(|current| current.record.operation_id == request.expected_in_use)
+        else {
             return Err(IssueError::from(CertStoreError::Stale {
                 state: StaleState::InUse,
                 path: shown(data, definition),
             }));
-        }
+        };
         if self
             .records
             .iter()
@@ -229,7 +242,6 @@ impl RenewalSnapshot {
                 "saved generations do not match the certificate definition",
             ));
         }
-        let current = self.current.as_ref().ok_or_else(|| self.missing_in_use())?;
         if current.record.unfinished() || !self.view_matches {
             return Err(corrupt(
                 data,
@@ -248,19 +260,7 @@ impl RenewalSnapshot {
                 "the in_use generation belongs to another account URL",
             ));
         }
-        Ok(())
-    }
-
-    /// Why there is no `in_use` generation to decide from.
-    pub(super) fn missing_in_use(&self) -> IssueError {
-        match &self.config.cert.in_use {
-            Some(operation) => generation::missing_in_use(&self.slot, operation),
-            None => CertStoreError::NotFound {
-                entry: StoreEntry::InUse,
-                path: shown(data_dir(&self.slot), self.slot.join("cert.toml")),
-            }
-            .into(),
-        }
+        Ok(current)
     }
 }
 
@@ -283,6 +283,18 @@ fn committed(
 }
 
 impl CliIssueStore {
+    /// Names of every managed certificate, sorted. Callers that must not let
+    /// one unreadable certificate hide the others read each by name.
+    ///
+    /// # Errors
+    /// Returns an error if the catalog cannot be enumerated.
+    pub async fn certificate_names(&self) -> Result<Vec<CertificateName>, IssueError> {
+        let root = self.root.join("certs");
+        tokio::task::spawn_blocking(move || query::names(&root))
+            .await
+            .map_err(|_| crate::issuance::worker(&self.root, self.root.join("certs")))?
+    }
+
     /// Read one certificate's renewal snapshot: its definition and every
     /// generation, without a lease or any write.
     ///
