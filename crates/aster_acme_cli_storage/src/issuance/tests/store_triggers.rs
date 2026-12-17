@@ -20,7 +20,16 @@ async fn an_in_use_generation_missing_on_disk_is_missing_not_unselected() {
     let slot = fixture.store.slot(&current.name);
     let generation = slot.join(current.generation_name());
     fs::rename(&generation, fixture.temp.path().join("moved-away")).unwrap();
+    // The preview reads without a lease, so no recovery reports the gap before it.
+    let snapshot = fixture.store.renewal_snapshot(&current.name).await.unwrap();
     for error in [
+        snapshot
+            .preview(
+                &renewal(&current.operation_id, true, None),
+                &fixture.account,
+                time::OffsetDateTime::now_utc(),
+            )
+            .err(),
         fixture
             .store
             .renew_now(&current.name, &fixture.account)
