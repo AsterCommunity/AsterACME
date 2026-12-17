@@ -119,7 +119,11 @@ async fn a_saved_chain_that_fails_its_checks_is_corrupt_artifacts() {
     record.phase = IssuancePhase::Completed;
     session.complete(&record, chain.as_bytes()).await.unwrap();
     drop(session);
-    atomic_write(&generation.join("fullchain.pem"), b"not a certificate chain").unwrap();
+    atomic_write(
+        &generation.join("fullchain.pem"),
+        b"not a certificate chain",
+    )
+    .unwrap();
     let error = fixture
         .store
         .open_revocation(&record.name, &record.operation_id)

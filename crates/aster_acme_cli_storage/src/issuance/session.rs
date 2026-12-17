@@ -184,8 +184,10 @@ fn complete_generation(
             })
         })?,
     );
-    let leaf_not_after = certificate::validate(chain, &key, &record.identifiers).map_err(crate::issuance::artifact_check)?;
-    let identity = aster_acme::issuance::chain::chain_identity(chain).map_err(crate::issuance::artifact_check)?;
+    let leaf_not_after = certificate::validate(chain, &key, &record.identifiers)
+        .map_err(crate::issuance::artifact_check)?;
+    let identity = aster_acme::issuance::chain::chain_identity(chain)
+        .map_err(crate::issuance::artifact_check)?;
     if record
         .selected_chain
         .as_ref()
@@ -369,8 +371,11 @@ pub(super) fn validate_generation_artifacts(
     );
     let chain = read_private(&generation.join("fullchain.pem"), 1024 * 1024)
         .map_err(file_error(StoreFile::Artifacts))?;
-    let not_after = certificate::validate_integrity(&chain, &key, &record.identifiers).map_err(crate::issuance::artifact_check)?.not_after;
-    let identity = aster_acme::issuance::chain::chain_identity(&chain).map_err(crate::issuance::artifact_check)?;
+    let not_after = certificate::validate_integrity(&chain, &key, &record.identifiers)
+        .map_err(crate::issuance::artifact_check)?
+        .not_after;
+    let identity = aster_acme::issuance::chain::chain_identity(&chain)
+        .map_err(crate::issuance::artifact_check)?;
     if record
         .selected_chain
         .as_ref()
@@ -392,7 +397,8 @@ pub(super) fn validate_generation_artifacts(
             "the renewal plan is inconsistent",
         ));
     }
-    let artifacts = certificate::artifacts(&chain, &key).map_err(crate::issuance::artifact_check)?;
+    let artifacts =
+        certificate::artifacts(&chain, &key).map_err(crate::issuance::artifact_check)?;
     for (name, expected) in [
         ("cert.pem", artifacts.certificate.as_bytes()),
         ("ca.pem", artifacts.ca_chain.as_bytes()),

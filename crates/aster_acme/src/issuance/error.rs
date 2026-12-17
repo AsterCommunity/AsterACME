@@ -36,6 +36,14 @@ pub enum PublicationError {
         /// Sanitized description of the failed check.
         detail: &'static str,
     },
+    /// A local runtime failure, such as generating a TLS-ALPN-01 key or
+    /// configuring the TLS listener, stopped publication; the material itself
+    /// is publishable and the saved request is unchanged.
+    #[error("validation publication failed locally: {detail}")]
+    Runtime {
+        /// Sanitized description of the failed step.
+        detail: &'static str,
+    },
     /// The saved DNS provider profile bound to the certificate could not be loaded.
     #[error("cannot load DNS provider profile '{profile}': {detail}")]
     Provider {

@@ -75,7 +75,7 @@ impl TlsAlpn {
         let mut config = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(|_| {
-                IssueError::from(PublicationError::Material {
+                IssueError::from(PublicationError::Runtime {
                     detail: "cannot configure TLS protocol versions",
                 })
             })?
@@ -339,12 +339,12 @@ fn certificate(
         .custom_extensions
         .push(CustomExtension::new_acme_identifier(digest));
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|_| {
-        IssueError::from(PublicationError::Material {
+        IssueError::from(PublicationError::Runtime {
             detail: "TLS-ALPN key generation failed",
         })
     })?;
     let certificate = params.self_signed(&key).map_err(|_| {
-        IssueError::from(PublicationError::Material {
+        IssueError::from(PublicationError::Runtime {
             detail: "TLS-ALPN certificate generation failed",
         })
     })?;
@@ -354,7 +354,7 @@ fn certificate(
             key.serialize_der(),
         )))
         .map_err(|_| {
-            IssueError::from(PublicationError::Material {
+            IssueError::from(PublicationError::Runtime {
                 detail: "TLS-ALPN private key generation failed",
             })
         })?;

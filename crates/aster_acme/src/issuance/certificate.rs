@@ -38,7 +38,9 @@ fn parse_san_address(bytes: &[u8]) -> Result<IpAddr, CertificateError> {
                 segments[7],
             )))
         }
-        _ => Err(CertificateError("issued certificate has a malformed iPAddress SAN")),
+        _ => Err(CertificateError(
+            "issued certificate has a malformed iPAddress SAN",
+        )),
     }
 }
 
@@ -112,7 +114,9 @@ pub fn validate(
     let validity = validate_integrity(chain, key_der, identifiers)?;
     let now = time::OffsetDateTime::now_utc();
     if now < validity.not_before || now > validity.not_after {
-        return Err(CertificateError("issued certificate is not currently valid"));
+        return Err(CertificateError(
+            "issued certificate is not currently valid",
+        ));
     }
     Ok(validity.not_after)
 }
@@ -185,7 +189,9 @@ pub fn validate_integrity(
             x509_parser::extensions::GeneralName::DNSName(name) => {
                 actual.push(San::Dns(
                     DnsIdentifier::new(name)
-                        .map_err(|_| CertificateError("issued certificate has a malformed DNS SAN"))?
+                        .map_err(|_| {
+                            CertificateError("issued certificate has a malformed DNS SAN")
+                        })?
                         .value(),
                 ));
             }
@@ -244,8 +250,8 @@ pub fn artifacts(chain: &[u8], key_der: &[u8]) -> Result<CertificateArtifacts, C
     let mut ca_chain = String::new();
     let mut remaining = remaining;
     while !remaining.iter().all(u8::is_ascii_whitespace) {
-        let (rest, pem) = parse_x509_pem(remaining)
-            .map_err(|_| CertificateError("invalid CA chain PEM"))?;
+        let (rest, pem) =
+            parse_x509_pem(remaining).map_err(|_| CertificateError("invalid CA chain PEM"))?;
         if pem.label != "CERTIFICATE" {
             return Err(CertificateError("invalid CA chain PEM label"));
         }
@@ -279,8 +285,7 @@ fn encode_certificate(der: &[u8]) -> String {
 /// # Errors
 /// Rejects missing, non-certificate or malformed leaf data.
 pub fn leaf_der(chain: &[u8]) -> Result<Vec<u8>, CertificateError> {
-    let (_, pem) =
-        parse_x509_pem(chain).map_err(|_| CertificateError("invalid leaf PEM"))?;
+    let (_, pem) = parse_x509_pem(chain).map_err(|_| CertificateError("invalid leaf PEM"))?;
     if pem.label != "CERTIFICATE" {
         return Err(CertificateError("invalid leaf PEM label"));
     }

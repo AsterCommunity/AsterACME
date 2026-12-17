@@ -79,19 +79,19 @@ pub(in crate::commands) async fn bound_provider_configuration(
     provider: Option<&str>,
     root: &std::path::Path,
 ) -> crate::common::error::CliResult<serde_json::Value> {
-    let mut config: DnsProviderConfig = serde_json::from_value(provider_configuration(provider)?)
-        .map_err(|_| {
-        IssueError::from(PublicationError::Configuration {
-            detail: "invalid DNS provider reference",
-        })
-    })?;
+    let mut config: DnsProviderConfig =
+        serde_json::from_value(provider_configuration(provider)?)
+            .map_err(|_| InputError("invalid DNS provider reference"))?;
     let store = aster_acme_cli_storage::provider::ProviderProfileStore::new(root.into());
+    // Keep the store's cause and name the profile: the operator may have
+    // mistyped --provider or the profile file may be unreadable.
     let profile = store
         .get(config.provider_instance_id.clone())
         .await
-        .map_err(|_| {
-            IssueError::from(PublicationError::Configuration {
-                detail: "cannot load DNS provider profile",
+        .map_err(|error| {
+            IssueError::from(PublicationError::Provider {
+                profile: config.provider_instance_id.clone(),
+                detail: error.to_string(),
             })
         })?;
     let registry = crate::commands::provider::runtime::registry()
@@ -108,11 +108,8 @@ pub(in crate::commands) async fn bound_provider_configuration(
         .binding(&options)
         .map_err(aster_acme_dns::ProviderFailure::from)?;
     config.backend_config_version = backend.descriptor().config_version;
-    Ok(serde_json::to_value(config).map_err(|_| {
-        IssueError::from(PublicationError::Configuration {
-            detail: "cannot encode bound DNS provider reference",
-        })
-    })?)
+    Ok(serde_json::to_value(config)
+        .map_err(|_| InputError("cannot encode the bound DNS provider reference"))?)
 }
 
 pub(in crate::commands::cert) async fn validate_provider_binding(

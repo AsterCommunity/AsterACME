@@ -731,3 +731,22 @@ fn an_unknown_saved_implementation_is_an_unusable_validation_configuration() {
         ))
     ));
 }
+
+#[tokio::test]
+async fn an_unknown_provider_for_a_new_request_names_the_profile_and_keeps_the_cause() {
+    use aster_acme::issuance::{IssueError, PublicationError};
+    let temp = tempfile::tempdir().unwrap();
+    let error = crate::commands::cert::validation::provider::bound_provider_configuration(
+        Some("missing"),
+        temp.path(),
+    )
+    .await
+    .unwrap_err();
+    match error.downcast_ref::<IssueError>() {
+        Some(IssueError::Publication(PublicationError::Provider { profile, detail })) => {
+            assert_eq!(profile, "missing");
+            assert_ne!(detail, "");
+        }
+        other => panic!("expected a provider profile failure, got {other:?}"),
+    }
+}

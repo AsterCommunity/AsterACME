@@ -329,9 +329,11 @@ impl IssueSession for EmbeddedIssueSession {
                     "example issuance cannot promote this generation",
                 ));
             }
-            certificate::validate(chain, &generation.key, &record.identifiers).map_err(|error| IssueError::InvalidInput(error.0))?;
+            certificate::validate(chain, &generation.key, &record.identifiers)
+                .map_err(|error| IssueError::InvalidInput(error.0))?;
             let renewal = RenewalPlan::from_certificate(chain)?;
-            let artifacts = certificate::artifacts(chain, &generation.key).map_err(|error| IssueError::InvalidInput(error.0))?;
+            let artifacts = certificate::artifacts(chain, &generation.key)
+                .map_err(|error| IssueError::InvalidInput(error.0))?;
             let output = self
                 .artifact_root
                 .join("certs")
