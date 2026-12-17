@@ -58,7 +58,7 @@ async fn external_dns_renewal_uses_the_shared_automatic_deployment_path() {
         } else {
             store.create(&request, &account).await.unwrap()
         };
-        let mut record = session.record().await.unwrap();
+        let mut record = session.generation().await.unwrap().record;
         assert_eq!(
             record.solver_config["dns_targets"]["example.com"],
             "verify.validation.net."
@@ -171,7 +171,7 @@ async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_cou
         let account = allocation_account();
         let current = renewal_failure_predecessor(&store, temp.path(), &account).await;
         let mut attempt = store.renew_now(&current.name, &account).await.unwrap();
-        let mut record = attempt.record().await.unwrap();
+        let mut record = attempt.generation().await.unwrap().record;
         let observed_at = time::OffsetDateTime::now_utc();
         let deadline = |minutes| observed_at + time::Duration::minutes(minutes);
         let rejection = |minutes| aster_acme::issuance::RequestFailure {
@@ -264,7 +264,7 @@ async fn rejected_csr_guidance_names_cert_renew_only_for_renewals() {
         deadline: aster_acme::solver::Deadline::At(Instant::now()),
     };
     let mut renewal = store.renew_now(&current.name, &account).await.unwrap();
-    let mut renewal_record = renewal.record().await.unwrap();
+    let mut renewal_record = renewal.generation().await.unwrap().record;
     renewal_record.finalize_rejection = Some(rejection.clone());
     renewal.save(&renewal_record).await.unwrap();
     let (output, _, stderr) = crate::common::session::tests::session(false);
@@ -297,7 +297,7 @@ async fn rejected_csr_guidance_names_cert_renew_only_for_renewals() {
         solver_config: serde_json::json!({}),
     };
     let mut first = store.create(&request, &account).await.unwrap();
-    let mut first_record = first.record().await.unwrap();
+    let mut first_record = first.generation().await.unwrap().record;
     first_record.finalize_rejection = Some(rejection);
     first.save(&first_record).await.unwrap();
     let (output, _, stderr) = crate::common::session::tests::session(false);
@@ -337,7 +337,7 @@ async fn renewal_failure_predecessor(
         solver_config: serde_json::json!({}),
     };
     let session = store.create(&request, account).await.unwrap();
-    let mut current = session.record().await.unwrap();
+    let mut current = session.generation().await.unwrap().record;
     let key = zeroize::Zeroizing::new(
         std::fs::read(
             root.join("certs/deadline")
@@ -408,7 +408,7 @@ async fn renewal_material_logs_name_before_ca_for_each_batch_item() {
                 solver_config: serde_json::json!({}),
             };
             let session = store.create(&request, &allocation_account()).await.unwrap();
-            let mut record = session.record().await.unwrap();
+            let mut record = session.generation().await.unwrap().record;
             record.renewal_of = Some(aster_acme::issuance::RenewalPredecessor {
                 retained_validation: Vec::new(),
                 operation_id: "p".repeat(43),
@@ -480,7 +480,7 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
         account_name: "default".into(),
     };
     let initial = store.create(&request, &account).await.unwrap();
-    let mut record = initial.record().await.unwrap();
+    let mut record = initial.generation().await.unwrap().record;
     let generation = temp.path().join("certs/web").join(record.generation_name());
     let key = rcgen::KeyPair::try_from(
         std::fs::read(generation.join("private-key.pk8"))
@@ -508,7 +508,7 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
     else {
         panic!("renewal session expected")
     };
-    let mut same_record = same.record().await.unwrap();
+    let mut same_record = same.generation().await.unwrap().record;
     let same_generation = temp
         .path()
         .join("certs/web")
@@ -556,7 +556,7 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
     else {
         panic!("rekey session expected")
     };
-    let rekeyed_record = rekeyed.record().await.unwrap();
+    let rekeyed_record = rekeyed.generation().await.unwrap().record;
     drop(rekeyed);
     let (output, _, stderr) = crate::common::session::tests::session(false);
     report_material(
@@ -590,7 +590,7 @@ async fn automatic_allocation_retries_only_name_collisions_while_explicit_names_
         account_name: "default".into(),
     };
     let initial = store.create(&request, &account).await.unwrap();
-    let initial_record = initial.record().await.unwrap();
+    let initial_record = initial.generation().await.unwrap().record;
     drop(initial);
     assert!(matches!(
         allocate_certificate(&store, request.clone(), &account, Naming::Explicit).await,
@@ -599,7 +599,7 @@ async fn automatic_allocation_retries_only_name_collisions_while_explicit_names_
     let generated = allocate_certificate(&store, request, &account, Naming::Automatic)
         .await
         .unwrap();
-    let actual = generated.record().await.unwrap();
+    let actual = generated.generation().await.unwrap().record;
     assert_ne!(actual.name, initial_record.name);
     assert!(actual.name.as_str().starts_with("example.com-"));
     assert_eq!(actual.name.as_str().len(), "example.com-".len() + 8);
@@ -675,7 +675,7 @@ async fn renew_not_due_uses_saved_definition_and_never_contacts_ca_or_creates_a_
         account_name: "default".into(),
     };
     let session = store.create(&request, &account).await.unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     let generation = temp.path().join("certs/web").join(record.generation_name());
     let key_bytes = std::fs::read(generation.join("private-key.pk8")).unwrap();
     let key = KeyPair::try_from(key_bytes.as_slice()).unwrap();

@@ -437,7 +437,7 @@ async fn completed_generation(fixture: &Fixture) -> IssueRecord {
 
 /// Issue the session's fixed key with a local leaf and promote it to `in_use`.
 async fn complete(fixture: &Fixture, session: &dyn IssueSession) -> IssueRecord {
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     let generation = fixture
         .store
         .slot(&record.name)

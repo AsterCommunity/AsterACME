@@ -79,7 +79,7 @@ pub(in crate::commands::cert) async fn transact(
             }
         },
     };
-    let record = session.record().await?;
+    let record = session.generation().await?.record;
     let previous_algorithm = predecessor_algorithm(store, &record).await;
     report_material(&context, &record, previous_algorithm, &progress)?;
     let foreground = Foreground {

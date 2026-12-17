@@ -159,7 +159,7 @@ async fn renewal_failure_backoff_persists_on_predecessor_and_admin_now_only_bypa
     else {
         panic!("initial due renewal expected")
     };
-    let attempt_id = attempt.record().await.unwrap().operation_id;
+    let attempt_id = attempt.generation().await.unwrap().record.operation_id;
     let first = attempt
         .record_renewal_failure(aster_acme::renewal::admission::RenewalFailure {
             occurred_at: now,
@@ -218,7 +218,10 @@ async fn renewal_failure_backoff_persists_on_predecessor_and_admin_now_only_bypa
     else {
         panic!("--now should bypass local retry timing")
     };
-    assert_eq!(manual.record().await.unwrap().operation_id, attempt_id);
+    assert_eq!(
+        manual.generation().await.unwrap().record.operation_id,
+        attempt_id
+    );
     let second = manual
         .record_renewal_failure(aster_acme::renewal::admission::RenewalFailure {
             occurred_at: now + time::Duration::minutes(11),

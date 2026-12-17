@@ -36,7 +36,7 @@ async fn failed_scope_selects_definitive_failures_but_preserves_unknown_outcomes
         let f = fixture().await;
         let current = completed_generation(&f).await;
         let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
-        let mut record = session.record().await.unwrap();
+        let mut record = session.generation().await.unwrap().record;
         record.new_order_intent_saved = true;
         record.creation_failure = Some(failure);
         session.save(&record).await.unwrap();
@@ -82,7 +82,7 @@ async fn failed_renewal_cleanup_retains_current_history_user_files_and_lock_iden
     let history = completed_generation(&f).await;
     let current = completed_generation(&f).await;
     let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
-    let mut failed = session.record().await.unwrap();
+    let mut failed = session.generation().await.unwrap().record;
     failed.creation_failure = Some(rejection(400));
     failed.new_order_intent_saved = true;
     session.save(&failed).await.unwrap();
@@ -127,7 +127,7 @@ async fn failed_renewal_cleanup_retains_current_history_user_files_and_lock_iden
 async fn failed_selection_is_rechecked_under_lease_instead_of_trusting_inventory_snapshot() {
     let f = fixture().await;
     let session = f.store.create(&request(), &f.account).await.unwrap();
-    let mut saved = session.record().await.unwrap();
+    let mut saved = session.generation().await.unwrap().record;
     saved.creation_failure = Some(rejection(400));
     session.save(&saved).await.unwrap();
     drop(session);
@@ -170,7 +170,7 @@ async fn failed_selection_is_rechecked_under_lease_instead_of_trusting_inventory
 async fn failed_cleanup_keeps_expired_unconfirmed_finalize_key_csr_and_journal() {
     let f = fixture().await;
     let session = f.store.create(&request(), &f.account).await.unwrap();
-    let mut saved = session.record().await.unwrap();
+    let mut saved = session.generation().await.unwrap().record;
     saved.new_order_intent_saved = true;
     saved.finalize_submitted = SubmissionState::Submitted;
     saved.order_url =
@@ -205,7 +205,7 @@ async fn bad_csr_external_publication_must_be_cleaned_before_certificate_removal
         "provider_profile_version":1
     });
     let session = f.store.create(&external_request, &f.account).await.unwrap();
-    let mut saved = session.record().await.unwrap();
+    let mut saved = session.generation().await.unwrap().record;
     saved.phase = aster_acme_core::workflow::IssuancePhase::Finalizing;
     saved.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
         status: 400,
@@ -248,7 +248,7 @@ async fn bad_csr_external_publication_must_be_cleaned_before_certificate_removal
         .open(&saved.name, &saved.operation_id)
         .await
         .unwrap();
-    let mut cleaned = session.record().await.unwrap();
+    let mut cleaned = session.generation().await.unwrap().record;
     for auth in &mut cleaned.authorizations {
         auth.cleanup_pending = false;
     }
@@ -274,7 +274,7 @@ async fn non_provider_cleanup_checkpoint_does_not_block_removal() {
     let mut other_request = request();
     other_request.solver_id = "retired_solver".into();
     let session = f.store.create(&other_request, &f.account).await.unwrap();
-    let mut saved = session.record().await.unwrap();
+    let mut saved = session.generation().await.unwrap().record;
     saved.phase = aster_acme_core::workflow::IssuancePhase::Finalizing;
     saved.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
         status: 400,
@@ -320,7 +320,7 @@ async fn preview_query_selects_exactly_what_prepared_removal_deletes() {
     let history = completed_generation(&f).await;
     let current = completed_generation(&f).await;
     let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
-    let mut failed = session.record().await.unwrap();
+    let mut failed = session.generation().await.unwrap().record;
     failed.creation_failure = Some(rejection(400));
     failed.new_order_intent_saved = true;
     session.save(&failed).await.unwrap();

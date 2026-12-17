@@ -33,7 +33,7 @@ async fn composed_workflow_discovers_resumes_and_commits_the_original_material()
             .unwrap(),
         IssueOutcome::ActionRequired { .. }
     ));
-    let saved = session.record().await.unwrap();
+    let saved = session.generation().await.unwrap().record;
     let generation = f.store.slot(&saved.name).join(saved.generation_name());
     let key = fs::read(generation.join("private-key.pk8")).unwrap();
     let csr = fs::read(generation.join("request.der")).unwrap();

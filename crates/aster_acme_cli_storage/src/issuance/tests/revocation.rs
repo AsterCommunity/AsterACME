@@ -31,7 +31,7 @@ async fn confirmed_revocation_is_durable_preserves_in_use_and_suppresses_renewal
         .open(&record.name, &record.operation_id)
         .await
         .unwrap();
-    let durable = reopened.record().await.unwrap();
+    let durable = reopened.generation().await.unwrap().record;
     assert_eq!(durable.revocation.state(), RevocationState::Confirmed);
     let reason = Some(RevocationReason::Superseded);
     assert_eq!(

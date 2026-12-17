@@ -20,7 +20,7 @@ async fn in_use_link_atomically_selects_readable_generations_and_preserves_histo
                 .await
                 .unwrap(),
         };
-        let mut record = session.record().await.unwrap();
+        let mut record = session.generation().await.unwrap().record;
         let slot = fixture.store.slot(&record.name);
         let generation = slot.join(record.generation_name());
         let directory_name = record.generation_name();
@@ -72,7 +72,7 @@ async fn in_use_promotion_refuses_foreign_targets_and_keeps_user_entries() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     let slot = fixture.store.slot(&record.name);
     let chain = leaf_for(&slot.join(record.generation_name()), &record.identifiers);
     record.phase = IssuancePhase::Completed;
@@ -110,7 +110,7 @@ async fn failed_renewal_cannot_promote_an_old_result_after_in_use_changes() {
     else {
         panic!("renewal session expected")
     };
-    let mut pending = session.record().await.unwrap();
+    let mut pending = session.generation().await.unwrap().record;
     drop(session);
     // Simulate an independent replacement already selected by a previous executor.
     let slot = fixture.store.slot(&first.name);
@@ -142,7 +142,7 @@ async fn no_predecessor_generation_cannot_promote_over_a_corrupted_selection() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let mut pending = session.record().await.unwrap();
+    let mut pending = session.generation().await.unwrap().record;
     assert!(pending.renewal_of.is_none());
     let slot = fixture.store.slot(&pending.name);
     let mut config = selection(&slot).unwrap();

@@ -93,7 +93,7 @@ async fn new_order_error_matrix_is_persisted_losslessly_and_never_replayed() {
             .create(&request, &fixture.account)
             .await
             .unwrap();
-        let initial = session.record().await.unwrap();
+        let initial = session.generation().await.unwrap().record;
         let generation = fixture
             .store
             .slot(&initial.name)
@@ -107,7 +107,7 @@ async fn new_order_error_matrix_is_persisted_losslessly_and_never_replayed() {
                 .await
                 .is_err()
         );
-        let saved = session.record().await.unwrap();
+        let saved = session.generation().await.unwrap().record;
         let failure = saved.creation_failure.as_ref().unwrap();
         assert_eq!(failure.status, status);
         assert_eq!(
@@ -140,9 +140,10 @@ async fn new_order_error_matrix_is_persisted_losslessly_and_never_replayed() {
         assert_eq!(ca_requests(&fixture).await, before);
         assert_eq!(
             reopened
-                .record()
+                .generation()
                 .await
                 .unwrap()
+                .record
                 .creation_failure
                 .unwrap()
                 .retry_at,
@@ -184,7 +185,7 @@ async fn bad_csr_uses_actual_non400_status_and_survives_restart() {
             .await
             .is_err()
     );
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     let failure = record.finalize_rejection.as_ref().unwrap();
     assert_eq!(failure.status, 403);
     assert!(failure.retry_at.is_some());
@@ -256,7 +257,7 @@ async fn order_not_ready_403_queries_order_before_resubmitting_and_respects_poll
                 .await,
             Err(IssueError::PollLimit { completed: 2, .. })
         ));
-        let saved = session.record().await.unwrap();
+        let saved = session.generation().await.unwrap().record;
         assert_eq!(
             saved.finalize_submitted,
             if permanent {
@@ -316,7 +317,15 @@ async fn finalize_transient_or_unknown_errors_do_not_authorize_replay() {
                 .await
                 .is_err()
         );
-        assert!(session.record().await.unwrap().finalize_rejection.is_none());
+        assert!(
+            session
+                .generation()
+                .await
+                .unwrap()
+                .record
+                .finalize_rejection
+                .is_none()
+        );
         assert!(matches!(
             fixture
                 .service
@@ -365,7 +374,7 @@ async fn terminal_authorization_and_selected_challenge_failures_keep_problem_and
         assert_eq!(problem.kind, ProblemKind::Dns);
         assert_eq!(problem.detail.as_deref(), Some("TXT missing"));
         assert_eq!(problem.subproblems.len(), 1);
-        let saved = session.record().await.unwrap();
+        let saved = session.generation().await.unwrap().record;
         assert!(!saved.resume_candidate());
         assert!(saved.authorization_failure().is_some());
         assert!(!saved.matches_unfinished_request(
@@ -448,7 +457,7 @@ async fn rejected_acknowledgement_is_retryable_but_server_errors_remain_submitte
                 .await
                 .is_err()
         );
-        let saved = session.record().await.unwrap();
+        let saved = session.generation().await.unwrap().record;
         assert_eq!(
             saved.authorizations[0].acknowledgement,
             if status == 403 {
@@ -468,7 +477,7 @@ async fn rejected_acknowledgement_is_retryable_but_server_errors_remain_submitte
                     .is_err()
             );
             assert_eq!(
-                session.record().await.unwrap().authorizations[0].validation_requirement,
+                session.generation().await.unwrap().record.authorizations[0].validation_requirement,
                 before
             );
             assert_eq!(
@@ -495,7 +504,7 @@ async fn chain_media_type_accepts_case_and_optional_whitespace() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     let generation = fixture
         .store
         .slot(&record.name)
@@ -535,7 +544,7 @@ async fn rotated_account_signer_can_resume_saved_material_without_changing_its_t
         .run(session.as_mut(), &Dns(false), &execution())
         .await
         .unwrap();
-    let before = session.record().await.unwrap();
+    let before = session.generation().await.unwrap().record;
     let old_material = serde_json::to_value(&before.authorizations).unwrap();
     let new = Arc::new(
         aster_acme::crypto::key::SoftwareSigningKey::generate(KeyAlgorithm::EcdsaP256).unwrap(),
@@ -566,7 +575,7 @@ async fn rotated_account_signer_can_resume_saved_material_without_changing_its_t
             .unwrap(),
         IssueOutcome::ActionRequired { .. }
     ));
-    let after = session.record().await.unwrap();
+    let after = session.generation().await.unwrap().record;
     assert_eq!(after.account_thumbprint, before.account_thumbprint);
     assert_eq!(
         serde_json::to_value(after.authorizations).unwrap(),
@@ -612,7 +621,7 @@ async fn uncertain_acknowledgement_retry_after_survives_reopen_and_blocks_early_
                 .await
                 .is_err()
         );
-        let saved = session.record().await.unwrap();
+        let saved = session.generation().await.unwrap().record;
         assert_eq!(
             saved.authorizations[0].acknowledgement,
             SubmissionState::Submitted
@@ -641,7 +650,7 @@ async fn uncertain_acknowledgement_retry_after_survives_reopen_and_blocks_early_
         );
         assert_eq!(ca_requests(&fixture).await, before);
         assert_eq!(
-            reopened.record().await.unwrap().next_poll_at,
+            reopened.generation().await.unwrap().record.next_poll_at,
             saved.next_poll_at
         );
     }
@@ -686,7 +695,7 @@ async fn finalize_refusals_preserve_retry_deadline_and_transient_submission_unce
                 .await
                 .is_err()
         );
-        let saved = session.record().await.unwrap();
+        let saved = session.generation().await.unwrap().record;
         assert_eq!(
             saved.finalize_submitted,
             if matches!(status, 408 | 429) {

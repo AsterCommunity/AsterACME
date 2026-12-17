@@ -50,7 +50,7 @@ async fn failed_cli_requires_confirmation_then_deletes_only_evidenced_failure_of
         )
         .await
         .unwrap();
-    let mut saved = session.record().await.unwrap();
+    let mut saved = session.generation().await.unwrap().record;
     saved.new_order_intent_saved = true;
     saved.creation_failure = Some(RequestFailure {
         status: 400,

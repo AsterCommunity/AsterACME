@@ -16,7 +16,9 @@ pub use error::{CertStoreError, DeploymentStage, StaleState, StoreEntry, StoreFi
 /// renewal plan. It cannot reach key material or complete issuance.
 #[async_trait]
 pub trait ObservationSession: Send + Sync {
-    /// Latest durable snapshot with the definition's selection, under the lease.
+    /// Latest durable journal under the generation/certificate lease, including
+    /// prior calls, with the definition's selection. There is one read; callers
+    /// that only need the journal take `.record`.
     ///
     /// # Errors
     /// Reports journal, catalog, identity and pending persistence failures.
@@ -31,11 +33,6 @@ pub trait ObservationSession: Send + Sync {
 /// Locked recoverable generation. Blocking persistence must retain its lease on cancellation.
 #[async_trait]
 pub trait IssueSession: ObservationSession {
-    /// Latest durable journal under the generation/certificate lease, including prior calls.
-    ///
-    /// # Errors
-    /// Reports journal, identity and pending persistence failures.
-    async fn record(&self) -> Result<IssueRecord, IssueError>;
     /// Load the fixed DER CSR; never generate a replacement on read failure.
     ///
     /// # Errors

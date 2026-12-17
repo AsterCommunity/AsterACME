@@ -108,7 +108,7 @@ async fn preparation_failure_before_a_mutation_leaves_it_retryable() {
             "{step:?}: {:?}",
             result.as_ref().err()
         );
-        let saved = session.record().await.unwrap();
+        let saved = session.generation().await.unwrap().record;
         assert!(!marker(&saved, step), "{step:?}");
         let posts = fixture.server.received_requests().await.unwrap();
         let sent = |prefix: &str| posts.iter().any(|r| r.url.path().starts_with(prefix));
@@ -155,9 +155,6 @@ impl aster_acme::storage::issuance::ObservationSession for LandsThenFails {
 
 #[async_trait]
 impl aster_acme::storage::issuance::IssueSession for LandsThenFails {
-    async fn record(&self) -> Result<IssueRecord, IssueError> {
-        self.inner.record().await
-    }
     async fn csr(&self) -> Result<Vec<u8>, IssueError> {
         self.inner.csr().await
     }

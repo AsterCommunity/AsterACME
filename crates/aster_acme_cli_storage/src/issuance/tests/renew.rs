@@ -9,7 +9,7 @@ async fn renewal_fallback_and_ari_selection_survive_reopen_without_new_get_or_ke
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     let generation = fixture
         .store
         .slot(&record.name)
@@ -65,7 +65,14 @@ async fn renewal_fallback_and_ari_selection_survive_reopen_without_new_get_or_ke
         .await
         .unwrap();
     assert_eq!(
-        reopened.record().await.unwrap().renewal.unwrap().renew_at,
+        reopened
+            .generation()
+            .await
+            .unwrap()
+            .record
+            .renewal
+            .unwrap()
+            .renew_at,
         fallback.renew_at
     );
     let refreshed = service
@@ -111,7 +118,7 @@ async fn renewed_generation_keeps_the_managed_definition_and_rejects_changed_acc
         .renew_now(&initial.name, &fixture.account)
         .await
         .unwrap();
-    let next = session.record().await.unwrap();
+    let next = session.generation().await.unwrap().record;
     assert_eq!(next.name, initial.name);
     assert_eq!(next.identifiers, initial.identifiers);
     assert_eq!(next.account_name, initial.account_name);
@@ -167,7 +174,7 @@ async fn certificate_algorithm_is_fixed_in_definition_journal_recovery_and_new_r
             .create(&requested, &fixture.account)
             .await
             .unwrap();
-        let record = session.record().await.unwrap();
+        let record = session.generation().await.unwrap().record;
         assert_eq!(record.key_algorithm, algorithm);
         let generation = fixture
             .store
@@ -184,7 +191,10 @@ async fn certificate_algorithm_is_fixed_in_definition_journal_recovery_and_new_r
             .open(&record.name, &record.operation_id)
             .await
             .unwrap();
-        assert_eq!(reopened.record().await.unwrap().key_algorithm, algorithm);
+        assert_eq!(
+            reopened.generation().await.unwrap().record.key_algorithm,
+            algorithm
+        );
         assert_eq!(reopened.csr().await.unwrap(), csr);
         let mut mutated = record.clone();
         mutated.key_algorithm = match algorithm {
@@ -203,7 +213,7 @@ async fn certificate_algorithm_is_fixed_in_definition_journal_recovery_and_new_r
             .renew_now(&record.name, &fixture.account)
             .await
             .unwrap();
-        let next = renewed.record().await.unwrap();
+        let next = renewed.generation().await.unwrap().record;
         assert_eq!(next.key_algorithm, algorithm);
         let next_key = fs::read(
             fixture
@@ -362,7 +372,7 @@ async fn scheduled_renewal_keeps_name_definition_and_promotes_new_key_with_and_w
         else {
             panic!("renewal session expected")
         };
-        let record = session.record().await.unwrap();
+        let record = session.generation().await.unwrap().record;
         let previous = record.renewal_of.as_ref().unwrap();
         assert_eq!(previous.operation_id, in_use.operation_id);
         assert_eq!(record.name, in_use.name);
@@ -388,7 +398,7 @@ async fn scheduled_renewal_keeps_name_definition_and_promotes_new_key_with_and_w
             panic!("renewal session expected")
         };
         assert_eq!(
-            resumed.record().await.unwrap().operation_id,
+            resumed.generation().await.unwrap().record.operation_id,
             record.operation_id
         );
         assert_eq!(
@@ -454,7 +464,7 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
         .open(&in_use.name, &in_use.operation_id)
         .await
         .unwrap();
-    let mut saved = session.record().await.unwrap();
+    let mut saved = session.generation().await.unwrap().record;
     saved.revocation = crate::issuance::tests::revocation_in(RevocationState::Pending);
     session.save(&saved).await.unwrap();
     drop(session);
@@ -474,7 +484,7 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
         .open(&in_use.name, &in_use.operation_id)
         .await
         .unwrap();
-    let mut saved = session.record().await.unwrap();
+    let mut saved = session.generation().await.unwrap().record;
     saved.revocation = crate::issuance::tests::revocation_in(RevocationState::NotRequested);
     saved.renewal.as_mut().unwrap().renew_at =
         time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
@@ -492,7 +502,15 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
     else {
         panic!("renewal session expected")
     };
-    assert!(renewal.record().await.unwrap().renewal_of.is_some());
+    assert!(
+        renewal
+            .generation()
+            .await
+            .unwrap()
+            .record
+            .renewal_of
+            .is_some()
+    );
     assert_eq!(
         fixture
             .store
@@ -600,7 +618,7 @@ async fn interrupted_manual_renewal_retains_old_in_use_and_resumes_the_same_orde
     else {
         panic!("renewal session expected")
     };
-    let initial = session.record().await.unwrap();
+    let initial = session.generation().await.unwrap().record;
     let generation = slot.join(initial.generation_name());
     let key = fs::read(generation.join("private-key.pk8")).unwrap();
     let csr = fs::read(generation.join("request.der")).unwrap();
@@ -625,7 +643,7 @@ async fn interrupted_manual_renewal_retains_old_in_use_and_resumes_the_same_orde
         panic!("renewal session expected")
     };
     assert_eq!(
-        restored.record().await.unwrap().operation_id,
+        restored.generation().await.unwrap().record.operation_id,
         initial.operation_id
     );
     let cancelled = execution();
@@ -682,7 +700,7 @@ async fn renewal_rejects_missing_or_changed_replaces_echo_without_redoing_new_or
         else {
             panic!("renewal session expected")
         };
-        let record = session.record().await.unwrap();
+        let record = session.generation().await.unwrap().record;
         let mut created = order(&fixture.server, "ready", Some("2099-01-01T00:00:00Z"));
         if let Some(echo) = echo {
             created["replaces"] = serde_json::json!(echo);
@@ -706,7 +724,7 @@ async fn renewal_rejects_missing_or_changed_replaces_echo_without_redoing_new_or
                 .await
                 .is_err()
         );
-        let saved = session.record().await.unwrap();
+        let saved = session.generation().await.unwrap().record;
         assert!(saved.order_url.is_some());
         assert!(saved.submitted_replaces.is_some());
         drop(session);
@@ -723,7 +741,7 @@ async fn renewal_rejects_missing_or_changed_replaces_echo_without_redoing_new_or
             panic!("renewal session expected")
         };
         assert_eq!(
-            session.record().await.unwrap().operation_id,
+            session.generation().await.unwrap().record.operation_id,
             record.operation_id
         );
         assert!(
@@ -767,15 +785,16 @@ async fn renewing_an_expired_predecessor_does_not_try_to_reschedule_the_old_cert
         .await
         .unwrap();
     assert_eq!(
-        next.record()
+        next.generation()
             .await
             .unwrap()
+            .record
             .renewal_of
             .unwrap()
             .operation_id,
         old.operation_id
     );
-    let record = next.record().await.unwrap();
+    let record = next.generation().await.unwrap().record;
     drop(next);
     let reopened = fixture
         .store
@@ -783,7 +802,7 @@ async fn renewing_an_expired_predecessor_does_not_try_to_reschedule_the_old_cert
         .await
         .unwrap();
     assert_eq!(
-        reopened.record().await.unwrap().operation_id,
+        reopened.generation().await.unwrap().record.operation_id,
         record.operation_id
     );
 }

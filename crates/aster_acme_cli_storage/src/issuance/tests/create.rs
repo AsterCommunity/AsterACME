@@ -14,7 +14,7 @@ async fn unknown_creation_outcome_is_never_reposted_and_material_survives() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let initial = session.record().await.unwrap();
+    let initial = session.generation().await.unwrap().record;
     let mut execution = execution();
     execution.context.deadline =
         aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(1));
@@ -56,7 +56,7 @@ async fn names_generations_locks_and_material_tampering_have_explicit_boundaries
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = first.record().await.unwrap();
+    let record = first.generation().await.unwrap().record;
     // An open session holds the certificate lease for its whole lifetime.
     let lock = toml_file::object_lock(
         &fixture.store.root,
@@ -86,7 +86,7 @@ async fn names_generations_locks_and_material_tampering_have_explicit_boundaries
         .unwrap();
     assert_ne!(
         record.operation_id,
-        second.record().await.unwrap().operation_id
+        second.generation().await.unwrap().record.operation_id
     );
     drop(second);
     assert_eq!(
@@ -364,7 +364,7 @@ async fn new_managed_name_is_exclusive_and_duplicate_new_issue_preserves_definit
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     let slot = fixture.store.slot(&record.name);
     let key_path = slot.join(record.generation_name()).join("private-key.pk8");
     let key = fs::read(&key_path).unwrap();
@@ -413,7 +413,7 @@ async fn concurrent_new_issue_claims_exactly_one_managed_name_under_the_certific
         handles.push(tokio::spawn(async move {
             match store.create(&request(), &account).await {
                 Ok(session) => {
-                    let record = session.record().await.unwrap();
+                    let record = session.generation().await.unwrap().record;
                     drop(session);
                     Ok(record.operation_id)
                 }

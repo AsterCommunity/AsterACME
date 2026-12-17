@@ -40,7 +40,7 @@ async fn list_and_remove_bindings_work_after_revocation_or_loss_of_current_versi
                 .open(&current.record.name, &current.record.operation_id)
                 .await
                 .unwrap();
-            let mut record = session.record().await.unwrap();
+            let mut record = session.generation().await.unwrap().record;
             record.revocation = crate::commands::cert::render::tests::revocation_in(state);
             session.save(&record).await.unwrap();
         } else {
@@ -201,7 +201,7 @@ async fn storage_rechecks_revocation_before_opening_or_adding_deployment() {
         .open(&current.record.name, &current.record.operation_id)
         .await
         .unwrap();
-    let mut saved = session.record().await.unwrap();
+    let mut saved = session.generation().await.unwrap().record;
     saved.revocation = crate::commands::cert::render::tests::revocation_in(
         aster_acme_core::revocation::RevocationState::Confirmed,
     );
@@ -610,7 +610,7 @@ async fn show_works_for_revocation_pending_revoked_and_missing_current_version()
                 .open(&current.record.name, &current.record.operation_id)
                 .await
                 .unwrap();
-            let mut record = session.record().await.unwrap();
+            let mut record = session.generation().await.unwrap().record;
             record.revocation = crate::commands::cert::render::tests::revocation_in(state);
             session.save(&record).await.unwrap();
         } else {

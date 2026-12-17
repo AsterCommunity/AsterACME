@@ -34,7 +34,7 @@ async fn chain_preferences_persist_into_and_rebuild_from_the_certificate_definit
         .await
         .unwrap();
     assert_eq!(
-        renewed.record().await.unwrap().chain_selection,
+        renewed.generation().await.unwrap().record.chain_selection,
         defined.chain_selection
     );
 }
@@ -50,7 +50,7 @@ async fn naming_the_current_default_persists_only_a_confirmed_soft_preference() 
             .create(&defined, &fixture.account)
             .await
             .unwrap();
-        let mut record = session.record().await.unwrap();
+        let mut record = session.generation().await.unwrap().record;
         let slot = fixture.store.slot(&record.name);
         let (chain, _) = test_chain(
             &slot.join(record.generation_name()),
@@ -85,7 +85,7 @@ async fn naming_the_current_default_persists_only_a_confirmed_soft_preference() 
             .await
             .unwrap();
         assert_eq!(
-            renewed.record().await.unwrap().chain_selection,
+            renewed.generation().await.unwrap().record.chain_selection,
             remember.then_some(ChainSelection::Named {
                 chain: name,
                 remember: true,
@@ -111,7 +111,7 @@ async fn default_chain_promotion_preserves_the_definition_for_future_renewals() 
         .await
         .unwrap();
     let slot = fixture.store.slot(&defined.name);
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     let (chain, _) = test_chain(
         &slot.join(record.generation_name()),
         &record.identifiers,
@@ -126,7 +126,7 @@ async fn default_chain_promotion_preserves_the_definition_for_future_renewals() 
         Some(ChainName::new("Previous CA").unwrap())
     );
     assert_eq!(
-        session.record().await.unwrap().selected_chain,
+        session.generation().await.unwrap().record.selected_chain,
         record.selected_chain
     );
     drop(session);
@@ -136,7 +136,7 @@ async fn default_chain_promotion_preserves_the_definition_for_future_renewals() 
         .renew_now(&defined.name, &fixture.account)
         .await
         .unwrap();
-    let mut renewed = renewal.record().await.unwrap();
+    let mut renewed = renewal.generation().await.unwrap().record;
     assert_eq!(
         renewed.chain_selection,
         Some(ChainSelection::Named {
@@ -196,7 +196,7 @@ async fn once_chain_promotion_preserves_the_existing_soft_definition() {
         .await
         .unwrap();
     let slot = fixture.store.slot(&defined.name);
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     let key = KeyPair::try_from(
         fs::read(slot.join(record.generation_name()).join("private-key.pk8"))
             .unwrap()
@@ -243,7 +243,7 @@ async fn explicit_default_is_only_stored_in_the_operation_checkpoint() {
         .await
         .unwrap();
     assert_eq!(
-        session.record().await.unwrap().chain_selection,
+        session.generation().await.unwrap().record.chain_selection,
         defined.chain_selection
     );
     assert!(
@@ -269,7 +269,7 @@ async fn record_snapshots_inherit_the_definition_chain_preference() {
         .create(&defined, &fixture.account)
         .await
         .unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     assert_eq!(record.chain_selection, defined.chain_selection);
     // Simulate a crash between an interactive decision (journal) and the
     // definition write: the definition stays authoritative for recovery.
@@ -280,7 +280,7 @@ async fn record_snapshots_inherit_the_definition_chain_preference() {
         .join(record.generation_name());
     write_journal(&generation.join("operation.toml"), &record).unwrap();
     assert_eq!(
-        session.record().await.unwrap().chain_selection,
+        session.generation().await.unwrap().record.chain_selection,
         defined.chain_selection,
         "the definition preference must survive journal-only recovery"
     );

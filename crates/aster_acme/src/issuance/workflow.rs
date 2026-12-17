@@ -105,7 +105,7 @@ impl Workflow {
         execution: &IssueExecution,
         advice: Option<&dyn OrderAdvice>,
     ) -> Result<IssueOutcome, IssueError> {
-        let saved = session.record().await?;
+        let saved = session.generation().await?.record;
         tracing::debug!(operation_id = %saved.operation_id, phase = ?saved.phase, new_order_intent_saved = saved.new_order_intent_saved, has_order_url = saved.order_url.is_some(), "Checking saved request before CA discovery");
         // Offline checks first: a request that cannot run never contacts the CA.
         saved.check_recovery(time::OffsetDateTime::now_utc())?;

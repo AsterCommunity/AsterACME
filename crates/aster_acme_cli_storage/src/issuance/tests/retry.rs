@@ -10,7 +10,7 @@ async fn child_submission_evidence_blocks_new_orders_even_without_parent_retry_c
         let f = fixture().await;
         let current = completed_generation(&f).await;
         let child = f.store.renew_now(&current.name, &f.account).await.unwrap();
-        let mut pending = child.record().await.unwrap();
+        let mut pending = child.generation().await.unwrap().record;
         pending.new_order_intent_saved = true;
         pending.creation_failure = status.map(|status| RequestFailure {
             status,
@@ -51,7 +51,7 @@ async fn definitive_creation_rejection_keeps_history_and_allows_a_fresh_renewal(
     let f = fixture().await;
     let current = completed_generation(&f).await;
     let child = f.store.renew_now(&current.name, &f.account).await.unwrap();
-    let mut rejected = child.record().await.unwrap();
+    let mut rejected = child.generation().await.unwrap().record;
     rejected.new_order_intent_saved = true;
     rejected.creation_failure = Some(aster_acme::issuance::RequestFailure {
         status: 400,
@@ -67,7 +67,7 @@ async fn definitive_creation_rejection_keeps_history_and_allows_a_fresh_renewal(
     drop(child);
     let next = f.store.renew_now(&current.name, &f.account).await.unwrap();
     assert_ne!(
-        next.record().await.unwrap().operation_id,
+        next.generation().await.unwrap().record.operation_id,
         rejected.operation_id
     );
 }
@@ -259,7 +259,7 @@ async fn expired_early_renewal_does_not_override_future_renewal_schedule() {
     let f = fixture().await;
     let current = completed_generation(&f).await;
     let child = f.store.renew_now(&current.name, &f.account).await.unwrap();
-    let mut saved = child.record().await.unwrap();
+    let mut saved = child.generation().await.unwrap().record;
     saved.order_url =
         Some(aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order/early").unwrap());
     saved.order=Some(serde_json::from_value(serde_json::json!({"status":"pending","expires":"2000-01-01T00:00:00Z","identifiers":[{"type":"dns","value":"example.com"}],"authorizations":[],"finalize":"https://ca.example/finalize"})).unwrap());
@@ -293,7 +293,7 @@ async fn finalize_rejection_retry_after_blocks_new_generation_even_with_now() {
     let f = fixture().await;
     let current = completed_generation(&f).await;
     let child = f.store.renew_now(&current.name, &f.account).await.unwrap();
-    let mut saved = child.record().await.unwrap();
+    let mut saved = child.generation().await.unwrap().record;
     saved.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
         status: 429,
         problem: None,

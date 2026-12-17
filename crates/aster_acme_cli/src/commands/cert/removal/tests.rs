@@ -45,7 +45,7 @@ async fn local_removal_requires_confirmation_preserves_cancelled_files_and_needs
         )
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     let key = temp
         .path()
         .join("certs/example.com")

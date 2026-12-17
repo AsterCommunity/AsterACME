@@ -8,7 +8,7 @@ async fn failed_artifact_checks_never_replace_in_use_certificate() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let mut record = first.record().await.unwrap();
+    let mut record = first.generation().await.unwrap().record;
     let generation = fixture
         .store
         .slot(&record.name)
@@ -26,7 +26,7 @@ async fn failed_artifact_checks_never_replace_in_use_certificate() {
         .renew_now(&request().name, &fixture.account)
         .await
         .unwrap();
-    let mut new = second.record().await.unwrap();
+    let mut new = second.generation().await.unwrap().record;
     new.phase = IssuancePhase::Completed;
     assert!(second.complete(&new, chain.as_bytes()).await.is_err());
     assert!(second.complete(&new, b"invalid PEM").await.is_err());
@@ -63,7 +63,7 @@ async fn complete_persists_leaf_ca_fullchain_and_same_pem_key_before_promoting()
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     let generation = fixture
         .store
         .slot(&record.name)
@@ -158,7 +158,7 @@ async fn reopening_a_catalog_committed_download_finishes_its_journal_without_rep
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     let slot = fixture.store.slot(&record.name);
     let generation = slot.join(record.generation_name());
     let (committed_chain, _) = test_chain(&generation, &record.identifiers, "Committed CA");
@@ -186,7 +186,7 @@ async fn reopening_a_catalog_committed_download_finishes_its_journal_without_rep
         .open(&record.name, &record.operation_id)
         .await
         .unwrap();
-    let recovered = resumed.record().await.unwrap();
+    let recovered = resumed.generation().await.unwrap().record;
     assert!(matches!(recovered.phase, IssuancePhase::Completed));
     assert!(resumed.generation().await.unwrap().in_use());
     assert_eq!(recovered.selected_chain, record.selected_chain);
@@ -234,7 +234,7 @@ async fn scheduled_renewal_recovers_committed_downloads_before_admission_and_rej
             .create(&request(), &fixture.account)
             .await
             .unwrap();
-        let mut record = session.record().await.unwrap();
+        let mut record = session.generation().await.unwrap().record;
         let slot = fixture.store.slot(&record.name);
         let generation = slot.join(record.generation_name());
         let (chain, _) = test_chain(&generation, &record.identifiers, "Committed CA");
@@ -298,9 +298,10 @@ async fn scheduled_renewal_recovers_committed_downloads_before_admission_and_rej
                 assert!(due);
                 assert_eq!(
                     child
-                        .record()
+                        .generation()
                         .await
                         .unwrap()
+                        .record
                         .renewal_of
                         .unwrap()
                         .operation_id,
@@ -332,7 +333,7 @@ async fn expired_committed_downloads_recover_for_renewal_but_corrupt_artifacts_f
             .create(&request(), &fixture.account)
             .await
             .unwrap();
-        let mut record = session.record().await.unwrap();
+        let mut record = session.generation().await.unwrap().record;
         let slot = fixture.store.slot(&record.name);
         let generation = slot.join(record.generation_name());
         let key_der = fs::read(generation.join("private-key.pk8")).unwrap();
@@ -422,7 +423,7 @@ async fn leaf_only_exports_empty_ca_and_failed_artifact_write_keeps_previous_in_
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let mut record = first.record().await.unwrap();
+    let mut record = first.generation().await.unwrap().record;
     let generation = fixture
         .store
         .slot(&record.name)
@@ -440,7 +441,7 @@ async fn leaf_only_exports_empty_ca_and_failed_artifact_write_keeps_previous_in_
         .renew_now(&request().name, &fixture.account)
         .await
         .unwrap();
-    let mut next = second.record().await.unwrap();
+    let mut next = second.generation().await.unwrap().record;
     next.phase = IssuancePhase::Completed;
     let folder = fixture.store.slot(&next.name).join(next.generation_name());
     let next_chain = leaf_for(&folder, &next.identifiers);
@@ -454,7 +455,7 @@ async fn leaf_only_exports_empty_ca_and_failed_artifact_write_keeps_previous_in_
         Some(record.operation_id)
     );
     assert!(!matches!(
-        second.record().await.unwrap().phase,
+        second.generation().await.unwrap().record.phase,
         IssuancePhase::Completed
     ));
 }

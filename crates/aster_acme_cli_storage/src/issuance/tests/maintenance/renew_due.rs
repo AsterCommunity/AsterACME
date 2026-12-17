@@ -51,7 +51,7 @@ async fn cross_process_renewal_child() {
     };
     fs::write(
         root.join(std::env::var("ASTER_ACME_RENEW_RESULT").unwrap()),
-        session.record().await.unwrap().operation_id,
+        session.generation().await.unwrap().record.operation_id,
     )
     .unwrap();
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -170,7 +170,7 @@ async fn renewal_due_inventory_query_prunes_history_revocation_and_time_boundari
             .is_empty()
     );
     let session = f.store.renew_now(&first.name, &f.account).await.unwrap();
-    let mut current = session.record().await.unwrap();
+    let mut current = session.generation().await.unwrap().record;
     let generation = f.store.slot(&current.name).join(current.generation_name());
     let chain = leaf_for(&generation, &current.identifiers);
     current.phase = IssuancePhase::Completed;
@@ -221,7 +221,7 @@ async fn due_query_follows_unfinished_renewals_like_admission() {
     };
     assert!(f.store.query(due_query()).await.unwrap().is_empty());
     let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
-    let mut child = session.record().await.unwrap();
+    let mut child = session.generation().await.unwrap().record;
     drop(session);
     let due = f.store.query(due_query()).await.unwrap();
     assert_eq!(due.len(), 1);

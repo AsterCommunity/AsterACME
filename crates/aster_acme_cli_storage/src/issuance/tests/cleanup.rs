@@ -10,7 +10,7 @@ async fn certificate_removal_deletes_all_generations_keeps_lock_and_account_with
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     let slot = fixture.store.slot(&record.name);
     let generation = slot.join(record.generation_name());
     let chain = leaf_for(&generation, &record.identifiers);
@@ -22,7 +22,7 @@ async fn certificate_removal_deletes_all_generations_keeps_lock_and_account_with
         .renew_now(&request().name, &fixture.account)
         .await
         .unwrap();
-    let other_record = other.record().await.unwrap();
+    let other_record = other.generation().await.unwrap().record;
     drop(other);
     let lock_path = toml_file::object_lock(
         &fixture.store.root,
@@ -65,7 +65,7 @@ async fn certificate_removal_deletes_all_generations_keeps_lock_and_account_with
         .await
         .unwrap();
     assert_ne!(
-        new.record().await.unwrap().operation_id,
+        new.generation().await.unwrap().record.operation_id,
         record.operation_id
     );
 }
@@ -80,7 +80,7 @@ async fn certificate_removal_preserves_extra_content_in_place_and_never_follows_
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     drop(session);
     let slot = fixture.store.slot(&record.name);
     let generation = slot.join(record.generation_name());
@@ -145,7 +145,7 @@ async fn removal_drop_missing_target_and_lease_exclusion_leave_saved_material_un
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     let generation = fixture
         .store
         .slot(&record.name)
@@ -201,7 +201,7 @@ async fn removal_rejects_unsafe_managed_files_links_and_interrupted_markers_befo
             .create(&request(), &fixture.account)
             .await
             .unwrap();
-        let record = session.record().await.unwrap();
+        let record = session.generation().await.unwrap().record;
         drop(session);
         let slot = fixture.store.slot(&record.name);
         let generation = slot.join(record.generation_name());
@@ -276,7 +276,7 @@ async fn removal_can_delete_corrupt_key_bytes_without_generating_or_decoding_a_k
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     drop(session);
     let generation = fixture
         .store
@@ -306,7 +306,7 @@ async fn removal_cleanup_failure_retains_marker_and_blocks_reusing_leftover_gene
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     drop(session);
     let slot = fixture.store.slot(&record.name);
     let key = slot.join(record.generation_name()).join("private-key.pk8");
@@ -344,7 +344,7 @@ async fn single_historical_removal_preserves_in_use_unfinished_requests_and_othe
         .renew_now(&request().name, &fixture.account)
         .await
         .unwrap();
-    let pending_record = pending.record().await.unwrap();
+    let pending_record = pending.generation().await.unwrap().record;
     drop(pending);
     let slot = fixture.store.slot(&old.name);
     let in_use_link = selected_view(&slot);
@@ -443,7 +443,7 @@ async fn history_cleanup_preserves_in_use_pending_and_is_repeatable_without_side
         .renew_now(&request().name, &fixture.account)
         .await
         .unwrap();
-    let pending = session.record().await.unwrap();
+    let pending = session.generation().await.unwrap().record;
     drop(session);
     let slot = fixture.store.slot(&in_use.name);
     let config = fs::read(slot.join("cert.toml")).unwrap();
@@ -497,7 +497,7 @@ async fn history_without_consistent_in_use_and_unknown_operation_delete_nothing(
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let pending = session.record().await.unwrap();
+    let pending = session.generation().await.unwrap().record;
     drop(session);
     assert!(
         fixture
@@ -592,7 +592,7 @@ async fn revoked_cleanup_matches_only_confirmed_versions_and_can_clear_revoked_i
             .open(&record.name, &record.operation_id)
             .await
             .unwrap();
-        let mut saved = session.record().await.unwrap();
+        let mut saved = session.generation().await.unwrap().record;
         saved.revocation = crate::issuance::tests::revocation_in(state);
         session.save(&saved).await.unwrap();
     }
@@ -639,7 +639,7 @@ async fn revoked_cleanup_preserves_unrevoked_in_use_and_incomplete_requests() {
         .open(&revoked.name, &revoked.operation_id)
         .await
         .unwrap();
-    let mut saved = session.record().await.unwrap();
+    let mut saved = session.generation().await.unwrap().record;
     saved.revocation = crate::issuance::tests::revocation_in(RevocationState::Confirmed);
     session.save(&saved).await.unwrap();
     drop(session);
@@ -649,7 +649,7 @@ async fn revoked_cleanup_preserves_unrevoked_in_use_and_incomplete_requests() {
         .renew_now(&request().name, &fixture.account)
         .await
         .unwrap();
-    let pending = session.record().await.unwrap();
+    let pending = session.generation().await.unwrap().record;
     drop(session);
     let cleanup = fixture
         .store
@@ -688,7 +688,7 @@ async fn complete_removal_cleans_object_directories_and_keeps_shared_lock_inodes
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     drop(session);
     let lock = toml_file::object_lock(
         &fixture.store.root,

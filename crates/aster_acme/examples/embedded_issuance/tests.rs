@@ -132,7 +132,7 @@ async fn checkpoints_and_csr_survive_reopening_without_changing_the_definition()
         Err(IssueError::NameAlreadyExists(_))
     ));
     let csr = session.csr().await.unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     record.new_order_intent_saved = true;
     session.save(&record).await.unwrap();
     let reopened = store
@@ -140,12 +140,19 @@ async fn checkpoints_and_csr_survive_reopening_without_changing_the_definition()
         .await
         .unwrap();
     assert_eq!(csr, reopened.csr().await.unwrap());
-    assert!(reopened.record().await.unwrap().new_order_intent_saved);
+    assert!(
+        reopened
+            .generation()
+            .await
+            .unwrap()
+            .record
+            .new_order_intent_saved
+    );
     let mut changed = record.clone();
     changed.identifiers = vec![Identifier::new("other.example").unwrap()];
     assert!(reopened.save(&changed).await.is_err());
     assert_eq!(
-        reopened.record().await.unwrap().identifiers,
+        reopened.generation().await.unwrap().record.identifiers,
         request.identifiers
     );
     assert!(store.open(&record.name, "missing").await.is_err());
@@ -168,7 +175,7 @@ async fn promotion_validates_material_and_leaves_checkpoint_on_write_failure() {
     let store = EmbeddedIssueStore::new(temp.path().into());
     let request = request();
     let session = store.create(&request, &account().await).await.unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     record.phase = IssuancePhase::Downloading;
     session.save(&record).await.unwrap();
     let (pem, wrong_san) = {
@@ -189,7 +196,7 @@ async fn promotion_validates_material_and_leaves_checkpoint_on_write_failure() {
         assert!(session.complete(&record, invalid).await.is_err());
         assert!(!artifact_paths(temp.path(), &record.name).exists());
         assert_eq!(
-            session.record().await.unwrap().phase,
+            session.generation().await.unwrap().record.phase,
             IssuancePhase::Downloading
         );
     }
@@ -197,7 +204,7 @@ async fn promotion_validates_material_and_leaves_checkpoint_on_write_failure() {
     std::fs::write(&blocker, b"prevent directory creation").unwrap();
     assert!(session.complete(&record, pem.as_bytes()).await.is_err());
     assert_eq!(
-        session.record().await.unwrap().phase,
+        session.generation().await.unwrap().record.phase,
         IssuancePhase::Downloading
     );
     std::fs::remove_file(blocker).unwrap();
@@ -361,7 +368,7 @@ async fn loopback_ca_drives_the_real_workflow_and_example_adapters_to_completion
         pem.replace("\r\n", "\n")
     );
     assert_eq!(
-        session.record().await.unwrap().phase,
+        session.generation().await.unwrap().record.phase,
         IssuancePhase::Completed
     );
 }

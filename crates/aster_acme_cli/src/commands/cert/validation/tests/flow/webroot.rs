@@ -34,7 +34,7 @@ async fn webroot_issues_without_prompt_cleans_only_owned_files_and_preserves_def
         .renew_now(&name, &fixture.account)
         .await
         .unwrap();
-    let renewal = session.record().await.unwrap();
+    let renewal = session.generation().await.unwrap().record;
     assert_eq!(renewal.challenge, ChallengeKind::Http01);
     assert_eq!(renewal.solver_id, "webroot");
     assert_eq!(renewal.solver_config, expected);
@@ -78,7 +78,14 @@ async fn webroot_cleanup_failure_preserves_issued_artifacts_and_durable_cleanup_
         .unwrap(),
         b"changed by user"
     );
-    let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let saved = fixture
+        .session
+        .as_ref()
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
     assert!(saved.authorizations[0].cleanup_pending && !saved.unfinished());
     fixture.reopen().await;
     assert!(matches!(
@@ -91,7 +98,14 @@ async fn webroot_cleanup_failure_preserves_issued_artifacts_and_durable_cleanup_
 #[tokio::test]
 async fn cancellation_after_webroot_publication_keeps_owned_files_and_resumes_without_new_order() {
     let mut fixture = Fixture::new(ValidationMethod::Webroot).await;
-    let record = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let record = fixture
+        .session
+        .as_ref()
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
     let solver = CancelAfterPublication(adapter(&record, false, false, progress()).unwrap());
     let context = IssueExecution {
         max_polls: 30,
@@ -185,7 +199,14 @@ async fn invalid_webroot_order_cleans_only_owned_unchanged_files_and_preserves_c
             problem.detail.as_deref(),
             Some("HTTP validation returned 418")
         );
-        let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+        let saved = fixture
+            .session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record;
         assert!(!saved.resume_candidate());
         assert_eq!(
             saved.authorizations[0].cleanup_pending,

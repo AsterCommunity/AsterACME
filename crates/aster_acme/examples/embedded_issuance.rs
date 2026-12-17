@@ -326,10 +326,6 @@ impl ObservationSession for EmbeddedIssueSession {
 
 #[async_trait]
 impl IssueSession for EmbeddedIssueSession {
-    async fn record(&self) -> Result<IssueRecord, IssueError> {
-        self.with_generation(|generation| Ok(generation.record.clone()))
-    }
-
     async fn certificate_key(&self) -> Result<Vec<u8>, IssueError> {
         self.with_generation(|generation| Ok(generation.key.to_vec()))
     }

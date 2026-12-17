@@ -623,7 +623,7 @@ async fn completion_failure_leaves_the_issued_order_resumable() {
         error,
         IssueError::InvalidInput("injected completion failure")
     ));
-    let saved = f.session.record().await.unwrap();
+    let saved = f.session.generation().await.unwrap().record;
     assert_eq!(
         saved.phase,
         aster_acme_core::workflow::IssuancePhase::Downloading

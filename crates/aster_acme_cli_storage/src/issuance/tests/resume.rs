@@ -9,7 +9,7 @@ async fn order_and_authorization_extension_nulls_roundtrip_through_journal() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     record.order = Some(
         serde_json::from_value(serde_json::json!({
             "status":"pending",
@@ -49,9 +49,10 @@ async fn order_and_authorization_extension_nulls_roundtrip_through_journal() {
         .open(&record.name, &record.operation_id)
         .await
         .unwrap()
-        .record()
+        .generation()
         .await
-        .unwrap();
+        .unwrap()
+        .record;
     assert_eq!(
         serde_json::to_value(&restored.order).unwrap(),
         serde_json::to_value(&record.order).unwrap(),
@@ -115,7 +116,7 @@ async fn manual_dns_yields_then_resumes_to_validated_certificate_without_recreat
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let initial = session.record().await.unwrap();
+    let initial = session.generation().await.unwrap().record;
     let outcome = fixture
         .service
         .run(session.as_mut(), &Dns(false), &execution())
@@ -253,7 +254,7 @@ async fn cancellation_and_pending_finalization_never_replay_a_mutation() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     record.new_order_intent_saved = true;
     record.order_url =
         Some(AcmeUrl::new(&format!("{}/order/custom", fixture.server.uri())).unwrap());
@@ -326,7 +327,7 @@ async fn unsafe_material_and_unknown_journal_versions_fail_without_replacing_fil
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     drop(session);
     let generation = fixture
         .store
@@ -537,7 +538,7 @@ async fn recovery_refuses_key_algorithm_mismatch_even_when_material_digest_is_un
         .renew_now(&request().name, &fixture.account)
         .await
         .unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     let path = fixture
         .store
         .slot(&record.name)
@@ -590,7 +591,7 @@ async fn rejected_fixed_csr_survives_restart_even_when_another_request_completes
         .create(&requested, &fixture.account)
         .await
         .unwrap();
-    let initial = session.record().await.unwrap();
+    let initial = session.generation().await.unwrap().record;
     let generation = fixture
         .store
         .slot(&initial.name)
@@ -618,7 +619,7 @@ async fn rejected_fixed_csr_survives_restart_even_when_another_request_completes
     assert!(
         matches!(error,IssueError::Transport(ref error) if error.is_problem(&ProblemKind::BadCsr))
     );
-    let rejected = session.record().await.unwrap();
+    let rejected = session.generation().await.unwrap().record;
     assert_eq!(
         rejected
             .finalize_rejection
@@ -677,7 +678,7 @@ async fn complete_shared_order_with_p384(
         .create(&other, &fixture.account)
         .await
         .unwrap();
-    let second_record = second.record().await.unwrap();
+    let second_record = second.generation().await.unwrap().record;
     let second_generation = fixture
         .store
         .slot(&second_record.name)

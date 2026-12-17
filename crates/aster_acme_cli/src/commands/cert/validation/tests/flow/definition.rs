@@ -13,7 +13,14 @@ async fn selected_profile_flows_through_new_order_and_is_fixed_for_resume() {
         .await;
         if resume {
             // A mid-flight restart keeps the saved selection without replaying newOrder.
-            let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+            let saved = fixture
+                .session
+                .as_ref()
+                .unwrap()
+                .generation()
+                .await
+                .unwrap()
+                .record;
             assert_eq!(saved.profile.as_deref(), Some("shortlived"));
             let solver = adapter(&saved, false, false, progress()).unwrap();
             assert!(matches!(
@@ -70,7 +77,14 @@ async fn unadvertised_profiles_fail_before_any_order_or_side_effect() {
         Some("classic-premium"),
     )
     .await;
-    let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let saved = fixture
+        .session
+        .as_ref()
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
     let solver = adapter(&saved, false, true, progress()).unwrap();
     let Err(error) = fixture
         .service
@@ -156,7 +170,14 @@ async fn saved_http_token_changes_are_rejected_before_publication_or_acknowledge
         std::fs::read(fixture.generation.lock().unwrap().join("private-key.pk8")).unwrap(),
         key
     );
-    let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let saved = fixture
+        .session
+        .as_ref()
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
     assert_eq!(
         saved.authorizations[0].validation_requirement,
         record.authorizations[0].validation_requirement
@@ -172,7 +193,14 @@ async fn saved_method_and_implementation_configuration_cannot_be_changed_on_open
     }
     for change_configuration in [false, true] {
         let mut fixture = Fixture::new(ValidationMethod::Webroot).await;
-        let mut record = fixture.session.as_ref().unwrap().record().await.unwrap();
+        let mut record = fixture
+            .session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record;
         if change_configuration {
             record.solver_config = configuration(ValidationMethod::ManualHttp, None, None).unwrap();
         } else {
@@ -213,7 +241,14 @@ async fn saved_method_and_implementation_configuration_cannot_be_changed_on_open
 #[tokio::test]
 async fn similarity_requires_a_complete_resumable_definition_and_ignores_domain_order() {
     let fixture = Fixture::new(ValidationMethod::Webroot).await;
-    let mut record = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let mut record = fixture
+        .session
+        .as_ref()
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
     record.identifiers.push(Identifier::Dns(
         DnsIdentifier::new("www.example.com").unwrap(),
     ));
@@ -303,7 +338,14 @@ async fn similar_order_decision_does_not_allocate_a_key_or_contact_a_ca() {
 async fn matching_includes_every_unfinished_phase_but_unconfirmed_creation_never_reposts() {
     use aster_acme_core::workflow::IssuancePhase;
     let mut fixture = Fixture::new(ValidationMethod::ManualHttp).await;
-    let mut record = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let mut record = fixture
+        .session
+        .as_ref()
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
     let request = IssueRequest {
         chain_selection: None,
         name: record.name.clone(),

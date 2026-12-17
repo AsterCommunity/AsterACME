@@ -33,7 +33,7 @@ async fn an_unknown_operation_is_not_found_rather_than_a_storage_fault() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     drop(session);
     let error = fixture
         .store

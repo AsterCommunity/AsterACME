@@ -63,7 +63,7 @@ async fn dns_persist_initial_setup_restart_and_unattended_renewal_keep_exact_txt
         .renew_now(&record.name, &fixture.account)
         .await
         .unwrap();
-    let renewal = session.record().await.unwrap();
+    let renewal = session.generation().await.unwrap().record;
     assert_eq!(
         renewal.renewal_of.as_ref().unwrap().retained_validation,
         vec![ChallengeMaterial::DnsPersist01(publication.clone())]
@@ -226,7 +226,14 @@ async fn dns_persist_ack_parameter_changes_are_uncertain_and_not_replayed() {
     };
     execution.context.deadline =
         aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(3));
-    let record = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let record = fixture
+        .session
+        .as_ref()
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
     let solver = adapter(&record, false, true, progress()).unwrap();
     assert!(
         fixture
@@ -277,7 +284,7 @@ async fn dns_persist_changed_prefix_requires_manual_publication_and_account_reta
         .renew_now(&record.name, &fixture.account)
         .await
         .unwrap();
-    let renewal = session.record().await.unwrap();
+    let renewal = session.generation().await.unwrap().record;
     *fixture.generation.lock().unwrap() = fixture
         .temp
         .path()
@@ -360,9 +367,10 @@ async fn dns_persist_missing_or_invalid_hash_prefix_fails_before_creating_remote
                 .session
                 .as_ref()
                 .unwrap()
-                .record()
+                .generation()
                 .await
                 .unwrap()
+                .record
                 .new_order_intent_saved
         );
     }
@@ -419,7 +427,14 @@ async fn publication_lifetime_drives_restore_cleanup_and_completed_instructions(
             IssueOutcome::ActionRequired { .. }
         ));
         fixture.reopen().await;
-        let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+        let saved = fixture
+            .session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record;
         let restored = Arc::new(AtomicUsize::new(0));
         let cleaned = Arc::new(AtomicUsize::new(0));
         let solver = PublicationLifecycle {
@@ -462,7 +477,14 @@ async fn cancelled_persistent_publication_keeps_checkpoint_and_never_acknowledge
         fixture.run(true).await.unwrap(),
         IssueOutcome::ActionRequired { .. }
     ));
-    let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let saved = fixture
+        .session
+        .as_ref()
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
     let csr = fixture.session.as_ref().unwrap().csr().await.unwrap();
     let solver = adapter(&saved, false, true, progress()).unwrap();
     let context = execution();
@@ -491,9 +513,10 @@ async fn cancelled_persistent_publication_keeps_checkpoint_and_never_acknowledge
             .session
             .as_ref()
             .unwrap()
-            .record()
+            .generation()
             .await
             .unwrap()
+            .record
             .authorizations[0]
             .validation_requirement,
         saved.authorizations[0].validation_requirement

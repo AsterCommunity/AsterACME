@@ -16,7 +16,7 @@ async fn discovers_then_drives_protocol_and_always_shuts_down_without_recreating
         ["discovering", "discovered", "new-order"]
     );
     assert_eq!(solver.0.load(Ordering::SeqCst), 1);
-    let before = f.session.record().await.unwrap();
+    let before = f.session.generation().await.unwrap().record;
     assert!(before.order_url.is_some());
     assert!(matches!(
         f.workflow()
@@ -92,7 +92,7 @@ async fn finalize_download_and_complete_follow_the_real_http_transport() {
     assert_eq!(f.count("/finalize").await, 1);
     assert_eq!(f.count("/certificate").await, 1);
     assert_eq!(f.count("/ari/aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE").await, 1);
-    let persisted = f.session.record().await.unwrap();
+    let persisted = f.session.generation().await.unwrap().record;
     let returned_next_check_at = record.renewal.as_ref().unwrap().next_check_at;
     let persisted_next_check_at = persisted.renewal.as_ref().unwrap().next_check_at;
     assert!(persisted_next_check_at.is_some());
@@ -145,7 +145,7 @@ async fn inspect_honors_caller_cancellation_and_deadline_without_mutations() {
         let service = IssueService::new(Arc::new(client), f.identity()).unwrap();
         f.session.0.lock().unwrap().order_url =
             Some(AcmeUrl::new(&format!("{}/order", f.server.uri())).unwrap());
-        let before = serde_json::to_value(f.session.record().await.unwrap()).unwrap();
+        let before = serde_json::to_value(f.session.generation().await.unwrap().record).unwrap();
         let mut scope = execution().context;
         match mode {
             "cancelled" => scope.cancellation.cancel(),
@@ -185,7 +185,7 @@ async fn inspect_honors_caller_cancellation_and_deadline_without_mutations() {
         assert_eq!(f.count("/create").await, 0);
         assert_eq!(f.count("/finalize").await, 0);
         assert_eq!(
-            serde_json::to_value(f.session.record().await.unwrap()).unwrap(),
+            serde_json::to_value(f.session.generation().await.unwrap().record).unwrap(),
             before
         );
     }
@@ -212,7 +212,7 @@ async fn inspect_returns_cancellation_during_ari_query() {
         .await;
     let now = time::OffsetDateTime::now_utc();
     {
-        let mut record = f.session.record().await.unwrap();
+        let mut record = f.session.generation().await.unwrap().record;
         record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
         record.order_url = Some(AcmeUrl::new(&url("/order")).unwrap());
         record.renewal = Some(RenewalPlan {
@@ -287,7 +287,7 @@ async fn inspect_returns_cancellation_during_ari_query() {
 #[tokio::test]
 async fn expired_pending_order_can_cleanup_publication_before_finalize_was_submitted() {
     let fixture = Fixture::new().await;
-    let mut record = fixture.session.record().await.unwrap();
+    let mut record = fixture.session.generation().await.unwrap().record;
     record.phase = aster_acme_core::workflow::IssuancePhase::Authorizing;
     record.order = Some(
         serde_json::from_value(serde_json::json!({
@@ -326,7 +326,7 @@ async fn discovery_failure_and_deadline_keep_checkpoint_and_shutdown() {
     for status in [500, 200] {
         let mut f = Fixture::new().await;
         let solver = Solver::default();
-        let before = serde_json::to_value(f.session.record().await.unwrap()).unwrap();
+        let before = serde_json::to_value(f.session.generation().await.unwrap().record).unwrap();
         Mock::given(method("GET"))
             .and(path("/directory"))
             .respond_with(ResponseTemplate::new(status).set_delay(if status == 200 {
@@ -350,7 +350,7 @@ async fn discovery_failure_and_deadline_keep_checkpoint_and_shutdown() {
         );
         assert_eq!(f.count("/create").await, 0);
         assert_eq!(
-            serde_json::to_value(f.session.record().await.unwrap()).unwrap(),
+            serde_json::to_value(f.session.generation().await.unwrap().record).unwrap(),
             before
         );
         assert_eq!(solver.0.load(Ordering::SeqCst), 1);

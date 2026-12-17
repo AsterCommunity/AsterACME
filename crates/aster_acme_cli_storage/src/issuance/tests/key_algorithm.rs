@@ -46,7 +46,7 @@ async fn explicit_key_change_issues_a_new_generation_immediately_and_keeps_old_h
     else {
         panic!("explicit key change must not be NotDue")
     };
-    let next = session.record().await.unwrap();
+    let next = session.generation().await.unwrap().record;
     assert_ne!(next.operation_id, current.operation_id);
     assert_eq!(next.key_algorithm, KeyAlgorithm::EcdsaP384);
     assert_eq!(
@@ -84,7 +84,7 @@ async fn explicit_key_change_issues_a_new_generation_immediately_and_keeps_old_h
         .await
         .unwrap();
     assert_eq!(
-        old.record().await.unwrap().key_algorithm,
+        old.generation().await.unwrap().record.key_algorithm,
         KeyAlgorithm::EcdsaP256
     );
     assert_eq!(
@@ -106,7 +106,7 @@ async fn explicit_key_change_issues_a_new_generation_immediately_and_keeps_old_h
         panic!("resumed generation expected")
     };
     assert_eq!(
-        resumed.record().await.unwrap().operation_id,
+        resumed.generation().await.unwrap().record.operation_id,
         next.operation_id
     );
     drop(resumed);
@@ -137,7 +137,7 @@ async fn explicit_key_change_refuses_stale_in_use_and_unfinished_renewals_before
     else {
         panic!("explicit key change expected")
     };
-    let pending_record = pending.record().await.unwrap();
+    let pending_record = pending.generation().await.unwrap().record;
     drop(pending);
     let generations = fixture.store.query(IssueQuery::default()).await.unwrap();
     assert_eq!(generations.len(), 2);
@@ -205,7 +205,7 @@ async fn explicit_key_change_refuses_stale_in_use_and_unfinished_renewals_before
         panic!("same algorithm must resume the pending renewal")
     };
     assert_eq!(
-        resumed.record().await.unwrap().operation_id,
+        resumed.generation().await.unwrap().record.operation_id,
         pending_record.operation_id
     );
 }
@@ -248,7 +248,7 @@ async fn explicit_key_change_to_same_algorithm_keeps_scheduled_renewal_semantics
     else {
         panic!("--now with the same key type must start a renewal")
     };
-    let next = session.record().await.unwrap();
+    let next = session.generation().await.unwrap().record;
     assert_ne!(next.operation_id, current.operation_id);
     assert_eq!(next.key_algorithm, KeyAlgorithm::EcdsaP256);
 }
@@ -313,7 +313,7 @@ async fn explicit_key_change_respects_admission_barriers_before_material() {
             .open(&current.name, &current.operation_id)
             .await
             .unwrap();
-        let mut saved = session.record().await.unwrap();
+        let mut saved = session.generation().await.unwrap().record;
         apply(&mut saved, time::OffsetDateTime::now_utc());
         session.save(&saved).await.unwrap();
         drop(session);
@@ -365,7 +365,7 @@ async fn completed_key_change_promotes_p384_and_definition_drives_future_renewal
     else {
         panic!("explicit key change expected")
     };
-    let started = interrupted.record().await.unwrap();
+    let started = interrupted.generation().await.unwrap().record;
     drop(interrupted);
     // Interrupted, then resumed without -k or --now: a pending renewal resumes
     // regardless of the saved renewal time, with its own P-384 material rather
@@ -382,7 +382,7 @@ async fn completed_key_change_promotes_p384_and_definition_drives_future_renewal
     else {
         panic!("resumed key change expected")
     };
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     assert_eq!(record.operation_id, started.operation_id);
     assert_eq!(record.key_algorithm, KeyAlgorithm::EcdsaP384);
     // Before promotion the definition still names the in_use algorithm.
@@ -414,7 +414,7 @@ async fn completed_key_change_promotes_p384_and_definition_drives_future_renewal
     else {
         panic!("scheduled renewal expected")
     };
-    let next = renewal.record().await.unwrap();
+    let next = renewal.generation().await.unwrap().record;
     assert_eq!(next.key_algorithm, KeyAlgorithm::EcdsaP384);
     assert_eq!(
         next.renewal_of.as_ref().unwrap().operation_id,
@@ -489,7 +489,7 @@ async fn ca_rejected_key_change_leaves_automatic_renewal_on_the_saved_algorithm(
         matches!(error, IssueError::Transport(ref error) if error.is_problem(&ProblemKind::BadCsr)),
         "{error}"
     );
-    let rejected = session.record().await.unwrap();
+    let rejected = session.generation().await.unwrap().record;
     assert!(rejected.finalize_rejection.is_some());
     // The CLI checkpoints the failed attempt on in_use, as after any renewal failure.
     let failure = rejected
@@ -530,7 +530,7 @@ async fn ca_rejected_key_change_leaves_automatic_renewal_on_the_saved_algorithm(
     else {
         panic!("a due renewal must start after the rejected key change")
     };
-    let next = renewal.record().await.unwrap();
+    let next = renewal.generation().await.unwrap().record;
     assert_ne!(next.operation_id, rejected.operation_id);
     assert_eq!(next.key_algorithm, KeyAlgorithm::EcdsaP256);
     let key = fs::read(slot.join(next.generation_name()).join("private-key.pk8")).unwrap();
@@ -548,7 +548,7 @@ async fn elapse_backoff_and_make_due(
         .open(&current.name, &current.operation_id)
         .await
         .unwrap();
-    let mut due = in_use.record().await.unwrap();
+    let mut due = in_use.generation().await.unwrap().record;
     let past = time::OffsetDateTime::now_utc() - time::Duration::minutes(1);
     due.renewal.as_mut().unwrap().renew_at = past;
     let retry = due

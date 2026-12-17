@@ -167,7 +167,7 @@ fn saved_http01_fields_that_disagree_with_each_other_are_rejected() {
 async fn alpha4_journal_authorizations_survive_a_read_write_cycle_unchanged() {
     let f = fixture().await;
     let session = f.store.create(&request(), &f.account).await.unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     drop(session);
     // Field order is the `AuthorizationRecord` declaration order, unchanged since alpha.4.
     let saved = format!(

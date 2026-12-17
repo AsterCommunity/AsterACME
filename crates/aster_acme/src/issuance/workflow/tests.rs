@@ -69,9 +69,6 @@ impl ObservationSession for Session {
 
 #[async_trait]
 impl IssueSession for Session {
-    async fn record(&self) -> Result<IssueRecord, IssueError> {
-        Ok(self.0.lock().unwrap().clone())
-    }
     async fn csr(&self) -> Result<Vec<u8>, IssueError> {
         Ok(b"fixed-csr".to_vec())
     }

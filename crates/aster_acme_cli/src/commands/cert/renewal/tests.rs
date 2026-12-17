@@ -91,7 +91,7 @@ impl LocalFixture {
             account_name: "default".into(),
         };
         let session = self.store.create(&request, &self.account).await.unwrap();
-        let mut record = session.record().await.unwrap();
+        let mut record = session.generation().await.unwrap().record;
         if complete {
             let folder = self
                 .settings
@@ -299,11 +299,17 @@ async fn certificate_lock_timeout_is_one_failure_and_does_not_stop_the_next_due_
         2
     );
     assert_eq!(
-        lease.record().await.unwrap().operation_id,
+        lease.generation().await.unwrap().record.operation_id,
         locked.operation_id
     );
     assert!(
-        lease.record().await.unwrap().renewal_retry.is_none(),
+        lease
+            .generation()
+            .await
+            .unwrap()
+            .record
+            .renewal_retry
+            .is_none(),
         "lease contention must not count as a failed renewal"
     );
 }
@@ -390,7 +396,7 @@ async fn unreadable_account_key_and_fixed_csr_failures_are_checkpointed_before_s
                 .renew_now(&current.name, &fixture.account)
                 .await
                 .unwrap();
-            let pending = attempt.record().await.unwrap();
+            let pending = attempt.generation().await.unwrap().record;
             drop(attempt);
             std::fs::write(
                 fixture
@@ -552,7 +558,7 @@ impl LocalFixture {
             account_name: "default".into(),
         };
         let session = self.store.create(&req, &self.account).await.unwrap();
-        let mut record = session.record().await.unwrap();
+        let mut record = session.generation().await.unwrap().record;
         if complete {
             use rcgen::{CertificateParams, Issuer, KeyPair};
             let folder = self

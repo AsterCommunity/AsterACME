@@ -18,7 +18,14 @@ async fn saved_publication_ttl_survives_profile_changes_and_lost_response_reconc
     let mut first = solver(dns.clone());
     first.ttl_seconds = 300.into();
     assert!(run(&mut fixture, &first, &controls()).await.is_err());
-    let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let saved = fixture
+        .session
+        .as_ref()
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
     assert_eq!(
         saved.authorizations[0]
             .publication_plan
@@ -67,7 +74,14 @@ async fn frozen_service_default_plan_resumes_without_requesting_a_ttl() {
     let mut first = solver(dns.clone());
     first.ttl_seconds = RequestedTtl::ServiceDefault;
     assert!(run(&mut fixture, &first, &controls()).await.is_err());
-    let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let saved = fixture
+        .session
+        .as_ref()
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
     let plan = saved.authorizations[0].publication_plan.as_ref().unwrap();
     assert_eq!(plan.ttl_seconds, RequestedTtl::ServiceDefault);
     assert_eq!(serde_json::to_value(plan).unwrap()["ttl_seconds"], 0);

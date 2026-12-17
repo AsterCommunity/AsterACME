@@ -12,7 +12,7 @@ async fn query_predicates_are_conjunctive_and_projection_preserves_current_selec
     let old = completed_generation(&f).await;
     let current = completed_generation(&f).await;
     let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
-    let pending = session.record().await.unwrap();
+    let pending = session.generation().await.unwrap().record;
     drop(session);
     let all = f.store.query(IssueQuery::default()).await.unwrap();
     assert_eq!(all.len(), 3);
@@ -176,7 +176,7 @@ async fn narrow_queries_never_parse_unrelated_certificates_or_history() {
 async fn resume_queries_exclude_terminal_observations_but_leave_them_inspectable() {
     let f = fixture().await;
     let session = f.store.create(&request(), &f.account).await.unwrap();
-    let mut saved = session.record().await.unwrap();
+    let mut saved = session.generation().await.unwrap().record;
     saved.creation_failure = Some(aster_acme::issuance::RequestFailure {
         status: 400,
         retry_at: None,

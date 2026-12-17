@@ -127,7 +127,7 @@ impl Fixture {
                 .await
                 .unwrap()
         };
-        let mut record = session.record().await.unwrap();
+        let mut record = session.generation().await.unwrap().record;
         let path = self
             .temp
             .path()

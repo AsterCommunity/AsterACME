@@ -26,7 +26,14 @@ async fn malformed_unoffered_and_expired_http_challenges_never_publish_files_or_
 #[tokio::test]
 async fn expired_invalid_or_csr_rejected_requests_are_not_automatic_recovery_candidates() {
     let fixture = Fixture::new(ValidationMethod::ManualHttp).await;
-    let record = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let record = fixture
+        .session
+        .as_ref()
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
     let request = IssueRequest {
         chain_selection: None,
         name: record.name.clone(),
@@ -61,7 +68,14 @@ async fn poll_budget_is_exact_preserves_checkpoint_and_resume_does_not_create_an
     Mock::given(method("POST")).and(path("/order/1")).respond_with(ResponseTemplate::new(200).insert_header("Replay-Nonce","pending").insert_header("Retry-After","0").set_body_json(serde_json::json!({"status":"pending","expires":"2099-01-01T00:00:00Z","identifiers":[{"type":"dns","value":"example.com"}],"authorizations":[format!("{}/authorize",fixture.server.uri())],"finalize":format!("{}/finalize",fixture.server.uri())}))).with_priority(1).mount(&fixture.server).await;
     let before = fixture.count("/order/1").await;
     let solver = adapter(
-        &fixture.session.as_ref().unwrap().record().await.unwrap(),
+        &fixture
+            .session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record,
         false,
         true,
         progress(),
@@ -91,7 +105,14 @@ async fn poll_budget_is_exact_preserves_checkpoint_and_resume_does_not_create_an
     ));
     assert_eq!(fixture.count("/order/1").await - before, 2);
     assert_eq!(fixture.count("/orders/create").await, 1);
-    let record = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let record = fixture
+        .session
+        .as_ref()
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
     assert_eq!(
         record.poll_wait_source,
         Some(aster_acme::issuance::PollWaitSource::RetryAfter)
@@ -134,7 +155,14 @@ async fn invalid_order_problem_is_saved_and_recovery_fails_offline_without_more_
         error,
         IssueError::InvalidOrder { problem: Some(_) }
     ));
-    let record = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let record = fixture
+        .session
+        .as_ref()
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
     assert!(!record.resume_candidate());
     assert_eq!(
         record.failure_problem().unwrap().detail.as_deref(),

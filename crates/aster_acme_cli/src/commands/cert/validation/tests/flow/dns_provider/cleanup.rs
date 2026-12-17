@@ -60,7 +60,7 @@ async fn deterministic_bad_csr_rejection_allows_dns_cleanup() {
         panic!("issuance did not complete");
     };
     let session = fixture.session.as_ref().unwrap();
-    let mut saved = session.record().await.unwrap();
+    let mut saved = session.generation().await.unwrap().record;
     saved.phase = aster_acme_core::workflow::IssuancePhase::Finalizing;
     saved.order.as_mut().unwrap().status = aster_acme_core::protocol::OrderStatus::Ready;
     saved.finalize_rejection = Some(aster_acme::issuance::RequestFailure {

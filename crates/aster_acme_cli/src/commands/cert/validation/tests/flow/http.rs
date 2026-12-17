@@ -88,7 +88,14 @@ async fn validate_standalone_over_http(
 async fn standalone_serves_real_http_and_resumes_acknowledged_challenges_without_replay() {
     for resume in [false, true] {
         let mut fixture = Fixture::new(ValidationMethod::Standalone).await;
-        let record = fixture.session.as_ref().unwrap().record().await.unwrap();
+        let record = fixture
+            .session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record;
         let config: StandaloneConfig =
             serde_json::from_value(record.solver_config.clone()).unwrap();
         let address = config.listen_address;
@@ -122,7 +129,14 @@ async fn standalone_serves_real_http_and_resumes_acknowledged_challenges_without
             drop(rebound);
             fixture.reopen().await;
         }
-        let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+        let saved = fixture
+            .session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record;
         let solver = adapter(&saved, false, false, progress()).unwrap();
         let controls = IssueExecution {
             max_polls: 30,
@@ -167,7 +181,7 @@ async fn standalone_serves_real_http_and_resumes_acknowledged_challenges_without
             .renew_now(&completed.name, &fixture.account)
             .await
             .unwrap();
-        let renewal = renewed.record().await.unwrap();
+        let renewal = renewed.generation().await.unwrap().record;
         assert_eq!(renewal.solver_id, "standalone");
         assert_eq!(renewal.solver_config, completed.solver_config);
     }
@@ -182,7 +196,14 @@ async fn standalone_ip_identifier_completes_loopback_issuance_and_resumes_withou
             None,
         )
         .await;
-        let record = fixture.session.as_ref().unwrap().record().await.unwrap();
+        let record = fixture
+            .session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record;
         let config: StandaloneConfig =
             serde_json::from_value(record.solver_config.clone()).unwrap();
         let address = config.listen_address;
@@ -216,7 +237,14 @@ async fn standalone_ip_identifier_completes_loopback_issuance_and_resumes_withou
             drop(rebound);
             fixture.reopen().await;
         }
-        let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+        let saved = fixture
+            .session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record;
         let solver = adapter(&saved, false, false, progress()).unwrap();
         let controls = IssueExecution {
             max_polls: 30,
@@ -260,7 +288,7 @@ async fn standalone_ip_identifier_completes_loopback_issuance_and_resumes_withou
             .renew_now(&completed.name, &fixture.account)
             .await
             .unwrap();
-        let renewal = renewed.record().await.unwrap();
+        let renewal = renewed.generation().await.unwrap().record;
         assert_eq!(renewal.solver_id, "standalone");
         assert_eq!(
             renewal
@@ -303,9 +331,10 @@ async fn assert_standalone_released(
             .session
             .as_ref()
             .unwrap()
-            .record()
+            .generation()
             .await
             .unwrap()
+            .record
             .operation_id,
         operation_id
     );
@@ -331,7 +360,14 @@ async fn assert_standalone_released(
 async fn standalone_releases_listener_on_cancellation_timeout_and_invalid_order() {
     for mode in ["cancel", "timeout", "invalid"] {
         let mut fixture = Fixture::new(ValidationMethod::Standalone).await;
-        let record = fixture.session.as_ref().unwrap().record().await.unwrap();
+        let record = fixture
+            .session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record;
         let config: StandaloneConfig = serde_json::from_value(record.solver_config).unwrap();
         let (_state, acknowledged) = fixture
             .mount_standalone_ca(if mode == "invalid" { 0 } else { 30 })
@@ -341,7 +377,14 @@ async fn standalone_releases_listener_on_cancellation_timeout_and_invalid_order(
                 .invalidate_standalone_after_ack(acknowledged.clone())
                 .await;
         }
-        let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+        let saved = fixture
+            .session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record;
         let solver = adapter(&saved, false, false, progress()).unwrap();
         let mut controls = IssueExecution {
             max_polls: 30,

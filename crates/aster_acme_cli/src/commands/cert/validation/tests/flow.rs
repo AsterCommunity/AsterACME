@@ -191,7 +191,7 @@ impl Fixture {
             solver_config,
         };
         let session = store.create(&request, &account).await.unwrap();
-        let record = session.record().await.unwrap();
+        let record = session.generation().await.unwrap().record;
         let generation = Arc::new(Mutex::new(
             temp.path().join("certs/web").join(record.generation_name()),
         ));
@@ -403,7 +403,14 @@ impl Fixture {
     }
 
     async fn run(&mut self, yes: bool) -> Result<IssueOutcome, IssueError> {
-        let record = self.session.as_ref().unwrap().record().await.unwrap();
+        let record = self
+            .session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record;
         let solver = adapter(&record, false, yes, progress()).unwrap();
         self.service
             .run(
@@ -425,7 +432,14 @@ impl Fixture {
     }
 
     async fn reopen(&mut self) {
-        let record = self.session.as_ref().unwrap().record().await.unwrap();
+        let record = self
+            .session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record;
         drop(self.session.take());
         self.session = Some(
             self.store
@@ -436,7 +450,14 @@ impl Fixture {
     }
 
     async fn publish_then_cancel(&mut self) {
-        let initial = self.session.as_ref().unwrap().record().await.unwrap();
+        let initial = self
+            .session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record;
         let solver = CancelAfterPublication(adapter(&initial, false, false, progress()).unwrap());
         let controls = IssueExecution {
             max_polls: 30,

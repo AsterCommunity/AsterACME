@@ -88,7 +88,7 @@ impl IssueService {
         execution: &crate::solver::ExecutionContext,
     ) -> Result<IssueRecord, IssueError> {
         execution.check().map_err(IssueError::from)?;
-        let mut record = session.record().await?;
+        let mut record = session.generation().await?.record;
         self.check_identity(&record)?;
         let url = record
             .order_url
@@ -121,7 +121,7 @@ impl IssueService {
         solver: &dyn ChallengeSolver,
         execution: &IssueExecution,
     ) -> Result<IssueOutcome, IssueError> {
-        let mut record = session.record().await?;
+        let mut record = session.generation().await?.record;
         tracing::debug!(operation_id = %record.operation_id, phase = ?record.phase, new_order_intent_saved = record.new_order_intent_saved, has_order_url = record.order_url.is_some(), finalize = ?record.finalize_submitted, method = record.challenge.as_str(), "Loaded issuance checkpoint");
 
         self.restore_publication(session, &mut record, solver, execution)

@@ -46,7 +46,7 @@ async fn completed(f: &Fixture, name: &str) -> IssueRecord {
     let mut req = request();
     req.name = CertificateName::new(name).unwrap();
     let session = f.store.create(&req, &f.account).await.unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     let generation = f.store.slot(&record.name).join(record.generation_name());
     let chain = leaf_for(&generation, &record.identifiers);
     record.phase = IssuancePhase::Completed;

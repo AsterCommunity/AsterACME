@@ -234,7 +234,7 @@ async fn automatic_issue_names_and_similar_recovery_do_not_allocate_duplicate_ge
         .open(&record.record.name, &record.record.operation_id)
         .await
         .unwrap();
-    let mut rejected = session.record().await.unwrap();
+    let mut rejected = session.generation().await.unwrap().record;
     rejected.creation_failure = Some(aster_acme::issuance::RequestFailure {
         status: 400,
         problem: None,
@@ -299,7 +299,7 @@ async fn renew_with_a_different_key_type_issues_immediately_and_keeps_its_own_ke
         account_name: "default".into(),
     };
     let session = store.create(&request, &account).await.unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     let generation = temp.path().join("certs/web").join(record.generation_name());
     let old_key = std::fs::read(generation.join("private-key.pk8")).unwrap();
     let key = rcgen::KeyPair::try_from(old_key.as_slice()).unwrap();

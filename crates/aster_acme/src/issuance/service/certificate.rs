@@ -311,7 +311,10 @@ impl IssueService {
                     error = %error,
                     "renewal plan was not refreshed after the certificate was committed"
                 );
-                session.record().await
+                session
+                    .generation()
+                    .await
+                    .map(|generation| generation.record)
             }
         }
     }

@@ -349,7 +349,7 @@ pub(super) async fn prepare_session(
             );
             let session = store.open(&record.name, &record.operation_id).await?;
             if let Some(chain_override) = chain_override {
-                let mut current = session.record().await?;
+                let mut current = session.generation().await?.record;
                 if !matches!(
                     current.phase,
                     aster_acme_core::workflow::IssuancePhase::Completed

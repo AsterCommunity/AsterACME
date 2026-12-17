@@ -26,7 +26,7 @@ impl Foreground<'_> {
         identity: IssueIdentity,
         session: &mut dyn IssueSession,
     ) -> CliResult<IssueOutcome> {
-        let saved = session.record().await?;
+        let saved = session.generation().await?.record;
         let solver = if crate::commands::cert::validation::ValidationMethod::from_record(&saved)?
             == crate::commands::cert::validation::ValidationMethod::DnsProvider
         {

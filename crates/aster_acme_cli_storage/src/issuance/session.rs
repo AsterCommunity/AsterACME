@@ -12,8 +12,9 @@ use aster_acme::storage::issuance::{IssueSession, ObservationSession};
 use async_trait::async_trait;
 use std::path::Path;
 
-impl Session {
-    async fn read(&self) -> Result<Generation, IssueError> {
+#[async_trait]
+impl ObservationSession for Session {
+    async fn generation(&self) -> Result<Generation, IssueError> {
         let permit = self.io.clone().lock_owned().await;
         let generation = self.generation.clone();
         let slot = self.slot.clone();
@@ -41,13 +42,6 @@ impl Session {
         self.verify_identity(&record.record)?;
         Ok(record)
     }
-}
-
-#[async_trait]
-impl ObservationSession for Session {
-    async fn generation(&self) -> Result<Generation, IssueError> {
-        self.read().await
-    }
 
     async fn save(&self, record: &IssueRecord) -> Result<(), IssueError> {
         self.verify_identity(record)?;
@@ -67,15 +61,11 @@ impl ObservationSession for Session {
 
 #[async_trait]
 impl IssueSession for Session {
-    async fn record(&self) -> Result<IssueRecord, IssueError> {
-        Ok(self.read().await?.record)
-    }
-
     async fn record_renewal_failure(
         &self,
         retry_evidence: aster_acme::renewal::admission::RenewalFailure,
     ) -> Result<RenewalRetryState, IssueError> {
-        let child = self.record().await?;
+        let child = self.generation().await?.record;
         let predecessor = child
             .renewal_of
             .as_ref()
