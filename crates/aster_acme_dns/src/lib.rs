@@ -364,8 +364,8 @@ pub struct ProviderError {
     /// Safe provider request ID for support correlation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
-    /// DNS owner of the publication that failed. The host runner fills it for every
-    /// per-publication failure it reports, keeping one a provider already set.
+    /// DNS owner of the publication that failed. The host runner fills it on every
+    /// per-publication failure; an owner an external provider set itself is kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
 }
@@ -397,9 +397,12 @@ impl std::fmt::Display for ProviderError {
         write!(f, "{}: {}", self.code, self.message)?;
         // Context fields come from providers, including external ones: render only
         // identifier-shaped values, so a context field never adds free text.
-        let text = |value: Option<&'a str>| value.filter(|value| safe_context(value));
+        let text = |value: Option<&'a str>| value.filter(|value| safe_context(value, MAX_CONTEXT));
         let context = [
-            text(self.owner.as_deref()).map(|value| ("owner: ", Context::Text(value))),
+            self.owner
+                .as_deref()
+                .filter(|owner| safe_context(owner, MAX_OWNER))
+                .map(|value| ("owner: ", Context::Text(value))),
             text(self.api_operation.as_deref())
                 .map(|value| ("API request: ", Context::Text(value))),
             self.http_status
@@ -427,10 +430,15 @@ impl std::fmt::Display for ProviderError {
 
 impl std::error::Error for ProviderError {}
 
-/// An action name, `METHOD /path`, error code or request ID: 1..=160 bytes of
-/// `[A-Za-z0-9._-/{} ]` with no leading or trailing space.
-fn safe_context(value: &str) -> bool {
-    (1..=160).contains(&value.len())
+/// Longest action name, `METHOD /path`, error code or request ID that is rendered.
+const MAX_CONTEXT: usize = 160;
+/// Longest rendered owner: a 253-byte DNS name plus its root dot.
+const MAX_OWNER: usize = 254;
+
+/// A context value: 1..=`max` bytes of `[A-Za-z0-9._-/{} ]` with no leading or trailing
+/// space.
+fn safe_context(value: &str, max: usize) -> bool {
+    (1..=max).contains(&value.len())
         && !value.starts_with(' ')
         && !value.ends_with(' ')
         && value

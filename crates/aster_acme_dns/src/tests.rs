@@ -690,6 +690,33 @@ fn provider_error_renders_its_context_once_in_a_fixed_order() {
 }
 
 #[test]
+fn provider_error_renders_owners_up_to_the_dns_name_length() {
+    use crate::{ProviderError, ProviderErrorCode, SideEffect};
+    let rendered = |owner: &str| {
+        let mut error = ProviderError::new(ProviderErrorCode::InternalError, "x", SideEffect::None);
+        error.owner = Some(owner.into());
+        error.to_string()
+    };
+    // A 240-byte owner: `_acme-challenge.` plus labels of at most 63 bytes.
+    let long = format!(
+        "_acme-challenge.{}.{}.{}.{}.example.",
+        "a".repeat(63),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(23)
+    );
+    assert_eq!(long.len(), 240);
+    let long = long.as_str();
+    assert_eq!(rendered(long), format!("internal_error: x (owner: {long})"));
+    let longest = format!("{}.", "a".repeat(253));
+    assert_eq!(
+        rendered(&longest),
+        format!("internal_error: x (owner: {longest})")
+    );
+    assert_eq!(rendered(&format!("{longest}a")), "internal_error: x");
+}
+
+#[test]
 fn provider_error_drops_context_that_is_not_identifier_shaped() {
     use crate::{ProviderError, ProviderErrorCode, SideEffect};
     let rendered = |request_id: &str| {

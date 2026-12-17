@@ -14,13 +14,13 @@ use crate::{
     },
 };
 use async_trait::async_trait;
-mod owner;
-
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+mod owner;
 
 #[test]
 fn request_diagnostics_keep_safe_actions_and_status_but_never_url_queries() {

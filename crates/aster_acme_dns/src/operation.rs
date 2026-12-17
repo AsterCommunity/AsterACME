@@ -511,17 +511,21 @@ fn invariant(message: &'static str, side_effect: SideEffect) -> ProviderError {
     ProviderError::new(ProviderErrorCode::InternalError, message, side_effect)
 }
 
-/// Name the publication's DNS owner on a failure, keeping one the provider already set.
-fn with_owner(mut error: ProviderError, owner: &str) -> ProviderError {
+/// Name the publication's DNS owner on a failure that does not name one yet.
+fn with_owner(error: &mut ProviderError, owner: &str) {
     error.owner.get_or_insert_with(|| owner.to_owned());
-    error
 }
 
-/// Name the owner on an external provider's per-publication failure; the batch was
-/// validated, so every returned publication ID belongs to one of the records.
-fn locate<T>(result: &mut Result<T, ProviderError>, owner: Option<&str>) {
-    if let (Err(error), Some(owner)) = (result.as_mut(), owner) {
-        error.owner.get_or_insert_with(|| owner.to_owned());
+/// Name the owner on an external provider's failure for `publication`, keeping an owner
+/// the provider set itself; the batch was validated, so the record is among `records`.
+fn locate<'r, T>(
+    result: &mut Result<T, ProviderError>,
+    publication: &crate::PublicationId,
+    mut records: impl Iterator<Item = &'r DnsRecord>,
+) {
+    let owner = records.find(|record| record.publication_id == *publication);
+    if let (Err(error), Some(record)) = (result.as_mut(), owner) {
+        with_owner(error, &record.name);
     }
 }
 
@@ -593,11 +597,7 @@ impl DnsProvider for RegisteredProvider {
                 self.bind_external(records.iter(), execution).await?;
                 let mut results = provider.present(context, records, execution).await?;
                 for item in &mut results {
-                    let owner = records
-                        .iter()
-                        .find(|record| record.publication_id == item.publication_id)
-                        .map(|record| record.name.as_str());
-                    locate(&mut item.result, owner);
+                    locate(&mut item.result, &item.publication_id, records.iter());
                 }
                 Ok(results)
             }
@@ -615,7 +615,10 @@ impl DnsProvider for RegisteredProvider {
                             },
                         )
                         .await
-                        .map_err(|error| with_owner(error, &record.name));
+                        .map_err(|mut error| {
+                            with_owner(&mut error, &record.name);
+                            error
+                        });
                     results.push(PresentResult {
                         publication_id: record.publication_id.clone(),
                         result,
@@ -644,11 +647,8 @@ impl DnsProvider for RegisteredProvider {
                     .await?;
                 let mut results = provider.cleanup(context, records, execution).await?;
                 for item in &mut results {
-                    let owner = records
-                        .iter()
-                        .find(|request| request.record.publication_id == item.publication_id)
-                        .map(|request| request.record.name.as_str());
-                    locate(&mut item.result, owner);
+                    let planned = records.iter().map(|request| &request.record);
+                    locate(&mut item.result, &item.publication_id, planned);
                 }
                 Ok(results)
             }
@@ -666,7 +666,10 @@ impl DnsProvider for RegisteredProvider {
                             },
                         )
                         .await
-                        .map_err(|error| with_owner(error, &request.record.name));
+                        .map_err(|mut error| {
+                            with_owner(&mut error, &request.record.name);
+                            error
+                        });
                     results.push(CleanupResult {
                         publication_id: request.record.publication_id.clone(),
                         result,

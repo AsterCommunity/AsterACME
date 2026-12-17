@@ -42,6 +42,23 @@ async fn local_invariant_and_service_failures_name_the_owner() {
         rendered(SpecialMode::LocalAtStart, Arc::new(Host::default())).await,
         format!("internal_error: the local random source is unavailable (owner: {OWNER})")
     );
+    // Cleanup names the owner too; the special backend refuses to clean up at start.
+    let request = CleanupRequest {
+        record: record("cleanup"),
+        receipt: crate::PublicationReceipt {
+            record_id: "record".into(),
+            effective_ttl_seconds: None,
+            ownership: crate::RecordOwnership::Created,
+        },
+    };
+    let results = special_provider_on(SpecialMode::LocalAtStart, false, Arc::new(Host::default()))
+        .cleanup(&context(), &[request], &scope())
+        .await
+        .unwrap();
+    assert_eq!(
+        results[0].result.as_ref().unwrap_err().owner.as_deref(),
+        Some(OWNER)
+    );
 }
 
 /// An external provider answering each publication with a failure; the second one
@@ -149,5 +166,21 @@ async fn external_failures_name_their_owner_unless_the_provider_already_did() {
     assert_eq!(
         owners,
         [Some(OWNER.to_owned()), Some("set.by.provider.".to_owned())]
+    );
+    let request = CleanupRequest {
+        record: record("cleanup"),
+        receipt: crate::PublicationReceipt {
+            record_id: "record".into(),
+            effective_ttl_seconds: None,
+            ownership: crate::RecordOwnership::Created,
+        },
+    };
+    let results = provider
+        .cleanup(&context(), &[request], &scope())
+        .await
+        .unwrap();
+    assert_eq!(
+        results[0].result.as_ref().unwrap_err().owner.as_deref(),
+        Some(OWNER)
     );
 }
