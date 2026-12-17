@@ -4,10 +4,11 @@ mod discovery;
 pub(in crate::provider) mod factory;
 use crate::provider::common::{
     individual::{
-        api::{BeforeCreate, IndividualApi, Marking, Parse, Record, Zone, ZoneList, ZoneLookup},
+        api::{
+            BeforeCreate, IndividualApi, Marking, Parse, Record, Remark, Zone, ZoneList, ZoneLookup,
+        },
         decision::{
-            Context, Decision, Facts, Listing, Mark, MarkerState, Observation, Outcome, Phase,
-            Then, next,
+            Context, Decision, Facts, Listing, MarkerState, Observation, Outcome, Phase, Then, next,
         },
     },
     marker::marked_id,
@@ -139,14 +140,14 @@ impl<A: IndividualApi> Operation<A> {
             ))
     }
 
-    fn context(&self) -> Context {
+    fn context(&self) -> Context<Remark<A>> {
         let (cleanup, receipt) = match &self.action {
             ProviderAction::Present(_) => (false, None),
             ProviderAction::Cleanup(request) => (true, Some(request.receipt.ownership)),
         };
         Context {
             cleanup,
-            mark: mark(&self.marking),
+            mark: self.marking,
             receipt,
             retry: self.read_retry.available(),
         }
@@ -190,7 +191,11 @@ impl<A: IndividualApi> Operation<A> {
 
     /// Persist `phase`, then do `then`. A write is built first, so a request that cannot
     /// be built leaves no saved intent behind.
-    fn save(&mut self, phase: Phase, then: Then) -> Result<ProviderEffect, OperationError> {
+    fn save(
+        &mut self,
+        phase: Phase,
+        then: Then<Remark<A>>,
+    ) -> Result<ProviderEffect, OperationError> {
         let after = match then {
             Then::Read => After::Read,
             Then::Finish(result) => After::Finish(result),
@@ -207,16 +212,10 @@ impl<A: IndividualApi> Operation<A> {
                 )?;
                 After::Send(request, Sent::Create)
             }
-            Then::Remark => {
+            Then::Remark(remark) => {
                 let id = phase
                     .record_id()
                     .ok_or(OperationError::Invariant("remark without a record"))?;
-                // The decision table only asks to remark when the vendor marks after create.
-                let Marking::AfterCreate(remark) = &self.marking else {
-                    return Err(OperationError::Invariant(
-                        "remark requested for an inline-marked record",
-                    ));
-                };
                 let request = (remark.request)(&self.api, id, &self.marker)?;
                 After::Send(request, Sent::Remark(remark.parse))
             }
@@ -300,13 +299,12 @@ impl<A: IndividualApi> Operation<A> {
     ) -> Result<ProviderEffect, OperationError> {
         let page_records = self.api.records(response, self.zone()?, page)?;
         let more = self.has_more(page, page_records.entries.len(), page_records.total)?;
-        let mark = mark(&self.marking);
         for record in page_records.entries {
             if !A::valid_record_id(&record.id) || !self.scan.seen.insert(record.id.clone()) {
                 return Err(invalid(RequestKind::Read).into());
             }
             let facts = self.facts(record)?;
-            if !self.scan.listing.add(mark, facts) {
+            if !self.scan.listing.add(&self.marking, facts) {
                 return Err(invalid(RequestKind::Read).into());
             }
         }
@@ -339,13 +337,6 @@ impl<A: IndividualApi> Operation<A> {
         }
         self.scan.total = Some(total);
         Ok(total > offset + A::PAGE_SIZE)
-    }
-}
-
-const fn mark<A>(marking: &Marking<A>) -> Mark {
-    match marking {
-        Marking::Inline => Mark::Inline,
-        Marking::AfterCreate(_) => Mark::AfterCreate,
     }
 }
 

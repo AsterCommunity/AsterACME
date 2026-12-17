@@ -1,5 +1,5 @@
 //! Provider-neutral types and interface for individual DNS records.
-use crate::provider::common::native::invalid;
+use crate::provider::common::{individual::decision::Mark, native::invalid};
 use aster_acme_dns::{
     CleanupStatus, DnsRecord, ProviderError,
     operation::{HttpRequest, HttpResponse, OperationError, RequestKind},
@@ -56,21 +56,9 @@ pub(in crate::provider) struct Page<T> {
 /// Parses a response to a request the lifecycle sent for the vendor.
 pub(in crate::provider) type Parse<A, T> = fn(&A, HttpResponse) -> Result<T, ProviderError>;
 
-/// Where the publication marker lives on a record.
-pub(in crate::provider) enum Marking<A> {
-    /// The create request carries the marker.
-    #[cfg_attr(
-        not(any(test, feature = "cloudflare", feature = "tencent_cloud")),
-        expect(dead_code, reason = "Alibaba Cloud DNS alone marks after create")
-    )]
-    Inline,
-    /// The marker is set by a separate request after the record exists.
-    #[cfg_attr(
-        not(feature = "aliyun"),
-        expect(dead_code, reason = "only Alibaba Cloud DNS marks after create")
-    )]
-    AfterCreate(Remark<A>),
-}
+/// Where the publication marker lives on a record; the decision table carries the
+/// after-create [`Remark`] as data.
+pub(in crate::provider) type Marking<A> = Mark<Remark<A>>;
 
 /// The separate request that sets the marker on an existing record.
 pub(in crate::provider) struct Remark<A> {
@@ -78,6 +66,21 @@ pub(in crate::provider) struct Remark<A> {
     pub request: fn(&A, &str, &str) -> Result<HttpRequest, ProviderError>,
     /// Check the vendor acknowledged the marker.
     pub parse: Parse<A, ()>,
+}
+
+// Function pointers are `Copy` whatever `A` is; a derive would demand `A: Copy`.
+impl<A> Clone for Remark<A> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<A> Copy for Remark<A> {}
+
+impl<A> std::fmt::Debug for Remark<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Remark")
+    }
 }
 
 /// What a vendor's create request needs from the zone. The lifecycle only stores it.

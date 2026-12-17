@@ -46,11 +46,28 @@ impl Phase {
     }
 }
 
-/// Where the API puts the publication marker.
+/// Where the API puts the publication marker. `R` is how the vendor sets a marker after
+/// create; the table only hands it back in [`Then::Remark`], so it stays a pure value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::provider) enum Mark {
+pub(in crate::provider) enum Mark<R = ()> {
+    /// The create request carries the marker.
+    #[cfg_attr(
+        not(any(test, feature = "cloudflare", feature = "tencent_cloud")),
+        expect(dead_code, reason = "Alibaba Cloud DNS alone marks after create")
+    )]
     Inline,
-    AfterCreate,
+    /// The marker is set by a separate request after the record exists.
+    #[cfg_attr(
+        not(any(test, feature = "aliyun")),
+        expect(dead_code, reason = "only Alibaba Cloud DNS marks after create")
+    )]
+    AfterCreate(R),
+}
+
+impl<R> Mark<R> {
+    pub(in crate::provider) const fn inline(&self) -> bool {
+        matches!(self, Self::Inline)
+    }
 }
 
 /// Marker found on an observed record.
@@ -99,11 +116,11 @@ pub(in crate::provider) struct Listing {
 
 impl Listing {
     /// Add one record; `false` when the same-value set outgrows a checkpoint.
-    pub(in crate::provider) fn add(&mut self, mark: Mark, record: Facts) -> bool {
+    pub(in crate::provider) fn add<R>(&mut self, mark: &Mark<R>, record: Facts) -> bool {
         if record.same_value {
             self.same_value.insert(record.id.clone());
         }
-        if mark == Mark::Inline {
+        if mark.inline() {
             if record.marker == MarkerState::Ours {
                 self.ours = match self.ours {
                     Ours::None if record.same_value => Ours::One(record),
@@ -138,9 +155,9 @@ pub(in crate::provider) enum Observation {
 
 /// Fixed inputs of one operation.
 #[derive(Clone, Copy, Debug)]
-pub(in crate::provider) struct Context {
+pub(in crate::provider) struct Context<R = ()> {
     pub cleanup: bool,
-    pub mark: Mark,
+    pub mark: Mark<R>,
     /// Ownership of the saved receipt, for cleanup.
     pub receipt: Option<RecordOwnership>,
     /// Whether the read-retry budget allows one more wait.
@@ -159,16 +176,17 @@ pub(in crate::provider) enum Outcome {
 
 /// Work that follows a durable checkpoint.
 #[derive(Debug)]
-pub(in crate::provider) enum Then {
+pub(in crate::provider) enum Then<R = ()> {
     Read,
     Create,
-    Remark,
+    /// Set the marker with the vendor's after-create request.
+    Remark(R),
     Delete,
     Finish(Result<Outcome, ProviderError>),
 }
 
 #[derive(Debug)]
-pub(in crate::provider) enum Decision {
+pub(in crate::provider) enum Decision<R = ()> {
     /// Read again: inspect the tracked record, or list the owner's records.
     Read,
     /// Wait for remote reads to converge, then read again.
@@ -176,18 +194,18 @@ pub(in crate::provider) enum Decision {
     /// Persist `phase`, then do `then`.
     Save {
         phase: Phase,
-        then: Then,
+        then: Then<R>,
     },
     Finish(Result<Outcome, ProviderError>),
     /// The observation cannot happen in this phase.
     Invariant(&'static str),
 }
 
-pub(in crate::provider) fn next(
-    context: Context,
+pub(in crate::provider) fn next<R: Copy>(
+    context: Context<R>,
     phase: &Phase,
     observation: Observation,
-) -> Decision {
+) -> Decision<R> {
     if !context.cleanup && matches!(phase, Phase::DeleteIntent { .. }) {
         return Decision::Invariant("publication after its cleanup started");
     }
@@ -217,7 +235,7 @@ pub(in crate::provider) fn next(
             (Phase::CreateIntent, Ok(id)) => Decision::Save {
                 phase: match context.mark {
                     Mark::Inline => Phase::Created { id },
-                    Mark::AfterCreate => Phase::RemarkIntent { id },
+                    Mark::AfterCreate(_) => Phase::RemarkIntent { id },
                 },
                 // Re-read the exact ID before giving a receipt or acknowledging the CA.
                 then: Then::Read,
@@ -247,7 +265,7 @@ pub(in crate::provider) fn next(
     }
 }
 
-fn listed(context: Context, phase: &Phase, listing: Listing) -> Decision {
+fn listed<R: Copy>(context: Context<R>, phase: &Phase, listing: Listing) -> Decision<R> {
     let uncertain = matches!(phase, Phase::CreateIntent);
     match listing.ours {
         Ours::Conflicting => return Decision::Finish(Err(not_owned(true))),
@@ -264,7 +282,7 @@ fn listed(context: Context, phase: &Phase, listing: Listing) -> Decision {
     if uncertain {
         // Without an inline marker a lost create can never be told apart from an
         // operator's record, so waiting cannot help.
-        return if context.mark == Mark::Inline && context.retry {
+        return if context.mark.inline() && context.retry {
             Decision::Wait
         } else {
             Decision::Finish(Err(not_owned(true)))
@@ -295,7 +313,12 @@ fn listed(context: Context, phase: &Phase, listing: Listing) -> Decision {
     }
 }
 
-fn inspected(context: Context, phase: &Phase, id: &str, record: Option<Facts>) -> Decision {
+fn inspected<R: Copy>(
+    context: Context<R>,
+    phase: &Phase,
+    id: &str,
+    record: Option<Facts>,
+) -> Decision<R> {
     if context.cleanup && matches!(phase, Phase::RemarkIntent { .. }) {
         return Decision::Invariant("cleanup of a record that was never marked");
     }
@@ -309,8 +332,8 @@ fn inspected(context: Context, phase: &Phase, id: &str, record: Option<Facts>) -
             Decision::Finish(Err(not_owned(true)))
         };
     };
-    let marker_required = context.mark == Mark::Inline
-        || matches!(phase, Phase::Marked { .. } | Phase::DeleteIntent { .. });
+    let marker_required =
+        context.mark.inline() || matches!(phase, Phase::Marked { .. } | Phase::DeleteIntent { .. });
     if record.id != id
         || !record.same_value
         || !record.default_line
@@ -319,17 +342,19 @@ fn inspected(context: Context, phase: &Phase, id: &str, record: Option<Facts>) -
         return Decision::Finish(Err(not_owned(!context.cleanup)));
     }
     if let Phase::RemarkIntent { id } = phase {
-        return match record.marker {
-            MarkerState::Ours => Decision::Save {
+        return match (record.marker, context.mark) {
+            (MarkerState::Ours, _) => Decision::Save {
                 phase: Phase::Marked { id: id.clone() },
                 then: Then::Read,
             },
             // Each write needs its own acknowledged intent, so save before re-sending.
-            MarkerState::Absent => Decision::Save {
+            (MarkerState::Absent, Mark::AfterCreate(remark)) => Decision::Save {
                 phase: Phase::RemarkIntent { id: id.clone() },
-                then: Then::Remark,
+                then: Then::Remark(remark),
             },
-            MarkerState::OtherPublication | MarkerState::Operator => {
+            // An inline marker was required above, so only foreign notes reach here.
+            (MarkerState::Absent, Mark::Inline)
+            | (MarkerState::OtherPublication | MarkerState::Operator, _) => {
                 Decision::Finish(Err(not_owned(true)))
             }
         };

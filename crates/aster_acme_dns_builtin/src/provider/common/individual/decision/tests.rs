@@ -105,7 +105,7 @@ fn observations() -> Vec<Observation> {
 fn contexts() -> Vec<Context> {
     let mut all = Vec::new();
     for cleanup in [false, true] {
-        for mark in [Mark::Inline, Mark::AfterCreate] {
+        for mark in [Mark::Inline, Mark::AfterCreate(())] {
             for retry in [false, true] {
                 let receipts: &[Option<RecordOwnership>] = if cleanup {
                     &[
@@ -184,9 +184,9 @@ fn every_transition_keeps_the_lifecycle_invariants() {
                                 "{label}"
                             );
                         }
-                        Then::Remark => {
+                        Then::Remark(()) => {
                             assert!(
-                                !context.cleanup && context.mark == Mark::AfterCreate,
+                                !context.cleanup && context.mark == Mark::AfterCreate(()),
                                 "{label}"
                             );
                             assert!(matches!(saved, Phase::RemarkIntent { .. }), "{label}");
@@ -235,6 +235,8 @@ fn every_transition_keeps_the_lifecycle_invariants() {
     }
     assert_eq!(checked, 12 * 8 * observations().len());
 }
+
+const INLINE: Mark = Mark::Inline;
 
 const PRESENT: Context = Context {
     cleanup: false,
@@ -319,7 +321,7 @@ fn listings_create_borrow_reconcile_or_refuse() {
     ));
     // Without an inline marker a lost create can never be reconciled by waiting.
     let after = Context {
-        mark: Mark::AfterCreate,
+        mark: Mark::AfterCreate(()),
         ..PRESENT
     };
     assert!(not_owned(
@@ -383,7 +385,7 @@ fn inspection_gives_receipts_remarks_and_deletes_only_for_the_exact_record() {
     ));
 
     let after = Context {
-        mark: Mark::AfterCreate,
+        mark: Mark::AfterCreate(()),
         ..PRESENT
     };
     let remark = Phase::RemarkIntent { id: "1".into() };
@@ -395,7 +397,7 @@ fn inspection_gives_receipts_remarks_and_deletes_only_for_the_exact_record() {
         ),
         Decision::Save {
             phase: Phase::RemarkIntent { .. },
-            then: Then::Remark
+            then: Then::Remark(())
         }
     ));
     assert!(matches!(
@@ -433,28 +435,28 @@ fn inspection_gives_receipts_remarks_and_deletes_only_for_the_exact_record() {
 #[test]
 fn listing_summary_classifies_markers_once() {
     let mut listing = Listing::default();
-    assert!(listing.add(Mark::Inline, facts("1", MarkerState::Operator)));
+    assert!(listing.add(&INLINE, facts("1", MarkerState::Operator)));
     assert_eq!(
         listing.borrowable.as_ref().map(|r| r.id.as_str()),
         Some("1")
     );
-    assert!(listing.add(Mark::Inline, facts("2", MarkerState::Ours)));
+    assert!(listing.add(&INLINE, facts("2", MarkerState::Ours)));
     assert!(matches!(listing.ours, Ours::One(ref record) if record.id == "2"));
-    assert!(listing.add(Mark::Inline, facts("3", MarkerState::Ours)));
+    assert!(listing.add(&INLINE, facts("3", MarkerState::Ours)));
     assert_eq!(listing.ours, Ours::Conflicting);
     let mut other = facts("4", MarkerState::Ours);
     other.same_value = false;
     let mut different = Listing::default();
-    different.add(Mark::Inline, other);
+    different.add(&INLINE, other);
     assert_eq!(different.ours, Ours::Conflicting);
     // After-create marking never borrows or reconciles from a listing.
     let mut after = Listing::default();
-    after.add(Mark::AfterCreate, facts("5", MarkerState::Ours));
-    after.add(Mark::AfterCreate, facts("6", MarkerState::Absent));
+    after.add(&Mark::AfterCreate(()), facts("5", MarkerState::Ours));
+    after.add(&Mark::AfterCreate(()), facts("6", MarkerState::Absent));
     assert_eq!(after.ours, Ours::None);
     assert!(after.borrowable.is_none());
     assert_eq!(after.same_value.len(), 2);
     let mut publication = Listing::default();
-    publication.add(Mark::Inline, facts("7", MarkerState::OtherPublication));
+    publication.add(&INLINE, facts("7", MarkerState::OtherPublication));
     assert!(publication.borrowable.is_none());
 }

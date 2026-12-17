@@ -1,10 +1,9 @@
 //! Operation construction: validate the request, the saved phase and the receipt once.
 use crate::provider::common::{
-    individual::decision::Mark,
     individual::{
-        api::{IndividualApi, Zone},
+        api::{IndividualApi, Marking, Zone},
         decision::{MAX_SNAPSHOT, Phase, not_owned},
-        lifecycle::{Checkpoint, IndividualFactory, Operation, Scan, Stage, cleanup_backed, mark},
+        lifecycle::{Checkpoint, IndividualFactory, Operation, Scan, Stage, cleanup_backed},
     },
     marker::marker,
     retry::ReadRetry,
@@ -96,7 +95,7 @@ impl<A: IndividualApi + 'static> IndividualFactory<A> {
             Resume::Legacy(LegacyResume { zone_id, phase }) => (None, zone_id, phase),
         };
         let marking = self.0.marking();
-        if !valid_phase::<A>(mark(&marking), &phase) {
+        if !valid_phase::<A>(&marking, &phase) {
             return Err(OperationError::Invariant(INVALID_CHECKPOINT));
         }
         match &action {
@@ -136,16 +135,16 @@ impl<A: IndividualApi + 'static> IndividualFactory<A> {
     }
 }
 
-fn valid_phase<A: IndividualApi>(mark: Mark, phase: &Phase) -> bool {
+fn valid_phase<A: IndividualApi>(mark: &Marking<A>, phase: &Phase) -> bool {
     match phase {
         Phase::Preexisting { ids } => {
             !ids.is_empty()
                 && ids.len() <= MAX_SNAPSHOT
                 && ids.iter().all(|id| A::valid_record_id(id))
         }
-        Phase::Created { id } => mark == Mark::Inline && A::valid_record_id(id),
+        Phase::Created { id } => mark.inline() && A::valid_record_id(id),
         Phase::RemarkIntent { id } | Phase::Marked { id } => {
-            mark == Mark::AfterCreate && A::valid_record_id(id)
+            !mark.inline() && A::valid_record_id(id)
         }
         Phase::DeleteIntent { id } => A::valid_record_id(id),
         Phase::Resolved | Phase::CreateIntent | Phase::Rejected => true,
