@@ -1,15 +1,13 @@
 //! Independent vectors, DER structure, key recovery and source policy.
 use crate::issuance::deployment::pkcs12::{
     CertBag, ContentInfo, EncryptedPrivateKeyInfo, OID_CERT_BAG, OID_FRIENDLY_NAME,
-    OID_LOCAL_KEY_ID, OID_PKCS8_SHROUDED_KEY_BAG, Pfx, SafeBag, aes256_cbc_encrypt, bmp_password,
-    build_pkcs12, oid, pbkdf2_sha256, pem_certificates, pkcs12_kdf, resolve_password,
+    OID_LOCAL_KEY_ID, OID_PKCS8_SHROUDED_KEY_BAG, Pfx, Pkcs12Failure, SafeBag, aes256_cbc_encrypt,
+    bmp_password, build_pkcs12, oid, pbkdf2_sha256, pem_certificates, pkcs12_kdf, resolve_password,
 };
 use aes::{
     Aes256,
     cipher::{BlockDecrypt as _, KeyInit as _, generic_array::GenericArray},
 };
-use aster_acme::issuance::IssueError;
-use aster_acme::storage::issuance::CertStoreError;
 use der::{Decode as _, Encode as _, Tag, Tagged as _};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use sha2::Sha256;
@@ -86,14 +84,20 @@ fn cbc_handles_empty_partial_and_block_aligned_plaintext() {
 #[test]
 fn cbc_rejects_invalid_key_and_iv_sizes_without_returning_ciphertext() {
     for key_len in [0, 16, 24, 31, 33] {
-        let error = aes256_cbc_encrypt(&vec![7; key_len], &[8; 16], b"private-key").unwrap_err();
-        assert!(error.to_string().contains("encryption key length"));
-        assert!(!error.to_string().contains("private-key"));
+        let error = aes256_cbc_encrypt(&vec![7; key_len], &[8; 16], b"private-key")
+            .unwrap_err()
+            .deployment("web")
+            .to_string();
+        assert!(error.contains("encryption key length"), "{error}");
+        assert!(!error.contains("private-key"));
     }
     for iv_len in [0, 15, 17, 32] {
-        let error = aes256_cbc_encrypt(&[7; 32], &vec![8; iv_len], b"private-key").unwrap_err();
-        assert!(error.to_string().contains("IV length"));
-        assert!(!error.to_string().contains("private-key"));
+        let error = aes256_cbc_encrypt(&[7; 32], &vec![8; iv_len], b"private-key")
+            .unwrap_err()
+            .deployment("web")
+            .to_string();
+        assert!(error.contains("IV length"), "{error}");
+        assert!(!error.contains("private-key"));
     }
 }
 
@@ -212,21 +216,14 @@ fn bundle_structure_mac_attributes_and_private_key_round_trip() {
 fn password_sources_fail_closed_without_disclosing_values() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("secret");
-    let password_error = |result: Result<_, IssueError>| {
-        matches!(
-            result,
-            Err(IssueError::Store(CertStoreError::Pkcs12Password { .. }))
-        )
-    };
+    let password_error =
+        |result: Result<_, Pkcs12Failure>| matches!(result, Err(Pkcs12Failure::Password(_)));
     assert!(password_error(resolve_password(None, None)));
     assert!(password_error(resolve_password(
         Some("ASTER_ACME_TEST_ABSENT_P12_9F4387"),
         None
     )));
-    assert!(matches!(
-        resolve_password(Some("BAD=ENV"), None),
-        Err(IssueError::Store(CertStoreError::InvalidDeployment(_)))
-    ));
+    assert!(password_error(resolve_password(Some("BAD=ENV"), None)));
     assert!(resolve_password(Some("BOTH"), Some(&path)).is_err());
     assert!(resolve_password(None, Some(&path)).is_err());
     for value in [b"".as_slice(), b"\n", b"\xff", b"a\0b", &[42; 4097]] {
@@ -284,8 +281,12 @@ fn external_password_filenames_and_exact_size_boundary_are_supported() {
         std::fs::write(&path, vec![b'x'; 4096]).unwrap();
         assert_eq!(resolve_password(None, Some(&path)).unwrap().len(), 4096);
         std::fs::write(&path, vec![b'x'; 4097]).unwrap();
-        let error = resolve_password(None, Some(&path)).unwrap_err();
-        assert!(!error.to_string().contains("xxxxx"));
+        let error = resolve_password(None, Some(&path))
+            .unwrap_err()
+            .deployment("web")
+            .to_string();
+        assert!(error.contains("deployment 'web'"), "{error}");
+        assert!(!error.contains("xxxxx"));
     }
 }
 
@@ -293,7 +294,7 @@ fn external_password_filenames_and_exact_size_boundary_are_supported() {
 fn chain_parser_rejects_non_certificate_content() {
     assert!(matches!(
         pem_certificates(b"junk"),
-        Err(IssueError::Store(CertStoreError::Pkcs12Encoding { .. }))
+        Err(Pkcs12Failure::Encoding(_))
     ));
     assert!(
         pem_certificates(b"junk\n-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----")

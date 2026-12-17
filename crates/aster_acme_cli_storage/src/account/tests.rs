@@ -128,11 +128,14 @@ async fn removal_lease_and_cleanup_collision_preserve_account() {
     );
     drop(held);
     fs::create_dir(temp.path().join("accounts/.personal.removing")).unwrap();
-    assert!(
-        store
-            .remove(&store.metadata().await.unwrap().unwrap())
-            .await
-            .is_err()
+    let error = store
+        .remove(&store.metadata().await.unwrap().unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.kind,
+        aster_acme::storage::account::AccountStoreErrorKind::Other,
+        "{error:?}"
     );
     assert_eq!(fs::read(key_path).unwrap(), before);
 }

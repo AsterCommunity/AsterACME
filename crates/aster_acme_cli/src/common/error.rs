@@ -230,7 +230,7 @@ fn issue_diagnostic(issue: &aster_acme::issuance::IssueError) -> (String, Option
         IssueError::NameAlreadyExists(name)=>(issue.to_string(),Some(format!("Choose another --name, or inspect cert show '{}'. To continue its unfinished request use cert issue --resume '{}'.",name.as_str(),name.as_str()))),
         IssueError::Revocation(error) => revocation_diagnostic(issue, error),
         IssueError::Transport(error)=>transport_diagnostic(error),
-        IssueError::Store(error) => (issue.to_string(), Some(store::certificate_hint(error).into())),
+        IssueError::Store(error) => (issue.to_string(), Some(store::certificate_hint(error))),
         IssueError::AccountStore(error) => store::account(error),
         IssueError::ProtocolViolation(..) => (issue.to_string(), Some("The CA's response broke RFC 8555; nothing was decided from it. The saved request is retained: resume it later with cert issue --resume <CERTIFICATE>, and report persistent failures to the CA.".into())),
         IssueError::IdentifierKindMismatch { method } => (format!("{} cannot validate IP identifiers.", crate::common::output::challenge_label(*method)), Some("IP identifiers need an HTTP-01 or TLS-ALPN-01 method (RFC 8738): -c webroot, standalone, manual_http or tls_alpn. No order was created for a new request.".into())),

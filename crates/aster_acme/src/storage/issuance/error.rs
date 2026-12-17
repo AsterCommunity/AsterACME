@@ -6,44 +6,72 @@
 use std::path::PathBuf;
 use thiserror::Error;
 
-/// Certificate store failure, typed at its source.
+/// Certificate store failure, typed at its source. Every variant names where it
+/// happened: the managed path, the account or the deployment.
 #[derive(Debug, Error)]
 pub enum CertStoreError {
     /// Another operation changed saved certificate state after this operation
     /// read it. Re-reading the latest state and retrying is safe.
-    #[error("{0} changed during this operation; nothing was replaced")]
-    Stale(StaleState),
+    #[error("{state} at {} changed during this operation", path.display())]
+    Stale {
+        /// What changed.
+        state: StaleState,
+        /// Certificate directory or file holding that state.
+        path: PathBuf,
+    },
     /// Issuance and renewal need an active account; the saved account is not.
-    #[error("the certificate's account is not active")]
-    InactiveAccount,
+    #[error("account '{account}' is not active")]
+    InactiveAccount {
+        /// Local account name bound to the certificate.
+        account: String,
+    },
     /// The request still owns external DNS records that must be cleaned up
     /// before its journal can be removed.
-    #[error("external DNS cleanup is still pending for this request")]
-    CleanupPending,
+    #[error("external DNS cleanup is still pending for {}", path.display())]
+    CleanupPending {
+        /// Generation directory whose journal still owns the records.
+        path: PathBuf,
+    },
     /// A per-certificate or scan bound was reached.
-    #[error("{0} limit reached")]
-    Limit(StoreLimit),
+    #[error("{limit} limit reached at {}", path.display())]
+    Limit {
+        /// Which bound.
+        limit: StoreLimit,
+        /// Directory the bound applies to.
+        path: PathBuf,
+    },
     /// The selected entry does not exist.
-    #[error("{0} not found")]
-    NotFound(StoreEntry),
+    #[error("{entry} not found in {}", path.display())]
+    NotFound {
+        /// What was selected.
+        entry: StoreEntry,
+        /// Certificate directory that was searched.
+        path: PathBuf,
+    },
     /// A managed file is absent although its peers say it must exist.
-    #[error("{file} is missing")]
+    #[error("{file} {} is missing", path.display())]
     Missing {
-        /// Missing managed file.
+        /// Kind of managed file.
         file: StoreFile,
+        /// Its path.
+        path: PathBuf,
     },
     /// A managed path is linked, a special file, or not private.
-    #[error("{file} is linked, not a regular entry, or not private")]
+    #[error("{file} {} is linked, not a regular entry, or not private", path.display())]
     Unsafe {
-        /// Rejected managed file.
+        /// Kind of managed file.
         file: StoreFile,
+        /// Its path.
+        path: PathBuf,
     },
     /// A managed file cannot be parsed, exceeds its size bound, or disagrees
     /// with the state that references it.
-    #[error("{file} is corrupt or inconsistent: {detail}")]
+    #[error("{file} {} is corrupt or inconsistent: {detail}", path.display())]
     Corrupt {
-        /// Affected managed file.
+        /// Kind of managed file.
         file: StoreFile,
+        /// Its path.
+        path: PathBuf,
         /// Sanitized description of the failed check.
         detail: &'static str,
     },
@@ -51,34 +79,58 @@ pub enum CertStoreError {
     /// writes `null`; the value must be an integer number of seconds, where 0
     /// selects the DNS service default.
     #[error(
-        "issuance journal authorizations_json[].publication_plan.ttl_seconds is null; it must be an integer TTL in seconds (0 = DNS service default)"
+        "{}: authorizations_json[].publication_plan.ttl_seconds is null; it must be an integer TTL in seconds (0 = DNS service default)",
+        path.display()
     )]
-    NullPublicationTtl,
+    NullPublicationTtl {
+        /// Journal containing the null value.
+        path: PathBuf,
+    },
     /// A previous removal of this certificate stopped before finishing; its
     /// marker and remaining files are retained for inspection.
-    #[error("a previous removal of this certificate did not finish")]
-    RemovalIncomplete,
+    #[error("a previous removal did not finish; its marker {} is retained", path.display())]
+    RemovalIncomplete {
+        /// The retained `.removing` marker.
+        path: PathBuf,
+    },
     /// Filesystem or database failure; operating-system detail is dropped.
-    #[error("{file} I/O failed: {detail}")]
+    #[error("{file} {} I/O failed: {detail}", path.display())]
     Io {
-        /// Affected managed file or directory.
+        /// Kind of managed file or directory.
         file: StoreFile,
+        /// Its path.
+        path: PathBuf,
         /// Sanitized description of the failed operation.
         detail: &'static str,
     },
     /// A deployment definition was rejected before anything was written.
-    #[error("invalid deployment: {0}")]
-    InvalidDeployment(String),
+    #[error("invalid deployment '{deployment}': {detail}")]
+    InvalidDeployment {
+        /// Deployment name.
+        deployment: String,
+        /// Which rule the definition breaks.
+        detail: String,
+    },
+    /// The certificate's `in_use` version is unfinished or revoked.
+    #[error("the in_use certificate at {} is unfinished or revoked and cannot be deployed", path.display())]
+    NotDeployable {
+        /// Certificate directory.
+        path: PathBuf,
+    },
     /// A PKCS#12 deployment has no usable password: none is configured, or the
     /// configured environment variable or file cannot provide one.
-    #[error("{detail}")]
+    #[error("deployment '{deployment}': {detail}")]
     Pkcs12Password {
+        /// Deployment name.
+        deployment: String,
         /// Sanitized cause; never contains the password.
         detail: String,
     },
     /// A PKCS#12 bundle could not be encoded from the saved certificate and key.
-    #[error("cannot build the PKCS#12 bundle: {detail}")]
+    #[error("deployment '{deployment}': cannot build the PKCS#12 bundle: {detail}")]
     Pkcs12Encoding {
+        /// Deployment name.
+        deployment: String,
         /// Sanitized description of the failed step.
         detail: &'static str,
     },
@@ -102,11 +154,14 @@ pub enum CertStoreError {
         /// Destinations replaced before the failure.
         completed: Vec<PathBuf>,
         /// The failure that stopped the set.
-        cause: Box<crate::issuance::IssueError>,
+        cause: Box<CertStoreError>,
     },
     /// A blocking storage task stopped before reporting its result.
-    #[error("certificate storage task stopped before finishing")]
-    Worker,
+    #[error("certificate storage task for {} stopped before finishing", path.display())]
+    Worker {
+        /// Directory the task worked on.
+        path: PathBuf,
+    },
 }
 
 /// Saved state that changed underneath an operation.
@@ -122,10 +177,6 @@ pub enum StaleState {
     DeploymentCheckpoint,
     /// The certificate selected for revocation.
     RevocationTarget,
-    /// The fixed certificate key or CSR of a generation.
-    GenerationMaterial,
-    /// A deployment destination directory, replaced after preparation.
-    DeploymentDestination,
 }
 
 impl std::fmt::Display for StaleState {
@@ -136,8 +187,6 @@ impl std::fmt::Display for StaleState {
             Self::DeploymentBinding => "the deployment binding",
             Self::DeploymentCheckpoint => "the deployment checkpoint",
             Self::RevocationTarget => "the revocation target certificate",
-            Self::GenerationMaterial => "the certificate key or CSR",
-            Self::DeploymentDestination => "the deployment destination directory",
         })
     }
 }
@@ -167,23 +216,25 @@ impl std::fmt::Display for StoreLimit {
 }
 
 /// Entry an operation selected that does not exist.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreEntry {
     /// A saved certificate request (generation) by operation ID.
-    Request,
-    /// A deployment by name or ID.
-    Deployment,
+    Request(String),
+    /// A deployment by name.
+    Deployment(String),
     /// The certificate's `in_use` generation.
     InUse,
 }
 
 impl std::fmt::Display for StoreEntry {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::Request => "saved certificate request",
-            Self::Deployment => "deployment",
-            Self::InUse => "in_use certificate",
-        })
+        match self {
+            Self::Request(operation) => {
+                write!(formatter, "saved certificate request '{operation}'")
+            }
+            Self::Deployment(name) => write!(formatter, "deployment '{name}'"),
+            Self::InUse => formatter.write_str("in_use certificate"),
+        }
     }
 }
 
@@ -214,8 +265,6 @@ pub enum StoreFile {
     Deployment,
     /// A revocation checkpoint.
     Revocation,
-    /// A renewal retry checkpoint.
-    RenewalRetry,
     /// Process lock files.
     Lock,
 }
@@ -235,7 +284,6 @@ impl std::fmt::Display for StoreFile {
             Self::Marker => "certificate staging or removal marker",
             Self::Deployment => "deployment state",
             Self::Revocation => "revocation checkpoint",
-            Self::RenewalRetry => "renewal retry checkpoint",
             Self::Lock => "certificate lock",
         })
     }

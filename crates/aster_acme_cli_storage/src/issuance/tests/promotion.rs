@@ -155,7 +155,10 @@ async fn no_predecessor_generation_cannot_promote_over_a_corrupted_selection() {
     pending.phase = IssuancePhase::Completed;
     assert!(matches!(
         session.complete(&pending, chain.as_bytes()).await,
-        Err(IssueError::Store(CertStoreError::Stale(StaleState::InUse)))
+        Err(IssueError::Store(CertStoreError::Stale {
+            state: aster_acme::storage::issuance::StaleState::InUse,
+            path,
+        })) if path.ends_with("cert.toml")
     ));
     assert!(!generation.join("fullchain.pem").exists());
     assert_eq!(fs::read(slot.join("cert.toml")).unwrap(), before);

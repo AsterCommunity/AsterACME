@@ -5,7 +5,8 @@ use crate::issuance::deployment::{
 };
 use crate::issuance::{CertificateName, CliIssueStore, IssueError, selection, write_selection};
 use aster_acme::deployment::DeploymentPhase;
-use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreLimit};
+use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile, StoreLimit};
+use std::path::Path;
 
 const MAX_DEPLOYMENTS: usize = 32;
 const MAX_RELOAD_WORDS: usize = 64;
@@ -25,23 +26,31 @@ impl CliIssueStore {
         let lease = self.lease(name).await?;
         let name = name.clone();
         let root = self.root.clone();
+        let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
             let _config_lease = config_lease;
             let _lease = lease;
             let mut config = selection(&slot)?;
             let current = selected_record(&slot, &name)?;
-            if config.cert.name != name || !current.deployment_eligible() {
-                return Err(IssueError::from(CertStoreError::InvalidDeployment(
-                    "adding a deployment requires a completed, non-revoked in_use certificate"
-                        .into(),
-                )));
+            if config.cert.name != name {
+                return Err(crate::issuance::corrupt(
+                    slot.join("cert.toml"),
+                    StoreFile::Configuration,
+                    "the certificate name does not match its directory",
+                ));
+            }
+            if !current.deployment_eligible() {
+                return Err(IssueError::from(CertStoreError::NotDeployable {
+                    path: slot,
+                }));
             }
             if config.cert.deployments.len() >= MAX_DEPLOYMENTS {
-                return Err(IssueError::from(CertStoreError::Limit(
-                    StoreLimit::Deployments,
-                )));
+                return Err(IssueError::from(CertStoreError::Limit {
+                    limit: StoreLimit::Deployments,
+                    path: slot.join("cert.toml"),
+                }));
             }
-            let id = allocate_name(definition.name, &config.cert.deployments, || {
+            let id = allocate_name(&slot, definition.name, &config.cert.deployments, || {
                 let random = crate::issuance::new_operation_id()?;
                 Ok(format!("deploy-{}", &random[..12]))
             })?;
@@ -67,7 +76,7 @@ impl CliIssueStore {
             Ok(binding)
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))?
+        .map_err(|_| crate::issuance::worker(&task_slot))?
     }
 
     /// List deployment bindings without reading certificate keys or executing commands.
@@ -80,9 +89,10 @@ impl CliIssueStore {
     ) -> Result<Vec<DeploymentBinding>, IssueError> {
         let slot = self.slot(name);
         let _lease = self.lease(name).await?;
+        let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || Ok(selection(&slot)?.cert.deployments))
             .await
-            .map_err(|_| IssueError::from(CertStoreError::Worker))?
+            .map_err(|_| crate::issuance::worker(&task_slot))?
     }
 
     /// Read one exact binding's local configuration and saved state, without key reads or reload.
@@ -98,6 +108,7 @@ impl CliIssueStore {
         let id = id.to_owned();
         let slot = self.slot(name);
         let lease = self.lease(name).await?;
+        let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
             let _lease = lease;
             selection(&slot)?
@@ -105,10 +116,15 @@ impl CliIssueStore {
                 .deployments
                 .into_iter()
                 .find(|binding| binding.id == id)
-                .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::Deployment)))
+                .ok_or_else(|| {
+                    IssueError::from(CertStoreError::NotFound {
+                        entry: StoreEntry::Deployment(id.clone()),
+                        path: slot.join("cert.toml"),
+                    })
+                })
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))?
+        .map_err(|_| crate::issuance::worker(&task_slot))?
     }
 
     /// Remove a binding but leave files it published untouched.
@@ -124,27 +140,30 @@ impl CliIssueStore {
         let id = id.to_owned();
         let slot = self.slot(name);
         let lease = self.lease(name).await?;
+        let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
             let _lease = lease;
             let mut config = selection(&slot)?;
             let count = config.cert.deployments.len();
             config.cert.deployments.retain(|item| item.id != id);
             if count == config.cert.deployments.len() {
-                return Err(IssueError::from(CertStoreError::NotFound(
-                    StoreEntry::Deployment,
-                )));
+                return Err(IssueError::from(CertStoreError::NotFound {
+                    entry: StoreEntry::Deployment(id),
+                    path: slot.join("cert.toml"),
+                }));
             }
             write_selection(&slot, &config)
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))??;
+        .map_err(|_| crate::issuance::worker(&task_slot))??;
         Ok(())
     }
 }
 
 pub(super) fn validate_binding(binding: &DeploymentBinding) -> Result<(), IssueError> {
     validate_id(&binding.id)?;
-    permissions::validate(&binding.permissions)?;
+    permissions::validate(&binding.id, &binding.permissions)?;
+    let invalid = |detail: &str| super::invalid(&binding.id, detail);
     if binding.reload_command.len() > MAX_RELOAD_WORDS
         || binding.reload_command.first().is_some_and(String::is_empty)
         || binding
@@ -152,20 +171,16 @@ pub(super) fn validate_binding(binding: &DeploymentBinding) -> Result<(), IssueE
             .iter()
             .any(|word| word.contains('\0') || word.len() > 4096)
     {
-        return Err(IssueError::from(CertStoreError::InvalidDeployment(
-            "reload command must contain a program and bounded arguments".into(),
-        )));
+        return Err(invalid(
+            "reload command must contain a program and bounded arguments",
+        ));
     }
     if binding.timeout_seconds == 0 || binding.timeout_seconds > 3600 || binding.max_retries > 10 {
-        return Err(IssueError::from(CertStoreError::InvalidDeployment(
-            "deployment timeout or retry limit is out of range".into(),
-        )));
+        return Err(invalid("deployment timeout or retry limit is out of range"));
     }
     match &binding.target {
         DeploymentTarget::Directory { path } if !path.is_absolute() => {
-            return Err(IssueError::from(CertStoreError::InvalidDeployment(
-                "deployment directory must be absolute".into(),
-            )));
+            return Err(invalid("deployment directory must be absolute"));
         }
         DeploymentTarget::Files {
             certificate,
@@ -182,9 +197,9 @@ pub(super) fn validate_binding(binding: &DeploymentBinding) -> Result<(), IssueE
                 && private_key.is_none()
                 && pkcs12.is_none()
             {
-                return Err(IssueError::from(CertStoreError::InvalidDeployment(
-                    "exact deployment needs at least one file destination".into(),
-                )));
+                return Err(invalid(
+                    "exact deployment needs at least one file destination",
+                ));
             }
             let mut seen = std::collections::HashSet::new();
             for path in private_key
@@ -195,16 +210,16 @@ pub(super) fn validate_binding(binding: &DeploymentBinding) -> Result<(), IssueE
                 .chain(pkcs12.iter())
             {
                 if !path.is_absolute() || !seen.insert(path) {
-                    return Err(IssueError::from(CertStoreError::InvalidDeployment(
-                        "deployment destinations must be distinct absolute paths".into(),
-                    )));
+                    return Err(invalid(
+                        "deployment destinations must be distinct absolute paths",
+                    ));
                 }
             }
             if pkcs12.is_none() && (pkcs12_password_env.is_some() || pkcs12_password_file.is_some())
             {
-                return Err(IssueError::from(CertStoreError::InvalidDeployment(
-                    "PKCS#12 password sources require a PKCS#12 destination".into(),
-                )));
+                return Err(invalid(
+                    "PKCS#12 password sources require a PKCS#12 destination",
+                ));
             }
             match (pkcs12_password_env, pkcs12_password_file) {
                 (Some(name), None) => {
@@ -215,23 +230,20 @@ pub(super) fn validate_binding(binding: &DeploymentBinding) -> Result<(), IssueE
                             .bytes()
                             .any(|byte| byte.is_ascii_control() || byte == b'=')
                     {
-                        return Err(IssueError::from(CertStoreError::InvalidDeployment(
-                            "invalid PKCS#12 password environment variable name".into(),
-                        )));
+                        return Err(invalid(
+                            "invalid PKCS#12 password environment variable name",
+                        ));
                     }
                 }
                 (None, Some(path)) => {
                     if !path.is_absolute() {
-                        return Err(IssueError::from(CertStoreError::InvalidDeployment(
-                            "PKCS#12 password file must be absolute".into(),
-                        )));
+                        return Err(invalid("PKCS#12 password file must be absolute"));
                     }
                 }
                 (Some(_), Some(_)) => {
-                    return Err(IssueError::from(CertStoreError::InvalidDeployment(
-                        "a PKCS#12 deployment takes one password source, not both env and file"
-                            .into(),
-                    )));
+                    return Err(invalid(
+                        "a PKCS#12 deployment takes one password source, not both env and file",
+                    ));
                 }
                 (None, None) => {}
             }
@@ -242,6 +254,7 @@ pub(super) fn validate_binding(binding: &DeploymentBinding) -> Result<(), IssueE
 }
 
 pub(super) fn allocate_name(
+    slot: &Path,
     explicit: Option<String>,
     existing: &[DeploymentBinding],
     mut generate: impl FnMut() -> Result<String, IssueError>,
@@ -249,9 +262,7 @@ pub(super) fn allocate_name(
     if let Some(id) = explicit {
         validate_id(&id)?;
         if existing.iter().any(|entry| entry.id == id) {
-            return Err(IssueError::from(CertStoreError::InvalidDeployment(
-                "deployment name already exists for this certificate".into(),
-            )));
+            return Err(super::invalid(&id, "already exists for this certificate"));
         }
         return Ok(id);
     }
@@ -262,7 +273,8 @@ pub(super) fn allocate_name(
             return Ok(id);
         }
     }
-    Err(IssueError::from(CertStoreError::Limit(
-        StoreLimit::NameAllocation,
-    )))
+    Err(IssueError::from(CertStoreError::Limit {
+        limit: StoreLimit::NameAllocation,
+        path: slot.join("cert.toml"),
+    }))
 }

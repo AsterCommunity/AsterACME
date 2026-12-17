@@ -152,7 +152,9 @@ fn samples() -> Vec<(IssueError, AttemptOutcome)> {
             Counted,
         ),
         (
-            IssueError::Store(crate::storage::issuance::CertStoreError::Worker),
+            IssueError::Store(crate::storage::issuance::CertStoreError::Worker {
+                path: std::path::PathBuf::new(),
+            }),
             Counted,
         ),
         (

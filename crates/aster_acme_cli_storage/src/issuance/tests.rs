@@ -18,6 +18,7 @@ mod retry;
 mod revocation;
 mod rfc_errors;
 mod store_errors;
+mod store_triggers;
 mod submission;
 mod workflow;
 use crate::issuance::*;
@@ -133,10 +134,12 @@ impl CliIssueStore {
         name: &CertificateName,
         account: &AccountRecord,
     ) -> Result<Box<dyn IssueSession>, IssueError> {
-        let in_use = selection(&self.slot(name))?
-            .cert
-            .in_use
-            .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::InUse)))?;
+        let in_use = selection(&self.slot(name))?.cert.in_use.ok_or_else(|| {
+            IssueError::from(CertStoreError::NotFound {
+                entry: StoreEntry::InUse,
+                path: self.slot(name).join("cert.toml"),
+            })
+        })?;
         match self
             .renew(name, &renewal(&in_use, true, None), account)
             .await?

@@ -34,6 +34,7 @@ impl CliIssueStore {
             .await?;
         if session.initial.phase != IssuancePhase::Completed {
             return Err(corrupt(
+                session.generation.join("operation.toml"),
                 StoreFile::Journal,
                 "the revocation target is not issued",
             ));
@@ -64,15 +65,19 @@ impl ManagedRevocationSession {
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let bytes = zeroize::Zeroizing::new(
-                read_private(&session.generation.join("private-key.pk8"), 64 * 1024)
-                    .map_err(file_error(StoreFile::CertificateKey))?,
+                read_private(&session.generation.join("private-key.pk8"), 64 * 1024).map_err(
+                    file_error(
+                        &session.generation.join("private-key.pk8"),
+                        StoreFile::CertificateKey,
+                    ),
+                )?,
             );
             session.initial.key_algorithm.validate_key(&bytes)?;
             let signer: Arc<dyn JwsSigner> = Arc::new(SoftwareSigningKey::from_pkcs8(&bytes)?);
             Ok(signer)
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))?
+        .map_err(|_| crate::issuance::worker(&self.session.generation))?
     }
 }
 
@@ -80,15 +85,22 @@ fn target(session: &Session, record: &IssueRecord) -> Result<RevocationTarget, I
     session.verify_identity(record)?;
     if record.phase != IssuancePhase::Completed {
         return Err(corrupt(
+            session.generation.join("operation.toml"),
             StoreFile::Journal,
             "the revocation target is not issued",
         ));
     }
-    let chain = read_private(&session.generation.join("fullchain.pem"), 1024 * 1024)
-        .map_err(file_error(StoreFile::Artifacts))?;
+    let chain = read_private(&session.generation.join("fullchain.pem"), 1024 * 1024).map_err(
+        file_error(
+            &session.generation.join("fullchain.pem"),
+            StoreFile::Artifacts,
+        ),
+    )?;
     Ok(RevocationTarget {
         directory: record.directory.clone(),
-        certificate_der: certificate::leaf_der(&chain).map_err(crate::issuance::artifact_check)?,
+        certificate_der: certificate::leaf_der(&chain).map_err(crate::issuance::artifact_check(
+            &session.generation.join("fullchain.pem"),
+        ))?,
         issuer: Some(RevocationIssuer {
             account_id: record.account_id.clone(),
             account_url: record.account_url.clone(),
@@ -105,7 +117,7 @@ async fn read_target(original: &Session) -> Result<RevocationTarget, IssueError>
         target(&session, &record)
     })
     .await
-    .map_err(|_| IssueError::from(CertStoreError::Worker))?
+    .map_err(|_| crate::issuance::worker(&original.generation))?
 }
 
 #[async_trait]
@@ -129,14 +141,16 @@ impl RevocationSession for ManagedRevocationSession {
             let mut record = read_journal(&path)?;
             let target = target(&session, &record)?;
             if target.check_saved(&checkpoint)? != expected_target {
-                return Err(IssueError::from(CertStoreError::Stale(
-                    StaleState::RevocationTarget,
-                )));
+                return Err(IssueError::from(CertStoreError::Stale {
+                    state: StaleState::RevocationTarget,
+                    path: session.generation.join("fullchain.pem"),
+                }));
             }
             if record.revocation.state() == RevocationState::Confirmed
                 && record.revocation != checkpoint
             {
                 return Err(corrupt(
+                    path,
                     StoreFile::Revocation,
                     "a confirmed revocation checkpoint cannot be replaced",
                 ));
@@ -145,6 +159,6 @@ impl RevocationSession for ManagedRevocationSession {
             write_journal(&path, &record)
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))?
+        .map_err(|_| crate::issuance::worker(&self.session.generation))?
     }
 }

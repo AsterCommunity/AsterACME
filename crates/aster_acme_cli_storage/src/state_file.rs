@@ -169,8 +169,19 @@ pub fn read_private(path: &Path, maximum: usize) -> Result<Vec<u8>, FileError> {
 /// Atomically replace a managed private file, creating missing parent directories.
 ///
 /// # Errors
-/// Keeps the previous file on failure; an unsafe destination is refused as I/O failure.
+/// Keeps the previous file on failure. An existing destination that is linked
+/// or not a regular file is [`FileError::Unsafe`] and is not replaced; the
+/// replacement itself is always private.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
+    match metadata(path) {
+        Ok(existing) => {
+            if !existing.is_file() || platform::linked(&existing) {
+                return Err(FileError::Unsafe);
+            }
+        }
+        Err(FileError::NotFound) => {}
+        Err(error) => return Err(error),
+    }
     let parent = path.parent().ok_or(FileError::NotFound)?;
     fs::create_dir_all(parent).map_err(|_| FileError::Io)?;
     let (directory, name) = location(path).map_err(|_| FileError::Io)?;

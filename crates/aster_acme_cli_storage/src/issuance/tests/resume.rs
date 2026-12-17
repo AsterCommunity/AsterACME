@@ -351,8 +351,9 @@ async fn unsafe_material_and_unknown_journal_versions_fail_without_replacing_fil
             .await
             .err(),
         Some(IssueError::Store(CertStoreError::Unsafe {
-            file: StoreFile::Csr
-        }))
+            file: StoreFile::Csr,
+            path,
+        })) if path == csr
     ));
     assert_eq!(fs::read(&target).unwrap(), backup);
     fs::remove_file(&csr).unwrap();

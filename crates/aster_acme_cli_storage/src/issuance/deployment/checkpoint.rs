@@ -22,6 +22,7 @@ impl CliIssueStore {
         let name = name.clone();
         let id = id.to_owned();
         let generation = generation.to_owned();
+        let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
             let _lease = lease;
             let mut config = selection(&slot)?;
@@ -30,7 +31,10 @@ impl CliIssueStore {
                 || !record.deployment_eligible()
                 || record.generation_name() != generation
             {
-                return Err(IssueError::from(CertStoreError::Stale(StaleState::InUse)));
+                return Err(IssueError::from(CertStoreError::Stale {
+                    state: StaleState::InUse,
+                    path: slot.join("cert.toml"),
+                }));
             }
             let binding = config
                 .cert
@@ -38,7 +42,10 @@ impl CliIssueStore {
                 .iter_mut()
                 .find(|item| item.id == id)
                 .ok_or_else(|| {
-                    IssueError::from(CertStoreError::Stale(StaleState::DeploymentBinding))
+                    IssueError::from(CertStoreError::Stale {
+                        state: StaleState::DeploymentBinding,
+                        path: slot.join("cert.toml"),
+                    })
                 })?;
             crate::issuance::deployment::configuration::validate_binding(binding)?;
             let mut updated = binding.clone();
@@ -50,7 +57,7 @@ impl CliIssueStore {
             Ok(updated)
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))?
+        .map_err(|_| crate::issuance::worker(&task_slot))?
     }
 }
 
@@ -114,9 +121,10 @@ impl DeploymentSession {
             .last_error
             .clone_from(&self.definition.last_error);
         if configuration != self.definition {
-            return Err(IssueError::from(CertStoreError::Stale(
-                StaleState::DeploymentCheckpoint,
-            )));
+            return Err(IssueError::from(CertStoreError::Stale {
+                state: StaleState::DeploymentCheckpoint,
+                path: self.slot.join("cert.toml"),
+            }));
         }
         self.persist_binding(previous.clone()).await
     }
@@ -132,12 +140,16 @@ impl DeploymentSession {
         let expected = self.definition.clone();
         let stored = updated.clone();
         let lease = self.lease.clone();
+        let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
             let _lease = lease;
             let mut config = selection(&slot)?;
             if config.cert.name != name || config.cert.in_use.as_deref() != Some(operation.as_str())
             {
-                return Err(IssueError::from(CertStoreError::Stale(StaleState::InUse)));
+                return Err(IssueError::from(CertStoreError::Stale {
+                    state: StaleState::InUse,
+                    path: slot.join("cert.toml"),
+                }));
             }
             let binding = config
                 .cert
@@ -145,18 +157,22 @@ impl DeploymentSession {
                 .iter_mut()
                 .find(|item| item.id == id)
                 .ok_or_else(|| {
-                    IssueError::from(CertStoreError::Stale(StaleState::DeploymentBinding))
+                    IssueError::from(CertStoreError::Stale {
+                        state: StaleState::DeploymentBinding,
+                        path: slot.join("cert.toml"),
+                    })
                 })?;
             if *binding != expected {
-                return Err(IssueError::from(CertStoreError::Stale(
-                    StaleState::DeploymentCheckpoint,
-                )));
+                return Err(IssueError::from(CertStoreError::Stale {
+                    state: StaleState::DeploymentCheckpoint,
+                    path: slot.join("cert.toml"),
+                }));
             }
             *binding = stored;
             write_selection(&slot, &config)
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))??;
+        .map_err(|_| crate::issuance::worker(&task_slot))??;
         self.definition = updated;
         Ok(())
     }
@@ -201,9 +217,10 @@ impl DeploymentSession {
 
     fn check_attempted_generation(&self) -> Result<(), IssueError> {
         if self.definition.generation.as_deref() != Some(self.artifacts.generation.as_str()) {
-            return Err(IssueError::from(CertStoreError::Stale(
-                StaleState::DeploymentCheckpoint,
-            )));
+            return Err(IssueError::from(CertStoreError::Stale {
+                state: StaleState::DeploymentCheckpoint,
+                path: self.slot.join("cert.toml"),
+            }));
         }
         Ok(())
     }

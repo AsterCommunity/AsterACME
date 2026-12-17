@@ -2,7 +2,7 @@
 
 use crate::toml_file::LockMode;
 use aster_acme::issuance::{IssueError, LeaseKind};
-use aster_acme::storage::issuance::{CertStoreError, StoreFile};
+use aster_acme::storage::issuance::StoreFile;
 use aster_acme_dns::RequestedTtl;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -185,16 +185,18 @@ impl ProviderProfileStore {
     pub async fn lease(&self) -> Result<ProviderLease, IssueError> {
         let root = self.root.clone();
         tokio::task::spawn_blocking(move || {
-            let path = registry_lock_path(&root).map_err(|_| CertStoreError::Io {
-                file: StoreFile::Lock,
-                detail: "cannot prepare the provider registry lock",
-            })?;
+            let path = registry_lock_path(&root).map_err(crate::issuance::file_error(
+                root.join(".locks/providers"),
+                StoreFile::Lock,
+            ))?;
             crate::toml_file::lock(&path, LockMode::Shared)
                 .map(|lease| ProviderLease { _lease: lease })
-                .map_err(|error| crate::toml_file::lease_error(error, LeaseKind::ProviderRegistry))
+                .map_err(|error| {
+                    crate::toml_file::lease_error(error, &path, LeaseKind::ProviderRegistry)
+                })
         })
         .await
-        .map_err(|_| CertStoreError::Worker)?
+        .map_err(|_| crate::issuance::worker(&self.root))?
     }
 
     /// Edit the latest profile under the registry and per-profile locks.

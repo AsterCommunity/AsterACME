@@ -59,7 +59,9 @@ impl ObservationSession for Session {
     async fn save(&self, record: &IssueRecord) -> Result<(), IssueError> {
         if self.4.load(Ordering::SeqCst) && !record.unfinished() {
             return Err(IssueError::Store(
-                crate::storage::issuance::CertStoreError::Worker,
+                crate::storage::issuance::CertStoreError::Worker {
+                    path: std::path::PathBuf::from("operation.toml"),
+                },
             ));
         }
         *self.0.lock().unwrap() = record.clone();

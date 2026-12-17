@@ -204,9 +204,10 @@ async fn explicit_key_change_refuses_stale_in_use_and_unfinished_renewals_before
     assert!(
         matches!(
             error,
-            IssueError::Store(aster_acme::storage::issuance::CertStoreError::Stale(
-                aster_acme::storage::issuance::StaleState::InUse
-            ))
+            IssueError::Store(aster_acme::storage::issuance::CertStoreError::Stale {
+                state: aster_acme::storage::issuance::StaleState::InUse,
+                ..
+            })
         ),
         "{error}"
     );

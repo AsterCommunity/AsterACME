@@ -57,11 +57,12 @@ struct Destination<'a> {
 
 impl PreparedPublication {
     pub(super) fn prepare(
+        deployment: &str,
         target: &DeploymentTarget,
         artifacts: &DeploymentArtifacts,
         permissions: &DeploymentPermissions,
     ) -> Result<Self, IssueError> {
-        permissions::validate(permissions)?;
+        permissions::validate(deployment, permissions)?;
         let files = match target {
             DeploymentTarget::Directory { path } => {
                 crate::state_file::ensure_directory(path).map_err(|error| {
@@ -116,8 +117,12 @@ impl PreparedPublication {
                     (Some(_), Some(bundle)) => {
                         Some((pkcs12, bundle.as_slice(), permissions.key_mode))
                     }
-                    (Some(_), None) => {
-                        return Err(IssueError::from(CertStoreError::Pkcs12Password { detail: "PKCS#12 bundle was not prepared; a resolvable password source is required".into() }));
+                    (Some(path), None) => {
+                        return Err(IssueError::from(path_error(
+                            DeploymentStage::Prepare,
+                            path,
+                            &"the PKCS#12 bundle was not prepared; a resolvable password source is required",
+                        )));
                     }
                     (None, _) => None,
                 };
@@ -155,7 +160,7 @@ impl PreparedPublication {
                 .collect()
             }
         };
-        stage_all(files, stage_file)
+        Ok(stage_all(deployment, files, stage_file)?)
     }
 
     pub(super) fn commit(self) -> Result<(), IssueError> {
@@ -194,7 +199,7 @@ impl PreparedPublication {
     }
 }
 
-fn partial_error(published: &[PublishedFile], error: IssueError) -> IssueError {
+fn partial_error(published: &[PublishedFile], error: CertStoreError) -> IssueError {
     CertStoreError::PartialDeployment {
         completed: published
             .iter()
@@ -205,7 +210,7 @@ fn partial_error(published: &[PublishedFile], error: IssueError) -> IssueError {
     .into()
 }
 
-fn verify_contents(file: File, expected: &ExpectedFile, path: &Path) -> Result<(), IssueError> {
+fn verify_contents(file: File, expected: &ExpectedFile, path: &Path) -> Result<(), CertStoreError> {
     let metadata = file.metadata().map_err(|error| {
         path_error(
             DeploymentStage::Verify,
@@ -262,20 +267,24 @@ fn verify_contents(file: File, expected: &ExpectedFile, path: &Path) -> Result<(
 /// The collection owns each successfully prepared file before starting the next.
 /// Any preparation error therefore drops every temporary file without committing.
 fn stage_all(
+    deployment: &str,
     files: Vec<Destination<'_>>,
-    mut stage: impl FnMut(&Destination<'_>) -> Result<Temporary, IssueError>,
-) -> Result<PreparedPublication, IssueError> {
+    mut stage: impl FnMut(&Destination<'_>) -> Result<Temporary, CertStoreError>,
+) -> Result<PreparedPublication, CertStoreError> {
     if files.is_empty() {
-        return Err(IssueError::from(CertStoreError::InvalidDeployment(
-            "exact deployment needs at least one file destination".into(),
-        )));
+        return Err(CertStoreError::InvalidDeployment {
+            deployment: deployment.to_owned(),
+            detail: "exact deployment needs at least one file destination".into(),
+        });
     }
     let mut seen = std::collections::HashSet::new();
     for file in &files {
         if !seen.insert(&file.path) {
-            return Err(IssueError::from(CertStoreError::InvalidDeployment(
-                "deployment destinations must be distinct absolute paths".into(),
-            )));
+            return Err(path_error(
+                DeploymentStage::Prepare,
+                &file.path,
+                &"is listed more than once",
+            ));
         }
         inspect_destination(&file.path)?;
     }
@@ -315,7 +324,7 @@ fn stage_all(
     Ok(PreparedPublication { files: prepared })
 }
 
-fn stage_file(file: &Destination<'_>) -> Result<Temporary, IssueError> {
+fn stage_file(file: &Destination<'_>) -> Result<Temporary, CertStoreError> {
     let mut temporary = Temporary::create(&file.path).map_err(|error| {
         path_error(
             DeploymentStage::Prepare,
@@ -349,9 +358,11 @@ fn stage_file(file: &Destination<'_>) -> Result<Temporary, IssueError> {
     }
     #[cfg(not(unix))]
     if file.mode.is_some() {
-        return Err(IssueError::from(CertStoreError::InvalidDeployment(
-            "Unix file modes are unsupported on this platform".into(),
-        )));
+        return Err(path_error(
+            DeploymentStage::Prepare,
+            &file.path,
+            &"Unix file modes are unsupported on this platform",
+        ));
     }
     temporary.as_file().sync_all().map_err(|error| {
         path_error(
@@ -363,11 +374,13 @@ fn stage_file(file: &Destination<'_>) -> Result<Temporary, IssueError> {
     Ok(temporary)
 }
 
-fn inspect_destination(path: &Path) -> Result<(), IssueError> {
+fn inspect_destination(path: &Path) -> Result<(), CertStoreError> {
     if !path.is_absolute() {
-        return Err(IssueError::from(CertStoreError::InvalidDeployment(
-            "deployment path must be absolute".into(),
-        )));
+        return Err(path_error(
+            DeploymentStage::Prepare,
+            path,
+            &"is not an absolute path",
+        ));
     }
     let parent = parent(path)?;
     crate::state_file::ensure_directory(parent).map_err(|error| {
@@ -391,21 +404,21 @@ fn inspect_destination(path: &Path) -> Result<(), IssueError> {
     }
 }
 
-fn parent(path: &Path) -> Result<&Path, IssueError> {
-    path.parent().ok_or_else(|| {
-        IssueError::from(CertStoreError::InvalidDeployment(
-            "deployment path has no parent".into(),
-        ))
-    })
+fn parent(path: &Path) -> Result<&Path, CertStoreError> {
+    path.parent()
+        .ok_or_else(|| path_error(DeploymentStage::Prepare, path, &"has no parent directory"))
 }
 
-fn path_error(stage: DeploymentStage, path: &Path, detail: &dyn std::fmt::Display) -> IssueError {
+fn path_error(
+    stage: DeploymentStage,
+    path: &Path,
+    detail: &dyn std::fmt::Display,
+) -> CertStoreError {
     CertStoreError::Destination {
         path: path.to_path_buf(),
         stage,
         detail: detail.to_string(),
     }
-    .into()
 }
 
 #[cfg(test)]

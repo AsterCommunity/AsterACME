@@ -808,12 +808,15 @@ async fn a_recreated_account_fails_renewal_and_its_preview_before_the_certificat
         aster_acme_protocol::url::AcmeUrl::new(&format!("{}/account/2", fixture.server.uri()))
             .unwrap(),
     );
+    // Another account URL is not a concurrent change but a definition that
+    // no longer matches its account.
     let stale = |result: Result<_, IssueError>| {
         matches!(
             result,
-            Err(IssueError::Store(CertStoreError::Stale(
-                StaleState::RenewalPredecessor
-            )))
+            Err(IssueError::Store(CertStoreError::Corrupt {
+                file: StoreFile::Journal,
+                ..
+            }))
         )
     };
     assert!(stale(
@@ -867,7 +870,10 @@ async fn renewal_from_a_superseded_in_use_generation_is_stale() {
     assert!(
         matches!(
             error,
-            IssueError::Store(CertStoreError::Stale(StaleState::InUse))
+            IssueError::Store(CertStoreError::Stale {
+                state: aster_acme::storage::issuance::StaleState::InUse,
+                ..
+            })
         ),
         "{error}"
     );

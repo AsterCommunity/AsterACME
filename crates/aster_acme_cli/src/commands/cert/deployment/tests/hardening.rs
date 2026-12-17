@@ -170,11 +170,11 @@ async fn unverifiable_ownership_keeps_history_and_reports_each_target_until_dire
             .unwrap()
             .contains("cannot resolve the directory")
     );
+    let second = json["deployments"][1]["execution_error"].as_str().unwrap();
     assert!(
-        json["deployments"][1]["execution_error"]
-            .as_str()
-            .unwrap()
-            .contains("cannot prove deployment ownership")
+        second.contains("cannot resolve the directory")
+            && second.contains(first.file_name().unwrap().to_str().unwrap()),
+        "{second}"
     );
     assert_eq!(json["deployments"][1]["phase"], "deployed");
     let human = crate::commands::cert::render::render(

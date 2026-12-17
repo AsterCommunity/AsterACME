@@ -81,13 +81,14 @@ fn pending_generation_is_retryable_without_claiming_the_previous_generation_was_
     assert!(!value.checkpoint().due("generation-b", now));
 }
 
-/// Definition checks reject before any write, typed as an invalid deployment.
-fn rejected(result: &Result<(), IssueError>) -> bool {
+/// Definition checks reject before any write, typed as an invalid deployment
+/// that names the deployment.
+fn rejected(value: &DeploymentBinding) -> bool {
     matches!(
-        result,
+        validate_binding(value),
         Err(IssueError::Store(
-            aster_acme::storage::issuance::CertStoreError::InvalidDeployment(_)
-        ))
+            aster_acme::storage::issuance::CertStoreError::InvalidDeployment { deployment, .. }
+        )) if deployment == value.id.escape_debug().to_string()
     )
 }
 
@@ -101,7 +102,7 @@ fn binding_validation_rejects_invalid_ids_paths_commands_and_limits() {
             path: temp.path().to_path_buf(),
         });
         value.id = id.into();
-        assert!(rejected(&validate_binding(&value)), "accepted ID {id:?}");
+        assert!(rejected(&value), "accepted ID {id:?}");
     }
 
     for (timeout, retries, command) in [
@@ -116,26 +117,22 @@ fn binding_validation_rejects_invalid_ids_paths_commands_and_limits() {
         value.timeout_seconds = timeout;
         value.max_retries = retries;
         value.reload_command = command;
-        assert!(rejected(&validate_binding(&value)));
+        assert!(rejected(&value));
     }
 
-    assert!(rejected(&validate_binding(&binding(
-        DeploymentTarget::Directory {
-            path: PathBuf::from("relative"),
-        }
-    ))));
-    assert!(rejected(&validate_binding(&binding(
-        DeploymentTarget::Files {
-            pkcs12: None,
-            pkcs12_password_env: None,
-            pkcs12_password_file: None,
+    assert!(rejected(&binding(DeploymentTarget::Directory {
+        path: PathBuf::from("relative"),
+    })));
+    assert!(rejected(&binding(DeploymentTarget::Files {
+        pkcs12: None,
+        pkcs12_password_env: None,
+        pkcs12_password_file: None,
 
-            fullchain: None,
-            ca_chain: None,
-            certificate: Some(absolute.clone()),
-            private_key: Some(absolute),
-        }
-    ))));
+        fullchain: None,
+        ca_chain: None,
+        certificate: Some(absolute.clone()),
+        private_key: Some(absolute),
+    })));
 }
 
 #[test]
@@ -153,6 +150,7 @@ fn directory_publication_writes_exact_pem_set() {
         private_key: Zeroizing::new(b"private".to_vec()),
     };
     publication::PreparedPublication::prepare(
+        "web",
         &DeploymentTarget::Directory {
             path: target.clone(),
         },
@@ -178,6 +176,7 @@ fn single_file_publication_replaces_regular_files_but_never_follows_symlinks() {
     fs::write(&certificate, b"old").unwrap();
     fs::write(&private_key, b"old-key").unwrap();
     publication::PreparedPublication::prepare(
+        "web",
         &DeploymentTarget::Files {
             pkcs12: None,
             pkcs12_password_env: None,
@@ -214,6 +213,7 @@ fn publication_refuses_symlink_destinations_without_modifying_the_link_target() 
     fs::write(&target, b"original").unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
     let result = publication::PreparedPublication::prepare(
+        "web",
         &DeploymentTarget::Files {
             pkcs12: None,
             pkcs12_password_env: None,
@@ -248,6 +248,7 @@ fn all_destinations_are_preflighted_before_any_existing_file_is_replaced() {
     fs::write(&certificate, b"original").unwrap();
     fs::create_dir(&bad_key).unwrap();
     let result = publication::PreparedPublication::prepare(
+        "web",
         &DeploymentTarget::Files {
             pkcs12: None,
             pkcs12_password_env: None,
@@ -292,7 +293,7 @@ fn automatic_names_retry_collisions_with_a_bound_and_explicit_names_never_change
         path: temp.path().into(),
     })];
     let mut calls = 0;
-    let generated = allocate_name(None, &existing, || {
+    let generated = allocate_name(temp.path(), None, &existing, || {
         calls += 1;
         Ok(if calls == 1 { "nginx" } else { "deploy-new" }.into())
     })
@@ -300,37 +301,45 @@ fn automatic_names_retry_collisions_with_a_bound_and_explicit_names_never_change
     assert_eq!(generated, "deploy-new");
     assert_eq!(calls, 2);
     calls = 0;
-    assert!(
-        allocate_name(None, &existing, || {
+    assert!(matches!(
+        allocate_name(temp.path(), None, &existing, || {
             calls += 1;
             Ok("nginx".into())
-        })
-        .is_err()
-    );
+        }),
+        Err(IssueError::Store(aster_acme::storage::issuance::CertStoreError::Limit {
+            limit: aster_acme::storage::issuance::StoreLimit::NameAllocation,
+            path,
+        })) if path == temp.path().join("cert.toml")
+    ));
     assert_eq!(calls, 16);
     assert!(
-        allocate_name(Some("nginx".into()), &existing, || panic!(
+        allocate_name(temp.path(), Some("nginx".into()), &existing, || panic!(
             "explicit name must not generate"
         ))
         .is_err()
     );
     assert_eq!(
-        allocate_name(Some("service".into()), &existing, || panic!(
+        allocate_name(temp.path(), Some("service".into()), &existing, || panic!(
             "explicit name must not generate"
         ))
         .unwrap(),
         "service"
     );
     assert!(
-        allocate_name(Some("../invalid".into()), &existing, || panic!(
-            "explicit name must not generate"
-        ))
+        allocate_name(
+            temp.path(),
+            Some("../invalid".into()),
+            &existing,
+            || panic!("explicit name must not generate")
+        )
         .is_err()
     );
     assert!(
-        allocate_name(None, &existing, || Err(
+        allocate_name(temp.path(), None, &existing, || Err(
             aster_acme::issuance::IssueError::from(
-                aster_acme::storage::issuance::CertStoreError::Worker
+                aster_acme::storage::issuance::CertStoreError::Worker {
+                    path: temp.path().into(),
+                }
             )
         ))
         .is_err()
@@ -448,10 +457,13 @@ fn pkcs12_publication_requires_preparation_and_uses_key_permissions() {
         file_mode: cfg!(unix).then_some(0o644),
         key_mode: cfg!(unix).then_some(0o600),
     };
-    assert!(publication::PreparedPublication::prepare(&target, &artifacts, &permissions).is_err());
+    assert!(
+        publication::PreparedPublication::prepare("web", &target, &artifacts, &permissions)
+            .is_err()
+    );
     assert_eq!(fs::read(&path).unwrap(), b"old");
     artifacts.pkcs12 = Some(Zeroizing::new(b"bundle".to_vec()));
-    publication::PreparedPublication::prepare(&target, &artifacts, &permissions)
+    publication::PreparedPublication::prepare("web", &target, &artifacts, &permissions)
         .unwrap()
         .commit()
         .unwrap();

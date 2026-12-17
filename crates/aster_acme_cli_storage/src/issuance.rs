@@ -5,9 +5,7 @@ use crate::{
 };
 use aster_acme::issuance::LeaseKind;
 use aster_acme::renewal::admission::RenewalRequest;
-use aster_acme::storage::issuance::{
-    CertStoreError, StaleState, StoreEntry, StoreFile, StoreLimit,
-};
+use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile, StoreLimit};
 use aster_acme::storage::issuance::{
     IssueSession, IssueStore, ObservationSession, RenewalPreparation,
 };
@@ -106,11 +104,14 @@ impl CliIssueStore {
             toml_file::ObjectKind::Certificate,
             name.as_str(),
         )
-        .map_err(file_error(StoreFile::Lock))?;
+        .map_err(file_error(
+            self.root.join(".locks/certificates"),
+            StoreFile::Lock,
+        ))?;
         let slot = self.slot(name);
         let lease = tokio::task::spawn_blocking(move || {
             let lease = toml_file::lock(&path, LockMode::Exclusive)
-                .map_err(|error| toml_file::lease_error(error, LeaseKind::Certificate))?;
+                .map_err(|error| toml_file::lease_error(error, &path, LeaseKind::Certificate))?;
             if slot.join("cert.toml").is_file() {
                 removal::ensure_idle(&slot)?;
                 publication::recover_selection(&slot)?;
@@ -118,7 +119,7 @@ impl CliIssueStore {
             Ok::<_, IssueError>(lease)
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))??;
+        .map_err(|_| worker(self.slot(name)))??;
         Ok(Arc::new(lease))
     }
 }
@@ -204,6 +205,7 @@ impl Session {
     fn verify_identity(&self, record: &IssueRecord) -> Result<(), IssueError> {
         if record.generation_identity() != self.initial.generation_identity() {
             return Err(corrupt(
+                self.generation.join("operation.toml"),
                 StoreFile::Journal,
                 "the saved issuance identity changed",
             ));
@@ -226,36 +228,62 @@ fn generation_of(record: IssueRecord, config: &CertificateConfig) -> Generation 
     }
 }
 
-fn corrupt(file: StoreFile, detail: &'static str) -> IssueError {
-    CertStoreError::Corrupt { file, detail }.into()
+fn corrupt(path: impl AsRef<Path>, file: StoreFile, detail: &'static str) -> IssueError {
+    CertStoreError::Corrupt {
+        file,
+        path: path.as_ref().to_path_buf(),
+        detail,
+    }
+    .into()
 }
 
-fn io_error(file: StoreFile, detail: &'static str) -> IssueError {
-    CertStoreError::Io { file, detail }.into()
+fn io_error(path: impl AsRef<Path>, file: StoreFile, detail: &'static str) -> IssueError {
+    CertStoreError::Io {
+        file,
+        path: path.as_ref().to_path_buf(),
+        detail,
+    }
+    .into()
 }
 
 /// Saved certificate artifacts that fail a certificate check are corrupt.
-fn artifact_check(error: aster_acme::issuance::certificate::CertificateError) -> IssueError {
-    corrupt(StoreFile::Artifacts, error.0)
+fn artifact_check(
+    path: impl AsRef<Path>,
+) -> impl FnOnce(aster_acme::issuance::certificate::CertificateError) -> IssueError {
+    move |error| corrupt(path, StoreFile::Artifacts, error.0)
 }
 
-/// Name the managed file in a typed [`FileError`].
-fn file_error(file: StoreFile) -> impl Fn(FileError) -> IssueError {
+/// Name the managed file and its path in a typed [`FileError`].
+pub(crate) fn file_error(
+    path: impl AsRef<Path>,
+    file: StoreFile,
+) -> impl FnOnce(FileError) -> IssueError {
     move |error| {
+        let path = path.as_ref().to_path_buf();
         match error {
-            FileError::NotFound => CertStoreError::Missing { file },
+            FileError::NotFound => CertStoreError::Missing { file, path },
             FileError::TooLarge => CertStoreError::Corrupt {
                 file,
+                path,
                 detail: "exceeds its size limit",
             },
-            FileError::Unsafe => CertStoreError::Unsafe { file },
+            FileError::Unsafe => CertStoreError::Unsafe { file, path },
             FileError::Io => CertStoreError::Io {
                 file,
+                path,
                 detail: "cannot be read or written",
             },
         }
         .into()
     }
+}
+
+/// A blocking storage task for `path` stopped before reporting.
+pub(crate) fn worker(path: impl AsRef<Path>) -> IssueError {
+    CertStoreError::Worker {
+        path: path.as_ref().to_path_buf(),
+    }
+    .into()
 }
 
 fn new_operation_id() -> Result<String, IssueError> {
@@ -281,6 +309,7 @@ fn managed_file_present(path: &Path) -> Result<bool, IssueError> {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(_) => Err(io_error(
+            path,
             StoreFile::Generation,
             "cannot inspect a managed file",
         )),
@@ -288,29 +317,36 @@ fn managed_file_present(path: &Path) -> Result<bool, IssueError> {
 }
 
 fn read_journal(path: &Path) -> Result<IssueRecord, IssueError> {
-    let bytes = read_private(path, MAX_JOURNAL).map_err(file_error(StoreFile::Journal))?;
+    let bytes = read_private(path, MAX_JOURNAL).map_err(file_error(&path, StoreFile::Journal))?;
     let mut stored: Journal = toml::from_str(
-        std::str::from_utf8(&bytes).map_err(|_| corrupt(StoreFile::Journal, "not UTF-8"))?,
+        std::str::from_utf8(&bytes).map_err(|_| corrupt(path, StoreFile::Journal, "not UTF-8"))?,
     )
-    .map_err(|_| corrupt(StoreFile::Journal, "cannot be parsed"))?;
+    .map_err(|_| corrupt(path, StoreFile::Journal, "cannot be parsed"))?;
     if let Some(encoded) = stored.order_json {
-        stored.operation.order = Some(
-            serde_json::from_str(&encoded)
-                .map_err(|_| corrupt(StoreFile::Journal, "the order snapshot cannot be parsed"))?,
-        );
+        stored.operation.order = Some(serde_json::from_str(&encoded).map_err(|_| {
+            corrupt(
+                path,
+                StoreFile::Journal,
+                "the order snapshot cannot be parsed",
+            )
+        })?);
     }
     if let Some(encoded) = stored.authorizations_json {
         let snapshot: serde_json::Value = serde_json::from_str(&encoded).map_err(|_| {
             corrupt(
+                path,
                 StoreFile::Journal,
                 "the authorization snapshot cannot be parsed",
             )
         })?;
         if has_null_plan_ttl(&snapshot) {
-            return Err(IssueError::from(CertStoreError::NullPublicationTtl));
+            return Err(IssueError::from(CertStoreError::NullPublicationTtl {
+                path: path.to_path_buf(),
+            }));
         }
         stored.operation.authorizations = serde_json::from_value(snapshot).map_err(|_| {
             corrupt(
+                path,
                 StoreFile::Journal,
                 "the authorization snapshot cannot be parsed",
             )
@@ -323,6 +359,7 @@ fn read_journal(path: &Path) -> Result<IssueRecord, IssueError> {
         || stored.operation.authorizations.len() > 100
     {
         return Err(corrupt(
+            path,
             StoreFile::Journal,
             "unsupported version or invalid identity",
         ));
@@ -350,7 +387,7 @@ fn write_journal(path: &Path, record: &IssueRecord) -> Result<(), IssueError> {
         .take()
         .map(|order| {
             serde_json::to_string(&order)
-                .map_err(|_| io_error(StoreFile::Journal, "cannot encode the order snapshot"))
+                .map_err(|_| io_error(path, StoreFile::Journal, "cannot encode the order snapshot"))
         })
         .transpose()?;
     let authorizations_json = if operation.authorizations.is_empty() {
@@ -360,6 +397,7 @@ fn write_journal(path: &Path, record: &IssueRecord) -> Result<(), IssueError> {
             serde_json::to_string(&std::mem::take(&mut operation.authorizations)).map_err(
                 |_| {
                     io_error(
+                        path,
                         StoreFile::Journal,
                         "cannot encode the authorization snapshot",
                     )
@@ -373,23 +411,34 @@ fn write_journal(path: &Path, record: &IssueRecord) -> Result<(), IssueError> {
         order_json,
         authorizations_json,
     })
-    .map_err(|_| io_error(StoreFile::Journal, "cannot encode the journal"))?;
+    .map_err(|_| io_error(path, StoreFile::Journal, "cannot encode the journal"))?;
     toml_file::write_text(
         path,
         &format!("# Managed by aster-acme. DO NOT EDIT this file.\n{text}"),
         1024 * 1024,
     )
-    .map_err(|_| io_error(StoreFile::Journal, "cannot persist the journal"))
+    .map_err(|_| io_error(path, StoreFile::Journal, "cannot persist the journal"))
 }
 
 fn selection(slot: &Path) -> Result<CertificateConfig, IssueError> {
-    let bytes = read_private(&slot.join("cert.toml"), 64 * 1024)
-        .map_err(file_error(StoreFile::Configuration))?;
-    let config: CertificateConfig = toml::from_str(
-        std::str::from_utf8(&bytes)
-            .map_err(|_| corrupt(StoreFile::Configuration, "the configuration is invalid"))?,
-    )
-    .map_err(|_| corrupt(StoreFile::Configuration, "cannot be parsed"))?;
+    let bytes = read_private(&slot.join("cert.toml"), 64 * 1024).map_err(file_error(
+        &slot.join("cert.toml"),
+        StoreFile::Configuration,
+    ))?;
+    let config: CertificateConfig = toml::from_str(std::str::from_utf8(&bytes).map_err(|_| {
+        corrupt(
+            slot.join("cert.toml"),
+            StoreFile::Configuration,
+            "the configuration is invalid",
+        )
+    })?)
+    .map_err(|_| {
+        corrupt(
+            slot.join("cert.toml"),
+            StoreFile::Configuration,
+            "cannot be parsed",
+        )
+    })?;
     if config.version != 1
         || config
             .cert
@@ -397,14 +446,23 @@ fn selection(slot: &Path) -> Result<CertificateConfig, IssueError> {
             .as_deref()
             .is_some_and(|id| !valid_operation_id(id))
     {
-        return Err(corrupt(StoreFile::Configuration, "unsupported version"));
+        return Err(corrupt(
+            slot.join("cert.toml"),
+            StoreFile::Configuration,
+            "unsupported version",
+        ));
     }
     Ok(config)
 }
 
 fn write_selection(slot: &Path, config: &CertificateConfig) -> Result<(), IssueError> {
-    let text = toml::to_string_pretty(config)
-        .map_err(|_| io_error(StoreFile::Configuration, "cannot encode the configuration"))?;
+    let text = toml::to_string_pretty(config).map_err(|_| {
+        io_error(
+            slot.join("cert.toml"),
+            StoreFile::Configuration,
+            "cannot encode the configuration",
+        )
+    })?;
     toml_file::write_text(
         &slot.join("cert.toml"),
         &format!("# Managed by aster-acme. DO NOT EDIT this file.\n{text}"),
@@ -412,6 +470,7 @@ fn write_selection(slot: &Path, config: &CertificateConfig) -> Result<(), IssueE
     )
     .map_err(|_| {
         io_error(
+            slot.join("cert.toml"),
             StoreFile::Configuration,
             "cannot persist the in_use selection",
         )
@@ -420,22 +479,24 @@ fn write_selection(slot: &Path, config: &CertificateConfig) -> Result<(), IssueE
 
 fn check_material(generation: &Path, record: &IssueRecord) -> Result<(), IssueError> {
     let key = zeroize::Zeroizing::new(
-        read_private(&generation.join("private-key.pk8"), 64 * 1024)
-            .map_err(file_error(StoreFile::CertificateKey))?,
+        read_private(&generation.join("private-key.pk8"), 64 * 1024).map_err(file_error(
+            &generation.join("private-key.pk8"),
+            StoreFile::CertificateKey,
+        ))?,
     );
     record.key_algorithm.validate_key(&key)?;
     let csr = read_private(&generation.join("request.der"), 64 * 1024)
-        .map_err(file_error(StoreFile::Csr))?;
+        .map_err(file_error(&generation.join("request.der"), StoreFile::Csr))?;
     // Hash manifest binds the exact immutable key and CSR bytes across restart.
-    let manifest = read_private(&generation.join("material.sha256"), 256).map_err(|_| {
-        IssueError::from(CertStoreError::Missing {
-            file: StoreFile::Manifest,
-        })
-    })?;
+    let manifest_path = generation.join("material.sha256");
+    let manifest = read_private(&manifest_path, 256)
+        .map_err(file_error(&manifest_path, StoreFile::Manifest))?;
     if manifest != material_digest(&key, &csr).as_bytes() || record.identifiers.is_empty() {
-        return Err(IssueError::from(CertStoreError::Stale(
-            StaleState::GenerationMaterial,
-        )));
+        return Err(corrupt(
+            manifest_path,
+            StoreFile::Manifest,
+            "does not match the saved key and CSR",
+        ));
     }
     Ok(())
 }
@@ -450,21 +511,30 @@ fn material_digest(key: &[u8], csr: &[u8]) -> String {
 }
 
 fn read_generations(slot: &Path, name: &CertificateName) -> Result<Vec<IssueRecord>, IssueError> {
-    crate::state_file::ensure_directory(slot).map_err(file_error(StoreFile::Catalog))?;
+    crate::state_file::ensure_directory(slot).map_err(file_error(&slot, StoreFile::Catalog))?;
     let mut records = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for (index, entry) in fs::read_dir(slot)
-        .map_err(|_| io_error(StoreFile::Generation, "cannot enumerate saved requests"))?
+        .map_err(|_| {
+            io_error(
+                slot,
+                StoreFile::Generation,
+                "cannot enumerate saved requests",
+            )
+        })?
         .enumerate()
     {
         if index >= 4096 {
-            return Err(IssueError::from(CertStoreError::Limit(StoreLimit::Scan)));
+            return Err(IssueError::from(CertStoreError::Limit {
+                limit: StoreLimit::Scan,
+                path: slot.to_path_buf(),
+            }));
         }
-        let entry =
-            entry.map_err(|_| corrupt(StoreFile::Generation, "a generation entry is invalid"))?;
+        let entry = entry
+            .map_err(|_| corrupt(slot, StoreFile::Generation, "a generation entry is invalid"))?;
         if !entry
             .file_type()
-            .map_err(|_| io_error(StoreFile::Generation, "cannot inspect the entry type"))?
+            .map_err(|_| io_error(slot, StoreFile::Generation, "cannot inspect the entry type"))?
             .is_dir()
         {
             continue;
@@ -478,12 +548,14 @@ fn read_generations(slot: &Path, name: &CertificateName) -> Result<Vec<IssueReco
             || entry.file_name().to_str() != Some(record.generation_name().as_str())
         {
             return Err(corrupt(
+                &journal,
                 StoreFile::Journal,
                 "the generation does not match the certificate definition",
             ));
         }
         if !seen.insert(record.operation_id.clone()) {
             return Err(corrupt(
+                entry.path(),
                 StoreFile::Generation,
                 "two generations share one operation ID",
             ));
@@ -538,7 +610,7 @@ impl IssueStore for CliIssueStore {
         let root = self.root.join("certs");
         tokio::task::spawn_blocking(move || query::read(&root, &query))
             .await
-            .map_err(|_| IssueError::from(CertStoreError::Worker))?
+            .map_err(|_| worker(self.root.join("certs")))?
     }
 }
 
@@ -555,12 +627,17 @@ impl CliIssueStore {
         mode: OpenMode,
     ) -> Result<Session, IssueError> {
         if !valid_operation_id(operation_id) {
-            return Err(corrupt(StoreFile::Journal, "the operation ID is invalid"));
+            return Err(corrupt(
+                self.slot(name),
+                StoreFile::Journal,
+                "the operation ID is invalid",
+            ));
         }
         let lease = self.lease(name).await?;
         let slot = self.slot(name);
         let name = name.clone();
         let operation_id = operation_id.to_owned();
+        let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
             if matches!(mode, OpenMode::Execution) {
                 // A crash after changing the visible view but before committing
@@ -569,8 +646,9 @@ impl CliIssueStore {
                 publication::recover_selection(&slot)?;
             }
             let mut record = query::read(
-                slot.parent()
-                    .ok_or_else(|| io_error(StoreFile::Catalog, "the catalog has no parent"))?,
+                slot.parent().ok_or_else(|| {
+                    io_error(&slot, StoreFile::Catalog, "the catalog has no parent")
+                })?,
                 &IssueQuery {
                     name: Some(name.clone()),
                     operation_id: Some(operation_id.clone()),
@@ -579,16 +657,22 @@ impl CliIssueStore {
             )?
             .into_iter()
             .next()
-            .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::Request)))?
+            .ok_or_else(|| {
+                IssueError::from(CertStoreError::NotFound {
+                    entry: StoreEntry::Request(operation_id.clone()),
+                    path: slot.clone(),
+                })
+            })?
             .record;
             let generation = slot.join(record.generation_name());
             crate::state_file::ensure_directory(&generation)
-                .map_err(file_error(StoreFile::Generation))?;
+                .map_err(file_error(&generation, StoreFile::Generation))?;
             if record.name != name
                 || record.operation_id != operation_id
                 || selection(&slot)?.cert.identity() != record.definition_identity()
             {
                 return Err(corrupt(
+                    generation.join("operation.toml"),
                     StoreFile::Journal,
                     "the journal does not match its path",
                 ));
@@ -607,7 +691,7 @@ impl CliIssueStore {
             Ok(Session::new(slot, generation, lease, record))
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))?
+        .map_err(|_| worker(&task_slot))?
     }
 }
 

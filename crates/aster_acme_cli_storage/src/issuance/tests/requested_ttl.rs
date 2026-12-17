@@ -62,10 +62,10 @@ async fn null_plan_ttl_is_rejected_with_the_journal_field_named() {
     let error = read_journal(&path).unwrap_err();
     assert!(
         matches!(
-            error,
+            &error,
             aster_acme::issuance::IssueError::Store(
-                aster_acme::storage::issuance::CertStoreError::NullPublicationTtl
-            )
+                aster_acme::storage::issuance::CertStoreError::NullPublicationTtl { path: saved }
+            ) if *saved == path
         ),
         "{error:?}"
     );

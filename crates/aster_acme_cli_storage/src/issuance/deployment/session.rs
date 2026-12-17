@@ -34,6 +34,7 @@ impl CliIssueStore {
         let slot = self.slot(name);
         let lease = self.lease(name).await?;
         let name = name.clone();
+        let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
             let _config_lease = config_lease;
             let config = selection(&slot)?;
@@ -44,30 +45,37 @@ impl CliIssueStore {
                 .find(|item| item.id == id)
                 .cloned()
                 .ok_or_else(|| {
-                    IssueError::from(CertStoreError::NotFound(StoreEntry::Deployment))
+                    IssueError::from(CertStoreError::NotFound {
+                        entry: StoreEntry::Deployment(id.clone()),
+                        path: slot.join("cert.toml"),
+                    })
                 })?;
             validate_binding(&definition)?;
             targets::check_conflicts(&root, &name, &definition)?;
             let record = selected_record(&slot, &name)?;
             if !record.deployment_eligible() {
-                return Err(IssueError::from(CertStoreError::InvalidDeployment(
-                    "cannot deploy an unfinished or revoked certificate".into(),
-                )));
+                return Err(IssueError::from(CertStoreError::NotDeployable {
+                    path: slot,
+                }));
             }
             let generation = record.generation_name();
             let path = slot.join(&generation);
-            let fullchain = read_private(&path.join("fullchain.pem"), 1024 * 1024)
-                .map_err(file_error(StoreFile::Artifacts))?;
+            let fullchain = read_private(&path.join("fullchain.pem"), 1024 * 1024).map_err(
+                file_error(&path.join("fullchain.pem"), StoreFile::Artifacts),
+            )?;
             let der = Zeroizing::new(
-                read_private(&path.join("private-key.pk8"), 64 * 1024)
-                    .map_err(file_error(StoreFile::CertificateKey))?,
+                read_private(&path.join("private-key.pk8"), 64 * 1024).map_err(file_error(
+                    &path.join("private-key.pk8"),
+                    StoreFile::CertificateKey,
+                ))?,
             );
             certificate::validate(&fullchain, &der, &record.identifiers)
-                .map_err(crate::issuance::artifact_check)?;
+                .map_err(crate::issuance::artifact_check(&path.join("fullchain.pem")))?;
             let artifacts = certificate::artifacts(&fullchain, &der)
-                .map_err(crate::issuance::artifact_check)?;
+                .map_err(crate::issuance::artifact_check(&path.join("fullchain.pem")))?;
             let pkcs12 = pkcs12_bundle(
                 &definition,
+                &path,
                 &artifacts,
                 &der,
                 &record.name.to_string(),
@@ -90,7 +98,7 @@ impl CliIssueStore {
             })
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))?
+        .map_err(|_| crate::issuance::worker(&task_slot))?
     }
 }
 
@@ -98,6 +106,7 @@ impl CliIssueStore {
 /// override wins over the binding's stored password source.
 fn pkcs12_bundle(
     definition: &DeploymentBinding,
+    generation: &Path,
     artifacts: &certificate::CertificateArtifacts,
     key_pk8: &[u8],
     friendly_name: &str,
@@ -120,17 +129,22 @@ fn pkcs12_bundle(
         None => super::pkcs12::resolve_password(
             pkcs12_password_env.as_deref(),
             pkcs12_password_file.as_deref(),
-        )?,
+        )
+        .map_err(|failure| failure.deployment(&definition.id))?,
     };
-    let leaf = certificate::leaf_der(artifacts.certificate.as_bytes())
-        .map_err(crate::issuance::artifact_check)?;
-    Ok(Some(super::pkcs12::build_pkcs12(
-        &leaf,
-        artifacts.ca_chain.as_bytes(),
-        key_pk8,
-        friendly_name,
-        &password,
-    )?))
+    let leaf = certificate::leaf_der(artifacts.certificate.as_bytes()).map_err(
+        crate::issuance::artifact_check(&generation.join("fullchain.pem")),
+    )?;
+    Ok(Some(
+        super::pkcs12::build_pkcs12(
+            &leaf,
+            artifacts.ca_chain.as_bytes(),
+            key_pk8,
+            friendly_name,
+            &password,
+        )
+        .map_err(|failure| failure.deployment(&definition.id))?,
+    ))
 }
 
 impl DeploymentSession {
@@ -170,16 +184,18 @@ impl DeploymentSession {
     /// # Errors
     /// Returns an error if a destination is unsafe or any staged file cannot be published.
     pub async fn publish(&self) -> Result<(), IssueError> {
+        let id = self.definition.id.clone();
         let target = self.definition.target.clone();
         let permissions = self.definition.permissions.clone();
         let lease = self.lease.clone();
         let artifacts = Arc::clone(&self.artifacts);
         tokio::task::spawn_blocking(move || {
             let _lease = lease;
-            publication::PreparedPublication::prepare(&target, &artifacts, &permissions)?.commit()
+            publication::PreparedPublication::prepare(&id, &target, &artifacts, &permissions)?
+                .commit()
         })
         .await
-        .map_err(|_| IssueError::from(CertStoreError::Worker))?
+        .map_err(|_| crate::issuance::worker(&self.slot))?
     }
 }
 
@@ -189,6 +205,7 @@ pub(super) fn selected_record(
 ) -> Result<IssueRecord, IssueError> {
     let root = slot.parent().ok_or_else(|| {
         io_error(
+            slot,
             StoreFile::Catalog,
             "the certificate directory has no parent",
         )
@@ -203,5 +220,10 @@ pub(super) fn selected_record(
     )?
     .pop()
     .map(|generation| generation.record)
-    .ok_or_else(|| IssueError::from(CertStoreError::NotFound(StoreEntry::InUse)))
+    .ok_or_else(|| {
+        IssueError::from(CertStoreError::NotFound {
+            entry: StoreEntry::InUse,
+            path: slot.join("cert.toml"),
+        })
+    })
 }

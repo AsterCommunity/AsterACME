@@ -291,7 +291,9 @@ fn maintenance_readback_renders_both_causes_with_their_provider_codes_once() {
     let readback = IssueError::MaintenanceReadback {
         operation: Box::new(provider()),
         readback: Box::new(IssueError::Store(
-            aster_acme::storage::issuance::CertStoreError::Worker,
+            aster_acme::storage::issuance::CertStoreError::Worker {
+                path: "certs/web".into(),
+            },
         )),
     };
     let (message, _) = diagnostic(&readback);
