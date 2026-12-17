@@ -482,3 +482,32 @@ async fn dns_target_mappings_validate_multi_domain_and_reject_conflicts() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn options_of_another_method_get_the_same_error_with_and_without_a_terminal() {
+    for (words, message) in [
+        (
+            vec!["-c", "dns_provider", "--provider", "cf", "-w", "/srv/www"],
+            "DNS provider validation does not use --webroot or --listen-address.",
+        ),
+        (
+            vec!["-c", "dns_provider", "--listen-address", "[::1]:80"],
+            "DNS provider validation does not use --webroot or --listen-address.",
+        ),
+        (
+            vec!["-c", "manual_dns", "--provider", "cf"],
+            "--provider and --dns-target are only valid with -c dns_provider.",
+        ),
+    ] {
+        for interactive in [false, true] {
+            // No identifier and, in one case, no profile: a terminal would ask.
+            let mut options = args(&words);
+            let mut prompts = Inputs::default();
+            let error = complete(&mut options, interactive, &mut prompts)
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), message, "interactive={interactive}");
+            assert_eq!(prompts.asked, Vec::<String>::new());
+        }
+    }
+}
