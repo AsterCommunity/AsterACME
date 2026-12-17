@@ -37,6 +37,7 @@ use wiremock::{
 
 fn request() -> IssueRequest {
     IssueRequest {
+        chain_selection: None,
         challenge: ChallengeKind::Http01,
         solver_id: "embedded-webroot".into(),
         solver_config: serde_json::json!({}),
@@ -165,7 +166,7 @@ async fn checkpoints_and_csr_survive_reopening_without_changing_the_definition()
         .await
         .unwrap();
     assert_eq!(saved.len(), 1);
-    assert!(saved[0].new_order_intent_saved);
+    assert!(saved[0].record.new_order_intent_saved);
 }
 
 #[tokio::test]
