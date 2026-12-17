@@ -46,7 +46,7 @@ async fn cross_process_renewal_child() {
         )
         .await
         .unwrap();
-    let RenewalPreparation::Ready(session) = prep else {
+    let RenewalPreparation::Ready { session, .. } = prep else {
         panic!("immediate concurrent renewal unexpectedly not due")
     };
     fs::write(

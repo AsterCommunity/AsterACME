@@ -150,7 +150,7 @@ async fn an_unreadable_history_fails_only_its_own_certificate() {
                 &fixture.account,
             )
             .await,
-        Ok(RenewalPreparation::Ready(_))
+        Ok(RenewalPreparation::Ready { .. })
     ));
 }
 
@@ -189,7 +189,7 @@ async fn the_preview_of_a_committed_download_matches_renew() {
             .await;
         match (preview, renewed) {
             (Ok(RenewalPreview::NotDue), Ok(RenewalPreparation::NotDue(_))) => assert!(!due),
-            (Ok(RenewalPreview::Due), Ok(RenewalPreparation::Ready(_))) => assert!(due),
+            (Ok(RenewalPreview::Due), Ok(RenewalPreparation::Ready { .. })) => assert!(due),
             (Err(preview), Err(renewed)) => {
                 assert!(corrupt);
                 for error in [preview, renewed] {
@@ -243,7 +243,7 @@ async fn the_preview_of_a_view_ahead_of_the_catalog_matches_renew() {
         snapshot.preview(&request, &fixture.account, now),
         Ok(RenewalPreview::Due)
     ));
-    let RenewalPreparation::Ready(session) = fixture
+    let RenewalPreparation::Ready { session, .. } = fixture
         .store
         .renew(&current.name, &request, &fixture.account)
         .await

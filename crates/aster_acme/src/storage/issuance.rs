@@ -126,6 +126,11 @@ pub trait IssueStore: Send + Sync {
 pub enum RenewalPreparation {
     /// The `in_use` generation is not due; no request or key artifacts were created.
     NotDue(Box<IssueRecord>),
-    /// A new or resumed generation with its exclusive lease.
-    Ready(Box<dyn IssueSession>),
+    /// A new or resumed generation.
+    Ready {
+        /// The generation with its exclusive lease.
+        session: Box<dyn IssueSession>,
+        /// Key choices to show the operator, from the admitted snapshot.
+        keys: crate::renewal::key_history::KeyHistory,
+    },
 }

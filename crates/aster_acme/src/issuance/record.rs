@@ -1,7 +1,7 @@
 //! Issuance record contracts.
 use crate::issuance::{
     AuthorizationRecord, CertificateName, IssueError, IssueRequest, PollWaitSource,
-    RenewalPredecessor, RenewalRetryState, RequestFailure,
+    RenewalPredecessor, RenewalRetryState, RequestFailure, TerminalFailure,
 };
 use crate::{account::AccountRecord, challenge::ChallengeMaterial, identifier::Identifier};
 use aster_acme_core::workflow::{IssuancePhase, SubmissionState};
@@ -375,29 +375,44 @@ impl IssueRecord {
         Ok(())
     }
 
-    /// An unissued request with affirmative, terminal failure evidence.
-    /// Unknown network outcomes and deferred 408/429/5xx responses are retained;
-    /// being absent from resume candidates alone never authorizes deletion.
+    /// An unissued request with affirmative, terminal failure evidence; see
+    /// [`Self::terminal_failure`].
     #[must_use]
     pub fn failed_unresumable(&self, now: time::OffsetDateTime) -> bool {
+        self.terminal_failure(now).is_some()
+    }
+
+    /// Why this unissued request can never be completed, if the saved evidence
+    /// proves it. Unknown network outcomes and deferred 408/429/5xx responses
+    /// are not proof: being absent from resume candidates alone never
+    /// authorizes deletion.
+    #[must_use]
+    pub fn terminal_failure(&self, now: time::OffsetDateTime) -> Option<TerminalFailure> {
         use aster_acme_core::protocol::OrderStatus;
-        self.unfinished()
-            && self.certificate_not_after().is_none()
-            && !self
-                .order
-                .as_ref()
-                .is_some_and(|order| matches!(order.status, OrderStatus::Valid))
-            && (self.creation_failure.as_ref().is_some_and(|failure| {
-                failure.outcome() == crate::transport::ResponseClass::Rejected
-            }) || self.finalize_rejection.is_some()
-                || self.authorization_failure().is_some()
-                || self
-                    .order
-                    .as_ref()
-                    .is_some_and(|order| matches!(order.status, OrderStatus::Invalid))
-                || (self.expired(now)
-                    && !(self.finalize_submitted == SubmissionState::Submitted
-                        && self.finalize_rejection.is_none())))
+        let order = self.order.as_ref().map(|order| &order.status);
+        if !self.unfinished()
+            || self.certificate_not_after().is_some()
+            || matches!(order, Some(OrderStatus::Valid))
+        {
+            return None;
+        }
+        if self
+            .creation_failure
+            .as_ref()
+            .is_some_and(|failure| failure.outcome() == crate::transport::ResponseClass::Rejected)
+        {
+            Some(TerminalFailure::OrderRefused)
+        } else if self.finalize_rejection.is_some() {
+            Some(TerminalFailure::CsrRefused)
+        } else if self.authorization_failure().is_some() {
+            Some(TerminalFailure::ValidationFailed)
+        } else if matches!(order, Some(OrderStatus::Invalid)) {
+            Some(TerminalFailure::OrderInvalid)
+        } else if self.expired(now) && self.finalize_submitted != SubmissionState::Submitted {
+            Some(TerminalFailure::OrderExpired)
+        } else {
+            None
+        }
     }
 
     /// Known terminal orders are retained for inspection but excluded from resume selection.

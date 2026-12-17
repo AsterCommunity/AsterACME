@@ -96,3 +96,49 @@ fn terminal_order_expiry_authorization_and_csr_failures_are_distinct_from_uncert
         assert!(saved.failed_unresumable(now), "{status}");
     }
 }
+
+// Each kind of evidence has its own reason; a proven refusal outranks expiry.
+#[test]
+fn terminal_failures_name_the_evidence() {
+    use crate::issuance::TerminalFailure;
+    let now = time::OffsetDateTime::parse(
+        "2026-11-13T00:00:00Z",
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    let refused = RequestFailure {
+        status: 400,
+        problem: Some(
+            serde_json::from_value(
+                serde_json::json!({"type": "urn:ietf:params:acme:error:malformed"}),
+            )
+            .unwrap(),
+        ),
+        retry_at: None,
+    };
+    let mut saved = record();
+    assert_eq!(saved.terminal_failure(now), None);
+    saved.order = Some(order("pending"));
+    assert_eq!(
+        saved.terminal_failure(now),
+        Some(TerminalFailure::OrderExpired)
+    );
+    let mut uncertain = saved.clone();
+    uncertain.finalize_submitted = aster_acme_core::workflow::SubmissionState::Submitted;
+    assert_eq!(uncertain.terminal_failure(now), None);
+    saved.order = Some(order("invalid"));
+    assert_eq!(
+        saved.terminal_failure(now),
+        Some(TerminalFailure::OrderInvalid)
+    );
+    saved.finalize_rejection = Some(refused.clone());
+    assert_eq!(
+        saved.terminal_failure(now),
+        Some(TerminalFailure::CsrRefused)
+    );
+    saved.creation_failure = Some(refused);
+    assert_eq!(
+        saved.terminal_failure(now),
+        Some(TerminalFailure::OrderRefused)
+    );
+}

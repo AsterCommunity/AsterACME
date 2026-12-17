@@ -98,7 +98,7 @@ async fn in_use_promotion_refuses_foreign_targets_and_keeps_user_entries() {
 async fn failed_renewal_cannot_promote_an_old_result_after_in_use_changes() {
     let fixture = fixture().await;
     let first = completed_generation(&fixture).await;
-    let RenewalPreparation::Ready(session) = fixture
+    let RenewalPreparation::Ready { session, .. } = fixture
         .store
         .renew(
             &first.name,

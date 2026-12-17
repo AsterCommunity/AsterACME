@@ -29,6 +29,26 @@ pub enum PollWaitSource {
     LocalInterval,
 }
 
+/// Evidence that a saved request can never produce a certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TerminalFailure {
+    /// The CA refused to create the order.
+    #[error("the CA refused the order")]
+    OrderRefused,
+    /// The CA refused the fixed key or CSR at finalization.
+    #[error("the CA refused the certificate request")]
+    CsrRefused,
+    /// An authorization or challenge failed.
+    #[error("validation failed")]
+    ValidationFailed,
+    /// The CA reports the order as invalid.
+    #[error("order invalid")]
+    OrderInvalid,
+    /// The order expired before it was finalized.
+    #[error("order expired")]
+    OrderExpired,
+}
+
 /// Durable HTTP error evidence, independent of any ACME resource status.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestFailure {

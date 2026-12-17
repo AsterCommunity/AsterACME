@@ -294,7 +294,7 @@ async fn scheduled_renewal_recovers_committed_downloads_before_admission_and_rej
             IssuancePhase::Completed
         );
         match result.unwrap() {
-            crate::issuance::RenewalPreparation::Ready(child) => {
+            crate::issuance::RenewalPreparation::Ready { session: child, .. } => {
                 assert!(due);
                 assert_eq!(
                     child
@@ -401,7 +401,7 @@ async fn expired_committed_downloads_recover_for_renewal_but_corrupt_artifacts_f
         } else {
             assert!(matches!(
                 result.unwrap(),
-                crate::issuance::RenewalPreparation::Ready(_)
+                crate::issuance::RenewalPreparation::Ready { .. }
             ));
             assert_eq!(
                 read_journal(&journal).unwrap().phase,

@@ -1,6 +1,7 @@
 //! [RFC 9773](https://datatracker.ietf.org/doc/html/rfc9773) renewal planning. No background task or certificate issuance is started here.
 
 pub mod admission;
+pub mod key_history;
 pub mod refresh;
 
 use crate::issuance::certificate::{leaf_der, parse_leaf};

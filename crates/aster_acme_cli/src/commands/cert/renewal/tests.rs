@@ -663,4 +663,5 @@ impl LocalFixture {
 
 mod batch;
 mod inspection;
+mod key_change;
 mod provider_registry;

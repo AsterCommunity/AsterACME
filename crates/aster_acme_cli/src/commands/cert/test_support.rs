@@ -56,7 +56,7 @@ impl RenewNow for CliIssueStore {
             )
             .await?
         {
-            RenewalPreparation::Ready(session) => Ok(session),
+            RenewalPreparation::Ready { session, .. } => Ok(session),
             RenewalPreparation::NotDue(_) => Err(IssueError::InvalidInput("renewal not due")),
         }
     }

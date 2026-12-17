@@ -9,6 +9,7 @@ use crate::common::{
     context::{AccountSelection, CliContext, CliSettings},
     error::CliResult,
 };
+use aster_acme::renewal::key_history::KeyHistory;
 use aster_acme::storage::account::{AccountKeyStore, AccountStore};
 use aster_acme::storage::issuance::IssueStore as _;
 use aster_acme::storage::issuance::RenewalPreparation;
@@ -58,10 +59,13 @@ pub(in crate::commands::cert) async fn transact(
         .await?;
     validate_new_provider_binding(&start, &data_dir).await?;
     let allow_chain_prompt = matches!(start, Start::Issue(_)) && matches!(mode, RunMode::Single(_));
-    let mut session = match start {
-        Start::Issue(input) => prepare_session(store, input, &account, &progress).await?,
+    let (mut session, keys) = match start {
+        Start::Issue(input) => (
+            prepare_session(store, input, &account, &progress).await?,
+            None,
+        ),
         Start::Renew(start) => match store.renew(&start.name, &start.request, &account).await? {
-            RenewalPreparation::Ready(session) => session,
+            RenewalPreparation::Ready { session, keys } => (session, Some(keys)),
             RenewalPreparation::NotDue(record) => {
                 return Ok(crate::commands::cert::report::CertificateResult::NotDue(
                     record,
@@ -70,8 +74,7 @@ pub(in crate::commands::cert) async fn transact(
         },
     };
     let record = session.generation().await?.record;
-    let previous_algorithm = predecessor_algorithm(store, &record).await;
-    report_material(&context, &record, previous_algorithm, &progress)?;
+    report_material(&context, &record, keys, &progress)?;
     let foreground = Foreground {
         context: &context,
         run,
@@ -173,41 +176,17 @@ pub(super) async fn attach_deployment_results(
     }
 }
 
-// A renewal's informational log names both the new and the previous key
-// algorithm. The predecessor is read through the ordinary inventory query; a
-// missing or unreadable generation only omits the hint and never blocks issuance.
-async fn predecessor_algorithm(
-    store: &CliIssueStore,
-    record: &IssueRecord,
-) -> Option<aster_acme::crypto::key_algorithm::KeyAlgorithm> {
-    use aster_acme::storage::query::{IssueQuery, IssueView};
-    let previous = record.renewal_of.as_ref()?;
-    store
-        .query(IssueQuery {
-            name: Some(record.name.clone()),
-            operation_id: Some(previous.operation_id.clone()),
-            view: IssueView::All,
-            ..IssueQuery::default()
-        })
-        .await
-        .ok()?
-        .into_iter()
-        .find(|saved| saved.record.operation_id == previous.operation_id)
-        .map(|saved| saved.record.key_algorithm)
-}
-
 pub(super) fn report_material(
     context: &CliContext,
     record: &IssueRecord,
-    previous_algorithm: Option<aster_acme::crypto::key_algorithm::KeyAlgorithm>,
+    renewal: Option<KeyHistory>,
     progress: &Progress,
 ) -> CliResult<()> {
-    if record.renewal_of.is_some() {
-        let change = match previous_algorithm {
-            Some(previous) if previous != record.key_algorithm => {
-                format!(" (previous: {})", previous.as_str())
-            }
-            _ => String::new(),
+    if let Some(keys) = renewal {
+        let change = if keys.previous == record.key_algorithm {
+            String::new()
+        } else {
+            format!(" (previous: {})", keys.previous.as_str())
         };
         progress.output.progress(
             MessageKind::Info,
@@ -218,6 +197,18 @@ pub(super) fn report_material(
                 change
             ),
         );
+        if let Some(abandoned) = keys.abandoned {
+            let name = record.name.as_str();
+            let requested = abandoned.key_algorithm.as_str();
+            progress.output.progress(
+                MessageKind::Info,
+                &format!(
+                    "{name}: key change to {requested} was not completed ({}); renewing with {}. Run 'cert renew {name} -k {requested}' to retry.",
+                    abandoned.reason,
+                    record.key_algorithm.as_str(),
+                ),
+            );
+        }
     }
     progress.output.progress(
         MessageKind::Info,

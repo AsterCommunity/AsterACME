@@ -147,9 +147,17 @@ impl CliIssueStore {
             .renew(name, &renewal(&in_use, true, None), account)
             .await?
         {
-            RenewalPreparation::Ready(session) => Ok(session),
+            RenewalPreparation::Ready { session, .. } => Ok(session),
             RenewalPreparation::NotDue(_) => Err(IssueError::InvalidInput("renewal not due")),
         }
+    }
+}
+
+/// The session of a renewal that must not be declined.
+fn ready(prepared: RenewalPreparation) -> Box<dyn IssueSession> {
+    match prepared {
+        RenewalPreparation::Ready { session, .. } => session,
+        RenewalPreparation::NotDue(_) => panic!("the renewal must be ready"),
     }
 }
 

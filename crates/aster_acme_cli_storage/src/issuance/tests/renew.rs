@@ -355,14 +355,13 @@ async fn scheduled_renewal_keeps_name_definition_and_promotes_new_key_with_and_w
                 .len(),
             1
         );
-        let RenewalPreparation::Ready(session) = fixture
-            .store
-            .renew(name, &renewal(id, true, None), &fixture.account)
-            .await
-            .unwrap()
-        else {
-            panic!("renewal session expected")
-        };
+        let session = ready(
+            fixture
+                .store
+                .renew(name, &renewal(id, true, None), &fixture.account)
+                .await
+                .unwrap(),
+        );
         let record = session.generation().await.unwrap().record;
         let previous = record.renewal_of.as_ref().unwrap();
         assert_eq!(previous.operation_id, in_use.operation_id);
@@ -380,14 +379,13 @@ async fn scheduled_renewal_keeps_name_definition_and_promotes_new_key_with_and_w
         .await;
         drop(session);
         // A subsequent command, even without --now, resumes the same durable operation.
-        let RenewalPreparation::Ready(mut resumed) = fixture
-            .store
-            .renew(name, &renewal(id, false, None), &fixture.account)
-            .await
-            .unwrap()
-        else {
-            panic!("renewal session expected")
-        };
+        let mut resumed = ready(
+            fixture
+                .store
+                .renew(name, &renewal(id, false, None), &fixture.account)
+                .await
+                .unwrap(),
+        );
         assert_eq!(
             resumed.generation().await.unwrap().record.operation_id,
             record.operation_id
@@ -470,7 +468,9 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
         time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
     session.save(&saved).await.unwrap();
     drop(session);
-    let RenewalPreparation::Ready(renewal) = fixture
+    let RenewalPreparation::Ready {
+        session: renewal, ..
+    } = fixture
         .store
         .renew(
             &in_use.name,
@@ -586,7 +586,7 @@ async fn interrupted_manual_renewal_retains_old_in_use_and_resumes_the_same_orde
     let in_use = completed_generation(&fixture).await;
     let slot = fixture.store.slot(&in_use.name);
     let stage = mount_flow(&fixture).await;
-    let RenewalPreparation::Ready(mut session) = fixture
+    let RenewalPreparation::Ready { mut session, .. } = fixture
         .store
         .renew(
             &in_use.name,
@@ -610,7 +610,10 @@ async fn interrupted_manual_renewal_retains_old_in_use_and_resumes_the_same_orde
     assert!(matches!(outcome, IssueOutcome::ActionRequired { .. }));
     assert_eq!(stage.load(Ordering::SeqCst), 0);
     drop(session);
-    let RenewalPreparation::Ready(mut restored) = fixture
+    let RenewalPreparation::Ready {
+        session: mut restored,
+        ..
+    } = fixture
         .store
         .renew(
             &in_use.name,
@@ -668,7 +671,7 @@ async fn renewal_rejects_missing_or_changed_replaces_echo_without_redoing_new_or
     for echo in [None, Some("different.identifier")] {
         let fixture = fixture().await;
         let in_use = completed_generation(&fixture).await;
-        let RenewalPreparation::Ready(mut session) = fixture
+        let RenewalPreparation::Ready { mut session, .. } = fixture
             .store
             .renew(
                 &in_use.name,
@@ -708,7 +711,7 @@ async fn renewal_rejects_missing_or_changed_replaces_echo_without_redoing_new_or
         assert!(saved.order_url.is_some());
         assert!(saved.submitted_replaces.is_some());
         drop(session);
-        let RenewalPreparation::Ready(mut session) = fixture
+        let RenewalPreparation::Ready { mut session, .. } = fixture
             .store
             .renew(
                 &in_use.name,
