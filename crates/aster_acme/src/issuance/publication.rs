@@ -133,10 +133,6 @@ pub(super) fn apply_receipts(
             || update.receipt.record_id.is_empty()
             || update.receipt.record_id.len() > 1024
             || update.receipt.record_id.chars().any(char::is_control)
-            || auth.publication_plan.as_ref().is_some_and(|plan| {
-                plan.name != update.receipt.record_name
-                    || plan.cname_chain != update.receipt.cname_chain
-            })
             || auth.validation_requirement.is_none()
             || auth
                 .publication_receipt
@@ -338,11 +334,6 @@ mod tests {
                 record_id: "provider-record-1".into(),
                 effective_ttl_seconds: Some(120),
                 ownership: RecordOwnership::Created,
-                record_name: "target.example.net.".into(),
-                cname_chain: vec![
-                    "_acme-challenge.example.com.".into(),
-                    "target.example.net.".into(),
-                ],
             },
         }
     }
@@ -371,10 +362,6 @@ mod tests {
         long_id.receipt.record_id = "x".repeat(1025);
         let mut control_id = update();
         control_id.receipt.record_id = "record\n1".into();
-        let mut wrong_name = update();
-        wrong_name.receipt.record_name = "other.example.net.".into();
-        let mut wrong_chain = update();
-        wrong_chain.receipt.cname_chain.pop();
 
         for batch in [
             vec![update(), duplicate],
@@ -382,8 +369,6 @@ mod tests {
             vec![empty_id],
             vec![long_id],
             vec![control_id],
-            vec![wrong_name],
-            vec![wrong_chain],
         ] {
             let mut saved = baseline.clone();
             assert!(apply_receipts(&mut saved, &batch).is_err());

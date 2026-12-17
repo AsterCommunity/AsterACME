@@ -55,13 +55,11 @@ impl CredentialReader for PrivateCredentials {
 }
 
 fn secret_error() -> ProviderError {
-    ProviderError {
-        code: ProviderErrorCode::CredentialsUnavailable,
-        message: "private provider credential file unavailable".into(),
-        side_effect: SideEffect::None,
-        retry_after_seconds: None,
-        provider_code: None,
-    }
+    ProviderError::new(
+        ProviderErrorCode::CredentialsUnavailable,
+        "private provider credential file unavailable",
+        SideEffect::None,
+    )
 }
 
 #[cfg(test)]

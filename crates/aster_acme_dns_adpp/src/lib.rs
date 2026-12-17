@@ -20,23 +20,24 @@
 use aster_acme_dns::{
     CleanupRequest, CleanupResult, CleanupStatus, DnsProvider, DnsRecord, HostErrorCode,
     PresentResult, ProviderContext, ProviderError, ProviderErrorCode, ProviderExecution,
-    ProviderFailure, PublicationReceipt, SideEffect,
+    ProviderFailure, PublicationId, PublicationReceipt, SideEffect, operation::MAX_PUBLICATIONS,
 };
 use async_trait::async_trait;
 mod backend;
 pub mod wire;
-use crate::wire::{Action, RecordData, Request, RequestRecord, Response};
+use crate::wire::{
+    Action, RecordData, RecordResult, RecordStatus, RecordType, Request, RequestRecord, Response,
+};
 use std::{ffi::OsString, path::PathBuf, time::Duration};
 
 /// ADPP v1 protocol identifier.
 pub const PROTOCOL_ID: &str = "com.astercosm.acme.adpp";
 /// Current ADPP major version.
 pub const PROTOCOL_VERSION: u32 = 1;
-/// Maximum serialized request or response size.
+/// Maximum serialized request or response size (RFC 0001, "Invocation and framing").
 pub const MAX_JSON_BYTES: usize = 1024 * 1024;
-/// Maximum records in one request.
-pub const MAX_RECORDS: usize = 100;
-/// Maximum provider record ID length in UTF-8 bytes.
+/// Maximum provider record ID length in UTF-8 bytes (RFC 0001, "Invocation and framing").
+/// The 100-record request bound is [`MAX_PUBLICATIONS`].
 pub const MAX_RECORD_ID_BYTES: usize = 1024;
 
 /// Configured external ADPP executable.
@@ -168,75 +169,20 @@ impl DnsProvider for AdppProvider {
         let request =
             request(Action::Present, context, records, &[]).map_err(ProviderFailure::from)?;
         let response = self.invoke(request, execution).await?;
-        let routes = records
-            .iter()
-            .map(|record| {
-                (
-                    record.publication_id.as_str(),
-                    (record.name.as_str(), record.cname_chain.as_slice()),
-                )
-            })
-            .collect::<std::collections::BTreeMap<_, _>>();
-        response
-            .results
-            .into_iter()
-            .map(|result| {
-                let value = match (result.status.as_str(), result.error) {
-                    ("present", None) => {
-                        let record_id = result.record_id.ok_or_else(|| {
-                            provider_error(
-                                ProviderErrorCode::InternalError,
-                                "present result omitted record ID",
-                                SideEffect::Unknown,
-                            )
-                        })?;
-                        let ownership = result.ownership.ok_or_else(|| {
-                            provider_error(
-                                ProviderErrorCode::InternalError,
-                                "present result omitted ownership",
-                                SideEffect::Unknown,
-                            )
-                        })?;
-                        Ok(PublicationReceipt {
-                            record_id,
-                            effective_ttl_seconds: None,
-                            ownership,
-                            record_name: routes
-                                .get(result.publication_id.as_str())
-                                .map(|route| route.0.to_owned())
-                                .ok_or_else(|| {
-                                    provider_error(
-                                        ProviderErrorCode::InternalError,
-                                        "present result has no saved route",
-                                        SideEffect::Unknown,
-                                    )
-                                })?,
-                            cname_chain: routes
-                                .get(result.publication_id.as_str())
-                                .map(|route| route.1.to_vec())
-                                .ok_or_else(|| {
-                                    provider_error(
-                                        ProviderErrorCode::InternalError,
-                                        "present result has no saved CNAME chain",
-                                        SideEffect::Unknown,
-                                    )
-                                })?,
-                        })
-                    }
-                    ("error", Some(error)) => Err(error.into()),
-                    _ => Err(provider_error(
-                        ProviderErrorCode::InternalError,
-                        "present result is inconsistent",
-                        SideEffect::Unknown,
-                    )),
-                };
-                Ok(PresentResult {
-                    publication_id: result.publication_id,
-                    result: value,
-                })
-            })
-            .collect::<Result<Vec<_>, ProviderError>>()
-            .map_err(ProviderFailure::from)
+        Ok(results(response, |result| match result.status {
+            RecordStatus::Present => Some(PublicationReceipt {
+                record_id: result.record_id.clone()?,
+                effective_ttl_seconds: None,
+                ownership: result.ownership?,
+            }),
+            _ => None,
+        })
+        .into_iter()
+        .map(|(publication_id, result)| PresentResult {
+            publication_id,
+            result,
+        })
+        .collect())
     }
 
     async fn cleanup(
@@ -248,29 +194,44 @@ impl DnsProvider for AdppProvider {
         let request =
             request(Action::Cleanup, context, &[], records).map_err(ProviderFailure::from)?;
         let response = self.invoke(request, execution).await?;
-        response
-            .results
-            .into_iter()
-            .map(|result| {
-                let value = match (result.status.as_str(), result.error) {
-                    ("removed", None) => Ok(CleanupStatus::Removed),
-                    ("retained", None) => Ok(CleanupStatus::Retained),
-                    ("already_absent", None) => Ok(CleanupStatus::AlreadyAbsent),
-                    ("error", Some(error)) => Err(error.into()),
-                    _ => Err(provider_error(
-                        ProviderErrorCode::InternalError,
-                        "cleanup result is inconsistent",
-                        SideEffect::Unknown,
-                    )),
-                };
-                Ok(CleanupResult {
-                    publication_id: result.publication_id,
-                    result: value,
-                })
-            })
-            .collect::<Result<Vec<_>, ProviderError>>()
-            .map_err(ProviderFailure::from)
+        Ok(results(response, |result| match result.status {
+            RecordStatus::Removed => Some(CleanupStatus::Removed),
+            RecordStatus::Retained => Some(CleanupStatus::Retained),
+            RecordStatus::AlreadyAbsent => Some(CleanupStatus::AlreadyAbsent),
+            RecordStatus::Present | RecordStatus::Error => None,
+        })
+        .into_iter()
+        .map(|(publication_id, result)| CleanupResult {
+            publication_id,
+            result,
+        })
+        .collect())
     }
+}
+
+/// Map validated record results; `success` reads the action's own success states.
+/// [`validate_response`] already proved every result has the shape its status needs.
+fn results<T>(
+    response: Response,
+    success: fn(&RecordResult) -> Option<T>,
+) -> Vec<(PublicationId, Result<T, ProviderError>)> {
+    response
+        .results
+        .into_iter()
+        .map(|result| {
+            let value = match result.error {
+                Some(error) => Err(error.into()),
+                None => success(&result).ok_or_else(|| {
+                    ProviderError::new(
+                        ProviderErrorCode::InternalError,
+                        "DNS provider returned an invalid record result",
+                        SideEffect::Unknown,
+                    )
+                }),
+            };
+            (result.publication_id, value)
+        })
+        .collect()
 }
 
 fn request(
@@ -285,7 +246,7 @@ fn request(
             .map(|record| RequestRecord {
                 publication_id: record.publication_id.clone(),
                 record: Some(RecordData {
-                    record_type: "TXT".into(),
+                    record_type: RecordType::Txt,
                     name: record.name.clone(),
                     value: record.value.clone(),
                     ttl_seconds: record.ttl_seconds.seconds(),
@@ -297,10 +258,10 @@ fn request(
         Action::Cleanup => cleanup
             .iter()
             .map(|entry| RequestRecord {
-                publication_id: entry.publication_id.clone(),
+                publication_id: entry.record.publication_id.clone(),
                 record: Some(RecordData {
-                    record_type: "TXT".into(),
-                    name: entry.receipt.record_name.clone(),
+                    record_type: RecordType::Txt,
+                    name: entry.record.name.clone(),
                     value: entry.record.value.clone(),
                     ttl_seconds: entry.record.ttl_seconds.seconds(),
                 }),
@@ -317,8 +278,8 @@ fn request(
         context: context.clone(),
         records: request_records,
     };
-    if request.records.is_empty() || request.records.len() > MAX_RECORDS {
-        return Err(provider_error(
+    if request.records.is_empty() || request.records.len() > MAX_PUBLICATIONS {
+        return Err(ProviderError::new(
             ProviderErrorCode::InvalidRequest,
             "ADPP request has an invalid record count",
             SideEffect::None,
@@ -334,7 +295,7 @@ fn validate_response(request: &Request, response: &Response) -> Result<(), Provi
         || response.action != request.action
         || (response.error.is_some() && !response.results.is_empty())
     {
-        return Err(provider_error(
+        return Err(ProviderError::new(
             ProviderErrorCode::InternalError,
             "DNS provider response does not match its request",
             SideEffect::Unknown,
@@ -342,7 +303,7 @@ fn validate_response(request: &Request, response: &Response) -> Result<(), Provi
     }
     if let Some(error) = &response.error {
         if error.side_effect != SideEffect::None || !valid_error(error) {
-            return Err(provider_error(
+            return Err(ProviderError::new(
                 ProviderErrorCode::InternalError,
                 "invalid request-level error",
                 SideEffect::Unknown,
@@ -361,7 +322,7 @@ fn validate_response(request: &Request, response: &Response) -> Result<(), Provi
         .map(|result| result.publication_id.as_str())
         .collect::<std::collections::BTreeSet<_>>();
     if actual.len() != response.results.len() || actual != expected {
-        return Err(provider_error(
+        return Err(ProviderError::new(
             ProviderErrorCode::InternalError,
             "DNS provider response has missing or duplicate publication IDs",
             SideEffect::Unknown,
@@ -373,24 +334,27 @@ fn validate_response(request: &Request, response: &Response) -> Result<(), Provi
             .as_ref()
             .is_some_and(|error| !valid_error(error))
         {
-            return Err(provider_error(
+            return Err(ProviderError::new(
                 ProviderErrorCode::InternalError,
                 "invalid provider error fields",
                 SideEffect::Unknown,
             ));
         }
-        match (request.action, result.status.as_str(), &result.error) {
-            (Action::Present, "present", None)
+        match (request.action, result.status, &result.error) {
+            (Action::Present, RecordStatus::Present, None)
                 if result.record_id.as_ref().is_some_and(|id| {
                     !id.is_empty()
                         && id.len() <= MAX_RECORD_ID_BYTES
                         && !id.chars().any(char::is_control)
                 }) && result.ownership.is_some() => {}
-            (Action::Present | Action::Cleanup, "error", Some(_))
-            | (Action::Cleanup, "removed" | "retained" | "already_absent", None)
-                if result.record_id.is_none() && result.ownership.is_none() => {}
+            (Action::Present | Action::Cleanup, RecordStatus::Error, Some(_))
+            | (
+                Action::Cleanup,
+                RecordStatus::Removed | RecordStatus::Retained | RecordStatus::AlreadyAbsent,
+                None,
+            ) if result.record_id.is_none() && result.ownership.is_none() => {}
             _ => {
-                return Err(provider_error(
+                return Err(ProviderError::new(
                     ProviderErrorCode::InternalError,
                     "DNS provider returned an invalid record result",
                     SideEffect::Unknown,
@@ -401,24 +365,10 @@ fn validate_response(request: &Request, response: &Response) -> Result<(), Provi
     Ok(())
 }
 
-fn provider_error(
-    code: ProviderErrorCode,
-    message: &str,
-    side_effect: SideEffect,
-) -> ProviderError {
-    ProviderError {
-        code,
-        message: message.into(),
-        side_effect,
-        retry_after_seconds: None,
-        provider_code: None,
-    }
-}
-
 fn request_id() -> Result<String, ProviderError> {
     let mut bytes = [0_u8; 16];
     aws_lc_rs::rand::fill(&mut bytes).map_err(|_| {
-        provider_error(
+        ProviderError::new(
             ProviderErrorCode::InternalError,
             "cannot create ADPP request ID",
             SideEffect::None,
@@ -455,7 +405,7 @@ fn validate_request(request: &Request) -> Result<(), ProviderFailure> {
         || !valid_id(&request.context.provider_instance_id)
         || request.context.provider_profile_version != 1
         || request.records.is_empty()
-        || request.records.len() > MAX_RECORDS
+        || request.records.len() > MAX_PUBLICATIONS
     {
         return Err(invalid());
     }
@@ -465,8 +415,8 @@ fn validate_request(request: &Request) -> Result<(), ProviderFailure> {
             return Err(invalid());
         }
         let data = record.record.as_ref().ok_or_else(invalid)?;
-        if data.record_type != "TXT"
-            || data.value.is_empty()
+        // TXT value, TTL and owner bounds: RFC 0001, "Invocation and framing".
+        if data.value.is_empty()
             || data.value.len() > 255
             || data
                 .ttl_seconds

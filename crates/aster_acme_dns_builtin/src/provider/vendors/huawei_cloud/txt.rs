@@ -1,5 +1,14 @@
 //! Huawei TXT presentation and value-bound publication markers.
-use aster_acme_dns::{ProviderError, backend::configuration_error};
+use crate::provider::common::marker::{ASTERACME, marked_id};
+use aster_acme_dns::PublicationId;
+
+/// `RRset` descriptions hold at most 255 characters; counting bytes is the stricter bound.
+/// <https://support.huaweicloud.com/api-dns/CreateRecordSet.html>
+pub(super) const MAX_DESCRIPTION: usize = 255;
+
+// The longest marker, `asteracme-<128-byte ID>=<64 hex>`, always fits an empty
+// description, so the marker's own length never needs a runtime check.
+const _: () = assert!(ASTERACME.len() + PublicationId::MAX_LEN + 1 + 64 <= MAX_DESCRIPTION);
 pub(super) fn has_marker(description: &str, marker: &str) -> bool {
     description
         .split(';')
@@ -20,31 +29,28 @@ fn matches_publication_marker(actual: &str, expected: &str) -> bool {
     actual == expected && parse_huawei_marker(actual).is_some()
 }
 
-fn valid_huawei_marker(id: &str, hash: &str) -> bool {
-    id.parse::<aster_acme_dns::PublicationId>().is_ok()
-        && hash.len() == 64
-        && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
+/// `asteracme-<publication ID>=<SHA-256 of the value, hex>`.
 fn parse_huawei_marker(marker: &str) -> Option<(&str, &str)> {
-    let (id, hash) = marker.strip_prefix("asteracme-")?.split_once('=')?;
-    valid_huawei_marker(id, hash).then_some((id, hash))
+    let (prefixed, hash) = marker.split_once('=')?;
+    let id = marked_id(ASTERACME, prefixed)?;
+    (hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some((id, hash))
 }
 
-pub(super) fn add_marker(description: &str, marker: &str) -> Result<String, ProviderError> {
-    let result = if description.is_empty() {
+/// `description` with this publication's marker; the decision table checks it fits.
+pub(super) fn add_marker(description: &str, marker: &str) -> String {
+    if description.is_empty() {
         marker.to_owned()
     } else if has_marker(description, marker) {
         description.to_owned()
     } else {
         format!("{description};{marker}")
-    };
-    if result.len() > 255 {
-        return Err(configuration_error(
-            "Huawei DNS RRset description exceeds 255 bytes",
-        ));
     }
-    Ok(result)
+}
+
+/// Whether the marker can be added to `description` without it exceeding the 255-byte
+/// description.
+pub(super) fn marker_fits(description: &str, marker: &str) -> bool {
+    add_marker(description, marker).len() <= MAX_DESCRIPTION
 }
 
 pub(super) fn remove_marker(description: &str, marker: &str) -> String {

@@ -5,23 +5,24 @@
 //! <https://help.aliyun.com/zh/sdk/product-overview/v3-request-structure-and-signature>
 use crate::provider::common::{
     individual::{
-        api::{IndividualApi, PAGE_SIZE, Page, Record, RecordMarking, Zone, valid_id},
+        api::{
+            BeforeCreate, IndividualApi, Marking, Page, Record, Remark, Zone, ZoneList, ZoneSource,
+            decimal_id,
+        },
         lifecycle::IndividualFactory,
     },
-    rpc::{
-        ApiErrorDetails, api_error, decode, hex, hmac256, invalid, key_field, settings, sha256,
-        validate_keys,
+    native::{
+        ApiErrorDetails, api_error, decode, invalid, safe_provider_code, safe_request_id, settings,
     },
+    rpc::{canonical_query, hex, hmac256, key_field, sha256, validate_keys},
 };
-use aster_acme_dns::PublicationId;
-use aster_acme_dns::operation::HttpMethod;
 use aster_acme_dns::{
-    CleanupStatus, DnsRecord, ProviderError, ProviderErrorCode,
+    CleanupStatus, DnsRecord, ProviderError, ProviderErrorCode, RequestedTtl,
     backend::{
-        BackendConfig, BackendDescriptor, BackendImplementation, BackendRegistration, DnsBackend,
-        MutationModel, configuration_error,
+        BackendDescriptor, BackendImplementation, BackendRegistration, BackendSettings, Configured,
+        DnsBackend, MutationModel,
     },
-    operation::{HttpRequest, HttpResponse},
+    operation::{HttpMethod, HttpRequest, HttpResponse, LocalFailure, OperationError, RequestKind},
     routing::absolute_name,
 };
 use serde::Deserialize;
@@ -34,34 +35,35 @@ use zeroize::ZeroizeOnDrop;
 pub const BACKEND_ID: &str = "com.astercosm.acme.dns.aliyun";
 const HOST: &str = "alidns.aliyuncs.com";
 const VERSION: &str = "2015-01-09";
-// AddDomainRecord's TTL parameter is optional (default 600 seconds), so the DNS
-// service's default omits it. Requested values up to 86400 seconds are accepted;
-// larger values are clamped to this public maximum.
-// <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-adddomainrecord>
 const MAX_TTL: u32 = 86400;
 
-#[derive(Clone, Copy)]
-enum AliyunAction {
-    DescribeDomains,
-    DescribeDomainInfo,
-    DescribeDomainRecords,
-    DescribeDomainRecordInfo,
-    AddDomainRecord,
-    UpdateDomainRecordRemark,
-    DeleteDomainRecord,
+/// The zone's own lower TTL bound, which depends on its plan.
+pub(super) struct ZoneLimits {
+    pub(super) min_ttl: u32,
 }
 
-impl AliyunAction {
-    const fn wire(self) -> &'static str {
-        match self {
-            Self::DescribeDomains => "DescribeDomains",
-            Self::DescribeDomainInfo => "DescribeDomainInfo",
-            Self::DescribeDomainRecords => "DescribeDomainRecords",
-            Self::DescribeDomainRecordInfo => "DescribeDomainRecordInfo",
-            Self::AddDomainRecord => "AddDomainRecord",
-            Self::UpdateDomainRecordRemark => "UpdateDomainRecordRemark",
-            Self::DeleteDomainRecord => "DeleteDomainRecord",
-        }
+/// Alibaba Cloud DNS's TTL rule, and the only place it lives. `AddDomainRecord`'s `TTL` is
+/// optional (default 600 seconds), so the DNS service's default omits it. Requested
+/// values are clamped to the zone's `MinTtl` from `DescribeDomainInfo` and the public
+/// maximum of 86400.
+/// <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-adddomainrecord>
+/// <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-describedomaininfo>
+pub(super) fn request_ttl(ttl: RequestedTtl, zone: &ZoneLimits) -> Option<u32> {
+    ttl.seconds().map(|ttl| ttl.clamp(zone.min_ttl, MAX_TTL))
+}
+
+const PAGE_SIZE: u32 = 100;
+
+aster_forge_macros::str_enum! {
+    /// Alibaba Cloud DNS API action names, sent verbatim as `x-acs-action`.
+    enum AliyunAction {
+        DescribeDomains => "DescribeDomains",
+        DescribeDomainInfo => "DescribeDomainInfo",
+        DescribeDomainRecords => "DescribeDomainRecords",
+        DescribeDomainRecordInfo => "DescribeDomainRecordInfo",
+        AddDomainRecord => "AddDomainRecord",
+        UpdateDomainRecordRemark => "UpdateDomainRecordRemark",
+        DeleteDomainRecord => "DeleteDomainRecord",
     }
 }
 
@@ -78,17 +80,22 @@ static REGISTRATION: BackendRegistration = BackendRegistration {
 /// Alibaba Cloud DNS backend over the ACS3-signed 2015-01-09 RPC API.
 pub struct AliyunBackend;
 
+/// Fills a buffer from a random source; the host's source in production.
+type RandomFill = fn(&mut [u8]) -> Result<(), aws_lc_rs::error::Unspecified>;
+
 #[derive(Deserialize, ZeroizeOnDrop)]
 #[serde(deny_unknown_fields)]
 struct Keys {
     access_key_id: String,
     access_key_secret: String,
+    /// Where request nonces come from; never part of the settings.
+    #[serde(skip, default = "host_random")]
+    #[zeroize(skip)]
+    random: RandomFill,
 }
 
-fn keys(config: &BackendConfig) -> Result<Keys, ProviderError> {
-    let keys: Keys = settings(config)?;
-    validate_keys(&keys.access_key_id, &keys.access_key_secret)?;
-    Ok(keys)
+const fn host_random() -> RandomFill {
+    aws_lc_rs::rand::fill
 }
 
 impl DnsBackend for AliyunBackend {
@@ -97,25 +104,20 @@ impl DnsBackend for AliyunBackend {
             id: BACKEND_ID,
             label: "Alibaba Cloud DNS",
             config_version: 1,
-            executable: false,
             mutation_model: MutationModel::IndividualRecords,
             fields: FIELDS,
         }
     }
 
-    fn validate(&self, config: &BackendConfig) -> Result<(), ProviderError> {
-        keys(config).map(|_| ())
-    }
-
-    fn binding(&self, config: &BackendConfig) -> Result<String, ProviderError> {
-        keys(config)?;
-        Ok("alidns-public".into())
-    }
-
-    fn create(&self, config: &BackendConfig) -> Result<BackendImplementation, ProviderError> {
-        Ok(BackendImplementation::Native(Arc::new(IndividualFactory(
-            Arc::new(keys(config)?),
-        ))))
+    fn configure(&self, config: &BackendSettings) -> Result<Configured, ProviderError> {
+        let keys: Keys = settings(config)?;
+        validate_keys(&keys.access_key_id, &keys.access_key_secret)?;
+        Ok(Configured {
+            binding: "alidns-public".into(),
+            implementation: BackendImplementation::Native(Arc::new(IndividualFactory(Arc::new(
+                keys,
+            )))),
+        })
     }
 }
 
@@ -124,18 +126,15 @@ impl Keys {
         &self,
         action: AliyunAction,
         parameters: &[(&str, &str)],
-        mutation: bool,
-    ) -> Result<HttpRequest, ProviderError> {
-        let now = OffsetDateTime::now_utc()
-            .replace_nanosecond(0)
-            .map_err(|_| configuration_error("invalid ACS3 request time"))?;
-        let date = now
-            .format(&time::format_description::well_known::Rfc3339)
-            .map_err(|_| configuration_error("cannot format ACS3 request time"))?;
-        let mut nonce = [0; 16];
-        aws_lc_rs::rand::fill(&mut nonce)
-            .map_err(|_| configuration_error("cannot generate ACS3 request nonce"))?;
-        Ok(self.signed(action, parameters, &date, &hex(&nonce), mutation))
+        kind: RequestKind,
+    ) -> Result<HttpRequest, OperationError> {
+        Ok(self.signed(
+            action,
+            parameters,
+            &acs3_date(OffsetDateTime::now_utc()),
+            &hex(&nonce(self.random)?),
+            kind,
+        ))
     }
 
     fn signed(
@@ -144,28 +143,30 @@ impl Keys {
         parameters: &[(&str, &str)],
         date: &str,
         nonce: &str,
-        mutation: bool,
+        kind: RequestKind,
     ) -> HttpRequest {
-        let query = query(parameters);
+        // ACS3 canonical queries percent-encode everything outside the RFC 3986
+        // unreserved set, then sort by encoded name and value.
+        let query = canonical_query(parameters);
         let payload = sha256(b"");
         let signed =
             "host;x-acs-action;x-acs-content-sha256;x-acs-date;x-acs-signature-nonce;x-acs-version";
         let canonical = format!(
             "GET\n/\n{query}\nhost:{HOST}\nx-acs-action:{}\nx-acs-content-sha256:{payload}\nx-acs-date:{date}\nx-acs-signature-nonce:{nonce}\nx-acs-version:{VERSION}\n\n{signed}\n{payload}",
-            action.wire()
+            action.as_str()
         );
         let to_sign = format!("ACS3-HMAC-SHA256\n{}", sha256(canonical.as_bytes()));
         let signature =
             hex(hmac256(self.access_key_secret.as_bytes(), to_sign.as_bytes()).as_ref());
         HttpRequest {
-            operation: Some(action.wire().into()),
+            operation: Some(action.as_str().into()),
             method: HttpMethod::Get,
             url: format!("https://{HOST}/?{query}"),
             headers: vec![
                 ("host".into(), HOST.into()),
                 ("accept".into(), "application/json".into()),
                 ("cache-control".into(), "no-store".into()),
-                ("x-acs-action".into(), action.wire().into()),
+                ("x-acs-action".into(), action.as_str().into()),
                 ("x-acs-content-sha256".into(), payload),
                 ("x-acs-date".into(), date.into()),
                 ("x-acs-signature-nonce".into(), nonce.into()),
@@ -179,7 +180,7 @@ impl Keys {
                 ),
             ],
             body: Vec::new(),
-            mutation,
+            kind,
         }
     }
 }
@@ -247,7 +248,8 @@ struct AliRecord {
 struct RecordInfo {
     #[serde(flatten)]
     record: AliRecord,
-    // The live API can omit DomainId even though the documentation lists it.
+    // The live API can omit DomainId even though DescribeDomainRecordInfo lists it.
+    // <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-describedomainrecordinfo>
     domain_id: Option<String>,
 }
 
@@ -258,9 +260,9 @@ impl AliRecord {
         } else {
             &self.puny_code
         };
-        let name = absolute_name(name).map_err(|_| invalid(false))?;
+        let name = absolute_name(name).map_err(|_| invalid(RequestKind::Read))?;
         if zone.name != name {
-            return Err(invalid(false));
+            return Err(invalid(RequestKind::Read));
         }
         Ok(Record {
             id: self.record_id,
@@ -270,6 +272,8 @@ impl AliRecord {
             ttl: self.ttl,
             marker: self.remark,
             enabled: matches!(self.status, RecordStatus::Enable),
+            // AddDomainRecord's `Line` defaults to `default` ("解析线路，默认为 default").
+            // <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-adddomainrecord>
             default_line: self.line == "default",
         })
     }
@@ -286,118 +290,90 @@ struct Pagination {
 impl Pagination {
     fn total(&self, page: u32) -> Result<u32, ProviderError> {
         if self.page_number != page || self.page_size != PAGE_SIZE {
-            return Err(invalid(false));
+            return Err(invalid(RequestKind::Read));
         }
         Ok(self.total_count)
     }
 }
 
+/// `x-acs-date`: RFC 3339 UTC to the second. Writing the fields directly cannot fail.
+/// <https://help.aliyun.com/zh/sdk/product-overview/v3-request-structure-and-signature>
+fn acs3_date(now: OffsetDateTime) -> String {
+    let now = now.to_offset(time::UtcOffset::UTC);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second()
+    )
+}
+
+/// A fresh ACS3 nonce. The random source failing is a local runtime failure: nothing was
+/// sent, and the user cannot fix it in the configuration.
+fn nonce(random: RandomFill) -> Result<[u8; 16], OperationError> {
+    let mut nonce = [0; 16];
+    random(&mut nonce).map_err(|_| {
+        OperationError::Local(LocalFailure::Runtime(
+            "the local random source is unavailable",
+        ))
+    })?;
+    Ok(nonce)
+}
+
 impl IndividualApi for Keys {
-    const MARKING: RecordMarking = RecordMarking::AfterCreate;
+    const MARKER_PREFIX: &'static str = "acme-";
+    // The record management guide caps record remarks at 50 characters ("备注信息输入字符
+    // 上限 50 个字符"); the UpdateDomainRecordRemark page states no limit of its own.
+    // <https://help.aliyun.com/zh/dns/pubz-manage-resolution-records>
+    const MARKER_MAX: usize = 50;
+    const PAGE_SIZE: u32 = PAGE_SIZE;
 
-    fn marker(&self, publication_id: &PublicationId) -> String {
-        // Alibaba Cloud limits record remarks to 50 characters.
-        format!("acme-{publication_id}")
+    fn valid_record_id(id: &str) -> bool {
+        decimal_id(id)
     }
 
-    fn owns_marker(&self, marker: &str, publication_id: &PublicationId) -> bool {
-        marker == self.marker(publication_id)
+    // `DomainId` is an opaque string; the shared zone ID shape is the only rule.
+    // <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-describedomains>
+    fn valid_zone_id(_: &str) -> bool {
+        true
     }
 
-    fn is_publication_marker(&self, marker: &str) -> bool {
-        marker
-            .strip_prefix("acme-")
-            .is_some_and(|id| id.parse::<PublicationId>().is_ok())
-    }
+    type ZoneFacts = ZoneLimits;
 
-    fn validate_marker(&self, marker: &str) -> Result<(), ProviderError> {
-        if marker.len() > 50 {
-            return Err(configuration_error(
-                "Alibaba Cloud DNS record remark exceeds 50 characters",
-            ));
-        }
-        Ok(())
-    }
-
-    fn set_remark(&self, id: &str, marker: &str) -> Result<HttpRequest, ProviderError> {
-        self.validate_marker(marker)?;
-        self.request(
-            AliyunAction::UpdateDomainRecordRemark,
-            &[("RecordId", id), ("Remark", marker)],
-            true,
-        )
-    }
-
-    fn remarked(&self, response: HttpResponse) -> Result<(), ProviderError> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "PascalCase")]
-        struct UpdatedRemark {
-            request_id: String,
-        }
-        let result: UpdatedRemark = decode(payload(&response, true)?, true)?;
-        if result.request_id.is_empty() {
-            return Err(invalid(true));
-        }
-        Ok(())
-    }
-
-    fn discover(&self, page: u32) -> Result<HttpRequest, ProviderError> {
-        self.request(
-            AliyunAction::DescribeDomains,
-            &[
-                ("PageNumber", &page.to_string()),
-                ("PageSize", &PAGE_SIZE.to_string()),
-            ],
-            false,
-        )
-    }
-
-    fn zones(&self, response: HttpResponse, page: u32) -> Result<Page<Zone>, ProviderError> {
-        #[derive(Deserialize)]
-        struct Zones {
-            #[serde(rename = "Domain")]
-            entries: Vec<ListedZone>,
-        }
-        #[derive(Deserialize)]
-        struct Listing {
-            #[serde(flatten)]
-            pagination: Pagination,
-            #[serde(rename = "Domains")]
-            domains: Zones,
-        }
-        let body: Listing = decode(payload(&response, false)?, false)?;
-        Ok(Page {
-            total: body.pagination.total(page)?,
-            entries: body
-                .domains
-                .entries
-                .into_iter()
-                .map(ListedZone::zone)
-                .collect::<Result<_, _>>()?,
+    fn marking(&self) -> Marking<Self> {
+        // AddDomainRecord takes no remark parameter, so the marker is set afterwards.
+        // <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-adddomainrecord>
+        Marking::AfterCreate(Remark {
+            request: Self::set_remark,
+            parse: |_, response| Self::remarked(&response),
         })
     }
 
-    fn verify_zone(&self, zone: &Zone) -> Result<Option<HttpRequest>, ProviderError> {
-        self.request(
-            AliyunAction::DescribeDomainInfo,
-            &[
-                ("DomainName", zone.name.trim_end_matches('.')),
-                ("NeedDetailAttributes", "true"),
-            ],
-            false,
-        )
-        .map(Some)
+    fn zone_source(&self) -> Result<ZoneSource<Self>, OperationError> {
+        Ok(ZoneSource::Discover(ZoneList {
+            request: Self::discover,
+            parse: |_, response, page| Self::zones(&response, page),
+        }))
     }
 
-    fn checked_zone(&self, response: HttpResponse, zone: &Zone) -> Result<u32, ProviderError> {
-        let observed: DomainInfo = decode(payload(&response, false)?, false)?;
-        if observed.zone.zone()? != *zone || !(1..=MAX_TTL).contains(&observed.min_ttl) {
-            return Err(invalid(false));
-        }
-        Ok(observed.min_ttl)
+    fn before_create(&self, zone: &Zone) -> Result<BeforeCreate<Self>, OperationError> {
+        Ok(BeforeCreate::ReadZone {
+            request: self.request(
+                AliyunAction::DescribeDomainInfo,
+                &[
+                    ("DomainName", zone.name.trim_end_matches('.')),
+                    ("NeedDetailAttributes", "true"),
+                ],
+                RequestKind::Read,
+            )?,
+            parse: |_, response, zone| Self::zone_limits(&response, zone),
+        })
     }
 
-    fn list(&self, zone: &Zone, relative: &str, page: u32) -> Result<HttpRequest, ProviderError> {
+    fn list(&self, zone: &Zone, relative: &str, page: u32) -> Result<HttpRequest, OperationError> {
         self.request(
             AliyunAction::DescribeDomainRecords,
             &[
@@ -408,7 +384,7 @@ impl IndividualApi for Keys {
                 ("PageNumber", &page.to_string()),
                 ("PageSize", &PAGE_SIZE.to_string()),
             ],
-            false,
+            RequestKind::Read,
         )
     }
 
@@ -430,7 +406,7 @@ impl IndividualApi for Keys {
             #[serde(rename = "DomainRecords")]
             records: Records,
         }
-        let body: Listing = decode(payload(&response, false)?, false)?;
+        let body: Listing = decode(payload(&response, RequestKind::Read)?, RequestKind::Read)?;
         Ok(Page {
             total: body.pagination.total(page)?,
             entries: body
@@ -442,11 +418,11 @@ impl IndividualApi for Keys {
         })
     }
 
-    fn inspect(&self, _: &Zone, id: &str) -> Result<HttpRequest, ProviderError> {
+    fn inspect(&self, _: &Zone, id: &str) -> Result<HttpRequest, OperationError> {
         self.request(
             AliyunAction::DescribeDomainRecordInfo,
             &[("RecordId", id)],
-            false,
+            RequestKind::Read,
         )
     }
 
@@ -458,9 +434,9 @@ impl IndividualApi for Keys {
         if missing(&response) {
             return Ok(None);
         }
-        let body: RecordInfo = decode(payload(&response, false)?, false)?;
+        let body: RecordInfo = decode(payload(&response, RequestKind::Read)?, RequestKind::Read)?;
         if body.domain_id.as_ref().is_some_and(|id| id != &zone.id) {
-            return Err(invalid(false));
+            return Err(invalid(RequestKind::Read));
         }
         body.record.into_record(zone).map(Some)
     }
@@ -471,12 +447,9 @@ impl IndividualApi for Keys {
         relative: &str,
         record: &DnsRecord,
         _: &str,
-        minimum_ttl: u32,
-    ) -> Result<HttpRequest, ProviderError> {
-        let ttl = record
-            .ttl_seconds
-            .seconds()
-            .map(|ttl| ttl.clamp(minimum_ttl, MAX_TTL).to_string());
+        limits: &ZoneLimits,
+    ) -> Result<HttpRequest, OperationError> {
+        let ttl = request_ttl(record.ttl_seconds, limits).map(|ttl| ttl.to_string());
         let mut parameters = vec![
             ("DomainName", zone.name.trim_end_matches('.')),
             ("RR", relative),
@@ -487,15 +460,23 @@ impl IndividualApi for Keys {
         if let Some(ttl) = &ttl {
             parameters.push(("TTL", ttl));
         }
-        self.request(AliyunAction::AddDomainRecord, &parameters, true)
+        self.request(
+            AliyunAction::AddDomainRecord,
+            &parameters,
+            RequestKind::Mutation,
+        )
     }
 
     fn created(&self, response: HttpResponse) -> Result<String, ProviderError> {
         record_id(&response)
     }
 
-    fn delete(&self, _: &Zone, id: &str) -> Result<HttpRequest, ProviderError> {
-        self.request(AliyunAction::DeleteDomainRecord, &[("RecordId", id)], true)
+    fn delete(&self, _: &Zone, id: &str) -> Result<HttpRequest, OperationError> {
+        self.request(
+            AliyunAction::DeleteDomainRecord,
+            &[("RecordId", id)],
+            RequestKind::Mutation,
+        )
     }
 
     fn deleted(&self, response: HttpResponse, id: &str) -> Result<CleanupStatus, ProviderError> {
@@ -503,21 +484,98 @@ impl IndividualApi for Keys {
             return Ok(CleanupStatus::AlreadyAbsent);
         }
         if record_id(&response)? != id {
-            return Err(invalid(true));
+            return Err(invalid(RequestKind::Mutation));
         }
         Ok(CleanupStatus::Removed)
     }
 }
 
-fn record_id(response: &HttpResponse) -> Result<String, ProviderError> {
-    let body = payload(response, true)?;
-    body["RecordId"]
-        .as_str()
-        .filter(|id| valid_id(id))
-        .map(str::to_owned)
-        .ok_or_else(|| invalid(true))
+impl Keys {
+    fn discover(&self, page: u32) -> Result<HttpRequest, OperationError> {
+        self.request(
+            AliyunAction::DescribeDomains,
+            &[
+                ("PageNumber", &page.to_string()),
+                ("PageSize", &PAGE_SIZE.to_string()),
+            ],
+            RequestKind::Read,
+        )
+    }
+
+    fn zones(response: &HttpResponse, page: u32) -> Result<Page<Zone>, ProviderError> {
+        #[derive(Deserialize)]
+        struct Zones {
+            #[serde(rename = "Domain")]
+            entries: Vec<ListedZone>,
+        }
+        #[derive(Deserialize)]
+        struct Listing {
+            #[serde(flatten)]
+            pagination: Pagination,
+            #[serde(rename = "Domains")]
+            domains: Zones,
+        }
+        let body: Listing = decode(payload(response, RequestKind::Read)?, RequestKind::Read)?;
+        Ok(Page {
+            total: body.pagination.total(page)?,
+            entries: body
+                .domains
+                .entries
+                .into_iter()
+                .map(ListedZone::zone)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
+    fn set_remark(&self, id: &str, marker: &str) -> Result<HttpRequest, OperationError> {
+        self.request(
+            AliyunAction::UpdateDomainRecordRemark,
+            &[("RecordId", id), ("Remark", marker)],
+            RequestKind::Mutation,
+        )
+    }
+
+    fn remarked(response: &HttpResponse) -> Result<(), ProviderError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct UpdatedRemark {
+            request_id: String,
+        }
+        let result: UpdatedRemark = decode(
+            payload(response, RequestKind::Mutation)?,
+            RequestKind::Mutation,
+        )?;
+        if result.request_id.is_empty() {
+            return Err(invalid(RequestKind::Mutation));
+        }
+        Ok(())
+    }
+
+    fn zone_limits(response: &HttpResponse, zone: &Zone) -> Result<ZoneLimits, ProviderError> {
+        let observed: DomainInfo =
+            decode(payload(response, RequestKind::Read)?, RequestKind::Read)?;
+        if observed.zone.zone()? != *zone || !(1..=MAX_TTL).contains(&observed.min_ttl) {
+            return Err(invalid(RequestKind::Read));
+        }
+        Ok(ZoneLimits {
+            min_ttl: observed.min_ttl,
+        })
+    }
 }
 
+fn record_id(response: &HttpResponse) -> Result<String, ProviderError> {
+    let body = payload(response, RequestKind::Mutation)?;
+    body["RecordId"]
+        .as_str()
+        .filter(|id| decimal_id(id))
+        .map(str::to_owned)
+        .ok_or_else(|| invalid(RequestKind::Mutation))
+}
+
+/// The record is gone: `InvalidRR.NoExist` (400, "您操作的解析记录已经不存在") is on the
+/// public error-code list; `InvalidRecordId.NotFound` is not, and is kept from live
+/// DescribeDomainRecordInfo/DeleteDomainRecord answers.
+/// <https://help.aliyun.com/document_detail/2355841.html>
 fn missing(response: &HttpResponse) -> bool {
     matches!(response.status, 400 | 404)
         && serde_json::from_slice::<Value>(&response.body).is_ok_and(|body| {
@@ -528,25 +586,36 @@ fn missing(response: &HttpResponse) -> bool {
         })
 }
 
-fn payload(response: &HttpResponse, mutation: bool) -> Result<Value, ProviderError> {
+fn payload(response: &HttpResponse, kind: RequestKind) -> Result<Value, ProviderError> {
     let body = serde_json::from_slice::<Value>(&response.body);
     let api_error_body = serde_json::from_slice::<AliyunErrorBody>(&response.body).ok();
     let code = api_error_body
         .as_ref()
         .and_then(|error| error.code.as_deref());
     if response.status == 200 && code.is_none() {
-        return body.map_err(|_| invalid(mutation));
+        return body.map_err(|_| invalid(kind));
     }
     let request_id = api_error_body
         .as_ref()
         .and_then(|error| error.request_id.as_deref())
-        .and_then(safe_request_id);
+        .and_then(|id| safe_request_id(id, 16));
     Err(api_error(
         response,
-        mutation,
+        kind,
         ApiErrorDetails {
             classification: classify(code),
-            provider_code: code.and_then(safe_provider_code),
+            // Documented common error codes shorter than the generic 16-byte floor.
+            // <https://api.aliyun.com/document/Alidns/2015-01-09/errorCode>
+            provider_code: code.and_then(|code| {
+                safe_provider_code(
+                    code,
+                    &[
+                        "MissingParameter",
+                        "InvalidParameter",
+                        "RequestLimitExceeded",
+                    ],
+                )
+            }),
             request_id,
         },
     ))
@@ -559,56 +628,13 @@ struct AliyunErrorBody {
     request_id: Option<String>,
 }
 
-fn safe_provider_code(code: &str) -> Option<String> {
-    let known_short = matches!(
-        code,
-        "MissingParameter" | "InvalidParameter" | "RequestLimitExceeded"
-    );
-    ((16..=128).contains(&code.len()) || known_short)
-        .then_some(code)
-        .filter(|code| {
-            code.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-        })
-        .map(str::to_owned)
-}
-
-fn query(parameters: &[(&str, &str)]) -> String {
-    // ACS3 canonical queries percent-encode everything outside the RFC 3986
-    // unreserved set (<https://www.rfc-editor.org/rfc/rfc3986#section-2.3>),
-    // then sort by encoded name/value before joining.
-    fn encode(input: &str) -> String {
-        let mut result = String::new();
-        for byte in input.bytes() {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-                result.push(char::from(byte));
-            } else {
-                use std::fmt::Write as _;
-                let _ = write!(result, "%{byte:02X}");
-            }
-        }
-        result
-    }
-    let mut encoded: Vec<_> = parameters
-        .iter()
-        .map(|(name, value)| (encode(name), encode(value)))
-        .collect();
-    encoded.sort_unstable();
-    encoded
-        .into_iter()
-        .map(|(name, value)| format!("{name}={value}"))
-        .collect::<Vec<_>>()
-        .join("&")
-}
-
-fn safe_request_id(id: &str) -> Option<String> {
-    ((16..=128).contains(&id.len())
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
-    .then(|| id.to_owned())
-}
-
+/// Error codes that prove the request was refused. Record codes (`DomainRecordDuplicate`,
+/// `DomainRecordConflict`, `InvalidDomainName.NoExist`, the `Invalid*` parameter codes) come
+/// from the Alidns error-code list; `Throttling.*`, `InvalidAccessKeyId.NotFound`,
+/// `SignatureDoesNotMatch`, `InvalidSecurityToken.Expired` and `Forbidden.*` are the
+/// `OpenAPI` gateway's common codes.
+/// <https://help.aliyun.com/document_detail/2355841.html>
+/// <https://api.aliyun.com/document/Alidns/2015-01-09/errorCode>
 fn classify(code: Option<&str>) -> Option<(ProviderErrorCode, &'static str)> {
     use ProviderErrorCode::{
         AuthenticationFailed, AuthorizationDenied, InvalidRequest, RateLimited, RecordConflict,

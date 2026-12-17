@@ -6,10 +6,10 @@ use crate::commands::cert::validation::{
     tests::flow::dns_provider::{controls, run},
     tests::progress,
 };
-use aster_acme::issuance::IssueOutcome;
+use aster_acme::issuance::{IssueError, IssueOutcome};
 use aster_acme_dns::{
     ProviderContext, ProviderExecution,
-    backend::BackendConfig,
+    backend::{BackendConfig, BackendSettings},
     operation::{HttpExecutor, HttpFailure, HttpRequest, HttpResponse, ProviderHost},
     propagation::PropagationPolicy,
     routing::{DnsLookup, LookupError},
@@ -26,6 +26,10 @@ use std::{
     time::Duration,
 };
 const ZONE: &str = "0123456789abcdef0123456789abcdef";
+const DIFFERS: &str =
+    "DNS provider backend or remote scope differs from saved certificate definition";
+const CHANGED: &str = "DNS provider backend or remote scope changed before request creation";
+const RECORD: &str = "11111111111111111111111111111111";
 #[derive(Default)]
 struct Cloud {
     remote: Mutex<BTreeMap<String, Value>>,
@@ -49,19 +53,29 @@ impl HttpExecutor for Cloud {
                 .starts_with("https://api.cloudflare.com/client/v4/zones")
         );
         let mut remote = self.remote.lock().unwrap();
-        let result = if request.url.contains("/zones?name=") {
+        let page = |result: Value| {
+            let total = result.as_array().map_or(0, Vec::len);
+            json!({"success":true,"errors":[],"result":result,
+                "result_info":{"page":1,"per_page":50,"total_count":total}})
+        };
+        let body = if let Some(query) = request.url.split_once("/zones?name=") {
+            // Exact lookups walk from the owner down; only `validation.net` exists.
             self.discovered.fetch_add(1, Ordering::SeqCst);
-            if request.url.contains("name=validation.net&") {
-                json!([{"id":ZONE,"name":"validation.net"}])
+            if query.1.starts_with("validation.net&") {
+                page(json!([{"id":ZONE,"name":"validation.net"}]))
             } else {
-                json!([])
+                page(json!([]))
             }
         } else if request.url.ends_with(ZONE) {
-            json!({"id":ZONE,"name":"validation.net"})
+            json!({"success":true,"errors":[],"result":{"id":ZONE,"name":"validation.net"}})
         } else if request.method == aster_acme_dns::operation::HttpMethod::Post {
             let mut record: Value = serde_json::from_slice(&request.body).unwrap();
-            record["id"] = json!("11111111111111111111111111111111");
-            remote.insert("11111111111111111111111111111111".into(), record.clone());
+            record["id"] = json!(RECORD);
+            // An omitted TTL is Cloudflare's "automatic" value 1.
+            if record.get("ttl").is_none() {
+                record["ttl"] = json!(1);
+            }
+            remote.insert(RECORD.into(), record.clone());
             self.writes.fetch_add(1, Ordering::SeqCst);
             if self.lose_response.swap(false, Ordering::SeqCst) {
                 return Err(HttpFailure {
@@ -72,26 +86,26 @@ impl HttpExecutor for Cloud {
             if self.cancel_after_write.load(Ordering::SeqCst) {
                 execution.cancellation.cancel();
             }
-            record
+            json!({"success":true,"errors":[],"result":record})
         } else if request.method == aster_acme_dns::operation::HttpMethod::Delete {
             self.deletes.fetch_add(1, Ordering::SeqCst);
-            remote.remove("11111111111111111111111111111111");
-            json!({"id":"11111111111111111111111111111111"})
+            remote.remove(RECORD);
+            json!({"success":true,"errors":[],"result":{"id":RECORD}})
         } else if request.url.contains('?') {
-            json!(remote.values().cloned().collect::<Vec<_>>())
+            page(json!(remote.values().cloned().collect::<Vec<_>>()))
+        } else if let Some(record) = remote.get(RECORD) {
+            json!({"success":true,"errors":[],"result":record})
         } else {
-            remote
-                .get("11111111111111111111111111111111")
-                .cloned()
-                .unwrap()
+            return Ok(HttpResponse {
+                status: 404,
+                headers: vec![],
+                body: br#"{"success":false,"errors":[{"code":81044,"message":"Record does not exist."}],"result":null}"#.to_vec(),
+            });
         };
         Ok(HttpResponse {
             status: 200,
             headers: vec![],
-            body: serde_json::to_vec(
-                &json!({"success":true,"result":result,"result_info":{"page":1,"total_pages":1}}),
-            )
-            .unwrap(),
+            body: serde_json::to_vec(&body).unwrap(),
         })
     }
 }
@@ -116,31 +130,45 @@ impl DnsLookup for Cloud {
             .collect())
     }
 }
-fn config() -> BackendConfig {
+fn custom() -> serde_json::Map<String, Value> {
+    serde_json::from_value(json!({"zone_id":ZONE,"api_token":"credential-sentinel"})).unwrap()
+}
+fn automatic() -> serde_json::Map<String, Value> {
+    let mut custom = custom();
+    custom.remove("zone_id");
+    custom
+}
+fn config(custom: serde_json::Map<String, Value>) -> BackendConfig {
     BackendConfig {
-        custom: serde_json::from_value(json!({"zone_id":ZONE,"api_token":"credential-sentinel"}))
-            .unwrap(),
-        ..BackendConfig::default()
+        version: 1,
+        settings: BackendSettings::Native { custom },
     }
 }
-fn solver(cloud: Arc<Cloud>, root: &std::path::Path, config: &BackendConfig) -> ProviderDns {
-    let provider = crate::commands::provider::runtime::registry()
+fn provider(config: &BackendConfig, host: ProviderHost) -> Arc<dyn aster_acme_dns::DnsProvider> {
+    let registry = crate::commands::provider::runtime::registry().unwrap();
+    let binding = registry.bind(BACKEND_ID, config).unwrap();
+    registry
+        .provider(BACKEND_ID, config, &binding, host)
         .unwrap()
-        .provider(
-            BACKEND_ID,
-            config,
-            ProviderHost {
-                timeout: Duration::from_secs(5),
-                credentials: None,
-                http: cloud.clone(),
-                publications: Arc::new(
-                    aster_acme_cli_storage::provider_publication::ProviderPublicationStore::new(
-                        root.into(),
-                    ),
+}
+fn solver(
+    cloud: Arc<Cloud>,
+    root: &std::path::Path,
+    custom: serde_json::Map<String, Value>,
+) -> ProviderDns {
+    let provider = provider(
+        &config(custom),
+        ProviderHost {
+            timeout: Duration::from_secs(5),
+            credentials: None,
+            http: cloud.clone(),
+            publications: Arc::new(
+                aster_acme_cli_storage::provider_publication::ProviderPublicationStore::new(
+                    root.into(),
                 ),
-            },
-        )
-        .unwrap();
+            ),
+        },
+    );
     ProviderDns {
         ttl_seconds: 120.into(),
         context: ProviderContext {
@@ -165,9 +193,7 @@ async fn explicit_target_is_used_by_cloudflare_through_restart_and_cleanup() {
     let mut fixture = Fixture::new(ValidationMethod::DnsProvider).await;
     let cloud = Arc::new(Cloud::default());
     cloud.lose_response.store(true, Ordering::SeqCst);
-    let mut auto = config();
-    auto.custom.remove("zone_id");
-    let mut first = solver(cloud.clone(), fixture.temp.path(), &auto);
+    let mut first = solver(cloud.clone(), fixture.temp.path(), automatic());
     first
         .dns_targets
         .insert("example.com".into(), "manual.validation.net.".into());
@@ -178,7 +204,7 @@ async fn explicit_target_is_used_by_cloudflare_through_restart_and_cleanup() {
     );
     cloud.changed_cname.store(true, Ordering::SeqCst);
     fixture.reopen().await;
-    let mut restored = solver(cloud.clone(), fixture.temp.path(), &auto);
+    let mut restored = solver(cloud.clone(), fixture.temp.path(), automatic());
     restored.dns_targets = first.dns_targets;
     assert!(matches!(
         run(&mut fixture, &restored, &controls()).await.unwrap(),
@@ -193,9 +219,7 @@ async fn automatic_zone_survives_delegation_change_after_lost_create_response() 
     let mut fixture = Fixture::new(ValidationMethod::DnsProvider).await;
     let cloud = Arc::new(Cloud::default());
     cloud.lose_response.store(true, Ordering::SeqCst);
-    let mut auto = config();
-    auto.custom.remove("zone_id");
-    let first = solver(cloud.clone(), fixture.temp.path(), &auto);
+    let first = solver(cloud.clone(), fixture.temp.path(), automatic());
     assert!(run(&mut fixture, &first, &controls()).await.is_err());
     assert_eq!(cloud.writes.load(Ordering::SeqCst), 1);
     let queries = cloud.discovered.load(Ordering::SeqCst);
@@ -206,7 +230,7 @@ async fn automatic_zone_survives_delegation_change_after_lost_create_response() 
     );
     cloud.changed_cname.store(true, Ordering::SeqCst);
     fixture.reopen().await;
-    let restored = solver(cloud.clone(), fixture.temp.path(), &auto);
+    let restored = solver(cloud.clone(), fixture.temp.path(), automatic());
     assert!(matches!(
         run(&mut fixture, &restored, &controls()).await.unwrap(),
         IssueOutcome::Completed { .. }
@@ -221,14 +245,14 @@ async fn native_provider_survives_lost_response_and_restart_then_validates_and_c
     let mut fixture = Fixture::new(ValidationMethod::DnsProvider).await;
     let cloud = Arc::new(Cloud::default());
     cloud.lose_response.store(true, Ordering::SeqCst);
-    let first = solver(cloud.clone(), fixture.temp.path(), &config());
+    let first = solver(cloud.clone(), fixture.temp.path(), custom());
     assert!(run(&mut fixture, &first, &controls()).await.is_err());
     assert_eq!(fixture.count("/dns-challenge").await, 0);
     let before = fixture.session.as_ref().unwrap().record().await.unwrap();
     assert!(before.authorizations[0].publication_plan.is_some());
     assert!(before.authorizations[0].publication_receipt.is_none());
     fixture.reopen().await;
-    let restored = solver(cloud.clone(), fixture.temp.path(), &config());
+    let restored = solver(cloud.clone(), fixture.temp.path(), custom());
     let IssueOutcome::Completed { record, .. } =
         run(&mut fixture, &restored, &controls()).await.unwrap()
     else {
@@ -259,7 +283,7 @@ async fn saved_definition_allows_token_rotation_but_rejects_backend_or_zone_chan
     );
     let profile = aster_acme_cli_storage::provider::ProviderProfile::builtin(
         BACKEND_ID.into(),
-        config().custom,
+        custom(),
         vec![],
     )
     .unwrap();
@@ -323,16 +347,16 @@ async fn saved_definition_allows_token_rotation_but_rejects_backend_or_zone_chan
         })
         .await
         .unwrap();
-    assert!(
+    assert!(matches!(
         crate::commands::cert::validation::provider::provider_adapter(
             &record,
             fixture.temp.path(),
             progress(),
             aster_acme_dns_http::ForgeDnsHttp::default()
         )
-        .await
-        .is_err()
-    );
+        .await,
+        Err(IssueError::InvalidInput(DIFFERS))
+    ));
     let executable = std::env::current_exe().unwrap();
     store
         .edit("native".into(), move |profile| {
@@ -342,16 +366,16 @@ async fn saved_definition_allows_token_rotation_but_rejects_backend_or_zone_chan
         })
         .await
         .unwrap();
-    assert!(
+    assert!(matches!(
         crate::commands::cert::validation::provider::provider_adapter(
             &record,
             fixture.temp.path(),
             progress(),
             aster_acme_dns_http::ForgeDnsHttp::default()
         )
-        .await
-        .is_err()
-    );
+        .await,
+        Err(IssueError::InvalidInput(DIFFERS))
+    ));
 }
 
 #[tokio::test]
@@ -366,7 +390,7 @@ async fn provider_binding_validation_preserves_domain_targets_and_rejects_identi
             "native".into(),
             aster_acme_cli_storage::provider::ProviderProfile::builtin(
                 BACKEND_ID.into(),
-                config().custom,
+                custom(),
                 vec![],
             )
             .unwrap(),
@@ -389,34 +413,34 @@ async fn provider_binding_validation_preserves_domain_targets_and_rejects_identi
 
     let mut bad_binding = saved.clone();
     bad_binding["backend_binding"] = json!("different-account");
-    assert!(
+    assert!(matches!(
         crate::commands::cert::validation::provider::validate_provider_binding(
             &bad_binding,
             fixture.temp.path()
         )
-        .await
-        .is_err()
-    );
+        .await,
+        Err(IssueError::InvalidInput(CHANGED))
+    ));
     let mut bad_backend = saved.clone();
     bad_backend["backend_id"] = json!("com.astercosm.acme.adpp");
-    assert!(
+    assert!(matches!(
         crate::commands::cert::validation::provider::validate_provider_binding(
             &bad_backend,
             fixture.temp.path()
         )
-        .await
-        .is_err()
-    );
+        .await,
+        Err(IssueError::InvalidInput(CHANGED))
+    ));
     let mut bad_version = saved.clone();
     bad_version["backend_config_version"] = json!(99);
-    assert!(
+    assert!(matches!(
         crate::commands::cert::validation::provider::validate_provider_binding(
             &bad_version,
             fixture.temp.path()
         )
-        .await
-        .is_err()
-    );
+        .await,
+        Err(IssueError::InvalidInput(CHANGED))
+    ));
     let mut changed_targets = saved.clone();
     changed_targets["dns_targets"] = json!({"example.com":"verify.other.net."});
     crate::commands::cert::validation::provider::validate_provider_binding(
@@ -439,7 +463,7 @@ async fn provider_binding_validation_rejects_malformed_and_missing_profiles() {
             "native".into(),
             aster_acme_cli_storage::provider::ProviderProfile::builtin(
                 BACKEND_ID.into(),
-                config().custom,
+                custom(),
                 vec![],
             )
             .unwrap(),
@@ -499,7 +523,7 @@ async fn provider_adapter_rejects_mapping_profile_and_saved_backend_boundaries()
             "native".into(),
             aster_acme_cli_storage::provider::ProviderProfile::builtin(
                 BACKEND_ID.into(),
-                config().custom,
+                custom(),
                 vec![],
             )
             .unwrap(),
@@ -628,7 +652,7 @@ async fn provider_adapter_rejects_unknown_profiles_and_invalid_saved_profile_lim
     );
     let profile = aster_acme_cli_storage::provider::ProviderProfile::builtin(
         BACKEND_ID.into(),
-        config().custom,
+        custom(),
         vec![],
     )
     .unwrap();
@@ -681,7 +705,7 @@ async fn new_request_provider_binding_rejects_profile_drift_and_accepts_pinned_t
             "native".into(),
             aster_acme_cli_storage::provider::ProviderProfile::builtin(
                 BACKEND_ID.into(),
-                config().custom,
+                custom(),
                 vec![],
             )
             .unwrap(),
@@ -747,19 +771,21 @@ async fn new_request_provider_binding_rejects_profile_drift_and_accepts_pinned_t
 }
 
 #[tokio::test]
-async fn cancellation_after_native_api_success_saves_receipt_and_resumes_without_recreating() {
+async fn cancellation_after_native_api_success_resumes_from_the_checkpoint_without_recreating() {
     let mut fixture = Fixture::new(ValidationMethod::DnsProvider).await;
     let cloud = Arc::new(Cloud::default());
     cloud.cancel_after_write.store(true, Ordering::SeqCst);
-    let first = solver(cloud.clone(), fixture.temp.path(), &config());
+    let first = solver(cloud.clone(), fixture.temp.path(), custom());
     assert!(run(&mut fixture, &first, &controls()).await.is_err());
+    // The create is saved by the provider checkpoint; the receipt waits for the exact
+    // record to be read back, which cancellation stops before it is sent.
     let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
-    assert!(saved.authorizations[0].publication_receipt.is_some());
-    assert!(saved.authorizations[0].cleanup_pending);
+    assert!(saved.authorizations[0].publication_plan.is_some());
+    assert!(saved.authorizations[0].publication_receipt.is_none());
     assert_eq!(fixture.count("/dns-challenge").await, 0);
     cloud.cancel_after_write.store(false, Ordering::SeqCst);
     fixture.reopen().await;
-    let restored = solver(cloud.clone(), fixture.temp.path(), &config());
+    let restored = solver(cloud.clone(), fixture.temp.path(), custom());
     assert!(matches!(
         run(&mut fixture, &restored, &controls()).await.unwrap(),
         IssueOutcome::Completed { .. }
@@ -814,31 +840,26 @@ impl aster_acme_dns::operation::PublicationSession for CancelSession {
 async fn cancellation_between_intent_and_post_persists_no_effect_and_can_retry() {
     let mut fixture = Fixture::new(ValidationMethod::DnsProvider).await;
     let cloud = Arc::new(Cloud::default());
-    let mut first = solver(cloud.clone(), fixture.temp.path(), &config());
-    first.provider = crate::commands::provider::runtime::registry()
-        .unwrap()
-        .provider(
-            BACKEND_ID,
-            &config(),
-            ProviderHost {
-                timeout: Duration::from_secs(5),
-                http: cloud.clone(),
-                credentials: None,
-                publications: Arc::new(CancelAfterCheckpoint {
-                    store:
-                        aster_acme_cli_storage::provider_publication::ProviderPublicationStore::new(
-                            fixture.temp.path().into(),
-                        ),
-                    once: Arc::new(AtomicBool::new(true)),
-                }),
-            },
-        )
-        .unwrap();
+    let mut first = solver(cloud.clone(), fixture.temp.path(), custom());
+    first.provider = provider(
+        &config(custom()),
+        ProviderHost {
+            timeout: Duration::from_secs(5),
+            http: cloud.clone(),
+            credentials: None,
+            publications: Arc::new(CancelAfterCheckpoint {
+                store: aster_acme_cli_storage::provider_publication::ProviderPublicationStore::new(
+                    fixture.temp.path().into(),
+                ),
+                once: Arc::new(AtomicBool::new(true)),
+            }),
+        },
+    );
     assert!(run(&mut fixture, &first, &controls()).await.is_err());
     assert_eq!(cloud.writes.load(Ordering::SeqCst), 0);
     assert_eq!(fixture.count("/dns-challenge").await, 0);
     fixture.reopen().await;
-    let restored = solver(cloud.clone(), fixture.temp.path(), &config());
+    let restored = solver(cloud.clone(), fixture.temp.path(), custom());
     assert!(matches!(
         run(&mut fixture, &restored, &controls()).await.unwrap(),
         IssueOutcome::Completed { .. }

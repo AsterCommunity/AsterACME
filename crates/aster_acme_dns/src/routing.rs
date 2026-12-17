@@ -61,7 +61,57 @@ pub fn allowed_zone(name: &str, zones: &[String]) -> bool {
     zones
         .iter()
         .filter_map(|zone| absolute_name(zone).ok())
-        .any(|zone| name == zone || name.ends_with(&format!(".{zone}")))
+        .any(|zone| zone_contains(&zone, &name))
+}
+
+/// Whether the absolute owner `name` is `zone` itself or below it, at a label boundary.
+/// Both names must already be normalized by [`absolute_name`].
+#[must_use]
+pub fn zone_contains(zone: &str, name: &str) -> bool {
+    name.strip_suffix(zone)
+        .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+}
+
+/// Why no single zone was chosen for an owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoneMatch {
+    /// No candidate zone contains the owner.
+    NotFound,
+    /// Two different zones of the same, longest length contain the owner.
+    Ambiguous,
+}
+
+/// The longest candidate zone containing `owner`; `zone_name` returns a normalized absolute
+/// name for each candidate.
+/// # Errors
+/// [`ZoneMatch::NotFound`] when none contains the owner, [`ZoneMatch::Ambiguous`] when the
+/// longest match is not unique.
+pub fn longest_zone<'a, Z>(
+    candidates: impl IntoIterator<Item = &'a Z>,
+    zone_name: impl Fn(&Z) -> &str,
+    owner: &str,
+) -> Result<&'a Z, ZoneMatch> {
+    let mut best: Option<&'a Z> = None;
+    let mut ambiguous = false;
+    for candidate in candidates {
+        let name = zone_name(candidate);
+        if !zone_contains(name, owner) {
+            continue;
+        }
+        match best.map(|best| name.len().cmp(&zone_name(best).len())) {
+            None | Some(std::cmp::Ordering::Greater) => {
+                best = Some(candidate);
+                ambiguous = false;
+            }
+            Some(std::cmp::Ordering::Equal) => ambiguous = true,
+            Some(std::cmp::Ordering::Less) => {}
+        }
+    }
+    match best {
+        None => Err(ZoneMatch::NotFound),
+        Some(_) if ambiguous => Err(ZoneMatch::Ambiguous),
+        Some(best) => Ok(best),
+    }
 }
 
 /// Resolve once, then freeze the resulting route before provider mutation.
@@ -76,14 +126,14 @@ pub async fn resolve(
     let mut chain = vec![absolute_name(owner)?];
     let mut seen = BTreeSet::from([chain[0].clone()]);
     loop {
-        check(execution)?;
+        if execution.expired() {
+            return Err(RouteError::Interrupted);
+        }
         let current = chain.last().ok_or(RouteError::InvalidName)?;
-        let next = tokio::select! {
-            biased;
-            () = execution.cancellation.cancelled() => return Err(RouteError::Interrupted),
-            result = tokio::time::timeout_at(execution.deadline.into(), lookup.cname(current)) =>
-                result.map_err(|_| RouteError::Interrupted)??,
-        };
+        let next = execution
+            .run(lookup.cname(current))
+            .await
+            .map_err(|_| RouteError::Interrupted)??;
         let Some(target) = next else {
             if !allowed_zone(current, zones) {
                 return Err(RouteError::ZoneNotAllowed);
@@ -135,13 +185,6 @@ pub fn validate_chain(
     }
     if !allowed_zone(target, zones) {
         return Err(RouteError::ZoneNotAllowed);
-    }
-    Ok(())
-}
-
-pub(crate) fn check(execution: &ProviderExecution) -> Result<(), RouteError> {
-    if execution.cancellation.is_cancelled() || std::time::Instant::now() >= execution.deadline {
-        return Err(RouteError::Interrupted);
     }
     Ok(())
 }

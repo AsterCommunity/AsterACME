@@ -16,7 +16,7 @@ pub(in crate::commands::provider) fn edit(
     let descriptor = crate::commands::provider::runtime::registry()?
         .require(&original.backend_id)?
         .descriptor();
-    if !descriptor.executable {
+    if descriptor.mutation_model != aster_acme_dns::backend::MutationModel::ExternalProtocol {
         return edit_native(name, path, original, prompts, &descriptor);
     }
     let mut draft = original.clone();
@@ -114,8 +114,7 @@ fn edit_native(
         } else if index == descriptor.fields.len() + 1 {
             draft.validate()?;
             crate::commands::provider::runtime::registry()?
-                .require(&draft.backend_id)?
-                .validate(&(&draft).into())?;
+                .bind(&draft.backend_id, &(&draft).into())?;
             return Ok(draft);
         } else {
             return Err(Box::new(Canceled));

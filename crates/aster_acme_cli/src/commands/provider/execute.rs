@@ -76,22 +76,23 @@ async fn add_profile(
         .backend
         .unwrap_or_else(|| aster_acme_dns::backend::ADPP_BACKEND_ID.into());
     let descriptor = runtime::registry()?.require(&backend_id)?.descriptor();
-    let mut profile = if descriptor.executable {
-        aster_acme_cli_storage::provider::ProviderProfile::new(
-            args.exec.ok_or("Specify --exec <PATH>.")?,
-            args.args,
-            args.allowed_zones,
-        )?
-    } else {
-        if args.exec.is_some() || !args.args.is_empty() {
-            return Err("This backend does not accept --exec or --arg.".into());
-        }
-        aster_acme_cli_storage::provider::ProviderProfile::builtin(
-            backend_id.clone(),
-            args.custom,
-            args.allowed_zones,
-        )?
-    };
+    let mut profile =
+        if descriptor.mutation_model == aster_acme_dns::backend::MutationModel::ExternalProtocol {
+            aster_acme_cli_storage::provider::ProviderProfile::new(
+                args.exec.ok_or("Specify --exec <PATH>.")?,
+                args.args,
+                args.allowed_zones,
+            )?
+        } else {
+            if args.exec.is_some() || !args.args.is_empty() {
+                return Err("This backend does not accept --exec or --arg.".into());
+            }
+            aster_acme_cli_storage::provider::ProviderProfile::builtin(
+                backend_id.clone(),
+                args.custom,
+                args.allowed_zones,
+            )?
+        };
     if let Some(ttl) = args.ttl_seconds {
         profile.ttl_seconds = ttl.into();
     }
@@ -101,9 +102,7 @@ async fn add_profile(
         profile.provider_custom = runtime::read_settings(&path).await?;
     }
     profile.validate()?;
-    runtime::registry()?
-        .require(&profile.backend_id)?
-        .validate(&(&profile).into())?;
+    runtime::registry()?.bind(&profile.backend_id, &(&profile).into())?;
     store.add(name.clone(), profile.clone()).await?;
     Ok(ProviderReport::Added(Box::new(view(
         name.clone(),
@@ -161,9 +160,8 @@ async fn update_profile(
                 }
                 profile.validate()?;
                 registry
-                    .require(&profile.backend_id)
-                    .map_err(std::io::Error::other)?
-                    .validate(&(&*profile).into())
+                    .bind(&profile.backend_id, &(&*profile).into())
+                    .map(|_| ())
                     .map_err(std::io::Error::other)
             })
             .await?
