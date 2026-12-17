@@ -1,7 +1,7 @@
 //! Issuance record contracts.
 use crate::issuance::{
-    AuthorizationRecord, CertificateName, IssueError, IssueRequest, PollWaitSource,
-    RenewalPredecessor, RenewalRetryState, RequestFailure, TerminalFailure,
+    AuthorizationRecord, CertificateName, IssueError, IssueRequest, NotResumable, PollWaitSource,
+    RenewalPredecessor, RenewalRetryState, RequestFailure,
 };
 use crate::{account::AccountRecord, challenge::ChallengeMaterial, identifier::Identifier};
 use aster_acme_core::workflow::{IssuancePhase, SubmissionState};
@@ -375,59 +375,72 @@ impl IssueRecord {
         Ok(())
     }
 
-    /// An unissued request with affirmative, terminal failure evidence; see
-    /// [`Self::terminal_failure`].
+    /// An unissued request with affirmative, terminal failure evidence. Unknown
+    /// network outcomes and deferred 408/429/5xx responses are not proof: being
+    /// absent from resume candidates alone never authorizes deletion.
     #[must_use]
     pub fn failed_unresumable(&self, now: time::OffsetDateTime) -> bool {
-        self.terminal_failure(now).is_some()
+        let issued = self.certificate_not_after().is_some()
+            || self.order.as_ref().is_some_and(|order| {
+                matches!(order.status, aster_acme_core::protocol::OrderStatus::Valid)
+            });
+        !issued
+            && match self.not_resumable(now) {
+                None | Some(NotResumable::OrderDeferred | NotResumable::OrderUncertain) => false,
+                // A submitted finalize may have issued before the order expired.
+                Some(NotResumable::OrderExpired) => {
+                    self.finalize_submitted != SubmissionState::Submitted
+                }
+                Some(
+                    NotResumable::OrderRefused
+                    | NotResumable::CsrRefused
+                    | NotResumable::ValidationFailed
+                    | NotResumable::OrderInvalid,
+                ) => true,
+            }
     }
 
-    /// Why this unissued request can never be completed, if the saved evidence
-    /// proves it. Unknown network outcomes and deferred 408/429/5xx responses
-    /// are not proof: being absent from resume candidates alone never
-    /// authorizes deletion.
+    /// Why a renewal starts over instead of resuming this unfinished request.
     #[must_use]
-    pub fn terminal_failure(&self, now: time::OffsetDateTime) -> Option<TerminalFailure> {
-        use aster_acme_core::protocol::OrderStatus;
-        let order = self.order.as_ref().map(|order| &order.status);
-        if !self.unfinished()
-            || self.certificate_not_after().is_some()
-            || matches!(order, Some(OrderStatus::Valid))
-        {
+    pub fn not_resumable(&self, now: time::OffsetDateTime) -> Option<NotResumable> {
+        if !self.unfinished() {
             return None;
         }
-        if self
-            .creation_failure
-            .as_ref()
-            .is_some_and(|failure| failure.outcome() == crate::transport::ResponseClass::Rejected)
-        {
-            Some(TerminalFailure::OrderRefused)
-        } else if self.finalize_rejection.is_some() {
-            Some(TerminalFailure::CsrRefused)
-        } else if self.authorization_failure().is_some() {
-            Some(TerminalFailure::ValidationFailed)
-        } else if matches!(order, Some(OrderStatus::Invalid)) {
-            Some(TerminalFailure::OrderInvalid)
-        } else if self.expired(now) && self.finalize_submitted != SubmissionState::Submitted {
-            Some(TerminalFailure::OrderExpired)
-        } else {
-            None
-        }
+        self.saved_failure()
+            .or_else(|| self.expired(now).then_some(NotResumable::OrderExpired))
     }
 
     /// Known terminal orders are retained for inspection but excluded from resume selection.
     #[must_use]
     pub fn resume_candidate(&self) -> bool {
-        self.unfinished()
-            && self.creation_failure.is_none()
-            && self.finalize_rejection.is_none()
-            && self.authorization_failure().is_none()
-            && !self.order.as_ref().is_some_and(|order| {
+        self.unfinished() && self.saved_failure().is_none()
+    }
+
+    // The saved failure that excludes this request from resuming at any time.
+    fn saved_failure(&self) -> Option<NotResumable> {
+        use crate::transport::ResponseClass;
+        if let Some(failure) = &self.creation_failure {
+            return Some(match failure.outcome() {
+                ResponseClass::Rejected => NotResumable::OrderRefused,
+                ResponseClass::Deferred => NotResumable::OrderDeferred,
+                ResponseClass::Accepted | ResponseClass::Unknown => NotResumable::OrderUncertain,
+            });
+        }
+        if self.finalize_rejection.is_some() {
+            return Some(NotResumable::CsrRefused);
+        }
+        if self.authorization_failure().is_some() {
+            return Some(NotResumable::ValidationFailed);
+        }
+        self.order
+            .as_ref()
+            .is_some_and(|order| {
                 matches!(
                     order.status,
                     aster_acme_core::protocol::OrderStatus::Invalid
                 )
             })
+            .then_some(NotResumable::OrderInvalid)
     }
 
     /// Prefer the order explanation; fall back to an authorization's challenge problem.

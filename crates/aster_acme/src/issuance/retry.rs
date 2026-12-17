@@ -29,12 +29,19 @@ pub enum PollWaitSource {
     LocalInterval,
 }
 
-/// Evidence that a saved request can never produce a certificate.
+/// Why a saved request is not resumed. This alone does not prove that the CA
+/// issued nothing; see [`IssueRecord::failed_unresumable`](crate::issuance::IssueRecord::failed_unresumable).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum TerminalFailure {
+pub enum NotResumable {
     /// The CA refused to create the order.
     #[error("the CA refused the order")]
     OrderRefused,
+    /// The CA asked for a later attempt instead of creating the order.
+    #[error("the CA deferred the order")]
+    OrderDeferred,
+    /// The answer does not show whether the CA created the order.
+    #[error("the order result is unknown")]
+    OrderUncertain,
     /// The CA refused the fixed key or CSR at finalization.
     #[error("the CA refused the certificate request")]
     CsrRefused,
@@ -44,7 +51,7 @@ pub enum TerminalFailure {
     /// The CA reports the order as invalid.
     #[error("order invalid")]
     OrderInvalid,
-    /// The order expired before it was finalized.
+    /// The order expired before its certificate was saved.
     #[error("order expired")]
     OrderExpired,
 }

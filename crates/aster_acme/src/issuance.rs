@@ -31,7 +31,7 @@ pub use generation::{Generation, Selection};
 pub use record::{DefinitionIdentity, GenerationIdentity, IssueRecord};
 pub use request::{CertificateName, IssueRequest};
 pub use retry::{
-    PollWaitSource, RenewalPredecessor, RenewalRetryState, RequestFailure, TerminalFailure,
+    NotResumable, PollWaitSource, RenewalPredecessor, RenewalRetryState, RequestFailure,
 };
 pub use validation::AuthorizationRecord;
 

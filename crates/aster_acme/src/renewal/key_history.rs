@@ -1,6 +1,6 @@
 //! The key choices behind a renewal: what it replaces, and a change that failed.
 use crate::crypto::key_algorithm::KeyAlgorithm;
-use crate::issuance::{IssueRecord, TerminalFailure};
+use crate::issuance::{IssueRecord, NotResumable};
 use time::OffsetDateTime;
 
 /// Key algorithms a host shows when a renewal starts, read from the same
@@ -14,15 +14,15 @@ pub struct KeyHistory {
     pub abandoned: Option<AbandonedKeyChange>,
 }
 
-/// A renewal for another algorithm that can no longer issue. The definition
+/// A renewal for another algorithm that is no longer resumed. The definition
 /// takes a new algorithm only when its certificate is promoted, so later
 /// renewals return to the old one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AbandonedKeyChange {
     /// Algorithm that was requested.
     pub key_algorithm: KeyAlgorithm,
-    /// Why that request can never be completed.
-    pub reason: TerminalFailure,
+    /// Why that request is not resumed.
+    pub reason: NotResumable,
 }
 
 impl KeyHistory {
@@ -49,7 +49,7 @@ impl KeyHistory {
             .filter_map(|record| {
                 let change = AbandonedKeyChange {
                     key_algorithm: record.key_algorithm,
-                    reason: record.terminal_failure(now)?,
+                    reason: record.not_resumable(now)?,
                 };
                 Some((record.created_at, change))
             })
