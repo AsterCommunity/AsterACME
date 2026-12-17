@@ -116,6 +116,13 @@ fn interrupted_copy_swaps_roll_back_to_catalog_selection_at_each_directory_bound
         } else {
             publication.publish(temp.path(), &second).unwrap();
         }
+        // The read-only prediction agrees with the recovery that follows.
+        assert!(!publication.matches(temp.path(), &first).unwrap());
+        assert!(
+            publication
+                .matches_after_recovery(temp.path(), &first)
+                .unwrap()
+        );
         publication
             .recover(temp.path(), Some(&first.generation_name()))
             .unwrap();
@@ -128,6 +135,13 @@ fn interrupted_copy_swaps_roll_back_to_catalog_selection_at_each_directory_bound
     };
     let first = generation(temp.path(), 'a');
     publication.publish(temp.path(), &first).unwrap();
+    // Without a retained copy, recovery does not repair changed contents.
+    atomic_write(&temp.path().join("in_use").join(FILES[0]), b"changed").unwrap();
+    assert!(
+        !publication
+            .matches_after_recovery(temp.path(), &first)
+            .unwrap()
+    );
     publication.recover(temp.path(), None).unwrap();
     assert!(!temp.path().join("in_use").exists());
 }
