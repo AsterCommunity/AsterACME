@@ -8,6 +8,7 @@ mod corrupt_state;
 mod create;
 mod deployment_checkpoint;
 mod failed_removal;
+mod history_cleanup;
 mod key_algorithm;
 mod maintenance;
 mod promotion;
@@ -51,6 +52,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rcgen::PublicKeyData as _;
 use rcgen::{CertificateParams, DistinguishedName, Issuer, KeyPair, SanType};
 use std::{
+    num::NonZeroUsize,
     sync::atomic::{AtomicUsize, Ordering},
     time::Instant,
 };
@@ -147,9 +149,17 @@ impl CliIssueStore {
             .renew(name, &renewal(&in_use, true, None), account)
             .await?
         {
-            RenewalPreparation::Ready(session) => Ok(session),
+            RenewalPreparation::Ready { session, .. } => Ok(session),
             RenewalPreparation::NotDue(_) => Err(IssueError::InvalidInput("renewal not due")),
         }
+    }
+}
+
+/// The session of a renewal that must not be declined.
+fn ready(prepared: RenewalPreparation) -> Box<dyn IssueSession> {
+    match prepared {
+        RenewalPreparation::Ready { session, .. } => session,
+        RenewalPreparation::NotDue(_) => panic!("the renewal must be ready"),
     }
 }
 

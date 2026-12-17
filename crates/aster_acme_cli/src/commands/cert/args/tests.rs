@@ -207,7 +207,7 @@ fn remove_accepts_only_name_confirmation_and_local_options() {
     }
 }
 #[test]
-fn all_certificate_key_types_parse_with_default_p256_and_cannot_replace_resumed_material() {
+fn all_certificate_key_types_parse_with_default_p384_and_cannot_replace_resumed_material() {
     for algorithm in KeyAlgorithm::ALL.iter().copied() {
         let args = Args::try_parse_from([
             "aster-acme",
@@ -245,7 +245,7 @@ fn all_certificate_key_types_parse_with_default_p256_and_cannot_replace_resumed_
     let CertCommand::Issue(options) = command else {
         panic!("issue expected")
     };
-    assert_eq!(options.key_algorithm, KeyAlgorithm::EcdsaP256);
+    assert_eq!(options.key_algorithm, KeyAlgorithm::EcdsaP384);
     assert!(Args::try_parse_from(["aster-acme", "cert", "issue", "--resume", "web"]).is_ok());
     for args in [
         vec!["--resume", "web", "--key-type", "ecdsa-p256"],
@@ -491,4 +491,35 @@ fn missing_issue_inputs_defer_to_completion_and_resume_cannot_override_method() 
     assert!(
         Args::try_parse_from(["aster-acme", "cert", "renew", "web", "-c", "manual_dns"]).is_err()
     );
+}
+
+#[test]
+fn keep_counts_issued_versions_and_only_applies_to_history() {
+    let parse = |args: &[&str]| {
+        Args::try_parse_from(
+            ["aster-acme", "cert", "remove", "web"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+    };
+    for (args, expected) in [
+        (["--history"].as_slice(), 1),
+        (&["--history", "--keep", "3"], 3),
+    ] {
+        let Command::Cert {
+            command: CertCommand::Remove { keep, .. },
+        } = parse(args).unwrap().command
+        else {
+            panic!("expected cert remove")
+        };
+        assert_eq!(keep.get(), expected);
+    }
+    for args in [
+        ["--history", "--keep", "0"].as_slice(),
+        &["--keep", "3"],
+        &["--all", "--keep", "3"],
+        &["--failed", "--keep", "3"],
+    ] {
+        assert!(parse(args).is_err(), "{args:?}");
+    }
 }

@@ -323,7 +323,12 @@ async fn unknown_deployments_and_an_absent_in_use_are_not_found_where_they_were_
     let error = store_error(
         fixture
             .store
-            .prepare_removal(&record.name, removal::RemovalScope::History)
+            .prepare_removal(
+                &record.name,
+                removal::RemovalScope::History {
+                    keep: NonZeroUsize::MIN,
+                },
+            )
             .await
             .err(),
     );

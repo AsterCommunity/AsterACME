@@ -7,19 +7,19 @@ use crate::commands::cert::validation::ValidationMethod;
 use aster_acme::storage::account::KeyAccess;
 use aster_acme::storage::query::IssueQuery;
 
-struct LocalFixture {
+pub(crate) struct LocalFixture {
     _temp: tempfile::TempDir,
-    settings: CliSettings,
-    store: CliIssueStore,
+    pub(crate) settings: CliSettings,
+    pub(crate) store: CliIssueStore,
     account: aster_acme::account::AccountRecord,
     run: crate::commands::cert::execute::RunInput,
-    cli: crate::common::context::CommandContext,
+    pub(crate) cli: crate::common::context::CommandContext,
 }
 
 impl LocalFixture {
     /// A registered account at an unreachable CA: any transaction that needs
     /// the network fails at discovery.
-    async fn create() -> Self {
+    pub(crate) async fn create() -> Self {
         Self::with_ca("https://127.0.0.1:1", 1).await
     }
 
@@ -77,7 +77,6 @@ impl LocalFixture {
             crypto::key_algorithm::KeyAlgorithm,
             issuance::{CertificateName, IssueRequest},
         };
-        use rcgen::{CertificateParams, Issuer, KeyPair};
         let request = IssueRequest {
             chain_selection: None,
             challenge: aster_acme::challenge::ChallengeKind::Dns01,
@@ -92,29 +91,39 @@ impl LocalFixture {
             account_name: "default".into(),
         };
         let session = self.store.create(&request, &self.account).await.unwrap();
-        let mut record = session.generation().await.unwrap().record;
         if complete {
-            let folder = self
-                .settings
-                .data_dir
-                .join("certs")
-                .join(name)
-                .join(record.generation_name());
-            let bytes =
-                zeroize::Zeroizing::new(std::fs::read(folder.join("private-key.pk8")).unwrap());
-            let key = KeyPair::try_from(bytes.as_slice()).unwrap();
-            let issuer = Issuer::new(
-                CertificateParams::new(Vec::<String>::new()).unwrap(),
-                KeyPair::generate().unwrap(),
-            );
-            let mut params = CertificateParams::new(vec!["example.com".to_owned()]).unwrap();
-            params.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
-            params.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(89);
-            let leaf = params.signed_by(&key, &issuer).unwrap().pem();
-            record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
-            record = session.complete(&record, leaf.as_bytes()).await.unwrap();
+            self.issue(session.as_ref()).await
+        } else {
+            session.generation().await.unwrap().record
         }
-        record
+    }
+
+    /// Issue the session's fixed key with a local leaf and promote it to `in_use`.
+    async fn issue(
+        &self,
+        session: &dyn aster_acme::storage::issuance::IssueSession,
+    ) -> IssueRecord {
+        use rcgen::{CertificateParams, Issuer, KeyPair};
+        let mut record = session.generation().await.unwrap().record;
+        let key = self
+            .settings
+            .data_dir
+            .join("certs")
+            .join(record.name.as_str())
+            .join(record.generation_name())
+            .join("private-key.pk8");
+        let bytes = zeroize::Zeroizing::new(std::fs::read(key).unwrap());
+        let key = KeyPair::try_from(bytes.as_slice()).unwrap();
+        let issuer = Issuer::new(
+            CertificateParams::new(Vec::<String>::new()).unwrap(),
+            KeyPair::generate().unwrap(),
+        );
+        let mut params = CertificateParams::new(vec!["example.com".to_owned()]).unwrap();
+        params.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
+        params.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(89);
+        let leaf = params.signed_by(&key, &issuer).unwrap().pem();
+        record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+        session.complete(&record, leaf.as_bytes()).await.unwrap()
     }
 }
 
@@ -552,35 +561,11 @@ impl LocalFixture {
             account_name: "default".into(),
         };
         let session = self.store.create(&req, &self.account).await.unwrap();
-        let mut record = session.generation().await.unwrap().record;
         if complete {
-            use rcgen::{CertificateParams, Issuer, KeyPair};
-            let folder = self
-                .settings
-                .data_dir
-                .join("certs")
-                .join(name)
-                .join(record.generation_name());
-            let key =
-                zeroize::Zeroizing::new(std::fs::read(folder.join("private-key.pk8")).unwrap());
-            let key = KeyPair::try_from(key.as_slice()).unwrap();
-            let issuer = Issuer::new(
-                CertificateParams::new(Vec::<String>::new()).unwrap(),
-                KeyPair::generate().unwrap(),
-            );
-            let mut params = CertificateParams::new(vec!["example.com".to_owned()]).unwrap();
-            params.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
-            params.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(89);
-            record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
-            return session
-                .complete(
-                    &record,
-                    params.signed_by(&key, &issuer).unwrap().pem().as_bytes(),
-                )
-                .await
-                .unwrap();
+            self.issue(session.as_ref()).await
+        } else {
+            session.generation().await.unwrap().record
         }
-        record
     }
 }
 
@@ -610,6 +595,11 @@ impl LocalFixture {
 
     /// `daemon run-once` over this data directory; returns its renewal stage.
     async fn daemon_run_once(&self) -> RenewalBatch {
+        self.daemon_cycle().await.renewals
+    }
+
+    /// `daemon run-once` over this data directory.
+    async fn daemon_cycle(&self) -> crate::commands::daemon::DaemonReport {
         let args = crate::commands::daemon::RunOnceArgs {
             local: crate::common::args::LocalArgs {
                 data_dir: Some(self.settings.data_dir.clone()),
@@ -633,7 +623,7 @@ impl LocalFixture {
         else {
             panic!("run-once must return a completed cycle");
         };
-        report.renewals
+        report
     }
 
     /// `cert renew ARGS` through the parsed command entry.
@@ -662,5 +652,7 @@ impl LocalFixture {
 }
 
 mod batch;
+pub(crate) mod cleanup;
 mod inspection;
+mod key_change;
 mod provider_registry;

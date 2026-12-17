@@ -2,7 +2,7 @@
 
 use crate::common::error::CliResult;
 use serde::Deserialize;
-use std::{path::PathBuf, time::Duration};
+use std::{num::NonZeroUsize, path::PathBuf, time::Duration};
 use toml_edit::{DocumentMut, Item, Table, value};
 
 /// Build an editable TOML document without persisting secrets or blanket terms consent.
@@ -52,6 +52,11 @@ fn template() -> DocumentMut {
             "daemon_interval",
             value(60),
             "\n# Delay between resident daemon maintenance cycles in seconds (1-86400).\n",
+        ),
+        (
+            "keep_generations",
+            value(5),
+            "\n# Issued versions the daemon keeps per certificate, counting the one in use (0-1024); 0 disables cleanup.\n",
         ),
         (
             "contact",
@@ -143,6 +148,13 @@ fn parse(text: &str) -> CliResult<Config> {
         .is_some_and(|value| !(1..=86400).contains(&value))
     {
         return Err("Configuration daemon_interval must be between 1 and 86400 seconds.".into());
+    }
+    if document
+        .config
+        .keep_generations
+        .is_some_and(|value| value > 1024)
+    {
+        return Err("Configuration keep_generations must be between 0 and 1024.".into());
     }
     if let Some(directory) = &document.config.ca_directory {
         aster_acme_protocol::url::AcmeUrl::new(directory)?;
@@ -251,6 +263,7 @@ pub(crate) struct Config {
     pub(crate) max_polls: Option<u32>,
     pub(crate) poll_interval: Option<u64>,
     pub(crate) daemon_interval: Option<u64>,
+    pub(crate) keep_generations: Option<usize>,
 }
 
 /// Command-line values that override configuration for one invocation; `None`
@@ -278,6 +291,12 @@ pub(crate) struct Limits {
 }
 
 impl Config {
+    /// Issued versions the daemon keeps per certificate, counting the one in
+    /// use; `None` disables automatic cleanup.
+    pub(crate) fn keep_generations(&self) -> Option<NonZeroUsize> {
+        NonZeroUsize::new(self.keep_generations.unwrap_or(5))
+    }
+
     /// The one place where arguments, configuration and defaults combine.
     pub(crate) fn limits(&self, overrides: &LimitOverrides) -> Limits {
         Limits {

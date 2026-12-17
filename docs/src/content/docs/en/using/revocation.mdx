@@ -42,14 +42,19 @@ Revocation **does not delete local files, remove deployed copies, reload service
 ```sh
 aster-acme cert remove example-cert --yes              # pick one application
 aster-acme cert remove example-cert --history --yes    # non-current generations
+aster-acme cert remove example-cert --history --keep 3 # keep the newest 3 issued generations
 aster-acme cert remove example-cert --revoked --yes    # confirmed-revoked generations
 aster-acme cert remove example-cert --all --yes        # everything under this name
 aster-acme cert remove example-cert --operation ID --yes
 ```
 
 - `--history`/`--revoked`/`--all` and `--operation` are mutually exclusive
+- `--keep N` (N ≥ 1) only works with `--history` and keeps the newest N issued generations, counting the current one; without it, `--history` means `--keep 1`. The confirmation lists every generation that will be deleted
+- `--history` always keeps an old generation that is still needed and says why: its revocation is not confirmed by the CA, a deployment refers to it, an unfinished request renews it (unless that request has definitively failed), or its DNS records are not cleaned up
 - Removing the current generation clears the in-use selection without falling back to an older certificate
 - The confirmation dialog states clearly that keys have no backup and removal is unrecoverable
 - Failed-application cleanup uses `--failed` (see [Issuance and Recovery](/en/using/issuance/)) and is a separate scope from issued generations
+
+The daemon cleans up by the same rules; see [Automatic cleanup](/en/admin/daemon/#automatic-cleanup-of-old-generations).
 
 With multiple candidates the terminal asks; scripts must pass `--operation` or an explicit scope flag — `--yes` never guesses targets.

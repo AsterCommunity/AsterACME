@@ -10,6 +10,7 @@ use crate::issuance::{data_dir, entry_data_dir, file_error, io_error, read_priva
 use crate::state_file::FileError;
 use aster_acme::issuance::CertificateName;
 use aster_acme::renewal::admission::{RenewalAdmission, RenewalRequest};
+use aster_acme::renewal::key_history::KeyHistory;
 use aster_acme::storage::issuance::{CertStoreError, RenewalPreparation, StoreFile, StoreLimit};
 use std::path::Path;
 
@@ -77,8 +78,10 @@ impl CliIssueStore {
             ))?;
             removal::ensure_idle(&slot)?;
             let snapshot = RenewalSnapshot::read(&slot, &name)?;
-            let (in_use, admission) =
-                snapshot.admit(&request, &account, time::OffsetDateTime::now_utc())?;
+            let now = time::OffsetDateTime::now_utc();
+            let (in_use, admission) = snapshot.admit(&request, &account, now)?;
+            let keys =
+                |renewing| KeyHistory::new(&in_use.record, snapshot.records(), renewing, now);
             match admission {
                 RenewalAdmission::NotDue => {
                     Ok(RenewalPreparation::NotDue(Box::new(in_use.record.clone())))
@@ -86,26 +89,27 @@ impl CliIssueStore {
                 RenewalAdmission::Resume(child) => {
                     let generation = slot.join(child.generation_name());
                     check_material(&generation, child)?;
-                    Ok(RenewalPreparation::Ready(Box::new(Session::new(
-                        slot,
-                        generation,
-                        lease,
-                        child.clone(),
-                    ))))
+                    Ok(RenewalPreparation::Ready {
+                        keys: keys(child.key_algorithm),
+                        session: Box::new(Session::new(slot, generation, lease, child.clone())),
+                    })
                 }
                 RenewalAdmission::Start => {
                     let renewal_of = predecessor(&slot, &in_use.record)?;
                     let issue =
                         renewal_request(&snapshot.config().cert, request.key_algorithm, &account)?;
                     let existing = snapshot.records().len();
-                    Ok(RenewalPreparation::Ready(Box::new(start_generation(
-                        slot,
-                        lease,
-                        issue,
-                        &account,
-                        Some(renewal_of),
-                        existing,
-                    )?)))
+                    Ok(RenewalPreparation::Ready {
+                        keys: keys(issue.key_algorithm),
+                        session: Box::new(start_generation(
+                            slot,
+                            lease,
+                            issue,
+                            &account,
+                            Some(renewal_of),
+                            existing,
+                        )?),
+                    })
                 }
             }
         })

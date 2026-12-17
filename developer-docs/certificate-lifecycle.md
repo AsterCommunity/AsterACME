@@ -90,7 +90,7 @@ aster-acme cert revoke --operation <FULL-ID> --yes --json
 ## 本地删除
 
 - cert remove [NAME]：选择一个申请及其产物；多候选时交互选择，脚本显式 --operation ID，--yes 不猜目标。
-- cert remove NAME --history：删除非 in_use 的已签发版本，保留 in_use 和未完成申请；没有一致的 in_use 时拒绝，不猜应保留哪个。
+- cert remove NAME --history [--keep N]：保留最近 N 个已签发版本（按创建时间，in_use 始终计入，缺省 N=1），删除更旧的；未完成申请不占名额也不删除；没有一致的 in_use 时拒绝，不猜应保留哪个。以下旧版本始终保留，预览和结果逐个说明原因（JSON 的 `retained`）：吊销 pending（`revocation_unconfirmed`）、部署检查点的 generation/pending_generation 引用（`deployment`）、未完成申请的 renewal_of 引用（`unfinished_renewal`；有终态失败证据的申请，即 --failed 会删除的那类，既不能恢复也不能晋升，不再保护前任；可恢复与结果未知的仍保护）、DNS provider 记录未清理（`dns_cleanup`，journal 是唯一的清理依据）。已确认吊销的旧版本按普通版本处理。
 - cert remove NAME --revoked：只删除保存了 CA 吊销确认的版本；pending 不是 revoked。若匹配 in_use，会在确认中说明清空 in_use。
 - cert remove NAME --all：明确删除该名称下全部申请、版本和密钥。
 
@@ -98,7 +98,13 @@ aster-acme cert revoke --operation <FULL-ID> --yes --json
 
 确认显示范围、名称、数量、目录，单次删除还显示申请 ID/时间/域名；明确提醒不会吊销 CA 证书、清理 DNS 或撤回已部署副本，且密钥无备份不可恢复。无需账户存在或加载账户密钥，不发网络请求。JSON 包含 scope、operation_ids、in_use_removed 和 ca_request_performed=false，描述本次操作，不推断远端证书状态。
 
-准备与确认期间持有根目录 .locks/certificates/<name>.lock，预检托管文件、目录和 in_use/临时链接的 no-follow、权限、owner 和硬链接边界；不解码私钥。用户额外文件/目录/链接保留原位，外置锁 inode 始终保留。阻塞清理保留租约至结束；先落盘 .removing 标记，中断后阻止新建复用残留；成功后移除标记。没有额外内容的版本目录会删除，无额外内容时名称目录也删除；锁载体只留在根目录 .locks。
+准备与确认期间持有根目录 .locks/certificates/<name>.lock，预检托管文件、目录和 in_use/临时链接的 no-follow、权限、owner 和硬链接边界；不解码私钥。用户额外文件/目录/链接保留原位，外置锁 inode 始终保留。阻塞清理保留租约至结束；先落盘 .removing 标记，中断后阻止新建复用残留；成功后移除标记。--history 例外：它与 daemon 自动清理共用一条路径，不使用 .removing，也不逐文件预检；删除只针对版本目录内的托管文件名，不跟随链接，删不掉的在删除时报告。没有额外内容的版本目录会删除，无额外内容时名称目录也删除；锁载体只留在根目录 .locks。
+
+### 旧版本清理
+
+`cert remove --history` 与 daemon 由同一个存储函数选择版本（`RemovalScope::History { keep }`）。删除分两步：先把每个版本目录原子改名到证书目录下的 `.removed/`，再逐个删除其中的托管文件。改名后该版本不再属于证书：所有扫描只认证书目录的直接子目录中含 operation.toml 的目录。中断后的残留不阻止证书租约、续期或发布，由下一次历史清理删完；`--all` 在打 .removing 标记、删除 cert.toml 之前先删完它们，这一步失败时其余内容未动，可直接重跑；某个版本改名失败或残留删不掉都不影响其他版本，错误给出路径。原子写入中断留下的临时文件（`.<文件名>.<随机值>.tmp`）一并删除。证书没有 in_use 时不选择任何版本，但仍会删完残留。含用户文件的目录在托管文件删除后改名回原位。
+
+daemon 在一轮的续期和部署都结束后重新取得证书租约再清理，因此新版本部署成功后旧版本不再被检查点引用。`run-once` 每次覆盖全部证书；常驻 daemon 第一个成功的周期覆盖全部证书，之后只覆盖本轮晋升了新版本的证书，以及上一轮记为 busy 或 failed 的证书。没有 in_use 的证书跳过；租约被占用记为 busy；失败记为 failed。三者都不影响续期结果、退避和周期状态。
 
 account show 的核验输出统一为 CA query: account refreshed / not performed (local data only)，JSON 为 ca_query.account_refreshed。证书查询范围为 order_refreshed/authorizations_refreshed，吊销依据单列 saved CA response，不将整条记录笼统标为 verified。
 
@@ -106,7 +112,7 @@ account show 的核验输出统一为 CA query: account refreshed / not performe
 
 RFC 8555 §7.4 没有封闭的证书公钥算法列表；CSR 表达公钥及自签名，CA 决定接受范围。§6.2 的 ES256 必须支持/Ed25519 建议支持针对账户 JWS，不约束证书公钥，也不决定 CA 证书签名算法。
 
-公共 KeyAlgorithm 定义八个真实可生成选项：ecdsa-p256（默认）、ecdsa-p384、ecdsa-p521、ed25519、rsa-2048、rsa-3072、rsa-4096、rsa-8192。CLI `cert issue -k/--key-type` 直接从该枚举产生可选值，不复制第二套算法表，不按 CA 预设过滤。Let’s Encrypt 官方 integration guide 当前列出 P-256/P-384 和 RSA 2048/3072/4096；其他选项可用于接受它们的自定义 CA，拒绝时保留实际 badCSR 等错误，不自动换算法重下单。
+公共 KeyAlgorithm 定义八个真实可生成选项：ecdsa-p256（账户默认）、ecdsa-p384（新签发证书默认）、ecdsa-p521、ed25519、rsa-2048、rsa-3072、rsa-4096、rsa-8192。CLI `cert issue -k/--key-type` 直接从该枚举产生可选值，不复制第二套算法表，不按 CA 预设过滤。Let’s Encrypt 官方 integration guide 当前列出 P-256/P-384 和 RSA 2048/3072/4096；其他选项可用于接受它们的自定义 CA，拒绝时保留实际 badCSR 等错误，不自动换算法重下单。
 
 ECDSA CSR 分别用 SHA-256/384/512，RSA CSR 用 PKCS#1 SHA-256，Ed25519 用原算法。全部由现有 AWS-LC/rcgen 后端生成，无 OpenSSL 或新密码学依赖；RSA 8192 通过 AWS-LC 标准 PKCS#8 接入 rcgen，耗时可能较长。账户与证书的选择相互独立，共用 crypto::key_algorithm::KeyAlgorithm。
 

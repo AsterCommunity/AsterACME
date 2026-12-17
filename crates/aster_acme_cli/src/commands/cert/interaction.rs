@@ -131,26 +131,20 @@ pub(super) async fn complete(
     if args.resume.is_some() {
         return Ok(());
     }
+    // With and without a terminal, before anything is asked.
+    if let Some(method) = args.challenge {
+        reject_foreign_options(args, method)?;
+    }
     if !interactive {
         let method = args.challenge.ok_or("Specify -c/--challenge <METHOD>; validation selection is interactive only on a terminal.")?;
         if args.domain.is_empty() && args.ip.is_empty() {
             return Err("Specify -d/--domain <DOMAIN> or --ip <ADDRESS> (repeat for SANs), or --resume <CERTIFICATE>.".into());
         }
         if method == ValidationMethod::DnsProvider {
-            if args.webroot.is_some() || args.listen_address.is_some() {
-                return Err(
-                    "DNS provider validation does not use --webroot or --listen-address.".into(),
-                );
-            }
             crate::commands::cert::validation::provider::provider_configuration(
                 args.provider.as_deref(),
             )?;
         } else {
-            if args.provider.is_some() || !args.dns_targets.is_empty() {
-                return Err(
-                    "--provider and --dns-target are only valid with -c dns_provider.".into(),
-                );
-            }
             configuration(method, args.webroot.as_deref(), args.listen_address)?;
         }
         validate_identifiers(args, method)?;
@@ -204,8 +198,6 @@ pub(super) async fn complete(
         crate::commands::cert::validation::provider::provider_configuration(
             args.provider.as_deref(),
         )?;
-    } else if args.provider.is_some() || !args.dns_targets.is_empty() {
-        return Err("--provider and --dns-target are only valid with -c dns_provider.".into());
     }
     // Reject conflicting explicit options before asking for unrelated missing input.
     if args.webroot.is_some() || args.listen_address.is_some() {
@@ -218,6 +210,22 @@ pub(super) async fn complete(
         )?;
     } else {
         configuration(method, args.webroot.as_deref(), args.listen_address)?;
+    }
+    Ok(())
+}
+
+/// Refuse `dns_provider` with options of other methods, and the reverse.
+/// [`configuration`] refuses conflicts among the other methods. A method chosen
+/// at the prompt cannot conflict: only methods that fit the options are offered.
+fn reject_foreign_options(args: &IssueArgs, method: ValidationMethod) -> CliResult<()> {
+    if method == ValidationMethod::DnsProvider {
+        if args.webroot.is_some() || args.listen_address.is_some() {
+            return Err(
+                "DNS provider validation does not use --webroot or --listen-address.".into(),
+            );
+        }
+    } else if args.provider.is_some() || !args.dns_targets.is_empty() {
+        return Err("--provider and --dns-target are only valid with -c dns_provider.".into());
     }
     Ok(())
 }

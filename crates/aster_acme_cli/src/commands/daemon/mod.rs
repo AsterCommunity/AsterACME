@@ -1,4 +1,5 @@
 //! Host adapter for finite and resident, noninteractive maintenance cycles.
+use crate::commands::daemon::cleanup::{CleanupEntry, CleanupScope};
 use crate::config::LimitOverrides;
 use crate::{
     commands::cert::execute::RunInput,
@@ -18,6 +19,7 @@ use aster_acme_cli_storage::issuance::CliIssueStore;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+pub(crate) mod cleanup;
 pub(crate) mod render;
 mod resident;
 
@@ -32,7 +34,7 @@ Scheduling (cron example, every 15 minutes):
   */15 * * * * /absolute/path/to/aster-acme daemon run-once --data-dir /absolute/path/to/state
 
 Use absolute paths and the same --data-dir as issue/renew. Quote paths containing spaces.
-Refreshes ARI advice, renews due webroot/standalone/tls_alpn/dns_persist/dns_provider certificates, retries due known deployment failures, and runs configured deployments. Manual validation is skipped. Uncertain ACME submissions and reloads are never replayed automatically. Commands do not install cron jobs or system services.";
+Refreshes ARI advice, renews due webroot/standalone/tls_alpn/dns_persist/dns_provider certificates, retries due known deployment failures, and runs configured deployments. Then deletes issued certificate versions older than the newest config keep_generations (default 5, 0 disables). Manual validation is skipped. Uncertain ACME submissions and reloads are never replayed automatically. Commands do not install cron jobs or system services.";
 
 #[derive(clap::Subcommand)]
 #[command(after_help = SCHEDULING_HELP)]
@@ -100,6 +102,7 @@ pub(crate) struct DaemonReport {
     pub(crate) renewals: crate::commands::cert::report::RenewalBatch,
     pub(crate) deployment_retries: Vec<crate::commands::cert::report::DeploymentReport>,
     pub(crate) deployment_cancelled: bool,
+    pub(crate) cleanup: Vec<CleanupEntry>,
     pub(crate) data_dir: std::path::PathBuf,
 }
 
@@ -131,7 +134,15 @@ async fn execute_once(args: RunOnceArgs, cli: &CommandContext) -> CliResult<Daem
     let store = CliIssueStore::new(settings.data_dir.clone());
     let cancellation = CancellationToken::new();
     let _signal = InterruptGuard::daemon(cancellation.clone());
-    execute_cycle(&args, &settings, &store, cli, &cancellation).await
+    execute_cycle(
+        &args,
+        &settings,
+        &store,
+        cli,
+        &cancellation,
+        &CleanupScope::All,
+    )
+    .await
 }
 
 async fn execute_cycle(
@@ -140,6 +151,7 @@ async fn execute_cycle(
     store: &CliIssueStore,
     cli: &CommandContext,
     cancellation: &CancellationToken,
+    cleanup: &CleanupScope,
 ) -> CliResult<DaemonReport> {
     let options = args.options(settings)?;
     let renewal_run = args.input();
@@ -159,17 +171,29 @@ async fn execute_cycle(
         &tasks,
     )
     .await?;
+    let renewals = match cycle.renewals {
+        maintenance::Stage::Completed(report) => report,
+        maintenance::Stage::NotRun => crate::commands::cert::report::RenewalBatch::cancelled(),
+    };
+    // Deployments have moved on to the new version by now, so the version they
+    // replaced is no longer in use by them.
+    let cleanup = cleanup::run(
+        store,
+        cleanup,
+        renewals.promoted(),
+        settings.config.keep_generations(),
+        cancellation,
+    )
+    .await;
     Ok(DaemonReport {
         ari: cycle.ari,
-        renewals: match cycle.renewals {
-            maintenance::Stage::Completed(report) => report,
-            maintenance::Stage::NotRun => crate::commands::cert::report::RenewalBatch::cancelled(),
-        },
+        renewals,
         deployment_retries: match cycle.deployments {
             maintenance::Stage::Completed(reports) => reports,
             maintenance::Stage::NotRun => Vec::new(),
         },
         deployment_cancelled: cancellation.is_cancelled(),
+        cleanup,
         data_dir: settings.data_dir.clone(),
     })
 }

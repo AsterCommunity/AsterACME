@@ -326,7 +326,12 @@ async fn preview_query_selects_exactly_what_prepared_removal_deletes() {
     session.save(&failed).await.unwrap();
     drop(session);
     for (scope, expected) in [
-        (RemovalScope::History, vec![history.operation_id.clone()]),
+        (
+            RemovalScope::History {
+                keep: NonZeroUsize::MIN,
+            },
+            vec![history.operation_id.clone()],
+        ),
         (RemovalScope::Failed, vec![failed.operation_id.clone()]),
         (
             RemovalScope::Operation(current.operation_id.clone()),

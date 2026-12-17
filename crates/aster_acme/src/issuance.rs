@@ -30,7 +30,9 @@ pub use error::{
 pub use generation::{Generation, Selection};
 pub use record::{DefinitionIdentity, GenerationIdentity, IssueRecord};
 pub use request::{CertificateName, IssueRequest};
-pub use retry::{PollWaitSource, RenewalPredecessor, RenewalRetryState, RequestFailure};
+pub use retry::{
+    NotResumable, PollWaitSource, RenewalPredecessor, RenewalRetryState, RequestFailure,
+};
 pub use validation::AuthorizationRecord;
 
 /// One invocation's controls; deadlines are monotonic and never persisted as Instants.

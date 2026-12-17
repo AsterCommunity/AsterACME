@@ -5,7 +5,8 @@ use x509_parser::prelude::FromDer as _;
 
 aster_forge_macros::str_enum! {
     /// Algorithms this client can generate. Each CA decides which account JWS and CSR keys it accepts.
-    /// The value is the stable configuration and CLI spelling.
+    /// The value is the stable configuration and CLI spelling. The default is the one for
+    /// account keys; a certificate request always states its algorithm.
     #[derive(Default)]
     pub enum KeyAlgorithm {
         /// ECDSA P-256 with SHA-256 CSR signatures.

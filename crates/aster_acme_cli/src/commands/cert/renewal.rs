@@ -422,4 +422,4 @@ async fn preview_account(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

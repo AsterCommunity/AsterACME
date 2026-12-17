@@ -321,6 +321,7 @@ fn local_deletion_output_does_not_assert_a_remote_certificate_status() {
             "example.com",
             &aster_acme_cli_storage::issuance::removal::RemovalScope::All,
             &["a".into(), "b".into(), "c".into()],
+            &[],
             true,
             crate::common::session::Format::plain(true),
         )
@@ -335,6 +336,7 @@ fn local_deletion_output_does_not_assert_a_remote_certificate_status() {
         "example.com",
         &aster_acme_cli_storage::issuance::removal::RemovalScope::All,
         &["a".into(), "b".into(), "c".into()],
+        &[],
         true,
         crate::common::session::Format::plain(false),
     )

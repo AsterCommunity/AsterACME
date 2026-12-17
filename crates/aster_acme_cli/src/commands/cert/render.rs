@@ -51,8 +51,9 @@ pub(crate) fn render(
             name,
             scope,
             ids,
+            retained,
             in_use_removed,
-        } => removed(name, scope, ids, *in_use_removed, format),
+        } => removed(name, scope, ids, retained, *in_use_removed, format),
         CertificateReport::Deployment(report) => deployment_report(report, format),
         CertificateReport::DeploymentDetails { name, binding } => {
             deployment::details(name, binding, format)

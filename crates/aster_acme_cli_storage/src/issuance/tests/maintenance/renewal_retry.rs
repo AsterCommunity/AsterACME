@@ -14,7 +14,7 @@ async fn cross_process_renewal_retry_child() {
     let in_use = std::env::var("ASTER_ACME_RETRY_IN_USE").unwrap();
     match std::env::var("ASTER_ACME_RETRY_ROLE").as_deref() {
         Ok("daemon") => {
-            let RenewalPreparation::Ready(session) = store
+            let RenewalPreparation::Ready { session, .. } = store
                 .renew(&name, &renewal(&in_use, false, None), &account)
                 .await
                 .unwrap()
@@ -147,7 +147,9 @@ async fn renewal_failure_backoff_persists_on_predecessor_and_admin_now_only_bypa
     current.renewal.as_mut().unwrap().renew_at = now - time::Duration::seconds(1);
     save(&f, &current).await;
 
-    let RenewalPreparation::Ready(attempt) = f
+    let RenewalPreparation::Ready {
+        session: attempt, ..
+    } = f
         .store
         .renew(
             &current.name,
@@ -206,7 +208,9 @@ async fn renewal_failure_backoff_persists_on_predecessor_and_admin_now_only_bypa
         .await
         .unwrap();
     assert!(matches!(normal, RenewalPreparation::NotDue(_)));
-    let RenewalPreparation::Ready(manual) = f
+    let RenewalPreparation::Ready {
+        session: manual, ..
+    } = f
         .store
         .renew(
             &current.name,
@@ -241,7 +245,9 @@ async fn ca_retry_after_is_not_bypassed_by_manual_now() {
     current.renewal.as_mut().unwrap().renew_at =
         OffsetDateTime::now_utc() - time::Duration::seconds(1);
     save(&f, &current).await;
-    let RenewalPreparation::Ready(attempt) = f
+    let RenewalPreparation::Ready {
+        session: attempt, ..
+    } = f
         .store
         .renew(
             &current.name,
@@ -294,7 +300,7 @@ async fn ca_retry_after_is_not_bypassed_by_manual_now() {
             )
             .await
             .unwrap(),
-        RenewalPreparation::Ready(_)
+        RenewalPreparation::Ready { .. }
     ));
 }
 
@@ -304,7 +310,9 @@ async fn uncertain_new_order_outcome_blocks_automatic_and_manual_new_attempts() 
     let mut current = completed(&f, "retry-blocked").await;
     current.renewal.as_mut().unwrap().renew_at = OffsetDateTime::now_utc();
     save(&f, &current).await;
-    let RenewalPreparation::Ready(attempt) = f
+    let RenewalPreparation::Ready {
+        session: attempt, ..
+    } = f
         .store
         .renew(
             &current.name,

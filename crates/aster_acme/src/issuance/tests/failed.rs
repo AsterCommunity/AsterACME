@@ -96,3 +96,52 @@ fn terminal_order_expiry_authorization_and_csr_failures_are_distinct_from_uncert
         assert!(saved.failed_unresumable(now), "{status}");
     }
 }
+
+// Each kind of evidence has its own reason, and a saved failure outranks
+// expiry. Only some of the reasons prove that nothing was issued.
+#[test]
+fn reasons_name_the_evidence_and_only_proof_allows_deletion() {
+    let now = time::OffsetDateTime::parse(
+        "2026-11-13T00:00:00Z",
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    let failure = |status: u16| RequestFailure {
+        status,
+        problem: Some(
+            serde_json::from_value(
+                serde_json::json!({"type": "urn:ietf:params:acme:error:malformed"}),
+            )
+            .unwrap(),
+        ),
+        retry_at: None,
+    };
+    let check = |saved: &IssueRecord, reason: Option<NotResumable>, deletable: bool| {
+        assert_eq!(saved.not_resumable(now), reason);
+        assert_eq!(saved.failed_unresumable(now), deletable, "{reason:?}");
+        assert_eq!(
+            saved.resume_candidate() && !saved.expired(now),
+            reason.is_none()
+        );
+    };
+    let mut saved = record();
+    check(&saved, None, false);
+    saved.order = Some(order("pending"));
+    check(&saved, Some(NotResumable::OrderExpired), true);
+    let mut submitted = saved.clone();
+    submitted.finalize_submitted = aster_acme_core::workflow::SubmissionState::Submitted;
+    check(&submitted, Some(NotResumable::OrderExpired), false);
+    saved.order = Some(order("invalid"));
+    check(&saved, Some(NotResumable::OrderInvalid), true);
+    saved.finalize_rejection = Some(failure(400));
+    check(&saved, Some(NotResumable::CsrRefused), true);
+    for (status, reason, deletable) in [
+        (400, NotResumable::OrderRefused, true),
+        (429, NotResumable::OrderDeferred, false),
+        (500, NotResumable::OrderUncertain, false),
+    ] {
+        let mut saved = record();
+        saved.creation_failure = Some(failure(status));
+        check(&saved, Some(reason), deletable);
+    }
+}

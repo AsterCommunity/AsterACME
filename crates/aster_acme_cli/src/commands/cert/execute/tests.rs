@@ -8,6 +8,7 @@ use crate::commands::cert::progress::Progress;
 use crate::commands::cert::test_support::{RenewNow as _, renewal};
 use crate::common::args::{HttpArgs, LocalArgs};
 use crate::{commands::account::args::AccountArgs, common::context::CliSettings};
+use aster_acme::renewal::key_history::KeyHistory;
 use aster_acme::storage::account::{AccountKeyStore, AccountStore};
 use aster_acme::storage::issuance::IssueStore;
 use aster_acme::storage::query::IssueQuery;
@@ -408,13 +409,12 @@ async fn renewal_material_logs_name_before_ca_for_each_batch_item() {
                 solver_config: serde_json::json!({}),
             };
             let session = store.create(&request, &allocation_account()).await.unwrap();
-            let mut record = session.generation().await.unwrap().record;
-            record.renewal_of = Some(aster_acme::issuance::RenewalPredecessor {
-                retained_validation: Vec::new(),
-                operation_id: "p".repeat(43),
-                certificate_id: None,
-            });
-            report_material(&context, &record, None, &progress).unwrap();
+            let record = session.generation().await.unwrap().record;
+            let keys = KeyHistory {
+                previous: record.key_algorithm,
+                abandoned: None,
+            };
+            report_material(&context, &record, Some(keys), &progress).unwrap();
             progress.observe(&IssueEvent::CertificateSaved { name: record.name });
         }
         assert_eq!(stdout.text(), "");
@@ -497,7 +497,7 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
     initial.complete(&record, chain.as_bytes()).await.unwrap();
     drop(initial);
     // Same algorithm: the label keeps the plain form with no previous suffix.
-    let RenewalPreparation::Ready(same) = store
+    let RenewalPreparation::Ready { session: same, .. } = store
         .renew(
             &record.name,
             &renewal(&record.operation_id, true, None),
@@ -533,7 +533,10 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
     report_material(
         &context,
         &same_record,
-        Some(record.key_algorithm),
+        Some(KeyHistory {
+            previous: record.key_algorithm,
+            abandoned: None,
+        }),
         &Progress::new(output),
     )
     .unwrap();
@@ -541,7 +544,9 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
     assert!(text.contains("Renewing web with ecdsa-p256"), "{text}");
     assert!(!text.contains("previous"), "{text}");
     // A different algorithm shows both the new and the previous choice.
-    let RenewalPreparation::Ready(rekeyed) = store
+    let RenewalPreparation::Ready {
+        session: rekeyed, ..
+    } = store
         .renew(
             &record.name,
             &renewal(
@@ -562,7 +567,10 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
     report_material(
         &context,
         &rekeyed_record,
-        Some(same_record.key_algorithm),
+        Some(KeyHistory {
+            previous: same_record.key_algorithm,
+            abandoned: None,
+        }),
         &Progress::new(output),
     )
     .unwrap();

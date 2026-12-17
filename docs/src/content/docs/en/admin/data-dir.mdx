@@ -43,6 +43,7 @@ Generated on first use. AsterACME edits this file with targeted rewrites (`toml_
 | `max_polls` | `30` | Order polling rounds (1–1000) |
 | `poll_interval` | `5` | Polling interval (seconds, 1–300) |
 | `daemon_interval` | `60` | Resident daemon cycle interval (seconds, 1–86400) |
+| `keep_generations` | `5` | Issued generations the daemon keeps per certificate, counting the current one (0–1024); `0` disables cleanup |
 
 Explicit CLI flags override the configuration; a missing configuration falls back to built-in defaults. The CLI never writes one-off overrides back into the file.
 

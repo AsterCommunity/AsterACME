@@ -1,3 +1,4 @@
+use crate::commands::cert::renewal::tests::{LocalFixture, cleanup::ids};
 use crate::{
     commands::daemon::{
         RunOnceArgs,
@@ -84,6 +85,56 @@ async fn resident_loop_runs_serially_recovers_after_a_failed_cycle_and_stops_aft
     assert_eq!(statistics.cycles, 2);
     assert_eq!(statistics.failed_cycles, 1);
     cli.output.check_health().unwrap();
+}
+
+// The paused clock advances only while every task is idle, so the new versions
+// appear during the wait between the first and the second cycle.
+#[tokio::test(start_paused = true)]
+async fn a_resident_daemon_cleans_up_every_certificate_at_its_start_then_only_what_is_unfinished() {
+    let fixture = LocalFixture::create().await;
+    fixture.configure("keep_generations = 1");
+    let web = fixture.versions("web", 3).await;
+    let broken = fixture.versions("broken", 2).await;
+    let slot = fixture.settings.data_dir.join("certs/broken");
+    let key = |parent: &std::path::Path| {
+        parent
+            .join(broken[0].generation_name())
+            .join("private-key.pk8")
+    };
+    std::fs::remove_file(key(&slot)).unwrap();
+    std::fs::create_dir(key(&slot)).unwrap();
+    let settings = CliSettings::load(Some(&fixture.settings.data_dir))
+        .await
+        .unwrap();
+    let cancellation = CancellationToken::new();
+    let operator = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(fixture.saved(&web[0]).await, ids(&web[2..]));
+        // Out of the certificate, but its files are still there.
+        assert_eq!(fixture.saved(&broken[0]).await, ids(&broken[1..]));
+        let left = slot.join(".removed");
+        std::fs::remove_dir(key(&left)).unwrap();
+        let newer = fixture.issue_more(&web[2], 1).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        cancellation.cancel();
+        newer
+    };
+    let args = run_once_args(&settings.data_dir);
+    let (cycles, newer) = tokio::join!(
+        run_loop(
+            &args,
+            &settings,
+            &fixture.store,
+            Duration::from_secs(1),
+            &fixture.cli,
+            &cancellation,
+        ),
+        operator
+    );
+    assert_eq!(cycles.unwrap().cycles, 2);
+    let expected = [&web[2..], &newer].concat();
+    assert_eq!(fixture.saved(&web[0]).await, ids(&expected));
+    assert!(!slot.join(".removed").exists());
 }
 
 #[tokio::test]
