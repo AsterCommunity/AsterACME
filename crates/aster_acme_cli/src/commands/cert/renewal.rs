@@ -163,6 +163,11 @@ impl Transaction<'_> {
         let cancellation = match &mode {
             RunMode::Single(token) | RunMode::Batch(token) => token.clone(),
         };
+        let request = RenewalRequest {
+            expected_in_use: record.operation_id.clone(),
+            timing: self.renewal.timing(),
+            key_algorithm,
+        };
         let result = transact(
             self.settings.clone(),
             AccountSelection {
@@ -172,11 +177,7 @@ impl Transaction<'_> {
             self.store,
             Start::Renew(crate::commands::cert::execute::RenewStart {
                 name: record.name.clone(),
-                request: RenewalRequest {
-                    expected_in_use: record.operation_id.clone(),
-                    timing: self.renewal.timing(),
-                    key_algorithm,
-                },
+                request: request.clone(),
             }),
             self.run,
             mode,
@@ -191,7 +192,7 @@ impl Transaction<'_> {
             // holding its lease. This compare-and-update covers preparation errors
             // and becomes a no-op if another worker has since changed that state.
             match self.store.record_renewal_preparation_failure(
-                record, self.renewal.timing(), time::OffsetDateTime::now_utc(),
+                record, &request, time::OffsetDateTime::now_utc(),
             ).await {
                 Ok(Some(retry)) => crate::commands::cert::execute::failure::report_renewal_retry(
                     &crate::commands::cert::progress::Progress::new(self.cli.output.clone()), record, &retry,

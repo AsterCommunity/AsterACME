@@ -1,6 +1,6 @@
 //! Renewal eligibility and recovery from saved observations; no clocks, locks or files.
 use crate::crypto::key_algorithm::KeyAlgorithm;
-use crate::issuance::{Generation, IssueError, IssueRecord, RenewalRetryState};
+use crate::issuance::{Generation, IssueError, IssueRecord, RenewalRetryState, RequestFailure};
 use aster_acme_core::renewal::{
     PendingRenewal, RenewalDecision, RenewalTiming, RetryAdmission, renewal_decision,
 };
@@ -25,47 +25,126 @@ impl IssueRecord {
         if self.renewal_of.is_none() || !self.unfinished() {
             return None;
         }
-        let blocked_reason = if self.new_order_intent_saved
-            && self.order_url.is_none()
-            && self.creation_failure.is_none()
-        {
-            Some("newOrder may have been accepted but no Location was saved".into())
-        } else if self.creation_failure.as_ref().is_some_and(uncertain) {
-            Some("newOrder response does not establish whether the CA accepted the order".into())
-        } else {
-            None
-        };
-        let ca_retry_at = [
-            self.creation_failure
-                .as_ref()
-                .and_then(|failure| failure.retry_at),
-            self.finalize_rejection
-                .as_ref()
-                .and_then(|failure| failure.retry_at),
-        ]
-        .into_iter()
-        .flatten()
-        .max()
-        .or_else(|| {
-            (self.poll_wait_source == Some(crate::issuance::PollWaitSource::RetryAfter))
-                .then_some(self.next_poll_at)
-                .flatten()
-        });
+        let evidence = ChildEvidence::classify(self);
         Some(RenewalFailure {
             occurred_at,
-            ca_retry_at,
-            blocked_reason,
+            ca_retry_at: evidence.ca_retry_at(),
+            blocked_reason: evidence
+                .uncertainty
+                .map(|uncertainty| uncertainty.reason().into()),
         })
+    }
+}
+
+/// What a saved unfinished renewal says about the CA side. Admission and the
+/// backoff checkpoint both read it from here, so they cannot drift apart.
+pub(crate) struct ChildEvidence<'a> {
+    /// The CA may have accepted a request whose result was not saved.
+    uncertainty: Option<Uncertainty>,
+    /// Explicit refusal of finalize, with any CA Retry-After.
+    finalize_refusal: Option<&'a RequestFailure>,
+    /// Saved newOrder failure, with any CA Retry-After.
+    creation_failure: Option<&'a RequestFailure>,
+    /// The CA asked to poll the order no earlier than this.
+    poll_retry_at: Option<OffsetDateTime>,
+}
+
+/// Why the CA-side result of an unfinished renewal is unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Uncertainty {
+    /// newOrder intent was saved, but no order Location and no response.
+    NoOrderLocation,
+    /// The saved newOrder response does not show whether the CA accepted it.
+    NewOrderOutcome,
+}
+
+impl Uncertainty {
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::NoOrderLocation => "newOrder may have been accepted but no Location was saved",
+            Self::NewOrderOutcome => {
+                "newOrder response does not establish whether the CA accepted the order"
+            }
+        }
+    }
+}
+
+impl<'a> ChildEvidence<'a> {
+    /// Read the evidence from one saved renewal; no clock is involved.
+    pub(crate) fn classify(child: &'a IssueRecord) -> Self {
+        let uncertainty = match &child.creation_failure {
+            Some(failure) if uncertain(failure) => Some(Uncertainty::NewOrderOutcome),
+            None if child.new_order_intent_saved && child.order_url.is_none() => {
+                Some(Uncertainty::NoOrderLocation)
+            }
+            Some(_) | None => None,
+        };
+        Self {
+            uncertainty,
+            finalize_refusal: child.finalize_rejection.as_ref(),
+            creation_failure: child.creation_failure.as_ref(),
+            poll_retry_at: (child.poll_wait_source
+                == Some(crate::issuance::PollWaitSource::RetryAfter))
+            .then_some(child.next_poll_at)
+            .flatten(),
+        }
+    }
+
+    /// Whether this renewal stops both resuming and starting over at `now`.
+    /// Only refusals and unknown results block; a poll Retry-After does not,
+    /// because resuming waits for it anyway.
+    pub(crate) fn barrier(&self, now: OffsetDateTime) -> Option<IssueError> {
+        if let Some(refusal) = self.finalize_refusal
+            && refusal.retry_at.is_some_and(|at| at > now)
+        {
+            return Some(refusal.error());
+        }
+        match self.uncertainty {
+            Some(Uncertainty::NewOrderOutcome) => {
+                return Some(IssueError::MutationUncertain(
+                    "previous newOrder outcome is unconfirmed",
+                ));
+            }
+            Some(Uncertainty::NoOrderLocation) => return Some(IssueError::CreationUncertain),
+            None => {}
+        }
+        self.creation_failure
+            .filter(|failure| failure.retry_at.is_some_and(|at| at > now))
+            .map(RequestFailure::error)
+    }
+
+    /// The CA deadline the backoff checkpoint keeps: the later refusal
+    /// Retry-After, or the poll Retry-After when nothing was refused.
+    pub(crate) fn ca_retry_at(&self) -> Option<OffsetDateTime> {
+        [self.creation_failure, self.finalize_refusal]
+            .into_iter()
+            .flatten()
+            .filter_map(|failure| failure.retry_at)
+            .max()
+            .or(self.poll_retry_at)
     }
 }
 
 /// Whether a saved newOrder failure leaves the CA-side result unknown; rejected
 /// and deferred responses only impose their Retry-After deadline.
-fn uncertain(failure: &crate::issuance::RequestFailure) -> bool {
+fn uncertain(failure: &RequestFailure) -> bool {
     use crate::transport::ResponseClass;
     match failure.outcome() {
         ResponseClass::Rejected | ResponseClass::Deferred => false,
         ResponseClass::Accepted | ResponseClass::Unknown => true,
+    }
+}
+
+/// A different explicit algorithm is an early request like `RenewalTiming::Now`.
+/// Admission and the backoff checkpoint both decide timing here.
+pub(crate) fn effective_timing(
+    current: &IssueRecord,
+    timing: RenewalTiming,
+    key_algorithm: Option<KeyAlgorithm>,
+) -> RenewalTiming {
+    match key_algorithm {
+        Some(requested) if requested != current.key_algorithm => RenewalTiming::Now,
+        Some(_) | None => timing,
     }
 }
 
@@ -153,11 +232,7 @@ pub fn evaluate<'a>(
     if !current.in_use() || (record.unfinished() && !current.publication_recovery_pending()) {
         return Err(AdmissionError::NotInUse.into());
     }
-    let timing = if key_algorithm.is_some_and(|requested| requested != record.key_algorithm) {
-        RenewalTiming::Now
-    } else {
-        timing
-    };
+    let timing = effective_timing(record, timing, key_algorithm);
     if let Some(retry) = &record.renewal_retry {
         match retry.admission(now, timing) {
             RetryAdmission::Uncertain => {
@@ -206,24 +281,11 @@ pub fn evaluate<'a>(
     }
     // A child that may already have reached the CA blocks both resuming and
     // starting over until its outcome or deadline is known.
-    for child in &children {
-        if let Some(response) = &child.finalize_rejection
-            && response.retry_at.is_some_and(|at| at > now)
-        {
-            return Err(response.error());
-        }
-        if let Some(response) = &child.creation_failure {
-            if uncertain(response) {
-                return Err(IssueError::MutationUncertain(
-                    "previous newOrder outcome is unconfirmed",
-                ));
-            }
-            if response.retry_at.is_some_and(|at| at > now) {
-                return Err(response.error());
-            }
-        } else if child.new_order_intent_saved && child.order_url.is_none() {
-            return Err(IssueError::CreationUncertain);
-        }
+    if let Some(barrier) = children
+        .iter()
+        .find_map(|child| ChildEvidence::classify(child).barrier(now))
+    {
+        return Err(barrier);
     }
     if pending.next().is_some() {
         return Err(AdmissionError::Ambiguous.into());
@@ -243,19 +305,21 @@ pub fn evaluate<'a>(
     Ok(RenewalAdmission::Resume(child))
 }
 
-/// Calculate a retry checkpoint for one admitted preparation failure.
+/// Calculate a retry checkpoint for one admitted preparation failure, with the
+/// same effective timing as admission (a key change is an early request).
 /// Identity and previous-checkpoint comparisons remain the adapter's atomic write condition.
 #[must_use]
 pub fn preparation_failure(
     current: &IssueRecord,
-    timing: RenewalTiming,
+    request: &RenewalRequest,
     now: OffsetDateTime,
 ) -> Option<RenewalRetryState> {
+    let timing = effective_timing(current, request.timing, request.key_algorithm);
     if !current.deployment_eligible()
-        || current
-            .renewal
-            .as_ref()
-            .is_none_or(|plan| timing == RenewalTiming::Scheduled && plan.renew_at > now)
+        || current.renewal.as_ref().is_none_or(|plan| match timing {
+            RenewalTiming::Scheduled => plan.renew_at > now,
+            RenewalTiming::Now => false,
+        })
         || current
             .renewal_retry
             .as_ref()
@@ -283,8 +347,10 @@ pub enum AttemptOutcome {
 
 impl IssueError {
     /// Whether this failure of a renewal attempt counts toward its backoff.
-    /// Cancellation, lease contention and a refused key-type change happen
-    /// before any material or CA request and never delay the certificate.
+    /// Cancellation, lease contention and a refused key-type change are not
+    /// counted: the caller corrects or retries them without delay. Every other
+    /// failure, including the other admission refusals, counts once. This is
+    /// the set the CLI used before the library owned the decision.
     #[must_use]
     pub const fn attempt_outcome(&self) -> AttemptOutcome {
         match self {

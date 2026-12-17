@@ -76,7 +76,10 @@ fn read_identity(
     if query.in_use == Some(true) && config.cert.in_use.is_none() {
         return Ok(Vec::new());
     }
+    // Renewal due-ness depends on the certificate's unfinished renewals, so a
+    // due query reads every generation instead of pruning to one directory.
     let operation = match query.view {
+        _ if query.renewal_due_at.is_some() => None,
         IssueView::All => query.operation_id.as_deref().or_else(|| {
             if query.in_use == Some(true) {
                 config.cert.in_use.as_deref()
@@ -133,11 +136,15 @@ fn read_identity(
             StoreEntry::InUse,
         )));
     }
+    let records = versions
+        .iter()
+        .map(|version| version.record.clone())
+        .collect::<Vec<_>>();
     Ok(query
         .view
         .project(versions)?
         .into_iter()
-        .filter(|version| query.matches(version))
+        .filter(|version| query.matches(version, &records))
         .collect())
 }
 

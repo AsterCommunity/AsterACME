@@ -14,13 +14,14 @@ impl CliIssueStore {
     pub async fn record_renewal_preparation_failure(
         &self,
         snapshot: &IssueRecord,
-        timing: aster_acme_core::renewal::RenewalTiming,
+        request: &aster_acme::renewal::admission::RenewalRequest,
         now: time::OffsetDateTime,
     ) -> Result<Option<RenewalRetryState>, IssueError> {
         let lease = self.lease(&snapshot.name).await?;
         let slot = self.slot(&snapshot.name);
         let root = self.root.join("certs");
         let snapshot = snapshot.clone();
+        let request = request.clone();
         tokio::task::spawn_blocking(move || {
             let _lease = lease;
             let Some(mut current) = query::read(
@@ -43,7 +44,7 @@ impl CliIssueStore {
                 return Ok(None);
             }
             let Some(state) =
-                aster_acme::renewal::admission::preparation_failure(&current, timing, now)
+                aster_acme::renewal::admission::preparation_failure(&current, &request, now)
             else {
                 return Ok(None);
             };

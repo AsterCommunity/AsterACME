@@ -761,9 +761,10 @@ fn renewal_due_requires_current_complete_unrevoked_and_instant_boundary() {
     due.not_after = now + time::Duration::days(1);
     due.renew_at = now;
     record.renewal = Some(due);
-    assert!(renewal_due(&in_use(record.clone()), now));
+    assert!(renewal_due(&in_use(record.clone()), &[], now));
     assert!(!renewal_due(
         &in_use(record.clone()),
+        &[],
         now - time::Duration::nanoseconds(1)
     ));
     let retry_at = now + time::Duration::seconds(60);
@@ -775,46 +776,49 @@ fn renewal_due_requires_current_complete_unrevoked_and_instant_boundary() {
     });
     assert!(!renewal_due(
         &in_use(record.clone()),
+        &[],
         retry_at - time::Duration::nanoseconds(1)
     ));
-    assert!(!renewal_due(&in_use(record.clone()), retry_at));
+    assert!(!renewal_due(&in_use(record.clone()), &[], retry_at));
     assert!(renewal_due(
         &in_use(record.clone()),
+        &[],
         retry_at + time::Duration::seconds(60)
     ));
     record.renewal_retry.as_mut().unwrap().blocked_reason = Some("uncertain order".into());
     assert!(!renewal_due(
         &in_use(record.clone()),
+        &[],
         retry_at + time::Duration::days(30)
     ));
     record.renewal_retry = None;
-    assert!(!renewal_due(&historical(record.clone()), now));
+    assert!(!renewal_due(&historical(record.clone()), &[], now));
     record.phase = aster_acme_core::workflow::IssuancePhase::Authorizing;
-    assert!(!renewal_due(&in_use(record.clone()), now));
+    assert!(!renewal_due(&in_use(record.clone()), &[], now));
     record.phase = aster_acme_core::workflow::IssuancePhase::Downloading;
-    assert!(!renewal_due(&in_use(record.clone()), now));
+    assert!(!renewal_due(&in_use(record.clone()), &[], now));
     record.selected_chain = Some(crate::issuance::ChainIdentity {
         dn: "CN=Committed CA".into(),
         common_name: Some("Committed CA".into()),
         fingerprint_sha256: "ab".repeat(32),
     });
     assert!(
-        renewal_due(&in_use(record.clone()), now),
+        renewal_due(&in_use(record.clone()), &[], now),
         "catalog-committed download needs execution recovery"
     );
-    assert!(!renewal_due(&historical(record.clone()), now));
+    assert!(!renewal_due(&historical(record.clone()), &[], now));
     record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
     for state in [
         aster_acme_core::revocation::RevocationState::Pending,
         aster_acme_core::revocation::RevocationState::Confirmed,
     ] {
         record.revocation = crate::tests::revocation_in(state);
-        assert!(!renewal_due(&in_use(record.clone()), now));
+        assert!(!renewal_due(&in_use(record.clone()), &[], now));
     }
     record.revocation =
         crate::tests::revocation_in(aster_acme_core::revocation::RevocationState::NotRequested);
     record.renewal = None;
-    assert!(!renewal_due(&in_use(record.clone()), now));
+    assert!(!renewal_due(&in_use(record.clone()), &[], now));
 }
 
 fn historical(record: IssueRecord) -> Generation {

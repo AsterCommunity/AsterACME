@@ -35,7 +35,7 @@ async fn ari_due_query_has_exact_boundaries_and_excludes_noneligible_states() {
                 ari_due_at: Some(now),
                 ..IssueQuery::default()
             }
-            .matches(&r)
+            .matches(&r, &[])
         );
     }
     save(&f, &at).await;

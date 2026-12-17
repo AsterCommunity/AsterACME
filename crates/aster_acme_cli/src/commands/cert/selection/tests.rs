@@ -841,7 +841,7 @@ fn select_projected(
         .view
         .project(records)?
         .into_iter()
-        .filter(|r| query.matches(r))
+        .filter(|r| query.matches(r, &[]))
         .collect();
     choose(records, name, id, output)
 }

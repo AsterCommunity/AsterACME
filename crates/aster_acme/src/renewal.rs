@@ -4,7 +4,7 @@ pub mod admission;
 pub mod refresh;
 
 use crate::issuance::certificate::{leaf_der, parse_leaf};
-use crate::issuance::{Generation, IssueError, ViolationKind};
+use crate::issuance::{Generation, IssueError, IssueRecord, ViolationKind};
 use aster_acme_core::renewal::{AriEndpoint, RenewalAction, RenewalTiming, renewal_action};
 use aster_acme_protocol::renewal::{RenewalInfo, SuggestedWindow};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -15,13 +15,20 @@ use x509_parser::extensions::ParsedExtension;
 use crate::renewal_calculation::{Bounds, fallback_renew_at, sample_in};
 
 /// Whether a saved generation is eligible for a scheduled renewal at this instant:
-/// exactly when [`admission::evaluate`] admits it with `RenewalTiming::Scheduled`.
-/// Includes catalog-committed publication recovery candidates. The transaction
-/// must validate/recover those artifacts and repeat admission under its lease.
+/// exactly when [`admission::evaluate`] with `RenewalTiming::Scheduled` would
+/// start or resume one, given the same snapshot of the certificate's
+/// `generations`. An unfinished renewal that can be resumed makes it due
+/// before `renew_at`; one that blocks makes it not due. Includes
+/// catalog-committed publication recovery candidates. The transaction repeats
+/// admission under its lease with the live snapshot.
 #[must_use]
-pub fn renewal_due(generation: &Generation, now: OffsetDateTime) -> bool {
+pub fn renewal_due(
+    generation: &Generation,
+    generations: &[IssueRecord],
+    now: OffsetDateTime,
+) -> bool {
     matches!(
-        admission::evaluate(generation, &[], RenewalTiming::Scheduled, None, now),
+        admission::evaluate(generation, generations, RenewalTiming::Scheduled, None, now),
         Ok(admission::RenewalAdmission::Start | admission::RenewalAdmission::Resume(_))
     )
 }

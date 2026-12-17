@@ -3,8 +3,6 @@ use crate::issuance::tests::{completed_generation, fixture, renewal};
 use aster_acme::storage::issuance::IssueStore;
 use time::OffsetDateTime;
 
-use aster_acme_core::renewal::RenewalTiming;
-
 #[tokio::test]
 async fn child_submission_evidence_blocks_new_orders_even_without_parent_retry_checkpoint() {
     use aster_acme::issuance::{IssueError, RequestFailure};
@@ -89,11 +87,12 @@ async fn preparation_failure_is_compare_and_update_and_never_loads_private_mater
         .join("private-key.pk8");
     std::fs::write(&key, b"unavailable key").unwrap();
     let now = OffsetDateTime::now_utc();
+    let request = renewal(&current.operation_id, true, None);
     let (first, second) = tokio::join!(
         f.store
-            .record_renewal_preparation_failure(&current, RenewalTiming::Now, now),
+            .record_renewal_preparation_failure(&current, &request, now),
         f.store
-            .record_renewal_preparation_failure(&current, RenewalTiming::Now, now),
+            .record_renewal_preparation_failure(&current, &request, now),
     );
     let results = [first.unwrap(), second.unwrap()];
     assert_eq!(results.iter().filter(|state| state.is_some()).count(), 1);
@@ -132,7 +131,11 @@ async fn preparation_failure_lock_timeout_leaves_retry_and_private_material_unch
     let before = session.generation().await.unwrap().record;
     let error = f
         .store
-        .record_renewal_preparation_failure(&current, RenewalTiming::Now, OffsetDateTime::now_utc())
+        .record_renewal_preparation_failure(
+            &current,
+            &renewal(&current.operation_id, true, None),
+            OffsetDateTime::now_utc(),
+        )
         .await
         .unwrap_err();
     assert!(matches!(
@@ -152,7 +155,11 @@ async fn preparation_failure_lock_timeout_leaves_retry_and_private_material_unch
     // does not consume a failure count or leave a lease behind.
     let updated = f
         .store
-        .record_renewal_preparation_failure(&current, RenewalTiming::Now, OffsetDateTime::now_utc())
+        .record_renewal_preparation_failure(
+            &current,
+            &renewal(&current.operation_id, true, None),
+            OffsetDateTime::now_utc(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -166,7 +173,11 @@ async fn stale_preparation_failure_does_not_overwrite_a_new_selected_generation(
     let current = completed_generation(&f).await;
     assert!(
         f.store
-            .record_renewal_preparation_failure(&old, RenewalTiming::Now, OffsetDateTime::now_utc())
+            .record_renewal_preparation_failure(
+                &old,
+                &renewal(&old.operation_id, true, None),
+                OffsetDateTime::now_utc()
+            )
             .await
             .unwrap()
             .is_none()
@@ -190,13 +201,21 @@ async fn preparation_failure_respects_normal_schedule_backoff_and_ca_deadline() 
     let now = OffsetDateTime::now_utc();
     assert!(
         f.store
-            .record_renewal_preparation_failure(&current, RenewalTiming::Scheduled, now)
+            .record_renewal_preparation_failure(
+                &current,
+                &renewal(&current.operation_id, false, None),
+                now
+            )
             .await
             .unwrap()
             .is_none()
     );
     f.store
-        .record_renewal_preparation_failure(&current, RenewalTiming::Now, now)
+        .record_renewal_preparation_failure(
+            &current,
+            &renewal(&current.operation_id, true, None),
+            now,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -209,7 +228,11 @@ async fn preparation_failure_respects_normal_schedule_backoff_and_ca_deadline() 
     drop(session);
     assert!(
         f.store
-            .record_renewal_preparation_failure(&saved, RenewalTiming::Scheduled, now)
+            .record_renewal_preparation_failure(
+                &saved,
+                &renewal(&saved.operation_id, false, None),
+                now
+            )
             .await
             .unwrap()
             .is_none()
@@ -224,7 +247,11 @@ async fn preparation_failure_respects_normal_schedule_backoff_and_ca_deadline() 
     drop(session);
     assert!(
         f.store
-            .record_renewal_preparation_failure(&saved, RenewalTiming::Now, now)
+            .record_renewal_preparation_failure(
+                &saved,
+                &renewal(&saved.operation_id, true, None),
+                now
+            )
             .await
             .unwrap()
             .is_none()

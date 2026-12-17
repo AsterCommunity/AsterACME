@@ -483,6 +483,11 @@ impl IssueStore for EmbeddedIssueStore {
             .generations
             .lock()
             .map_err(|_| IssueError::InvalidInput("example issuance state unavailable"))?;
+        // Unrelated records are ignored by admission: it only follows renewal_of.
+        let records = generations
+            .iter()
+            .map(|generation| generation.record.clone())
+            .collect::<Vec<_>>();
         query
             .view
             .project(
@@ -494,7 +499,7 @@ impl IssueStore for EmbeddedIssueStore {
             .map(|generations| {
                 generations
                     .into_iter()
-                    .filter(|generation| query.matches(generation))
+                    .filter(|generation| query.matches(generation, &records))
                     .collect()
             })
     }

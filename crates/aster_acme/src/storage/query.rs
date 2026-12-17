@@ -1,7 +1,7 @@
 //! Typed storage queries and pure local-record predicates shared by adapters.
 use crate::{
     account::AccountRecord,
-    issuance::{CertificateName, Generation, IssueRequest},
+    issuance::{CertificateName, Generation, IssueRecord, IssueRequest},
 };
 
 /// Per-certificate inventory projection.
@@ -59,10 +59,12 @@ pub struct IssueQuery {
 }
 
 impl IssueQuery {
-    /// Evaluate state predicates on an identified local snapshot. Names and operation IDs
-    /// can be used by adapters to prune paths before reading journals.
+    /// Evaluate state predicates on an identified local snapshot. `generations`
+    /// are all saved generations of the same certificate, read in the same
+    /// snapshot; renewal due-ness depends on its unfinished renewals. Names and
+    /// operation IDs can be used by adapters to prune paths before reading journals.
     #[must_use]
-    pub fn matches(&self, generation: &Generation) -> bool {
+    pub fn matches(&self, generation: &Generation, generations: &[IssueRecord]) -> bool {
         let record = &generation.record;
         self.name.as_ref().is_none_or(|name| record.name == *name)
             && self
@@ -81,7 +83,7 @@ impl IssueQuery {
                 .is_none_or(|value| record.resume_candidate() == value)
             && self
                 .renewal_due_at
-                .is_none_or(|now| crate::renewal::renewal_due(generation, now))
+                .is_none_or(|now| crate::renewal::renewal_due(generation, generations, now))
             && self
                 .ari_due_at
                 .is_none_or(|now| crate::renewal::refresh_due(generation, now))

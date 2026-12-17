@@ -191,7 +191,7 @@ async fn renewal_due_inventory_query_prunes_history_revocation_and_time_boundari
             renewal_due_at: Some(now),
             ..IssueQuery::default()
         }
-        .matches(&historical)
+        .matches(&historical, &[])
     );
     let due = f
         .store
@@ -203,4 +203,45 @@ async fn renewal_due_inventory_query_prunes_history_revocation_and_time_boundari
         .unwrap();
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].record.operation_id, eligible.operation_id);
+}
+
+// The scheduler reads the same generations as admission: an unfinished renewal
+// that can be resumed makes the certificate due before renew_at, and one whose
+// newOrder result is unknown keeps it out of the due list after renew_at.
+#[tokio::test]
+async fn due_query_follows_unfinished_renewals_like_admission() {
+    let f = fixture().await;
+    let current = completed(&f, "web").await;
+    let now = OffsetDateTime::now_utc();
+    assert!(read(&f, &current).await.renewal.unwrap().renew_at > now);
+    let due_query = || IssueQuery {
+        in_use: Some(true),
+        renewal_due_at: Some(now),
+        ..IssueQuery::default()
+    };
+    assert!(f.store.query(due_query()).await.unwrap().is_empty());
+    let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
+    let mut child = session.record().await.unwrap();
+    drop(session);
+    let due = f.store.query(due_query()).await.unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].record.operation_id, current.operation_id);
+
+    let mut parent = read(&f, &current).await;
+    parent.renewal.as_mut().unwrap().renew_at = now;
+    save(&f, &parent).await;
+    child.new_order_intent_saved = true;
+    child.creation_failure = Some(aster_acme::issuance::RequestFailure {
+        status: 500,
+        problem: None,
+        retry_at: None,
+    });
+    f.store
+        .open(&child.name, &child.operation_id)
+        .await
+        .unwrap()
+        .save(&child)
+        .await
+        .unwrap();
+    assert!(f.store.query(due_query()).await.unwrap().is_empty());
 }
