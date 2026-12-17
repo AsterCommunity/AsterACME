@@ -149,7 +149,9 @@ pub enum BindingError {
 impl std::fmt::Display for BindingError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Configuration(error) => error.fmt(f),
+            Self::Configuration(_) => {
+                f.write_str("DNS provider configuration cannot be used for this binding")
+            }
             Self::Changed => {
                 f.write_str("DNS provider backend or remote scope differs from the saved binding")
             }

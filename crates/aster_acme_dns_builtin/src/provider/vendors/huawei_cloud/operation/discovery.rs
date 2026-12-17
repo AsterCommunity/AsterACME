@@ -9,7 +9,7 @@ use crate::provider::{
             plan::{Observation, Observed, Rrset, conflict},
             valid_id,
         },
-        txt::{has_foreign_marker, has_marker, txt_decode, txt_encode},
+        txt::{has_foreign_marker, has_marker, marker_fits, txt_decode, txt_encode},
         valid_project_id,
     },
 };
@@ -121,8 +121,7 @@ impl Operation {
         if self.next_page(&body, page)? {
             return Ok(self.discover(page + 1));
         }
-        let owner = absolute_name(&self.record().name).map_err(|_| invalid(READ))?;
-        let zone = longest_zone(&self.zones, |zone: &Zone| zone.name.as_str(), &owner)
+        let zone = longest_zone(&self.zones, |zone: &Zone| zone.name.as_str(), &self.owner)
             .map_err(|error| {
                 ProviderError::new(
                     match error {
@@ -220,11 +219,10 @@ impl Operation {
         if self.next_page(&body, page)? {
             return self.list_recordsets(page + 1);
         }
-        let owner = absolute_name(&self.record().name).map_err(|_| invalid(READ))?;
         let mut found = std::mem::take(&mut self.recordsets)
             .into_iter()
             .filter(|recordset| {
-                absolute_name(&recordset.name).ok().as_deref() == Some(&owner)
+                absolute_name(&recordset.name).ok().as_deref() == Some(self.owner.as_str())
                     && recordset.kind == "TXT"
                     // The v2 API has no lines; line-aware listings name the default
                     // line `default_view`.
@@ -319,6 +317,7 @@ impl Operation {
             id: recordset.id.clone(),
             values,
             matching: matching.pop(),
+            room: marker_fits(&recordset.description, &marker),
             owned: has_marker(&recordset.description, &marker),
             foreign: has_foreign_marker(&recordset.description, &marker),
         }))

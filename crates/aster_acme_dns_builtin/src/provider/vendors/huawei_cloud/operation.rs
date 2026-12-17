@@ -24,7 +24,7 @@ use crate::provider::{
 };
 use aster_acme_dns::{
     DnsRecord, ProviderError, ProviderErrorCode, RecordOwnership, SideEffect,
-    backend::configuration_error,
+    operation::LocalFailure,
     operation::{
         HttpMethod, HttpRequest, OperationError, OperationFactory, ProviderAction, ProviderEffect,
         ProviderEvent, ProviderOperation, ProviderOutcome, RecoveryState, RequestKind,
@@ -79,6 +79,8 @@ struct Recordset {
 struct Operation {
     config: Config,
     action: ProviderAction,
+    /// The publication owner, checked when the operation started.
+    owner: String,
     /// Last saved state; `None` before the first checkpoint.
     saved: Option<Checkpoint>,
     stage: Stage,
@@ -99,10 +101,17 @@ impl OperationFactory for Factory {
             ProviderAction::Present(record) => record,
             ProviderAction::Cleanup(request) => &request.record,
         };
-        absolute_name(&record.name).map_err(|_| configuration_error("invalid Huawei DNS owner"))?;
-        // The marker's own limit is the RRset description cap, checked where it is written.
+        // Configuration refused here is local: the runner reports `unknown` when a
+        // checkpoint shows this publication may already have written DNS. The marker always
+        // fits an empty description (`txt::MAX_DESCRIPTION`); whether it fits the remote
+        // description is the decision table's call.
+        let owner = absolute_name(&record.name).map_err(|_| {
+            OperationError::Local(LocalFailure::Configuration("invalid Huawei DNS owner"))
+        })?;
         if record.value.is_empty() || record.value.len() > 255 {
-            return Err(configuration_error("invalid Huawei DNS TXT value").into());
+            return Err(OperationError::Local(LocalFailure::Configuration(
+                "invalid Huawei DNS TXT value",
+            )));
         }
         let saved = saved
             .map(|state| Checkpoint::load(state, record))
@@ -111,10 +120,9 @@ impl OperationFactory for Factory {
         if let Some(saved) = &saved {
             match &config.project_id {
                 Some(configured) if *configured != saved.project_id => {
-                    return Err(configuration_error(
+                    return Err(OperationError::Local(LocalFailure::Configuration(
                         "saved Huawei project differs from current configuration",
-                    )
-                    .into());
+                    )));
                 }
                 Some(_) => {}
                 None => config.project_id = Some(saved.project_id.clone()),
@@ -137,8 +145,11 @@ impl OperationFactory for Factory {
                 ));
             }
             ProviderAction::Cleanup(request) => {
+                // The receipt is saved state, like the checkpoint.
                 if !valid_id(&request.receipt.record_id) {
-                    return Err(configuration_error("invalid Huawei DNS cleanup identity").into());
+                    return Err(OperationError::Invariant(
+                        "invalid Huawei DNS cleanup receipt",
+                    ));
                 }
                 let backed = request.receipt.ownership == RecordOwnership::Preexisting
                     || matches!(
@@ -162,6 +173,7 @@ impl OperationFactory for Factory {
         Ok(Box::new(Operation {
             config,
             action,
+            owner,
             saved,
             stage: Stage::Start,
             zones: Vec::new(),

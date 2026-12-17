@@ -146,18 +146,21 @@ pub(in crate::provider) struct ZoneLookup<A> {
 /// Request builders (`zone_source`, `before_create`, `list`, `inspect`, `create`,
 /// `delete` and the request functions of the capability values) fail only in three ways:
 ///
-/// - **Configuration** the user can fix: refused when the backend is configured or the
-///   operation starts, as `configuration_error` (`invalid_request`, side effect `none`);
-///   never while a request is built.
-/// - **Saved state** that cannot be used: a saved zone or record ID is checked once, by
-///   [`IndividualApi::valid_zone_id`] and [`IndividualApi::valid_record_id`], when the
-///   operation starts. Parsing such a checked value again, or encoding a request
-///   structure of our own, cannot fail, so a failure is `OperationError::Invariant`.
-/// - **Local runtime**: the host's clock or random source is unavailable, reported as
-///   `internal_error` with side effect `none`.
+/// - **Configuration** the user can fix: refused when the backend is configured, or as
+///   `LocalFailure::Configuration` (`invalid_request`) when the operation starts; never
+///   while a request is built.
+/// - **Saved state** that cannot be used: a saved zone or record ID, in the checkpoint or
+///   the cleanup receipt, is checked once, by [`IndividualApi::valid_zone_id`] and
+///   [`IndividualApi::valid_record_id`], when the operation starts. Parsing such a
+///   checked value again, or encoding a request structure of our own, cannot fail, so a
+///   failure is `OperationError::Invariant`.
+/// - **Local runtime**: the host's random source is unavailable, as
+///   `LocalFailure::Runtime` (`internal_error`).
 ///
-/// Every write request is built before its intent is saved, so none of these leaves a
-/// saved intent that blocks the publication.
+/// The host runner reports local failures and invariants with side effect `unknown` once
+/// the publication may already have written DNS, `none` otherwise. Every write request is
+/// built before its intent is saved, so none of these leaves a saved intent that blocks
+/// the publication.
 pub(in crate::provider) trait IndividualApi: Send + Sync + Sized {
     /// Marker prefix; the marker is the prefix followed by the publication ID.
     const MARKER_PREFIX: &'static str;

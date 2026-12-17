@@ -583,10 +583,25 @@ fn an_owner_the_user_configured_badly_is_a_configuration_error() {
     assert!(
         matches!(
             error,
-            OperationError::Provider(ref error)
-                if error.code == aster_acme_dns::ProviderErrorCode::InvalidRequest
-                    && error.side_effect == SideEffect::None
+            OperationError::Local(aster_acme_dns::operation::LocalFailure::Configuration(_))
         ),
         "{error:?}"
     );
+}
+
+#[test]
+fn a_malformed_cleanup_receipt_is_saved_state_not_configuration() {
+    let error =
+        crate::provider::common::tests::refused(IndividualFactory(Arc::new(FakeApi::new())).start(
+            ProviderAction::Cleanup(CleanupRequest {
+                record: record(),
+                receipt: PublicationReceipt {
+                    record_id: "not-a-record-id".into(),
+                    ownership: RecordOwnership::Created,
+                    effective_ttl_seconds: Some(300),
+                },
+            }),
+            Some(saved_phase(json!({"state":"created","id":"123"}))),
+        ));
+    assert!(matches!(error, OperationError::Invariant(_)), "{error:?}");
 }

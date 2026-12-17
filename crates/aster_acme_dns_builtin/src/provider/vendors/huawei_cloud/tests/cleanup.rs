@@ -98,6 +98,13 @@ fn cleanup_rejects_changed_id_tuple_marker_or_receipt_without_a_mutation() {
             .start(ProviderAction::Cleanup(request.clone()), None)
             .is_err()
     );
+    let mut malformed = request.clone();
+    malformed.receipt.record_id = "bad/id".into();
+    // The receipt is saved state: a malformed one is a broken invariant, not input to fix.
+    assert!(matches!(
+        factory().start(ProviderAction::Cleanup(malformed), Some(state.clone())),
+        Err(aster_acme_dns::operation::OperationError::Invariant(_))
+    ));
     let mut changed = request;
     changed.receipt.record_id = "different".into();
     assert!(

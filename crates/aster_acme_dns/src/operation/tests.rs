@@ -73,7 +73,16 @@ enum SpecialMode {
     WrongOutcome,
     InvariantBeforeWrite,
     InvariantAfterWrite,
+    /// A local failure once a DNS write was sent.
+    LocalAfterWrite,
+    /// A local failure as the operation starts.
+    LocalAtStart,
+    /// The DNS service refuses, with proof, after an earlier write.
+    RefusedAfterWrite,
 }
+
+const LOCAL: crate::operation::LocalFailure =
+    crate::operation::LocalFailure::Runtime("the local random source is unavailable");
 
 struct SpecialBackend(SpecialMode);
 struct SpecialFactory(SpecialMode);
@@ -166,22 +175,39 @@ impl ProviderOperation for SpecialOperation {
             | (SpecialMode::InvariantAfterWrite, ProviderEvent::Http(_)) => {
                 Err(OperationError::Invariant("impossible event"))
             }
-            (SpecialMode::InvariantAfterWrite, ProviderEvent::Start) => {
-                Ok(ProviderEffect::Checkpoint(RecoveryState {
-                    version: 1,
-                    data: serde_json::json!({"intent":"write"}),
-                }))
+            (SpecialMode::LocalAfterWrite, ProviderEvent::Http(_))
+            | (SpecialMode::LocalAtStart, ProviderEvent::Start) => {
+                Err(OperationError::Local(LOCAL))
             }
-            (SpecialMode::InvariantAfterWrite, ProviderEvent::CheckpointSaved) => {
-                Ok(ProviderEffect::Http(HttpRequest {
-                    operation: None,
-                    method: crate::operation::HttpMethod::Delete,
-                    url: "https://dns.example/record".into(),
-                    headers: vec![],
-                    body: vec![],
-                    kind: RequestKind::Mutation,
-                }))
+            (SpecialMode::RefusedAfterWrite, ProviderEvent::Http(_)) => {
+                Err(OperationError::Provider(ProviderError::new(
+                    ProviderErrorCode::RecordConflict,
+                    "the DNS service refused the request",
+                    SideEffect::None,
+                )))
             }
+            (
+                SpecialMode::InvariantAfterWrite
+                | SpecialMode::LocalAfterWrite
+                | SpecialMode::RefusedAfterWrite,
+                ProviderEvent::Start,
+            ) => Ok(ProviderEffect::Checkpoint(RecoveryState {
+                version: 1,
+                data: serde_json::json!({"intent":"write"}),
+            })),
+            (
+                SpecialMode::InvariantAfterWrite
+                | SpecialMode::LocalAfterWrite
+                | SpecialMode::RefusedAfterWrite,
+                ProviderEvent::CheckpointSaved,
+            ) => Ok(ProviderEffect::Http(HttpRequest {
+                operation: None,
+                method: crate::operation::HttpMethod::Delete,
+                url: "https://dns.example/record".into(),
+                headers: vec![],
+                body: vec![],
+                kind: RequestKind::Mutation,
+            })),
             _ => Err(configuration_error("unexpected special event").into()),
         }
     }
@@ -713,6 +739,36 @@ async fn failures_after_an_earlier_checkpoint_cannot_claim_nothing_was_written()
     }
 }
 
+#[tokio::test]
+async fn local_failures_after_a_write_are_unknown_but_the_services_answer_is_kept() {
+    let side_effect = |mode, host| async move {
+        let results = special_provider_on(mode, false, host)
+            .present(&context(), &[record("local")], &scope())
+            .await
+            .unwrap();
+        results[0].result.as_ref().unwrap_err().side_effect
+    };
+    // A local failure after this run sent a write, or after an earlier run saved a
+    // checkpoint, cannot prove nothing changed.
+    assert_eq!(
+        side_effect(SpecialMode::LocalAfterWrite, Arc::new(Host::default())).await,
+        SideEffect::Unknown
+    );
+    assert_eq!(
+        side_effect(SpecialMode::LocalAtStart, resumed_host("local")).await,
+        SideEffect::Unknown
+    );
+    assert_eq!(
+        side_effect(SpecialMode::LocalAtStart, Arc::new(Host::default())).await,
+        SideEffect::None
+    );
+    // The DNS service's own answer keeps the side effect it proves.
+    assert_eq!(
+        side_effect(SpecialMode::RefusedAfterWrite, Arc::new(Host::default())).await,
+        SideEffect::None
+    );
+}
+
 struct ExternalBackend;
 impl DnsBackend for ExternalBackend {
     fn descriptor(&self) -> BackendDescriptor {
@@ -799,11 +855,16 @@ fn registry_binds_once_and_refuses_a_changed_binding_or_settings_kind() {
     let error = registry
         .check("com.example.dns.test", &unsupported, &binding)
         .unwrap_err();
+    // Display says what failed; the provider error is the source, so a chain renders
+    // each message once.
     assert_eq!(
         error.to_string(),
-        "invalid_request: unsupported DNS backend configuration version"
+        "DNS provider configuration cannot be used for this binding"
     );
-    assert!(std::error::Error::source(&error).is_some());
+    assert_eq!(
+        std::error::Error::source(&error).map(ToString::to_string),
+        Some("invalid_request: unsupported DNS backend configuration version".to_owned())
+    );
     let external = BackendConfig {
         version: 1,
         settings: BackendSettings::External {

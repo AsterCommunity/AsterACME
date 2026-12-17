@@ -10,13 +10,13 @@ use crate::provider::{
             cleanup, fail, http, receipt, record, refused, reply, response, saved, saved_zone,
         },
     },
-    vendors::aliyun::{Keys, acs3_date, classify, local_runtime, payload},
+    vendors::aliyun::{Keys, acs3_date, classify, host_random, nonce, payload},
 };
 use aster_acme_dns::{
     CleanupStatus, ProviderErrorCode, RecordOwnership, SideEffect,
     operation::{
-        HttpFailure, OperationError, OperationFactory, ProviderAction, ProviderEffect,
-        ProviderEvent, ProviderOperation, ProviderOutcome, RecoveryState,
+        HttpFailure, LocalFailure, OperationError, OperationFactory, ProviderAction,
+        ProviderEffect, ProviderEvent, ProviderOperation, ProviderOutcome, RecoveryState,
     },
 };
 use serde_json::{Value, json};
@@ -26,6 +26,7 @@ fn keys() -> Keys {
     Keys {
         access_key_id: "AKID-example".into(),
         access_key_secret: "dummysecret".into(),
+        random: host_random(),
     }
 }
 
@@ -884,13 +885,77 @@ fn a_saved_zone_id_outside_the_shared_shape_is_refused_as_saved_state() {
 }
 
 #[test]
-fn signing_time_is_written_directly_and_runtime_failures_are_not_configuration() {
+fn signing_time_is_written_directly() {
     let offset = time::UtcOffset::from_hms(8, 0, 0).unwrap();
     let time = time::OffsetDateTime::from_unix_timestamp(1_136_214_245)
         .unwrap()
         .to_offset(offset);
     assert_eq!(acs3_date(time), "2006-01-02T15:04:05Z");
-    let error = local_runtime("the local random source is unavailable");
-    assert_eq!(error.code, ProviderErrorCode::InternalError);
-    assert_eq!(error.side_effect, SideEffect::None);
+}
+
+fn unavailable(_: &mut [u8]) -> Result<(), aws_lc_rs::error::Unspecified> {
+    Err(aws_lc_rs::error::Unspecified)
+}
+
+/// Set once the remark is about to be built; only the remark test uses this source.
+static REMARK_RANDOM_FAILS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn fails_for_the_remark(buffer: &mut [u8]) -> Result<(), aws_lc_rs::error::Unspecified> {
+    if REMARK_RANDOM_FAILS.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(aws_lc_rs::error::Unspecified);
+    }
+    buffer.fill(7);
+    Ok(())
+}
+
+fn local(result: &Result<ProviderEffect, OperationError>) {
+    assert!(
+        matches!(
+            result,
+            Err(OperationError::Local(LocalFailure::Runtime(
+                "the local random source is unavailable"
+            )))
+        ),
+        "expected a local runtime failure"
+    );
+}
+
+#[test]
+fn an_unavailable_random_source_is_a_local_failure_where_requests_are_built() {
+    assert!(matches!(nonce(unavailable), Err(OperationError::Local(_))));
+    // After a create succeeded: the record exists, its remark request cannot be built.
+    let mut api = keys();
+    api.random = fails_for_the_remark;
+    let mut created = saved_zone("child-id", "child.validation.net.");
+    created.data["phase"] = json!({"state":"remark_intent","id":"64"});
+    let mut op = IndividualFactory(Arc::new(api))
+        .start(ProviderAction::Present(record()), Some(created))
+        .unwrap();
+    read_next(
+        op.as_mut(),
+        ProviderEvent::Start,
+        "DescribeDomainRecordInfo",
+    );
+    REMARK_RANDOM_FAILS.store(true, std::sync::atomic::Ordering::SeqCst);
+    local(&op.advance(ProviderEvent::Http(Ok(response(
+        200,
+        &row("64", "challenge-value"),
+    )))));
+    // Resumed from a delete intent: the first request cannot be built.
+    let mut api = keys();
+    api.random = unavailable;
+    let mut deleting = saved_zone("child-id", "child.validation.net.");
+    deleting.data["phase"] = json!({"state":"delete_intent","id":"64"});
+    let mut op = IndividualFactory(Arc::new(api))
+        .start(
+            ProviderAction::Cleanup(cleanup(aster_acme_dns::PublicationReceipt {
+                record_id: "64".into(),
+                effective_ttl_seconds: Some(300),
+                ownership: RecordOwnership::Created,
+            })),
+            Some(deleting),
+        )
+        .unwrap();
+    local(&op.advance(ProviderEvent::Start));
 }

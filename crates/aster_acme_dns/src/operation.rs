@@ -168,12 +168,37 @@ pub enum ProviderEffect {
 /// Failure of one provider state-machine step.
 #[derive(Debug)]
 pub enum OperationError {
-    /// A provider failure carrying its own side-effect evidence.
+    /// A failure the DNS service's answer proves, carrying that answer's side-effect
+    /// evidence; the host runner keeps it unchanged.
     Provider(ProviderError),
+    /// A failure the provider produced locally, without the DNS service. The host runner
+    /// reports side effect `unknown` once the publication may already have written DNS,
+    /// `none` otherwise.
+    Local(LocalFailure),
     /// The implementation broke its own invariant (an impossible event or saved state).
     /// The host runner reports it as [`ProviderErrorCode::InternalError`] whose side effect
     /// says whether this publication may already have written DNS.
     Invariant(&'static str),
+}
+
+/// A failure a provider produces without the DNS service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalFailure {
+    /// Configuration found unusable while running; reported as `invalid_request`.
+    Configuration(&'static str),
+    /// The host's runtime cannot provide what a request needs, such as its random source;
+    /// reported as `internal_error`.
+    Runtime(&'static str),
+}
+
+impl LocalFailure {
+    fn error(self) -> ProviderError {
+        let (code, message) = match self {
+            Self::Configuration(message) => (ProviderErrorCode::InvalidRequest, message),
+            Self::Runtime(message) => (ProviderErrorCode::InternalError, message),
+        };
+        ProviderError::new(code, message, SideEffect::None)
+    }
 }
 
 impl From<ProviderError> for OperationError {
@@ -473,7 +498,10 @@ fn advance_with_context(
 fn step_error(error: OperationError, mutated: bool) -> ProviderError {
     match error {
         OperationError::Provider(error) => error,
-        OperationError::Invariant(message) => invariant(message, side_effect(mutated)),
+        OperationError::Local(failure) => with_mutation(failure.error(), mutated),
+        OperationError::Invariant(message) => {
+            with_mutation(invariant(message, SideEffect::None), mutated)
+        }
     }
 }
 

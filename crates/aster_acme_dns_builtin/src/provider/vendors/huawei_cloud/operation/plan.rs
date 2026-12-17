@@ -58,6 +58,8 @@ pub(super) struct Observed {
     pub(super) matching: Option<String>,
     /// The description carries this publication's marker.
     pub(super) owned: bool,
+    /// This publication's marker can be added to the description.
+    pub(super) room: bool,
     /// The description carries another publication's marker for the same value.
     pub(super) foreign: bool,
 }
@@ -210,6 +212,12 @@ fn listed(action: Action, rrset: Rrset, phase: &Phase, target: &str) -> Decision
             }
         }
         (Action::Present, None) => match phase {
+            // Adding the marker would truncate text another writer owns.
+            Phase::Resolved | Phase::Rejected if observed.as_ref().is_some_and(|set| !set.room) => {
+                Decision::Reject(conflict(
+                    "Huawei DNS RRset description has no room for the publication marker",
+                ))
+            }
             Phase::Resolved | Phase::Rejected => {
                 let mut desired = observed
                     .as_ref()

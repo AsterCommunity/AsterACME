@@ -2,8 +2,8 @@
 use crate::provider::common::rpc::canonical_query;
 use crate::provider::vendors::huawei_cloud::tests::marker;
 use crate::provider::vendors::huawei_cloud::{
-    api::HwsDate, api::SignedRequest, api::canonical_uri, txt::add_marker, txt::remove_marker,
-    txt::txt_decode, txt::txt_encode,
+    api::HwsDate, api::SignedRequest, api::canonical_uri, txt::add_marker, txt::marker_fits,
+    txt::remove_marker, txt::txt_decode, txt::txt_encode,
 };
 use aster_acme_dns::operation::RequestKind;
 
@@ -98,30 +98,28 @@ fn txt_wire_representation_roundtrips_quotes_backslashes_utf8_and_chunk_boundari
 fn descriptions_preserve_user_text_and_bound_markers() {
     let p = marker("p", "value-p");
     let q = marker("q", "value-q");
-    assert_eq!(add_marker("user", &p).unwrap(), format!("user;{p}"));
+    assert_eq!(add_marker("user", &p), format!("user;{p}"));
     assert_eq!(
         remove_marker(&format!("user;{p};{q}"), &p),
         format!("user;{q}")
     );
-    assert!(add_marker(&"x".repeat(255), &p).is_err());
+    assert!(!marker_fits(&"x".repeat(255), &p));
+    assert!(marker_fits("", &p));
     assert!(
         !crate::provider::vendors::huawei_cloud::txt::has_foreign_marker(
             "asteracme-other",
             "plain"
         )
     );
-    assert_eq!(
-        add_marker(&format!("user;{p}"), &p).unwrap(),
-        format!("user;{p}")
-    );
+    assert_eq!(add_marker(&format!("user;{p}"), &p), format!("user;{p}"));
 }
 
 #[test]
 fn two_real_length_publication_markers_fit_but_a_third_refuses_to_truncate_description() {
     let first = marker(&"a".repeat(43), "root-value");
     let second = marker(&"b".repeat(43), "wildcard-value");
-    let two = add_marker(&first, &second).unwrap();
-    assert!(two.len() <= 255);
+    assert!(marker_fits(&first, &second));
+    let two = add_marker(&first, &second);
     let third = marker(&"c".repeat(43), "other-value");
-    assert!(add_marker(&two, &third).is_err());
+    assert!(!marker_fits(&two, &third));
 }

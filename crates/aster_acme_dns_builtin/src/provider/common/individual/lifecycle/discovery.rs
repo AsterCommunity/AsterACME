@@ -7,7 +7,7 @@ use crate::provider::common::individual::{
 use crate::provider::common::native::invalid;
 use aster_acme_dns::{
     ProviderError, ProviderErrorCode, SideEffect,
-    backend::configuration_error,
+    operation::LocalFailure,
     operation::{HttpResponse, OperationError, ProviderEffect, RequestKind},
     routing::{ZoneMatch, longest_zone},
 };
@@ -136,10 +136,9 @@ impl<A: IndividualApi> Operation<A> {
             .as_ref()
             .is_some_and(|expected| !expected.eq_ignore_ascii_case(&zone.id))
         {
-            return Err(configuration_error(
+            return Err(OperationError::Local(LocalFailure::Configuration(
                 "the DNS zone saved by this publication is no longer the zone that contains it",
-            )
-            .into());
+            )));
         }
         self.scan = Scan::default();
         self.zone = Some(zone);

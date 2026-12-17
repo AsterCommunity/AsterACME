@@ -17,12 +17,12 @@ use crate::provider::common::{
     rpc::{canonical_query, hex, hmac256, key_field, sha256, validate_keys},
 };
 use aster_acme_dns::{
-    CleanupStatus, DnsRecord, ProviderError, ProviderErrorCode, RequestedTtl, SideEffect,
+    CleanupStatus, DnsRecord, ProviderError, ProviderErrorCode, RequestedTtl,
     backend::{
         BackendDescriptor, BackendImplementation, BackendRegistration, BackendSettings, Configured,
         DnsBackend, MutationModel,
     },
-    operation::{HttpMethod, HttpRequest, HttpResponse, OperationError, RequestKind},
+    operation::{HttpMethod, HttpRequest, HttpResponse, LocalFailure, OperationError, RequestKind},
     routing::absolute_name,
 };
 use serde::Deserialize;
@@ -80,11 +80,22 @@ static REGISTRATION: BackendRegistration = BackendRegistration {
 /// Alibaba Cloud DNS backend over the ACS3-signed 2015-01-09 RPC API.
 pub struct AliyunBackend;
 
+/// Fills a buffer from a random source; the host's source in production.
+type RandomFill = fn(&mut [u8]) -> Result<(), aws_lc_rs::error::Unspecified>;
+
 #[derive(Deserialize, ZeroizeOnDrop)]
 #[serde(deny_unknown_fields)]
 struct Keys {
     access_key_id: String,
     access_key_secret: String,
+    /// Where request nonces come from; never part of the settings.
+    #[serde(skip, default = "host_random")]
+    #[zeroize(skip)]
+    random: RandomFill,
+}
+
+const fn host_random() -> RandomFill {
+    aws_lc_rs::rand::fill
 }
 
 impl DnsBackend for AliyunBackend {
@@ -117,14 +128,11 @@ impl Keys {
         parameters: &[(&str, &str)],
         kind: RequestKind,
     ) -> Result<HttpRequest, OperationError> {
-        let mut nonce = [0; 16];
-        aws_lc_rs::rand::fill(&mut nonce)
-            .map_err(|_| local_runtime("the local random source is unavailable"))?;
         Ok(self.signed(
             action,
             parameters,
             &acs3_date(OffsetDateTime::now_utc()),
-            &hex(&nonce),
+            &hex(&nonce(self.random)?),
             kind,
         ))
     }
@@ -303,10 +311,16 @@ fn acs3_date(now: OffsetDateTime) -> String {
     )
 }
 
-/// The host could not provide what signing needs (clock or random source). Nothing was
+/// A fresh ACS3 nonce. The random source failing is a local runtime failure: nothing was
 /// sent, and the user cannot fix it in the configuration.
-fn local_runtime(message: &'static str) -> ProviderError {
-    ProviderError::new(ProviderErrorCode::InternalError, message, SideEffect::None)
+fn nonce(random: RandomFill) -> Result<[u8; 16], OperationError> {
+    let mut nonce = [0; 16];
+    random(&mut nonce).map_err(|_| {
+        OperationError::Local(LocalFailure::Runtime(
+            "the local random source is unavailable",
+        ))
+    })?;
+    Ok(nonce)
 }
 
 impl IndividualApi for Keys {

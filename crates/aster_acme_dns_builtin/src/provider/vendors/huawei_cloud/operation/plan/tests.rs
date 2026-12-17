@@ -46,7 +46,17 @@ fn set(id: &str, values: &[&str], with_target: bool, owned: bool, foreign: bool)
         matching: with_target.then(|| TARGET.to_owned()),
         owned,
         foreign,
+        room: true,
     })
+}
+
+/// An unowned `RRset` whose description cannot take this publication's marker.
+fn crowded(id: &str) -> Rrset {
+    let Rrset::Found(mut observed) = set(id, &["\"user\""], false, false, false) else {
+        unreachable!()
+    };
+    observed.room = false;
+    Rrset::Found(observed)
 }
 
 fn phases() -> Vec<Phase> {
@@ -86,6 +96,7 @@ fn observations() -> Vec<Rrset> {
             }
         }
         all.push(set(id, &[], true, true, false));
+        all.push(crowded(id));
     }
     all
 }
@@ -140,6 +151,11 @@ fn every_combination_is_safe() {
                     }
                     (Decision::Write { kind, desired }, Action::Present) => {
                         assert!(!present, "{label}");
+                        // A write never truncates a description another writer owns.
+                        assert!(
+                            !matches!(&observation, Rrset::Found(set) if !set.room),
+                            "{label}"
+                        );
                         assert!(
                             matches!(phase, Phase::Resolved | Phase::Rejected),
                             "{label}"
@@ -203,6 +219,11 @@ fn key_rows_of_the_table() {
             kind: WriteKind::Create,
             ..
         }
+    ));
+    // A description without room for our marker is a remote conflict, never truncated.
+    assert!(rejected(
+        &decide(Action::Present, crowded("rs-1"), &resolved, TARGET),
+        ProviderErrorCode::RecordConflict
     ));
     // An existing, unmarked value is borrowed; our marker before any write is not trusted.
     assert_eq!(

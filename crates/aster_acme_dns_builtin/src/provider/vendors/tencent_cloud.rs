@@ -322,7 +322,7 @@ impl IndividualApi for Keys {
         self.request(
             DnsPodAction::DescribeRecordList,
             &DescribeRecordListRequest {
-                domain: zone.name.strip_suffix('.').unwrap_or(&zone.name),
+                domain: zone.name.trim_end_matches('.'),
                 domain_id: saved_number(&zone.id)?,
                 sub_domain: relative,
                 record_type: "TXT",
@@ -383,7 +383,7 @@ impl IndividualApi for Keys {
         self.request(
             DnsPodAction::DescribeRecord,
             &DescribeRecordRequest {
-                domain: zone.name.strip_suffix('.').unwrap_or(&zone.name),
+                domain: zone.name.trim_end_matches('.'),
                 domain_id: saved_number(&zone.id)?,
                 record_id: saved_number(id)?,
             },
@@ -428,7 +428,7 @@ impl IndividualApi for Keys {
         self.request(
             DnsPodAction::CreateTxtRecord,
             &CreateTxtRecordRequest {
-                domain: zone.name.strip_suffix('.').unwrap_or(&zone.name),
+                domain: zone.name.trim_end_matches('.'),
                 domain_id: saved_number(&zone.id)?,
                 sub_domain: relative,
                 record_line: "默认",
@@ -455,7 +455,7 @@ impl IndividualApi for Keys {
         self.request(
             DnsPodAction::DeleteRecord,
             &DeleteRecordRequest {
-                domain: zone.name.strip_suffix('.').unwrap_or(&zone.name),
+                domain: zone.name.trim_end_matches('.'),
                 domain_id: saved_number(&zone.id)?,
                 record_id: saved_number(id)?,
             },

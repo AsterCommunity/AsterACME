@@ -1,16 +1,13 @@
 //! Checkpoints exactly as v0.1.0-alpha.4 wrote them (`git show v0.1.0-alpha.4:` the
 //! Cloudflare `operation.rs`, `fn checkpoint`): `{"<phase>": true}` plus `zone_id` for a
 //! discovered zone, version 1.
-use crate::provider::{
-    common::tests::fail,
-    vendors::cloudflare::tests::{
-        REC, ZONE, checkpoint, factory, http, ok, page, record, remote, step, zone_body,
-    },
+use crate::provider::vendors::cloudflare::tests::{
+    REC, ZONE, checkpoint, factory, http, ok, page, record, remote, step, zone_body,
 };
 use aster_acme_dns::{
-    CleanupRequest, CleanupStatus, ProviderErrorCode, PublicationReceipt, RecordOwnership,
+    CleanupRequest, CleanupStatus, PublicationReceipt, RecordOwnership,
     operation::{
-        HttpResponse, OperationError, ProviderAction, ProviderEffect, ProviderEvent,
+        HttpResponse, LocalFailure, OperationError, ProviderAction, ProviderEffect, ProviderEvent,
         ProviderOperation, ProviderOutcome, RecoveryState,
     },
 };
@@ -183,10 +180,13 @@ fn alpha4_checkpoints_that_cannot_be_trusted_are_refused() {
         .unwrap();
     step(moved.as_mut(), ProviderEvent::Start);
     step(moved.as_mut(), page(json!([]), 1, 0));
-    let error = fail(moved.advance(page(
-        json!([{"id": "e".repeat(32), "name": "example.com"}]),
-        1,
-        1,
-    )));
-    assert_eq!(error.code, ProviderErrorCode::InvalidRequest);
+    // A local configuration refusal; the runner reports it as `unknown` on resume.
+    assert!(matches!(
+        moved.advance(page(
+            json!([{"id": "e".repeat(32), "name": "example.com"}]),
+            1,
+            1,
+        )),
+        Err(OperationError::Local(LocalFailure::Configuration(_)))
+    ));
 }

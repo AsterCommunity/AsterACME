@@ -182,7 +182,7 @@ fn preexisting_same_value_is_retained_and_foreign_marker_is_rejected() {
 }
 
 #[test]
-fn oversized_description_fails_before_persisting_a_write_intent() {
+fn a_description_without_room_for_the_marker_is_a_conflict_before_any_write_intent() {
     let mut operation = factory()
         .start(ProviderAction::Present(record()), None)
         .unwrap();
@@ -196,9 +196,10 @@ fn oversized_description_fails_before_persisting_a_write_intent() {
         200,
         listing(vec![row(&["user-value"], &"x".repeat(250))]),
     );
+    // The operator's text would be truncated: refused as a remote conflict, not saved.
     let failure = result.err().map(fail_with).unwrap();
+    assert_eq!(failure.code, ProviderErrorCode::RecordConflict);
     assert_eq!(failure.side_effect, SideEffect::None);
-    assert!(failure.message.contains("255 bytes"));
 }
 
 #[test]

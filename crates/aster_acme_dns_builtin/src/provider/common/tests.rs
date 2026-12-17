@@ -112,6 +112,7 @@ pub(in crate::provider) fn receipt(effect: ProviderEffect) -> PublicationReceipt
 pub(in crate::provider) fn fail(result: Result<ProviderEffect, OperationError>) -> ProviderError {
     match result {
         Err(OperationError::Provider(error)) => error,
+        Err(OperationError::Local(failure)) => panic!("unexpected local failure: {failure:?}"),
         Err(OperationError::Invariant(message)) => panic!("unexpected invariant: {message}"),
         Ok(_) => panic!("expected typed provider failure"),
     }
@@ -157,6 +158,7 @@ pub(in crate::provider) fn invariant(
     match result {
         Err(OperationError::Invariant(message)) => message,
         Err(OperationError::Provider(error)) => panic!("unexpected provider error: {error}"),
+        Err(OperationError::Local(failure)) => panic!("unexpected local failure: {failure:?}"),
         Ok(_) => panic!("expected an invariant break"),
     }
 }

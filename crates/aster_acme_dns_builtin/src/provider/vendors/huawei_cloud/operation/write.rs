@@ -59,7 +59,7 @@ impl Operation {
         let description = if cleanup {
             remove_marker(current, &marker)
         } else {
-            add_marker(current, &marker)?
+            add_marker(current, &marker)
         };
         let recordset_id = recordset.map(|recordset| recordset.id);
         let existing = || {
@@ -69,11 +69,8 @@ impl Operation {
         };
         let request = match kind {
             WriteKind::Create => {
-                // The owner was checked when the operation started.
-                let owner = absolute_name(&self.record().name)
-                    .map_err(|_| OperationError::Invariant("invalid Huawei DNS owner"))?;
                 let body = serde_json::to_vec(&RecordsetCreateBody {
-                    name: &owner,
+                    name: &self.owner,
                     kind: "TXT",
                     ttl: request_ttl(self.record().ttl_seconds),
                     records: desired,

@@ -9,7 +9,7 @@ use crate::provider::common::{
     retry::ReadRetry,
 };
 use aster_acme_dns::{
-    backend::configuration_error,
+    operation::LocalFailure,
     operation::{
         OperationError, OperationFactory, ProviderAction, ProviderOperation, RecoveryState,
     },
@@ -62,17 +62,20 @@ impl<A: IndividualApi + 'static> IndividualFactory<A> {
             ProviderAction::Present(record) => record,
             ProviderAction::Cleanup(request) => &request.record,
         };
-        let owner =
-            absolute_name(&record.name).map_err(|_| configuration_error("invalid DNS owner"))?;
+        // Configuration refused here is local: the runner reports `unknown` when a
+        // checkpoint shows this publication may already have written DNS.
+        let owner = absolute_name(&record.name)
+            .map_err(|_| OperationError::Local(LocalFailure::Configuration("invalid DNS owner")))?;
         if record.value.is_empty() || record.value.len() > 255 {
-            return Err(configuration_error("invalid TXT value").into());
+            return Err(OperationError::Local(LocalFailure::Configuration(
+                "invalid TXT value",
+            )));
         }
         let marker = marker(A::MARKER_PREFIX, &record.publication_id);
         if marker.len() > A::MARKER_MAX {
-            return Err(configuration_error(
+            return Err(OperationError::Local(LocalFailure::Configuration(
                 "publication marker exceeds the DNS service's record note limit",
-            )
-            .into());
+            )));
         }
         let (zone, legacy_zone, phase) = match resume {
             Resume::Fresh => (None, None, Phase::Resolved),
@@ -106,8 +109,9 @@ impl<A: IndividualApi + 'static> IndividualFactory<A> {
                 ));
             }
             ProviderAction::Cleanup(request) => {
+                // The receipt is saved state, like the checkpoint.
                 if !A::valid_record_id(&request.receipt.record_id) {
-                    return Err(configuration_error("invalid DNS cleanup receipt").into());
+                    return Err(OperationError::Invariant("invalid DNS cleanup receipt"));
                 }
                 if !cleanup_backed(
                     request.receipt.ownership,
