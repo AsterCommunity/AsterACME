@@ -109,7 +109,7 @@ pub(crate) enum LockError {
 }
 
 // Configuration and provider-profile edits keep an `io::Result` surface for the CLI;
-// contention stays recognizable there as a timeout.
+// contention stays recognizable there as the inner [`LockError::Busy`].
 impl From<LockError> for io::Error {
     fn from(error: LockError) -> Self {
         Self::other(error)

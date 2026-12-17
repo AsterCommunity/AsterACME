@@ -325,13 +325,7 @@ fn stage_all(
 }
 
 fn stage_file(file: &Destination<'_>) -> Result<Temporary, CertStoreError> {
-    let mut temporary = Temporary::create(&file.path).map_err(|error| {
-        path_error(
-            DeploymentStage::Prepare,
-            &file.path,
-            &format_args!("stage file: {error}"),
-        )
-    })?;
+    let mut temporary = Temporary::create(&file.path)?;
     temporary
         .as_file_mut()
         .write_all(file.contents)

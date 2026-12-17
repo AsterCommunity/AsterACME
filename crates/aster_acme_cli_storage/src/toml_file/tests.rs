@@ -85,17 +85,22 @@ async fn initialization_is_private_concurrent_and_preserves_existing_bytes() {
 }
 
 #[tokio::test]
-async fn an_initializer_lease_is_released_for_the_next_initializer() {
+async fn initialization_waits_for_the_sidecar_lock() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("config.toml");
     let sidecar = temp.path().join("config.toml.lock");
     let held = lock(&sidecar, LockMode::Exclusive).unwrap();
-    assert_eq!(
-        round(&open_lock(&sidecar).unwrap(), LockMode::Exclusive),
-        Ok(Round::Held)
+    // While another holder has the sidecar lock, initialization waits and creates nothing.
+    let mut pending = Box::pin(load_or_create(path.clone(), "timeout=30".into()));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut pending)
+            .await
+            .is_err(),
+        "an initializer must wait for the sidecar lock"
     );
+    assert!(!path.exists());
     drop(held);
-    assert!(load_or_create(path, "timeout=30".into()).await.is_ok());
+    assert_eq!(pending.await.unwrap(), b"timeout=30");
     assert_eq!(
         round(&open_lock(&sidecar).unwrap(), LockMode::Exclusive),
         Ok(Round::Acquired)

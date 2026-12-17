@@ -1,7 +1,8 @@
 //! Library-computed retry state is persisted only if the leased snapshot is unchanged.
 use crate::issuance::tests::{completed_generation, fixture};
 use crate::issuance::{
-    DeploymentDefinition, DeploymentPermissions, DeploymentTarget, selection, write_selection,
+    DeploymentDefinition, DeploymentPatch, DeploymentPermissions, DeploymentTarget, selection,
+    write_selection,
 };
 use aster_acme::deployment::DeploymentPhase;
 use aster_acme::issuance::IssueError;
@@ -379,4 +380,67 @@ async fn canonical_ancestor_alias_cannot_claim_an_existing_deployment() {
             );
         }
     }
+}
+
+/// Poll `operation` while the deployment configuration lease is held elsewhere:
+/// it must not finish.
+async fn assert_waits<T>(operation: &mut (impl Future<Output = T> + Unpin), what: &str) {
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), operation)
+            .await
+            .is_err(),
+        "{what} must wait for the deployment configuration lease"
+    );
+}
+
+#[tokio::test]
+async fn adding_updating_and_running_deployments_wait_for_the_configuration_lease() {
+    let f = fixture().await;
+    let name = completed_generation(&f).await.name;
+    let cert_toml = f.store.slot(&name).join("cert.toml");
+    let definition = |id: &str| {
+        let path = f.temp.path().join(id);
+        std::fs::create_dir(&path).unwrap();
+        DeploymentDefinition {
+            permissions: DeploymentPermissions::default(),
+            name: Some(id.into()),
+            target: DeploymentTarget::Directory { path },
+            reload_command: vec![],
+            timeout_seconds: 1,
+            max_retries: 0,
+        }
+    };
+    f.store
+        .add_deployment(&name, definition("first"))
+        .await
+        .unwrap();
+    let lock = f.store.root.join(".locks/deployment-config.lock");
+    let occupy = || crate::toml_file::lock(&lock, crate::toml_file::LockMode::Shared).unwrap();
+
+    // Held shared: the operations still wait, because they take it exclusively.
+    let before = std::fs::read(&cert_toml).unwrap();
+    let held = occupy();
+    let mut add = Box::pin(f.store.add_deployment(&name, definition("second")));
+    assert_waits(&mut add, "adding a deployment").await;
+    assert_eq!(std::fs::read(&cert_toml).unwrap(), before);
+    drop(held);
+    assert_eq!(add.await.unwrap().id, "second");
+
+    let before = std::fs::read(&cert_toml).unwrap();
+    let held = occupy();
+    let patch = DeploymentPatch {
+        timeout_seconds: Some(7),
+        ..DeploymentPatch::default()
+    };
+    let mut update = Box::pin(f.store.update_deployment(&name, "first", patch));
+    assert_waits(&mut update, "updating a deployment").await;
+    assert_eq!(std::fs::read(&cert_toml).unwrap(), before);
+    drop(held);
+    assert_eq!(update.await.unwrap().timeout_seconds, 7);
+
+    let held = occupy();
+    let mut open = Box::pin(f.store.open_deployment(&name, "first", None));
+    assert_waits(&mut open, "running a deployment").await;
+    drop(held);
+    open.await.unwrap();
 }

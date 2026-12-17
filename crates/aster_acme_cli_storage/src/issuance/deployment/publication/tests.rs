@@ -169,6 +169,31 @@ fn late_preparation_errors_preserve_live_files_and_clean_all_prepared_files() {
 }
 
 #[test]
+fn a_staging_failure_names_its_destination_once() {
+    let root = tempfile::tempdir().unwrap();
+    let destination = root.path().join("absent/cert.pem");
+    let file = Destination {
+        path: destination.clone(),
+        contents: b"replacement",
+        mode: None,
+    };
+    let error = stage_file(&file).err().unwrap();
+    assert!(
+        matches!(
+            &error,
+            CertStoreError::Destination {
+                path,
+                stage: aster_acme::storage::issuance::DeploymentStage::Prepare,
+                ..
+            } if *path == destination
+        ),
+        "{error:?}"
+    );
+    let shown = destination.display().to_string();
+    assert_eq!(error.to_string().matches(&shown).count(), 1, "{error}");
+}
+
+#[test]
 fn changed_destination_is_rejected_before_committing_any_prepared_file() {
     let root = tempfile::tempdir().unwrap();
     old_files(root.path());

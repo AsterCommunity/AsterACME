@@ -2,7 +2,8 @@
 //! the copy against the plan and drops it.
 use crate::issuance::tests::{fixture, request};
 use crate::issuance::{JOURNAL_VERSION, Journal, read_journal, write_journal};
-use aster_acme::storage::issuance::IssueStore as _;
+use aster_acme::issuance::IssueError;
+use aster_acme::storage::issuance::{CertStoreError, IssueStore as _, StoreFile};
 use aster_acme_dns::{PublicationReceipt, RecordOwnership};
 
 // Authorization snapshot as v0.1.0-alpha.4 wrote it, for a CNAME-delegated target.
@@ -68,13 +69,18 @@ async fn alpha4_receipt_route_that_differs_from_the_plan_is_refused() {
         ("other.example.net.", CHAIN),
         ("target.example.net.", r#"["target.example.net."]"#),
     ] {
-        let (_f, path) = alpha4_journal(name, chain).await;
-        let error = read_journal(&path).unwrap_err().to_string();
+        let (f, path) = alpha4_journal(name, chain).await;
+        let error = read_journal(&path).unwrap_err();
         assert!(
-            error.contains(
-                "publication_receipt record_name and cname_chain do not match publication_plan"
+            matches!(
+                &error,
+                IssueError::Store(CertStoreError::Corrupt {
+                    file: StoreFile::Journal,
+                    path: shown,
+                    ..
+                }) if f.temp.path().join(shown) == path && shown.is_relative()
             ),
-            "{error}"
+            "{error:?}"
         );
     }
 }
