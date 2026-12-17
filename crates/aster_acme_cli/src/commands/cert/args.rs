@@ -52,7 +52,7 @@ pub(crate) enum CertCommand {
     Remove {
         #[command(flatten)]
         target: SavedTargetArgs,
-        /// Remove every local request and key under this certificate name.
+        /// Remove every local request and key under this certificate name; rerun the same command to finish an interrupted removal.
         #[arg(long, conflicts_with_all = ["operation", "history", "revoked", "failed"])]
         all: bool,
         /// Remove old issued versions; retain `in_use`, unfinished requests and versions still needed.

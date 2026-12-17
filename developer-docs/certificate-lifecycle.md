@@ -36,7 +36,7 @@ aster-acme daemon run-once --request-timeout 30 --operation-timeout 600 --poll-i
 
 ARI刷新只扫描当前 in_use、已完成、未吊销、未过期且有ARI标识且`next_check_at`已到期的证书；这一阶段不需要账户密钥。随后自动续期按与准入相同的规则（`renewal_due`，传入该证书的全部世代）筛选：当前 in_use、已完成、未吊销且退避已过，`renew_at` 已到期或存在可恢复的未完成续期；被结果未知的上次续期或 CA Retry-After 阻塞的证书不选，不要求该轮先完成ARI刷新。续期在判断是否到期之前先校验定义、in_use 选择与账户，账户同名重建等不一致即使未到期也失败。两个阶段分别调用各自期限，不注册账户、不创建订单直到续期事务通过准入检查。最后重新查询当前证书及部署绑定，对到期的已知部署失败执行重试；续期成功仍通过既有自动部署/reload hook立即部署。
 
-可嵌入入口`aster_acme::maintenance::run_cycle`协调ARI、续期与部署重试阶段；ARI资格判断、目录缓存与发现、延期重查和更新归`renewal::refresh::RefreshCycle`，实际GET及持久化由同一个`RefreshCycle`实现，签发完成时的续期计划也走这条路径。续期退避与部署重试准入属于库策略；租约及持锁快照重验由`IssueStore`实现，文件适配器用跨进程锁执行。ARI使用类型化`IssueQuery::ari_due_at`筛选，每项调用`IssueStore::observe`获取与前台执行共用的证书锁，锁内重验选用世代、到期与吊销状态。正常元数据会话不加载固定key/CSR，执行会话`open`仍做原有材料验证；Windows视图恢复仍遵循存储契约。查询快照过期则跳过，重叠进程不会基于旧快照重复更新。锁失败记录为该项失败，不跳过为成功。单证书 refresh 或本地 record 读取失败记录该项 Failed 并继续后续证书；refresh 失败后持锁读回也失败时保留两个错误，并把最新续期/查询时间标为未知，不用库存旧快照冒充最新状态。
+每个阶段按证书名逐个读取库存：某份证书的 `cert.toml` 或 `in_use` journal 读不出时，只把该证书作为独立结果报错（保留名称、类型化存储错误和阶段），其余证书仍完成该阶段；只有证书目录本身无法枚举才整体失败。ARI 报告把该证书列为 `unreadable` 且不写 `operation_id`，续期与部署报告把它显示为失败并带诊断与提示；需要该证书租约的命令仍报自身错误。可嵌入入口`aster_acme::maintenance::run_cycle`协调ARI、续期与部署重试阶段；ARI资格判断、目录缓存与发现、延期重查和更新归`renewal::refresh::RefreshCycle`，实际GET及持久化由同一个`RefreshCycle`实现，签发完成时的续期计划也走这条路径。续期退避与部署重试准入属于库策略；租约及持锁快照重验由`IssueStore`实现，文件适配器用跨进程锁执行。ARI使用类型化`IssueQuery::ari_due_at`筛选，每项调用`IssueStore::observe`获取与前台执行共用的证书锁，锁内重验选用世代、到期与吊销状态。正常元数据会话不加载固定key/CSR，执行会话`open`仍做原有材料验证；Windows视图恢复仍遵循存储契约。查询快照过期则跳过，重叠进程不会基于旧快照重复更新。锁失败记录为该项失败，不跳过为成功。单证书 refresh 或本地 record 读取失败记录该项 Failed 并继续后续证书；refresh 失败后持锁读回也失败时保留两个错误，并把最新续期/查询时间标为未知，不用库存旧快照冒充最新状态。
 
 同一轮共用HTTP池，每个CA成功发现的directory复用一次。发现失败或无 `renewalInfo` 时保留原续期计划，将下一次发现延后六小时，避免频繁cron请求；这不冒充一次成功ARI GET，`last_checked_at`保持不变。实际ARI查询复用 `RefreshCycle` 的持久化意图、窗口、Retry-After和重试策略。缺少/非法Retry-After仍可应用有效窗口，结果为 `retry scheduled`。全部时间写回对应版本的现有计划，不增加独立任务状态文件。查询前保存一次重试意图；失败或响应没有新信息时不重复写journal，只有计划变化才保存响应结果。成功路径直接返回已保存记录，失败路径仍在锁内重读以报告真实持久化状态。
 
@@ -98,7 +98,7 @@ aster-acme cert revoke --operation <FULL-ID> --yes --json
 
 确认显示范围、名称、数量、目录，单次删除还显示申请 ID/时间/域名；明确提醒不会吊销 CA 证书、清理 DNS 或撤回已部署副本，且密钥无备份不可恢复。无需账户存在或加载账户密钥，不发网络请求。JSON 包含 scope、operation_ids、in_use_removed 和 ca_request_performed=false，描述本次操作，不推断远端证书状态。
 
-准备与确认期间持有根目录 .locks/certificates/<name>.lock，预检托管文件、目录和 in_use/临时链接的 no-follow、权限、owner 和硬链接边界；不解码私钥。用户额外文件/目录/链接保留原位，外置锁 inode 始终保留。阻塞清理保留租约至结束；先落盘 .removing 标记，中断后阻止新建复用残留；成功后移除标记。--history 例外：它与 daemon 自动清理共用一条路径，不使用 .removing，也不逐文件预检；删除只针对版本目录内的托管文件名，不跟随链接，删不掉的在删除时报告。没有额外内容的版本目录会删除，无额外内容时名称目录也删除；锁载体只留在根目录 .locks。
+准备与确认期间持有根目录 .locks/certificates/<name>.lock，预检托管文件、目录和 in_use/临时链接的 no-follow、权限、owner 和硬链接边界；不解码私钥。用户额外文件/目录/链接保留原位，外置锁 inode 始终保留。阻塞清理保留租约至结束；先落盘 `.removing` 标记文件并记录范围归属，中断后阻止新建复用残留；成功后移除标记。`--all` 会识别自己留下的 `all` 标记并在重跑同一命令时继续/完成，不依赖 `cert.toml` 已存在或 `in_use` 仍指向现存版本；`cert.toml` 在所有版本目录和托管文件之后最后删除。空目录标记（alpha.4）、其他范围的标记仍被所有命令拒绝，其他命令也拒绝 `--all` 标记。所有删除范围（`--operation`/`--revoked`/`--failed`/`--all` 及 `--history`）都清理原子写入中断留下的 `.<托管文件名>.<22/36 位随机值>.tmp`，保留用户创建的同后缀文件；乱序中断后不会丢失 journal 所在的版本目录。`--history` 例外：它与 daemon 自动清理共用一条路径，不使用 .removing，也不逐文件预检；删除只针对版本目录内的托管文件名，不跟随链接，删不掉的在删除时报告。没有额外内容的版本目录会删除，无额外内容时名称目录也删除；锁载体只留在根目录 .locks。
 
 ### 旧版本清理
 

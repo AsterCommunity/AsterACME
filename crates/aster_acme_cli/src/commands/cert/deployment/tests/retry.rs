@@ -348,6 +348,7 @@ async fn daemon_retries_only_due_known_deployment_failures_and_reschedules_them(
         &cancellation,
         &crate::common::context::CommandContext::new(true),
         managed_candidates(&fixture.store).await,
+        Vec::new(),
     )
     .await;
     assert!(idle.is_empty(), "future retry must not execute early");
@@ -382,6 +383,7 @@ async fn daemon_retries_only_due_known_deployment_failures_and_reschedules_them(
         &cancellation,
         &crate::common::context::CommandContext::new(true),
         managed_candidates(&fixture.store).await,
+        Vec::new(),
     )
     .await;
     assert_eq!(attempted.len(), 1);
@@ -438,6 +440,7 @@ async fn daemon_never_replays_uncertain_reload_and_recovers_interrupted_publicat
         &tokio_util::sync::CancellationToken::new(),
         &crate::common::context::CommandContext::new(true),
         managed_candidates(&fixture.store).await,
+        Vec::new(),
     )
     .await;
     assert_eq!(recovered.len(), 1);

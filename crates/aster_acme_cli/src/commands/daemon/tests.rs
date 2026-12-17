@@ -9,7 +9,7 @@ use crate::{
 };
 use aster_acme::{
     issuance::{CertificateName, IssueError},
-    maintenance::{Entry, Outcome, Report},
+    maintenance::{Entry, Outcome, Report, StageKind},
 };
 use clap::Parser;
 
@@ -134,7 +134,7 @@ fn daemon_report(report: Report) -> DaemonReport {
 fn entry(outcome: Outcome) -> Entry {
     Entry {
         name: CertificateName::new("test").unwrap(),
-        operation_id: "saved-operation".into(),
+        operation_id: Some("saved-operation".into()),
         outcome,
         renew_at: Some(time::OffsetDateTime::UNIX_EPOCH),
         next_check_at: None,
@@ -162,6 +162,13 @@ fn reports_preserve_partial_results_machine_times_and_disposition() {
         ),
         (
             Outcome::Failed(IssueError::InvalidInput("broken\nmetadata")),
+            ExitStatus::Failed,
+        ),
+        (
+            Outcome::Unreadable {
+                stage: StageKind::Ari,
+                error: IssueError::InvalidInput("unreadable certificate"),
+            },
             ExitStatus::Failed,
         ),
     ] {
@@ -277,6 +284,14 @@ fn maintenance_lists_use_shared_header_status_and_diagnostic_styles() {
             crate::common::output::Style::Red,
             "[ERROR]",
         ),
+        (
+            Outcome::Unreadable {
+                stage: StageKind::Ari,
+                error: IssueError::InvalidInput("bad\u{001b}[2J"),
+            },
+            crate::common::output::Style::Red,
+            "[ERROR]",
+        ),
     ] {
         let report = daemon_report(Report {
             entries: vec![entry(outcome)],
@@ -351,6 +366,10 @@ fn streamed_report_matches_standalone_document_for_every_ari_outcome() {
             operation: Box::new(IssueError::InvalidInput("original failure")),
             readback: Box::new(IssueError::InvalidInput("readback failure")),
         }),
+        Outcome::Unreadable {
+            stage: StageKind::Ari,
+            error: IssueError::InvalidInput("unreadable certificate"),
+        },
     ] {
         let report = daemon_report(Report {
             entries: vec![entry(outcome)],

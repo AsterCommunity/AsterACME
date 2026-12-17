@@ -98,7 +98,7 @@ fn confirmation_details(removal: &CertificateRemoval) -> String {
         ),
         RemovalScope::All => (
             "Remove all local certificate requests",
-            "All requests, issued versions and private keys under this name will be deleted.",
+            "All requests, issued versions and private keys under this name will be deleted. If this is interrupted, run the same command again to finish.",
         ),
     };
     let mut lines = vec![

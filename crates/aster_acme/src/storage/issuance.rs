@@ -10,7 +10,9 @@ use crate::{
 use async_trait::async_trait;
 
 mod error;
-pub use error::{CertStoreError, DeploymentStage, StaleState, StoreEntry, StoreFile, StoreLimit};
+pub use error::{
+    CertStoreError, DeploymentStage, RemovalMarker, StaleState, StoreEntry, StoreFile, StoreLimit,
+};
 
 /// A locked generation opened only to read it and save metadata such as its
 /// renewal plan. It cannot reach key material or complete issuance.
@@ -114,6 +116,12 @@ pub trait IssueStore: Send + Sync {
         operation_id: &str,
     ) -> Result<Box<dyn ObservationSession>, IssueError>;
 
+    /// Names of the managed certificates in the catalog, sorted.
+    /// Callers that must isolate one unreadable certificate read each name separately.
+    ///
+    /// # Errors
+    /// Returns an error only when the catalog itself cannot be enumerated.
+    async fn certificate_names(&self) -> Result<Vec<CertificateName>, IssueError>;
     /// Query local snapshots only; never load private keys or contact a CA.
     /// Implementations should apply the filters before materializing unrelated records.
     ///

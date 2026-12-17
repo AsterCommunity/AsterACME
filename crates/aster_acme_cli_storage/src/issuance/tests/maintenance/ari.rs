@@ -440,6 +440,9 @@ impl IssueStore for ChangedAfterQuery<'_> {
     ) -> Result<Box<dyn aster_acme::storage::issuance::ObservationSession>, IssueError> {
         self.f.store.observe(n, id).await
     }
+    async fn certificate_names(&self) -> Result<Vec<CertificateName>, IssueError> {
+        self.f.store.certificate_names().await
+    }
     async fn query(
         &self,
         q: IssueQuery,

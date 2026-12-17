@@ -93,11 +93,19 @@ impl IssueStore for Store {
             reads: AtomicUsize::new(0),
         }))
     }
-    async fn query(&self, _: IssueQuery) -> Result<Vec<Generation>, IssueError> {
+    async fn certificate_names(&self) -> Result<Vec<CertificateName>, IssueError> {
         Ok(vec![
-            in_use(record("b-healthy")),
-            in_use(record("a-broken")),
+            CertificateName::new("a-broken").unwrap(),
+            CertificateName::new("b-healthy").unwrap(),
         ])
+    }
+
+    async fn query(&self, query: IssueQuery) -> Result<Vec<Generation>, IssueError> {
+        match query.name.as_ref().map(CertificateName::as_str) {
+            Some("a-broken") => Ok(vec![in_use(record("a-broken"))]),
+            Some("b-healthy") => Ok(vec![in_use(record("b-healthy"))]),
+            _ => Ok(Vec::new()),
+        }
     }
 }
 #[tokio::test]

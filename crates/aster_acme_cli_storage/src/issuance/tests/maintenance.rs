@@ -1,5 +1,6 @@
 //! Real journals + unsigned loopback ARI; no foreground issuance or account access.
 mod ari;
+mod isolation;
 mod renew_due;
 mod renewal_retry;
 use crate::issuance::CliIssueStore;

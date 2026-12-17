@@ -503,7 +503,7 @@ async fn removal_names_the_managed_file_that_changed_before_confirmation() {
             "{error:?}"
         );
         // Neither failure deletes certificate material.
-        assert!(slot.join(".removing").is_dir());
+        assert!(slot.join(".removing").exists());
         assert!(
             slot.join(current.generation_name())
                 .join("private-key.pk8")

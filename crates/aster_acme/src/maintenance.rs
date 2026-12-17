@@ -12,6 +12,29 @@ use crate::{
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
+/// Maintenance stage that selects or observes certificates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageKind {
+    /// ARI refresh.
+    Ari,
+    /// Automatic renewal.
+    Renewal,
+    /// Deployment retry.
+    Deployment,
+}
+
+/// A certificate whose saved state could not be read while selecting a stage's work.
+/// The typed storage error is kept with the name and stage so the host can report it.
+#[derive(Debug)]
+pub struct Unreadable {
+    /// Managed certificate name.
+    pub name: CertificateName,
+    /// Stage that could not read the certificate.
+    pub stage: StageKind,
+    /// Typed storage error, for example a corrupt configuration or missing `in_use` generation.
+    pub error: IssueError,
+}
+
 /// Host-owned certificate operations invoked after the library selects stable candidates.
 /// Implementations perform protocol-specific issuance and host-specific deployment effects;
 /// storage sessions remain responsible for lease acquisition and under-lease revalidation.
@@ -23,16 +46,20 @@ pub trait AutomaticTasks {
     type Deployments;
 
     /// Renew the supplied due snapshot. Per-certificate eligibility may depend on host solvers.
+    /// Certificates in `unreadable` were skipped by storage and must be reported as failures.
     async fn renew(
         &self,
         candidates: Vec<Generation>,
+        unreadable: Vec<Unreadable>,
         cancellation: &CancellationToken,
     ) -> Self::Renewals;
 
     /// Retry deployments for certificates with configured deployment bindings.
+    /// Certificates in `unreadable` were skipped by storage and must be reported as failures.
     async fn deploy(
         &self,
         candidates: Vec<Generation>,
+        unreadable: Vec<Unreadable>,
         cancellation: &CancellationToken,
     ) -> Self::Deployments;
 }
@@ -56,11 +83,49 @@ pub struct CycleReport<R, D> {
     pub deployments: Stage<D>,
 }
 
+/// Read matching generations one certificate at a time so one unreadable
+/// certificate becomes a typed result and never hides the others.
+struct Selection {
+    generations: Vec<Generation>,
+    unreadable: Vec<Unreadable>,
+}
+
+async fn select(
+    store: &dyn IssueStore,
+    query: IssueQuery,
+    stage: StageKind,
+) -> Result<Selection, IssueError> {
+    let mut selection = Selection {
+        generations: Vec::new(),
+        unreadable: Vec::new(),
+    };
+    for name in store.certificate_names().await? {
+        let scoped = IssueQuery {
+            name: Some(name.clone()),
+            ..query.clone()
+        };
+        match store.query(scoped).await {
+            Ok(generations) => selection.generations.extend(generations),
+            Err(error) => {
+                tracing::warn!(
+                    certificate = name.as_str(),
+                    ?stage,
+                    %error,
+                    "cannot read the certificate's saved state; skipping it in this stage"
+                );
+                selection.unreadable.push(Unreadable { name, stage, error });
+            }
+        }
+    }
+    Ok(selection)
+}
+
 /// Run ARI refresh, due automatic renewals, then retries for configured deployments.
 /// Candidate inventories are queried by the library between stages, so a successful
 /// renewal is visible to the deployment stage. Host callbacks execute effects only.
+/// Unreadable certificates are skipped in each stage and reported with their typed error.
 /// # Errors
-/// Returns invalid settings or inventory query failures; per-item results remain in reports.
+/// Returns invalid settings or catalog enumeration failures; per-item results remain in reports.
 pub async fn run_cycle<T: AutomaticTasks>(
     store: &dyn IssueStore,
     pool: &HttpPool,
@@ -78,15 +143,22 @@ pub async fn run_cycle<T: AutomaticTasks>(
         });
     }
 
-    let mut renewals = store
-        .query(IssueQuery {
+    let mut renewals = select(
+        store,
+        IssueQuery {
             in_use: Some(true),
             renewal_due_at: Some(time::OffsetDateTime::now_utc()),
             ..IssueQuery::default()
-        })
-        .await?;
-    renewals.sort_by(|left, right| left.record.name.as_str().cmp(right.record.name.as_str()));
-    let renewal_results = tasks.renew(renewals, cancellation).await;
+        },
+        StageKind::Renewal,
+    )
+    .await?;
+    renewals
+        .generations
+        .sort_by(|left, right| left.record.name.as_str().cmp(right.record.name.as_str()));
+    let renewal_results = tasks
+        .renew(renewals.generations, renewals.unreadable, cancellation)
+        .await;
     if cancellation.is_cancelled() {
         return Ok(CycleReport {
             ari,
@@ -95,16 +167,29 @@ pub async fn run_cycle<T: AutomaticTasks>(
         });
     }
 
-    let mut deployments = store
-        .query(IssueQuery {
+    let mut deployments = select(
+        store,
+        IssueQuery {
             view: IssueView::Managed,
             in_use: Some(true),
             ..IssueQuery::default()
-        })
-        .await?;
-    deployments.retain(|generation| generation.deployments > 0);
-    deployments.sort_by(|left, right| left.record.name.as_str().cmp(right.record.name.as_str()));
-    let deployment_results = tasks.deploy(deployments, cancellation).await;
+        },
+        StageKind::Deployment,
+    )
+    .await?;
+    deployments
+        .generations
+        .retain(|generation| generation.deployments > 0);
+    deployments
+        .generations
+        .sort_by(|left, right| left.record.name.as_str().cmp(right.record.name.as_str()));
+    let deployment_results = tasks
+        .deploy(
+            deployments.generations,
+            deployments.unreadable,
+            cancellation,
+        )
+        .await;
     Ok(CycleReport {
         ari,
         renewals: Stage::Completed(renewal_results),
@@ -136,6 +221,13 @@ pub enum Outcome {
     Refresh(RefreshStatus),
     /// Storage/discovery or per-certificate execution failed; continue other certificates.
     Failed(IssueError),
+    /// The certificate's saved state could not be read before this stage started.
+    Unreadable {
+        /// Stage that failed to read the certificate.
+        stage: StageKind,
+        /// Typed storage error; the certificate was skipped.
+        error: IssueError,
+    },
     /// User cancellation stopped work; any persisted refresh intent is retained.
     Cancelled,
     /// Cancellation stopped the cycle before opening this item.
@@ -147,8 +239,8 @@ pub enum Outcome {
 pub struct Entry {
     /// Stable certificate management name.
     pub name: CertificateName,
-    /// Exact generation this observation selected.
-    pub operation_id: String,
+    /// Exact generation this observation selected; absent when the certificate could not be read.
+    pub operation_id: Option<String>,
     /// Result classification for this invocation.
     pub outcome: Outcome,
     /// Selected renewal time; absent when the latest durable state could not be read.
@@ -196,68 +288,71 @@ async fn run_once(
             "invalid maintenance certificate timeout",
         ));
     }
-    let mut records = store
-        .query(IssueQuery {
+    let selection = select(
+        store,
+        IssueQuery {
             in_use: Some(true),
             ari_due_at: Some(time::OffsetDateTime::now_utc()),
             ..IssueQuery::default()
-        })
-        .await?;
-    records.sort_by(|a, b| {
-        a.record
+        },
+        StageKind::Ari,
+    )
+    .await?;
+    let mut generations = selection.generations;
+    generations.sort_by(|left, right| {
+        left.record
             .name
             .as_str()
-            .cmp(b.record.name.as_str())
-            .then(a.record.operation_id.cmp(&b.record.operation_id))
+            .cmp(right.record.name.as_str())
+            .then(left.record.operation_id.cmp(&right.record.operation_id))
     });
+    let mut unreadable = selection.unreadable;
+    unreadable.sort_by(|left, right| left.name.as_str().cmp(right.name.as_str()));
+    let total = generations.len() + unreadable.len();
     if let Some(observer) = observer
-        && !records.is_empty()
+        && total != 0
         && !cancellation.is_cancelled()
     {
-        observer.started(records.len());
+        observer.started(total);
     }
     let mut report = Report {
         cancelled: cancellation.is_cancelled(),
         ..Report::default()
     };
     let mut refresh = RefreshCycle::new(pool, options.transport.clone());
-    for generation in records {
-        let record = &generation.record;
-        let mut entry = Entry {
-            name: record.name.clone(),
-            operation_id: record.operation_id.clone(),
-            outcome: Outcome::NotStarted,
-            renew_at: record.renewal.as_ref().map(|p| p.renew_at),
-            next_check_at: record.renewal.as_ref().and_then(|p| p.next_check_at),
-        };
-        if cancellation.is_cancelled() {
-            report.cancelled = true;
-        } else {
-            let context = ExecutionContext {
-                cancellation: cancellation.clone(),
-                deadline: crate::solver::Deadline::At(Instant::now() + options.certificate_timeout),
-            };
-            let result = refresh_one(store, record, &mut refresh, &context).await;
-            match result {
-                Ok((outcome, saved)) => {
-                    report.cancelled |= matches!(outcome, Outcome::Cancelled);
-                    entry.outcome = outcome;
-                    entry.renew_at = saved.renewal.as_ref().map(|p| p.renew_at);
-                    entry.next_check_at = saved.renewal.as_ref().and_then(|p| p.next_check_at);
-                }
-                Err(IssueError::Cancelled) if cancellation.is_cancelled() => {
-                    entry.outcome = Outcome::Cancelled;
-                    report.cancelled = true;
-                }
-                Err(error) => {
-                    if matches!(error, IssueError::MaintenanceReadback { .. }) {
-                        entry.renew_at = None;
-                        entry.next_check_at = None;
-                    }
-                    entry.outcome = Outcome::Failed(error);
-                }
+    let mut generations = generations.into_iter().peekable();
+    let mut unreadable = unreadable.into_iter().peekable();
+    loop {
+        let next_unreadable = match (generations.peek(), unreadable.peek()) {
+            (Some(generation), Some(failed)) => {
+                failed.name.as_str() < generation.record.name.as_str()
             }
-        }
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        let (entry, cancelled) = if next_unreadable {
+            let Some(failed) = unreadable.next() else {
+                break;
+            };
+            (
+                Entry {
+                    name: failed.name,
+                    operation_id: None,
+                    outcome: Outcome::Unreadable {
+                        stage: failed.stage,
+                        error: failed.error,
+                    },
+                    renew_at: None,
+                    next_check_at: None,
+                },
+                false,
+            )
+        } else if let Some(generation) = generations.next() {
+            refresh_entry(store, &generation, &mut refresh, options, cancellation).await
+        } else {
+            break;
+        };
+        report.cancelled |= cancelled;
         if let Some(observer) = observer {
             observer.observed(&entry);
         }
@@ -265,6 +360,51 @@ async fn run_once(
     }
     report.cancelled |= cancellation.is_cancelled();
     Ok(report)
+}
+
+async fn refresh_entry(
+    store: &dyn IssueStore,
+    generation: &Generation,
+    refresh: &mut RefreshCycle<'_>,
+    options: &Options,
+    cancellation: &CancellationToken,
+) -> (Entry, bool) {
+    let record = &generation.record;
+    let mut entry = Entry {
+        name: record.name.clone(),
+        operation_id: Some(record.operation_id.clone()),
+        outcome: Outcome::NotStarted,
+        renew_at: record.renewal.as_ref().map(|p| p.renew_at),
+        next_check_at: record.renewal.as_ref().and_then(|p| p.next_check_at),
+    };
+    if cancellation.is_cancelled() {
+        return (entry, true);
+    }
+    let context = ExecutionContext {
+        cancellation: cancellation.clone(),
+        deadline: crate::solver::Deadline::At(Instant::now() + options.certificate_timeout),
+    };
+    let cancelled = match refresh_one(store, record, refresh, &context).await {
+        Ok((outcome, saved)) => {
+            entry.outcome = outcome;
+            entry.renew_at = saved.renewal.as_ref().map(|p| p.renew_at);
+            entry.next_check_at = saved.renewal.as_ref().and_then(|p| p.next_check_at);
+            matches!(entry.outcome, Outcome::Cancelled)
+        }
+        Err(IssueError::Cancelled) if cancellation.is_cancelled() => {
+            entry.outcome = Outcome::Cancelled;
+            true
+        }
+        Err(error) => {
+            if matches!(error, IssueError::MaintenanceReadback { .. }) {
+                entry.renew_at = None;
+                entry.next_check_at = None;
+            }
+            entry.outcome = Outcome::Failed(error);
+            false
+        }
+    };
+    (entry, cancelled)
 }
 
 async fn refresh_one(

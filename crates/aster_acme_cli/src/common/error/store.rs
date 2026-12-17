@@ -2,7 +2,7 @@
 //! error's type. Storage never names commands or flags; this module does.
 use aster_acme::storage::{
     account::{AccountStoreError, AccountStoreErrorKind},
-    issuance::{CertStoreError, StoreEntry, StoreLimit},
+    issuance::{CertStoreError, RemovalMarker, StoreEntry, StoreLimit},
 };
 
 const CHECK_STORAGE: &str = "Check --data-dir, managed files and permissions. Retain any .removing marker and remaining files for inspection.";
@@ -60,10 +60,16 @@ pub(super) fn certificate_hint(error: &CertStoreError) -> String {
             "Edit {} and set each null ttl_seconds to an integer TTL in seconds (0 = DNS service default). Releases never write null.",
             path.display()
         ),
-        CertStoreError::RemovalIncomplete { path } => format!(
-            "A previous removal stopped part-way. Inspect {} and the remaining files beside it; delete the .removing marker after checking them, then rerun cert remove.",
-            path.display()
-        ),
+        CertStoreError::RemovalIncomplete { path, marker } => match marker {
+            RemovalMarker::All => format!(
+                "A previous cert remove --all stopped part-way. Rerun the same cert remove <CERTIFICATE> --all command to finish it; {} is retained until then.",
+                path.display()
+            ),
+            RemovalMarker::Other => format!(
+                "A previous removal stopped part-way. Inspect {} and the remaining files beside it; delete the .removing marker after checking them, then rerun cert remove.",
+                path.display()
+            ),
+        },
         CertStoreError::InvalidDeployment { deployment, .. } => format!(
             "Correct the deployment with cert deploy update <CERTIFICATE> --name {deployment}, or add it again with cert deploy add. Nothing was published."
         ),

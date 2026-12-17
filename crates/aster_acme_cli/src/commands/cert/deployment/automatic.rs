@@ -21,10 +21,26 @@ pub(crate) async fn retry_due(
     cancellation: &tokio_util::sync::CancellationToken,
     cli: &crate::common::context::CommandContext,
     records: Vec<aster_acme::issuance::Generation>,
+    unreadable: Vec<aster_acme::maintenance::Unreadable>,
 ) -> Vec<DeploymentReport> {
     let now = time::OffsetDateTime::now_utc();
     let progress = Progress::new(cli.output.clone());
-    let mut reports = Vec::new();
+    let mut reports = unreadable
+        .into_iter()
+        .map(|failed| {
+            let (message, hint) = crate::common::error::diagnostic(&failed.error);
+            let message = hint.map_or(message.clone(), |hint| format!("{message}\n{hint}"));
+            DeploymentReport {
+                name: failed.name.as_str().to_owned(),
+                entries: Vec::new(),
+                events: vec![event(
+                    MessageKind::Error,
+                    format!("Certificate '{}' could not be read: {message}", failed.name),
+                )],
+                attempted: true,
+            }
+        })
+        .collect::<Vec<_>>();
     for record in records.into_iter().map(|generation| generation.record) {
         if cancellation.is_cancelled() {
             break;

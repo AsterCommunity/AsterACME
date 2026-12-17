@@ -344,6 +344,20 @@ impl RenewalBatch {
             .collect()
     }
 
+    /// Report certificates the storage layer could not read as failed items.
+    pub(crate) fn extend_unreadable(
+        &mut self,
+        unreadable: Vec<aster_acme::maintenance::Unreadable>,
+    ) {
+        self.entries.extend(unreadable.into_iter().map(|failed| {
+            let (message, hint) = crate::common::error::diagnostic(&failed.error);
+            RenewalEntry {
+                name: failed.name.as_str().into(),
+                result: RenewalResult::Failed { message, hint },
+            }
+        }));
+    }
+
     pub(super) fn disposition(&self) -> BatchDisposition {
         let summary = self.summary();
         match (

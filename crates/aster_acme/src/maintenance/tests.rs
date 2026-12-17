@@ -51,6 +51,10 @@ impl IssueStore for Store {
         Err(IssueError::InvalidInput("unused test operation"))
     }
 
+    async fn certificate_names(&self) -> Result<Vec<CertificateName>, IssueError> {
+        Ok(vec![CertificateName::new("example.com").unwrap()])
+    }
+
     async fn query(&self, query: IssueQuery) -> Result<Vec<Generation>, IssueError> {
         let stage = if query.ari_due_at.is_some() {
             "ari-query"
@@ -75,14 +79,24 @@ impl AutomaticTasks for Tasks {
     type Renewals = ();
     type Deployments = ();
 
-    async fn renew(&self, _: Vec<Generation>, _: &CancellationToken) {
+    async fn renew(
+        &self,
+        _: Vec<Generation>,
+        _: Vec<crate::maintenance::Unreadable>,
+        _: &CancellationToken,
+    ) {
         self.events.lock().unwrap().push("renew");
         if self.cancel_after_renewal {
             self.cancellation.cancel();
         }
     }
 
-    async fn deploy(&self, _: Vec<Generation>, _: &CancellationToken) {
+    async fn deploy(
+        &self,
+        _: Vec<Generation>,
+        _: Vec<crate::maintenance::Unreadable>,
+        _: &CancellationToken,
+    ) {
         self.events.lock().unwrap().push("deploy");
     }
 }

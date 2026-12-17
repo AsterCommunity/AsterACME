@@ -54,6 +54,8 @@ aster-acme cert remove example-cert --operation ID --yes
 - 删除当前版本只清空 in_use 选择,不自动回退到旧版本
 - 确认对话明确提示:密钥无备份,删除后不可恢复
 - 失败申请的清理走 `--failed`(见[签发与恢复](/using/issuance/)),不属于这里的已签发范围
+- `--all` 中断时会在 `.removing` 标记中记录范围并把 `cert.toml` 留到最后；重跑同一条命令即可完成，不要求 `cert.toml` 还在或 `in_use` 版本仍存在。旧版本的空白标记和其他范围的标记仍会被拒绝
+- 所有删除范围也会清理版本目录里原子写入中断留下的临时文件，用户创建的同名文件保留
 
 daemon 会按同样的规则自动清理,见[自动清理旧版本](/admin/daemon/#自动清理旧版本)。
 

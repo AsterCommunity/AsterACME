@@ -334,6 +334,7 @@ async fn cancelled_new_generation_is_queued_for_daemon_deployment() {
             })
             .await
             .unwrap(),
+        Vec::new(),
     )
     .await;
     assert_eq!(retried.len(), 1);
