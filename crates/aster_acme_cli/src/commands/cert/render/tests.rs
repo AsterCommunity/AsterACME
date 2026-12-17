@@ -8,7 +8,7 @@ use crate::commands::cert::render::inspection::{
 use crate::commands::cert::render::lifecycle::{removed, revoked};
 use crate::commands::cert::render::outcome::{issued_result, not_due, outcome};
 use crate::commands::cert::render::*;
-use crate::commands::cert::report::{CertificateResult, RenewalBatch};
+use crate::commands::cert::report::{CertificateResult, Inspected, Listing, RenewalBatch};
 use crate::common::output;
 use crate::common::output::Style;
 use crate::common::session::Format;
@@ -114,7 +114,27 @@ fn deployment_list_uses_shared_alignment_and_semantic_styles_for_every_phase() {
 }
 
 /// The definition's selected generation.
-pub(super) fn in_use(record: &IssueRecord) -> aster_acme::issuance::Generation {
+/// Generations as inspection shows them, due as the scheduler decides
+/// without unfinished renewals.
+pub(crate) fn inspected(generations: &[aster_acme::issuance::Generation]) -> Vec<Inspected> {
+    let now = time::OffsetDateTime::now_utc();
+    generations
+        .iter()
+        .map(|generation| Inspected {
+            renewal_due: aster_acme::renewal::renewal_due(generation, &[], now),
+            generation: generation.clone(),
+        })
+        .collect()
+}
+
+pub(crate) fn listed(generations: &[aster_acme::issuance::Generation]) -> Listing {
+    Listing {
+        generations: inspected(generations),
+        unreadable: Vec::new(),
+    }
+}
+
+pub(crate) fn in_use(record: &IssueRecord) -> aster_acme::issuance::Generation {
     aster_acme::issuance::Generation {
         record: record.clone(),
         selection: Selection::InUse,
@@ -163,8 +183,7 @@ fn details_style_statuses_and_keep_human_times_fixed_without_altering_json() {
     assert!(plain.contains("ecdsa-p256"));
     assert!(
         list(
-            std::slice::from_ref(&in_use(&record)),
-            &[],
+            &listed(std::slice::from_ref(&in_use(&record))),
             crate::common::session::Format::plain(false)
         )
         .unwrap()
@@ -176,16 +195,14 @@ fn details_style_statuses_and_keep_human_times_fixed_without_altering_json() {
     assert!(plain.contains("fallback (randomized before validity threshold)"));
     assert!(
         list(
-            std::slice::from_ref(&in_use(&record)),
-            &[],
+            &listed(std::slice::from_ref(&in_use(&record))),
             crate::common::session::Format::plain(false)
         )
         .unwrap()
         .contains("NEXT RENEWAL (UTC)")
     );
     let machine = show(
-        std::slice::from_ref(&in_use(&record)),
-        &[],
+        &inspected(std::slice::from_ref(&in_use(&record))),
         crate::common::session::Format::plain(true),
         false,
         DetailView::InUse,
@@ -252,8 +269,7 @@ fn revoked_and_pending_records_suspend_scheduling_without_claiming_fresh_verific
         assert!(!human.contains("2026-02-01 00:00:00 UTC"));
         let json: serde_json::Value = serde_json::from_str(
             &show(
-                std::slice::from_ref(&in_use(&record)),
-                &[],
+                &inspected(std::slice::from_ref(&in_use(&record))),
                 crate::common::session::Format::plain(true),
                 false,
                 DetailView::InUse,
@@ -277,15 +293,17 @@ fn revoked_and_pending_records_suspend_scheduling_without_claiming_fresh_verific
     }
 }
 
-// `renewal_due` in JSON uses the library's meaning: local backoff postpones a
-// certificate past renew_at, and a resumable renewal makes it due early.
+// The renderer shows the due-ness storage decided from the certificate's
+// renewal snapshot; it never decides it again from a partial view.
 #[test]
-fn renewal_due_follows_backoff_and_unfinished_renewals_like_the_scheduler() {
-    let due = |record: &IssueRecord, saved: &[IssueRecord]| {
+fn renewal_due_is_shown_as_decided() {
+    for decided in [true, false] {
         let json: serde_json::Value = serde_json::from_str(
             &show(
-                std::slice::from_ref(&in_use(record)),
-                saved,
+                &[Inspected {
+                    generation: in_use(&detailed_record()),
+                    renewal_due: decided,
+                }],
                 Format::plain(true),
                 false,
                 DetailView::InUse,
@@ -293,33 +311,8 @@ fn renewal_due_follows_backoff_and_unfinished_renewals_like_the_scheduler() {
             .unwrap(),
         )
         .unwrap();
-        json[0]["renewal_due"].as_bool().unwrap()
-    };
-    let mut record = detailed_record();
-    assert!(due(&record, &[]));
-    record.renewal_retry = Some(aster_acme::issuance::RenewalRetryState {
-        failures: 1,
-        retry_at: Some(time::OffsetDateTime::now_utc() + time::Duration::hours(1)),
-        ca_retry_at: None,
-        blocked_reason: None,
-    });
-    assert!(!due(&record, &[]));
-    let mut current = detailed_record();
-    current.renewal.as_mut().unwrap().renew_at =
-        time::OffsetDateTime::now_utc() + time::Duration::days(30);
-    assert!(!due(&current, &[]));
-    let mut child = current.clone();
-    child.operation_id = "b".repeat(43);
-    child.phase = aster_acme_core::workflow::IssuancePhase::CreatingOrder;
-    child.order = None;
-    child.order_url = None;
-    child.new_order_intent_saved = false;
-    child.renewal_of = Some(aster_acme::issuance::RenewalPredecessor {
-        operation_id: current.operation_id.clone(),
-        certificate_id: None,
-        retained_validation: vec![],
-    });
-    assert!(due(&current, &[current.clone(), child]));
+        assert_eq!(json[0]["renewal_due"].as_bool(), Some(decided));
+    }
 }
 
 #[test]
@@ -382,8 +375,7 @@ fn rejected_csr_local_failure_keeps_ready_order_status_and_distinct_colors() {
         Style::Blue
     );
     let table = list(
-        std::slice::from_ref(&in_use(&record)),
-        &[],
+        &listed(std::slice::from_ref(&in_use(&record))),
         crate::common::session::Format::plain(false),
     )
     .unwrap();
@@ -396,8 +388,7 @@ fn rejected_csr_local_failure_keeps_ready_order_status_and_distinct_colors() {
     assert!(details.contains("\x1b[34mready\x1b[0m"));
     let json: serde_json::Value = serde_json::from_str(
         &show(
-            &[in_use(&record)],
-            &[],
+            &inspected(&[in_use(&record)]),
             crate::common::session::Format::plain(true),
             false,
             DetailView::InUse,
@@ -498,8 +489,7 @@ fn authorizing_status_and_order_status_keep_their_own_aligned_columns_with_or_wi
     record.order.as_mut().unwrap().status = aster_acme_core::protocol::OrderStatus::Pending;
     for color in [false, true] {
         let rendered = list(
-            std::slice::from_ref(&in_use(&record)),
-            &[],
+            &listed(std::slice::from_ref(&in_use(&record))),
             Format { json: false, color },
         )
         .unwrap();
@@ -561,8 +551,7 @@ fn new_order_errors_have_local_status_without_inventing_a_ca_order() {
             );
         }
         let human = show(
-            std::slice::from_ref(&in_use(&record)),
-            &[],
+            &inspected(std::slice::from_ref(&in_use(&record))),
             crate::common::session::Format::plain(false),
             false,
             DetailView::InUse,
@@ -574,8 +563,7 @@ fn new_order_errors_have_local_status_without_inventing_a_ca_order() {
         assert!(human.contains("newOrder HTTP:"));
         let json: serde_json::Value = serde_json::from_str(
             &show(
-                &[in_use(&record)],
-                &[],
+                &inspected(&[in_use(&record)]),
                 crate::common::session::Format::plain(true),
                 false,
                 DetailView::InUse,

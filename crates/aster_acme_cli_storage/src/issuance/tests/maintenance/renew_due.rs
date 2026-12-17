@@ -254,6 +254,7 @@ async fn due_query_follows_unfinished_renewals_like_admission() {
 async fn due_query_budget_is_per_certificate() {
     use std::os::unix::fs::PermissionsExt as _;
     let f = fixture().await;
+    // 5 x 820 copies plus the five current generations: just over the global 4096.
     for name in ["a", "b", "c", "d", "e"] {
         let current = completed(&f, name).await;
         let slot = f.store.slot(&current.name);
@@ -262,7 +263,7 @@ async fn due_query_budget_is_per_certificate() {
         let journal =
             fs::read_to_string(slot.join(current.generation_name()).join("operation.toml"))
                 .unwrap();
-        for _ in 0..850 {
+        for _ in 0..820 {
             let mut copy = current.clone();
             copy.operation_id = crate::issuance::new_operation_id().unwrap();
             let generation = slot.join(copy.generation_name());

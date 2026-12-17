@@ -1,17 +1,16 @@
-//! Managed-definition creation, renewal admission and restart-safe generation preparation.
+//! Managed-definition creation and restart-safe generation preparation under the lease.
+use crate::issuance::removal;
+use crate::issuance::snapshot::RenewalSnapshot;
 use crate::issuance::{
     AccountRecord, CertificateConfig, CertificateSelection, CliIssueStore, IssueError, IssueRecord,
     IssueRequest, Session, atomic_write, certificate, check_material, fs, material_digest,
     new_operation_id, read_generations, selection, write_journal, write_selection,
 };
-use crate::issuance::{corrupt, file_error, io_error, read_private};
-use crate::issuance::{publication, removal};
+use crate::issuance::{file_error, io_error, read_private};
 use crate::state_file::FileError;
-use aster_acme::issuance::{CertificateName, Generation, Selection};
-use aster_acme::renewal::admission::{RenewalAdmission, RenewalRequest, evaluate};
-use aster_acme::storage::issuance::{
-    CertStoreError, RenewalPreparation, StaleState, StoreFile, StoreLimit,
-};
+use aster_acme::issuance::CertificateName;
+use aster_acme::renewal::admission::{RenewalAdmission, RenewalRequest};
+use aster_acme::storage::issuance::{CertStoreError, RenewalPreparation, StoreFile, StoreLimit};
 use std::path::Path;
 
 impl CliIssueStore {
@@ -68,18 +67,14 @@ impl CliIssueStore {
             crate::state_file::prepare_directory(&slot)
                 .map_err(file_error(&slot, StoreFile::Catalog))?;
             removal::ensure_idle(&slot)?;
-            let config = selection(&slot)?;
-            let generations = read_generations(&slot, &name)?;
-            let live =
-                renewal_preconditions(&slot, &name, &config, &generations, &account, &request)?;
-            match evaluate(
-                &live,
-                &generations,
-                request.timing,
-                request.key_algorithm,
-                time::OffsetDateTime::now_utc(),
-            )? {
-                RenewalAdmission::NotDue => Ok(RenewalPreparation::NotDue(Box::new(live.record))),
+            let snapshot = RenewalSnapshot::read(&slot, &name)?;
+            match snapshot.admit(&request, &account, time::OffsetDateTime::now_utc())? {
+                RenewalAdmission::NotDue => Ok(RenewalPreparation::NotDue(Box::new(
+                    snapshot
+                        .current()
+                        .map(|current| current.record.clone())
+                        .ok_or_else(|| snapshot.missing_in_use())?,
+                ))),
                 RenewalAdmission::Resume(child) => {
                     let generation = slot.join(child.generation_name());
                     check_material(&generation, child)?;
@@ -91,15 +86,20 @@ impl CliIssueStore {
                     ))))
                 }
                 RenewalAdmission::Start => {
-                    let renewal_of = predecessor(&slot, &live.record)?;
-                    let issue = renewal_request(&config.cert, request.key_algorithm, &account)?;
+                    let in_use = snapshot
+                        .current()
+                        .ok_or_else(|| snapshot.missing_in_use())?;
+                    let renewal_of = predecessor(&slot, &in_use.record)?;
+                    let issue =
+                        renewal_request(&snapshot.config().cert, request.key_algorithm, &account)?;
+                    let existing = snapshot.records().len();
                     Ok(RenewalPreparation::Ready(Box::new(start_generation(
                         slot,
                         lease,
                         issue,
                         &account,
                         Some(renewal_of),
-                        generations.len(),
+                        existing,
                     )?)))
                 }
             }
@@ -107,131 +107,6 @@ impl CliIssueStore {
         .await
         .map_err(|_| crate::issuance::worker(&task_slot))?
     }
-}
-
-/// Outcome of the read-only renewal preview: the same checks as `renew`,
-/// without leases, writes or key material.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RenewalPreview {
-    /// `renew` would start or resume a generation.
-    Due,
-    /// `renew` would keep the current certificate.
-    NotDue,
-}
-
-impl CliIssueStore {
-    /// Preview what [`IssueStore::renew`](aster_acme::storage::issuance::IssueStore::renew)
-    /// decides for this request, so a batch announcement matches the run. It
-    /// takes no lease and writes nothing; `renew` repeats every check under
-    /// its lease.
-    ///
-    /// # Errors
-    /// Returns the same refusal `renew` would return for this snapshot.
-    pub async fn renewal_preview(
-        &self,
-        name: &CertificateName,
-        request: &RenewalRequest,
-        account: &AccountRecord,
-    ) -> Result<RenewalPreview, IssueError> {
-        let slot = self.slot(name);
-        let name = name.clone();
-        let request = request.clone();
-        let account = account.clone();
-        let task_slot = slot.clone();
-        tokio::task::spawn_blocking(move || {
-            removal::ensure_idle(&slot)?;
-            let config = selection(&slot)?;
-            let generations = read_generations(&slot, &name)?;
-            let live =
-                renewal_preconditions(&slot, &name, &config, &generations, &account, &request)?;
-            match evaluate(
-                &live,
-                &generations,
-                request.timing,
-                request.key_algorithm,
-                time::OffsetDateTime::now_utc(),
-            )? {
-                RenewalAdmission::NotDue => Ok(RenewalPreview::NotDue),
-                RenewalAdmission::Start | RenewalAdmission::Resume(_) => Ok(RenewalPreview::Due),
-            }
-        })
-        .await
-        .map_err(|_| crate::issuance::worker(&task_slot))?
-    }
-}
-
-/// The definition, selection and account a renewal must match before
-/// admission is evaluated. A mismatch fails the renewal even when the
-/// certificate is not due: running would fail the same way once it is.
-/// Only a changed `in_use` selection is a concurrent change (`Stale`); a
-/// definition, account or account URL that does not match is `Corrupt`.
-fn renewal_preconditions(
-    slot: &Path,
-    name: &CertificateName,
-    config: &CertificateConfig,
-    generations: &[IssueRecord],
-    account: &AccountRecord,
-    request: &RenewalRequest,
-) -> Result<Generation, IssueError> {
-    if !account.is_usable() {
-        return Err(inactive(config.cert.account_name.clone()));
-    }
-    let definition = slot.join("cert.toml");
-    if config.cert.name != *name
-        || config.cert.account_id != account.account_id
-        || config.cert.directory != account.directory_url
-    {
-        return Err(corrupt(
-            &definition,
-            StoreFile::Configuration,
-            "the certificate definition does not match the selected account",
-        ));
-    }
-    if config.cert.in_use.as_deref() != Some(request.expected_in_use.as_str()) {
-        return Err(IssueError::from(CertStoreError::Stale {
-            state: StaleState::InUse,
-            path: definition,
-        }));
-    }
-    if generations
-        .iter()
-        .any(|record| config.cert.identity() != record.definition_identity())
-    {
-        return Err(corrupt(
-            &definition,
-            StoreFile::Configuration,
-            "saved generations do not match the certificate definition",
-        ));
-    }
-    let current = generations
-        .iter()
-        .find(|record| record.operation_id == request.expected_in_use)
-        .cloned()
-        .ok_or_else(|| {
-            IssueError::from(CertStoreError::Missing {
-                file: StoreFile::Generation,
-                path: slot.to_path_buf(),
-            })
-        })?;
-    if current.unfinished() || !publication::NATIVE.matches(slot, &current)? {
-        return Err(corrupt(
-            slot.join("cert.toml"),
-            StoreFile::Configuration,
-            "the in_use selection is inconsistent",
-        ));
-    }
-    if Some(&current.account_url) != account.account_url.as_ref() {
-        return Err(corrupt(
-            slot.join(current.generation_name()).join("operation.toml"),
-            StoreFile::Journal,
-            "the in_use generation belongs to another account URL",
-        ));
-    }
-    Ok(Generation {
-        record: current,
-        selection: Selection::InUse,
-        deployments: config.cert.deployments.len(),
-    })
 }
 
 // Write a fresh fixed key/CSR generation while the caller holds the certificate lease.

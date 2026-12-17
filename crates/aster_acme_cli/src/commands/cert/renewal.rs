@@ -5,6 +5,7 @@ use crate::commands::cert::{
     execute::{RunInput, RunMode, Start, transaction::transact},
     report::{
         CertificateResult, RenewalBatch, RenewalEntry, RenewalResult, RenewalWork, SkipReason,
+        Unreadable,
     },
     selection,
 };
@@ -48,7 +49,7 @@ pub(super) async fn execute(
                 cli,
             };
             let work = preview(&host, timing(args.now), &records).await;
-            if work.scheduled > 0 || work.failed > 0 {
+            if work.scheduled > 0 || work.failed > 0 || !work.unreadable.is_empty() {
                 cli.output.progress(
                     crate::common::output::MessageKind::Info,
                     &work.announcement(),
@@ -326,8 +327,10 @@ fn attempt_outcome(error: &(dyn std::error::Error + 'static)) -> AttemptOutcome 
 }
 
 /// What `cert renew --all` will do, with the same checks as the run: the
-/// local account is resolved like the transaction does, and storage repeats
-/// its renewal checks without taking any lease or writing anything.
+/// local account is resolved like the transaction does, and each
+/// certificate's renewal snapshot answers what `renew` decides, without a
+/// lease or any write. A certificate whose snapshot cannot be read is named
+/// with its error; the run reports it again.
 async fn preview(
     host: &Host<'_>,
     timing: RenewalTiming,
@@ -346,16 +349,21 @@ async fn preview(
             work.failed += 1;
             continue;
         };
+        let snapshot = match host.store.renewal_snapshot(&record.name).await {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                tracing::warn!(certificate = record.name.as_str(), %error, "cannot read the certificate's renewal state");
+                work.unreadable
+                    .push(Unreadable::new(record.name.as_str(), &error));
+                continue;
+            }
+        };
         let request = RenewalRequest {
             expected_in_use: record.operation_id.clone(),
             timing,
             key_algorithm: None,
         };
-        match host
-            .store
-            .renewal_preview(&record.name, &request, account)
-            .await
-        {
+        match snapshot.preview(&request, account, time::OffsetDateTime::now_utc()) {
             Ok(RenewalPreview::Due) => work.scheduled += 1,
             Ok(RenewalPreview::NotDue) => work.not_due += 1,
             Err(_) => work.failed += 1,

@@ -316,7 +316,8 @@ async fn preview_and_run_both_fail_a_certificate_whose_account_was_recreated() {
         crate::commands::cert::report::RenewalWork {
             scheduled: 0,
             not_due: 0,
-            failed: 1
+            failed: 1,
+            unreadable: vec![],
         }
     );
     let token = CancellationToken::new();

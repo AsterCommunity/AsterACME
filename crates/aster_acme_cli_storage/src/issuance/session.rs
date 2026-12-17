@@ -1,8 +1,8 @@
 //! Locked generation reads, durable updates and certificate promotion.
 use crate::issuance::{
-    IssuancePhase, IssueError, IssueRecord, Session, atomic_write, certificate, check_material,
-    generation_of, publication, read_generations, read_journal, read_private, selection,
-    write_journal, write_selection,
+    CertificateConfig, IssuancePhase, IssueError, IssueRecord, Session, atomic_write, certificate,
+    check_material, generation_of, publication, read_generations, read_journal, read_private,
+    selection, write_journal, write_selection,
 };
 use crate::issuance::{corrupt, file_error};
 use aster_acme::issuance::Generation;
@@ -344,16 +344,10 @@ pub(super) fn recover_committed_download(
         return Ok(());
     }
     let mut committed = read_journal(&generation.join("operation.toml"))?;
-    if committed.generation_identity() != record.generation_identity()
-        || config.cert.identity() != committed.definition_identity()
-    {
-        return Err(corrupt(
-            generation.join("operation.toml"),
-            StoreFile::Journal,
-            "the committed generation does not match its journal",
-        ));
+    if committed.generation_identity() != record.generation_identity() {
+        return Err(committed_mismatch(generation));
     }
-    validate_generation_artifacts(generation, &committed)?;
+    verify_committed_download(&config, generation, &committed)?;
     publication::recover_selection(slot)?;
     if !publication::NATIVE.matches(slot, &committed)? {
         return Err(corrupt(
@@ -376,6 +370,29 @@ pub(super) fn recover_committed_download(
     write_journal(&generation.join("operation.toml"), &committed)?;
     *record = committed;
     Ok(())
+}
+
+/// The read-only half of finishing a committed download: the journal matches
+/// the definition and its saved artifacts are the committed chain. Recovery
+/// writes after it; read-only renewal decisions count a generation that
+/// passes it as completed, which is what recovery makes it.
+pub(super) fn verify_committed_download(
+    config: &CertificateConfig,
+    generation: &Path,
+    committed: &IssueRecord,
+) -> Result<(), IssueError> {
+    if config.cert.identity() != committed.definition_identity() {
+        return Err(committed_mismatch(generation));
+    }
+    validate_generation_artifacts(generation, committed)
+}
+
+fn committed_mismatch(generation: &Path) -> IssueError {
+    corrupt(
+        generation.join("operation.toml"),
+        StoreFile::Journal,
+        "the committed generation does not match its journal",
+    )
 }
 
 pub(super) fn validate_generation_artifacts(

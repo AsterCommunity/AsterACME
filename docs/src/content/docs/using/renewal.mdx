@@ -34,7 +34,7 @@ aster-acme cert renew example-cert --json
 aster-acme cert renew --all
 ```
 
-按托管名称顺序执行;一项失败继续后续项。开头一行(`Renewing N certificates; M not due.`)在不做任何修改的前提下执行与续期相同的检查，会失败的证书计为 `K cannot be renewed (see results)`。未到期的返回 not_due,人工验证方式的被跳过并单独计数,首次人工材料仍返回待办。人类输出是一张汇总表;JSON 输出一份完整报告:`partial_failure` 退出 1,全部完成退出 0,取消退出 130。
+按托管名称顺序执行;一项失败继续后续项。开头一行(`Renewing N certificates; M not due.`)在不做任何修改的前提下执行与续期相同的检查，会失败的证书计为 `K cannot be renewed (see results)`,已保存状态读不出的证书会连同错误单独列出。未到期的返回 not_due,人工验证方式的被跳过并单独计数,首次人工材料仍返回待办。人类输出是一张汇总表;JSON 输出一份完整报告:`partial_failure` 退出 1,全部完成退出 0,取消退出 130。
 
 ## daemon 自动续期准入
 

@@ -5,7 +5,7 @@ use crate::issuance::{
     Generation, IssueError, IssueRecord, PollWaitSource, RenewalPredecessor, RenewalRetryState,
     RequestFailure, Selection,
 };
-use crate::renewal::admission::tests::{record, renewal_request};
+use crate::renewal::admission::tests::{checkpoint, record};
 use crate::renewal::admission::{self, ChildEvidence, RenewalAdmission};
 use aster_acme_core::renewal::RenewalTiming::{Now, Scheduled};
 use aster_acme_core::revocation::RevocationState;
@@ -118,8 +118,12 @@ fn snapshots() -> Vec<Generation> {
     snapshots
 }
 
+// The scheduler selects a certificate exactly when a failed preparation of
+// that scheduled attempt writes a backoff checkpoint: a failure that recurs
+// before anything opens (a removed local account) is counted once per backoff
+// period, never on every pass.
 #[test]
-fn renewal_due_is_exactly_a_scheduled_start_or_resume_over_the_same_generations() {
+fn the_scheduler_and_the_backoff_checkpoint_agree_on_every_snapshot_and_child() {
     let renew_at = record().renewal.unwrap().renew_at;
     let later = renew_at + Duration::days(2);
     for snapshot in &snapshots() {
@@ -129,13 +133,14 @@ fn renewal_due_is_exactly_a_scheduled_start_or_resume_over_the_same_generations(
                 renew_at,
                 renew_at + Duration::days(1),
             ] {
-                let evaluated = matches!(
-                    admission::evaluate(snapshot, &generations, Scheduled, None, now),
-                    Ok(RenewalAdmission::Start | RenewalAdmission::Resume(_))
-                );
+                let written = admission::evaluate(snapshot, &generations, Scheduled, None, now)
+                    .ok()
+                    .and_then(|admitted| {
+                        admission::preparation_failure(&snapshot.record, &admitted, now)
+                    });
                 assert_eq!(
+                    written.is_some(),
                     crate::renewal::renewal_due(snapshot, &generations, now),
-                    evaluated,
                     "{name}: {:?} {:?} {now}",
                     snapshot.selection,
                     snapshot.record.phase
@@ -150,19 +155,17 @@ fn renewal_due_is_exactly_a_scheduled_start_or_resume_over_the_same_generations(
         selection: Selection::InUse,
         deployments: 0,
     };
-    // A resumable renewal is due before renew_at; a blocking one is not due after it.
-    assert!(crate::renewal::renewal_due(
-        &generation,
-        &[child(&current, 'b')],
-        early
-    ));
+    // A resumable renewal is due before renew_at, and its failure is delayed.
+    let resumable = [child(&current, 'b')];
+    assert!(crate::renewal::renewal_due(&generation, &resumable, early));
+    assert!(checkpoint(&current, &resumable, Scheduled, None, early).is_some());
+    // A blocking one is not due after renew_at, and nothing is written for it.
     let mut unknown = child(&current, 'b');
     unknown.creation_failure = Some(failure(500, None));
-    assert!(!crate::renewal::renewal_due(
-        &generation,
-        &[unknown],
-        renew_at + Duration::days(1)
-    ));
+    let blocking = [unknown];
+    let after = renew_at + Duration::days(1);
+    assert!(!crate::renewal::renewal_due(&generation, &blocking, after));
+    assert!(checkpoint(&current, &blocking, Scheduled, None, after).is_none());
 }
 
 #[test]
@@ -180,18 +183,16 @@ fn a_key_change_is_an_early_request_for_admission_and_the_backoff_checkpoint() {
             renew_at,
             renew_at + Duration::days(1),
         ] {
-            let checkpoint = |timing, key| {
-                admission::preparation_failure(current, &renewal_request(timing, key), now)
-            };
+            let written = |timing, key| checkpoint(current, &[], timing, key, now);
             assert_eq!(
-                checkpoint(Scheduled, Some(other)),
-                checkpoint(Now, None),
+                written(Scheduled, Some(other)),
+                written(Now, None),
                 "{:?} {now}",
                 current.phase
             );
             assert_eq!(
-                checkpoint(Scheduled, Some(current.key_algorithm)),
-                checkpoint(Scheduled, None),
+                written(Scheduled, Some(current.key_algorithm)),
+                written(Scheduled, None),
                 "{:?} {now}",
                 current.phase
             );

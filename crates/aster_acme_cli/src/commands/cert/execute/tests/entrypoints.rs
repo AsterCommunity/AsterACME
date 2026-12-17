@@ -116,7 +116,7 @@ async fn issue_resume_and_show_entrypoints_preserve_fixed_material_on_transport_
         else {
             panic!("expected show");
         };
-        assert_eq!(shown.record.operation_id, record.operation_id);
+        assert_eq!(shown.generation.record.operation_id, record.operation_id);
         assert!(!verified);
     }
     assert!(
@@ -126,11 +126,16 @@ async fn issue_resume_and_show_entrypoints_preserve_fixed_material_on_transport_
     );
     for extra in [vec!["list"], vec!["list", "-n", "web", "--history"]] {
         let report = execute::execute(command(temp.path(), &extra), &cli).await;
-        let Ok(CertificateReport::List { generations, .. }) = report else {
+        let Ok(CertificateReport::List(listing)) = report else {
             panic!("expected list");
         };
-        assert_eq!(generations.len(), 1);
-        assert_eq!(generations[0].record.operation_id, record.operation_id);
+        let ([row], []) = (
+            listing.generations.as_slice(),
+            listing.unreadable.as_slice(),
+        ) else {
+            panic!("expected one listed generation");
+        };
+        assert_eq!(row.generation.record.operation_id, record.operation_id);
     }
     assert!(
         execute::execute(

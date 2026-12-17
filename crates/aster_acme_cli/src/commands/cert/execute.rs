@@ -3,10 +3,11 @@
 use crate::commands::cert::args::CertCommand;
 use crate::commands::cert::execute::inspection::show;
 use crate::commands::cert::execute::issuance::issue;
+use crate::commands::cert::report::{Inspected, Listing, Unreadable};
 use crate::common::args::HttpArgs;
 use crate::common::{context::CliSettings, error::CliResult};
 use crate::config::LimitOverrides;
-use aster_acme::issuance::{CertificateName, Generation, IssueRecord, IssueRequest};
+use aster_acme::issuance::{CertificateName, IssueRecord, IssueRequest};
 use aster_acme::storage::issuance::IssueStore;
 use aster_acme::storage::query::{IssueQuery, IssueView};
 use aster_acme_cli_storage::issuance::CliIssueStore;
@@ -57,40 +58,65 @@ pub(super) enum RunMode {
     Batch(CancellationToken),
 }
 
-/// The generations `cert list` shows and, for JSON, every saved generation of
-/// those certificates. `renewal_due` needs a certificate's unfinished
-/// renewals, so JSON rereads each listed certificate once and shows its
-/// generation from that same snapshot; a history listing already holds them.
-/// The text table does not report due-ness and keeps the single narrow read.
-async fn list_snapshot(
+/// The rows of `cert list`. The inventory query names the certificates; each
+/// one's generations and due-ness come from its own renewal snapshot, so the
+/// scheduler and the listing agree. A certificate whose snapshot cannot be
+/// read is one row with its error instead of failing the listing.
+async fn list(
     store: &CliIssueStore,
-    listed: Vec<Generation>,
+    name: Option<CertificateName>,
     history: bool,
-    json: bool,
-) -> CliResult<(Vec<Generation>, Vec<IssueRecord>)> {
-    if !json {
-        return Ok((listed, Vec::new()));
+) -> CliResult<Listing> {
+    let certificates = store
+        .query(IssueQuery {
+            name,
+            view: IssueView::Managed,
+            ..IssueQuery::default()
+        })
+        .await?;
+    let now = time::OffsetDateTime::now_utc();
+    let mut rows = Vec::with_capacity(certificates.len());
+    let mut unreadable = Vec::new();
+    for certificate in certificates {
+        let name = certificate.record.name;
+        let snapshot = match store.renewal_snapshot(&name).await {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                tracing::warn!(certificate = name.as_str(), %error, "cannot read the certificate's renewal state");
+                unreadable.push(Unreadable::new(name.as_str(), &error));
+                continue;
+            }
+        };
+        let generations = if history {
+            snapshot.generations().to_vec()
+        } else {
+            IssueView::Managed.project(snapshot.generations().to_vec())?
+        };
+        let due = snapshot.due(now);
+        rows.extend(generations.into_iter().map(|generation| Inspected {
+            renewal_due: due && generation.in_use(),
+            generation,
+        }));
     }
     if history {
-        let saved = listed
-            .iter()
-            .map(|generation| generation.record.clone())
-            .collect();
-        return Ok((listed, saved));
+        // The history listing is newest first across certificates.
+        rows.sort_by(|a, b| {
+            b.generation
+                .record
+                .created_at
+                .cmp(&a.generation.record.created_at)
+                .then(
+                    a.generation
+                        .record
+                        .operation_id
+                        .cmp(&b.generation.record.operation_id),
+                )
+        });
     }
-    let mut generations = Vec::with_capacity(listed.len());
-    let mut saved = Vec::new();
-    for generation in listed {
-        let snapshot = store
-            .query(IssueQuery {
-                name: Some(generation.record.name),
-                ..IssueQuery::default()
-            })
-            .await?;
-        generations.extend(IssueView::Managed.project(snapshot.clone())?);
-        saved.extend(snapshot.into_iter().map(|generation| generation.record));
-    }
-    Ok((generations, saved))
+    Ok(Listing {
+        generations: rows,
+        unreadable,
+    })
 }
 
 pub(crate) async fn execute(
@@ -136,19 +162,9 @@ pub(crate) async fn execute(
             let settings = CliSettings::load(local.data_dir.as_deref()).await?;
             let store = CliIssueStore::new(settings.data_dir);
             let filter = name.as_deref().map(CertificateName::new).transpose()?;
-            let listed = store
-                .query(IssueQuery {
-                    name: filter,
-                    view: if history {
-                        IssueView::All
-                    } else {
-                        IssueView::Managed
-                    },
-                    ..IssueQuery::default()
-                })
-                .await?;
-            let (generations, saved) = list_snapshot(&store, listed, history, local.json).await?;
-            Ok(crate::commands::cert::report::CertificateReport::List { generations, saved })
+            Ok(crate::commands::cert::report::CertificateReport::List(
+                list(&store, filter, history).await?,
+            ))
         }
         CertCommand::Show {
             target,

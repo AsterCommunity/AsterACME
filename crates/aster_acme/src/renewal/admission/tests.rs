@@ -51,15 +51,18 @@ fn in_use(record: &IssueRecord) -> Generation {
     }
 }
 
-fn renewal_request(
+/// The checkpoint a failed preparation of this request writes: the
+/// admission over the same generations decides it.
+fn checkpoint(
+    current: &IssueRecord,
+    generations: &[IssueRecord],
     timing: RenewalTiming,
     key_algorithm: Option<crate::crypto::key_algorithm::KeyAlgorithm>,
-) -> admission::RenewalRequest {
-    admission::RenewalRequest {
-        expected_in_use: "a".repeat(43),
-        timing,
-        key_algorithm,
-    }
+    now: OffsetDateTime,
+) -> Option<RenewalRetryState> {
+    admission::evaluate(&in_use(current), generations, timing, key_algorithm, now)
+        .ok()
+        .and_then(|admitted| admission::preparation_failure(current, &admitted, now))
 }
 
 fn request(
@@ -111,23 +114,19 @@ fn exact_due_time_and_only_local_backoff_are_overridable() {
         request(&current, &[], Scheduled, None, now).unwrap(),
         Admitted::NotDue
     );
-    assert!(
-        admission::preparation_failure(&current, &renewal_request(Scheduled, None), now).is_none()
-    );
+    assert!(checkpoint(&current, &[], Scheduled, None, now).is_none());
     assert_eq!(
         request(&current, &[], Now, None, now).unwrap(),
         Admitted::Start
     );
-    assert!(admission::preparation_failure(&current, &renewal_request(Now, None), now).is_some());
+    assert!(checkpoint(&current, &[], Now, None, now).is_some());
     current.renewal_retry.as_mut().unwrap().ca_retry_at = Some(now + Duration::nanoseconds(1));
     for timing in [Scheduled, Now] {
         assert!(matches!(
             request(&current, &[], timing, None, now),
             Err(IssueError::RenewalAdmission(AdmissionError::CaBackoff))
         ));
-        assert!(
-            admission::preparation_failure(&current, &renewal_request(timing, None), now).is_none()
-        );
+        assert!(checkpoint(&current, &[], timing, None, now).is_none());
     }
     current.renewal_retry.as_mut().unwrap().ca_retry_at = Some(now);
     assert!(request(&current, &[], Now, None, now).is_ok());
@@ -136,7 +135,7 @@ fn exact_due_time_and_only_local_backoff_are_overridable() {
         request(&current, &[], Now, None, now),
         Err(IssueError::RenewalAdmission(AdmissionError::Uncertain(_)))
     ));
-    assert!(admission::preparation_failure(&current, &renewal_request(Now, None), now).is_none());
+    assert!(checkpoint(&current, &[], Now, None, now).is_none());
 }
 
 #[test]
@@ -159,7 +158,9 @@ fn missing_plans_and_revocation_never_turn_into_storage_failures() {
         request(&current, &[], Now, None, now).unwrap(),
         Admitted::Start
     );
-    assert!(admission::preparation_failure(&current, &renewal_request(Now, None), now).is_none());
+    // An admitted early renewal of a revoked certificate is delayed like any
+    // other admitted renewal when it fails before its generation opens.
+    assert!(checkpoint(&current, &[], Now, None, now).is_some());
     current.renewal = None;
     assert!(matches!(
         request(&current, &[], Now, None, now),

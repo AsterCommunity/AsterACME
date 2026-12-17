@@ -795,12 +795,10 @@ async fn a_recreated_account_fails_renewal_and_its_preview_before_the_certificat
     let fixture = fixture().await;
     let current = completed_generation(&fixture).await;
     let request = renewal(&current.operation_id, false, None);
+    let snapshot = fixture.store.renewal_snapshot(&current.name).await.unwrap();
+    let now = time::OffsetDateTime::now_utc();
     assert_eq!(
-        fixture
-            .store
-            .renewal_preview(&current.name, &request, &fixture.account)
-            .await
-            .unwrap(),
+        snapshot.preview(&request, &fixture.account, now).unwrap(),
         crate::issuance::RenewalPreview::NotDue
     );
     let mut recreated = fixture.account.clone();
@@ -810,7 +808,7 @@ async fn a_recreated_account_fails_renewal_and_its_preview_before_the_certificat
     );
     // Another account URL is not a concurrent change but a definition that
     // no longer matches its account.
-    let stale = |result: Result<_, IssueError>| {
+    let corrupt_journal = |result: Result<_, IssueError>| {
         matches!(
             result,
             Err(IssueError::Store(CertStoreError::Corrupt {
@@ -819,14 +817,10 @@ async fn a_recreated_account_fails_renewal_and_its_preview_before_the_certificat
             }))
         )
     };
-    assert!(stale(
-        fixture
-            .store
-            .renewal_preview(&current.name, &request, &recreated)
-            .await
-            .map(|_| ())
+    assert!(corrupt_journal(
+        snapshot.preview(&request, &recreated, now).map(|_| ())
     ));
-    assert!(stale(
+    assert!(corrupt_journal(
         fixture
             .store
             .renew(&current.name, &request, &recreated)

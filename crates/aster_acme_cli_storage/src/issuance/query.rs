@@ -1,4 +1,5 @@
 //! Bounded file query planner: narrow names and generation prefixes before journal reads.
+use crate::issuance::snapshot::RenewalSnapshot;
 use crate::issuance::{
     CertificateName, Generation, IssueError, generation_of, managed_file_present, read_journal,
     selection, valid_operation_id,
@@ -11,6 +12,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+use time::OffsetDateTime;
 
 pub(super) fn read(root: &Path, query: &IssueQuery) -> Result<Vec<Generation>, IssueError> {
     if let Some(id) = query
@@ -37,16 +39,10 @@ pub(super) fn read(root: &Path, query: &IssueQuery) -> Result<Vec<Generation>, I
     let mut records = Vec::new();
     let mut scanned = 0;
     for slot in slots {
-        // A due query reads every generation of each certificate, as renewal
-        // admission does; its budget is per certificate, like `renew`'s own
-        // read, so another certificate's history cannot exhaust it.
-        let mut own = 0;
-        let budget = if query.renewal_due_at.is_some() {
-            &mut own
-        } else {
-            &mut scanned
-        };
-        records.extend(read_identity(&slot, query, budget)?);
+        records.extend(match query.renewal_due_at {
+            Some(now) => due(&slot, query, now)?,
+            None => read_identity(&slot, query, &mut scanned)?,
+        });
     }
     records.sort_by(|a, b| {
         b.record
@@ -60,6 +56,63 @@ pub(super) fn read(root: &Path, query: &IssueQuery) -> Result<Vec<Generation>, I
     Ok(records)
 }
 
+// The scheduler's view of one certificate: its renewal snapshot decides due-ness,
+// as `renew` decides admission, with the same per-certificate read budget. A
+// certificate whose history cannot be read is not dropped and does not stop the
+// others: its in_use generation goes to `renew`, which reports the error under
+// its lease.
+fn due(
+    slot: &Path,
+    query: &IssueQuery,
+    now: OffsetDateTime,
+) -> Result<Vec<Generation>, IssueError> {
+    if !managed_file_present(&slot.join("cert.toml"))? {
+        return Ok(Vec::new());
+    }
+    let name = slot_name(slot)?;
+    let others = IssueQuery {
+        renewal_due_at: None,
+        ..query.clone()
+    };
+    let candidates = match RenewalSnapshot::read(slot, &name) {
+        Ok(snapshot) if snapshot.due(now) => snapshot
+            .generations()
+            .iter()
+            .filter(|generation| generation.in_use())
+            .filter(|generation| others.matches(generation, snapshot.records()))
+            .cloned()
+            .collect(),
+        Ok(_) => Vec::new(),
+        Err(error) => {
+            tracing::warn!(
+                certificate = name.as_str(),
+                %error,
+                "cannot read the certificate's renewal state; renewing it to report the error"
+            );
+            let current = IssueQuery {
+                in_use: Some(true),
+                view: IssueView::All,
+                ..others.clone()
+            };
+            read_identity(slot, &current, &mut 0)?
+                .into_iter()
+                .filter(|generation| others.matches(generation, &[]))
+                .collect()
+        }
+    };
+    query.view.project(candidates)
+}
+
+fn slot_name(slot: &Path) -> Result<CertificateName, IssueError> {
+    CertificateName::new(slot.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
+        corrupt(
+            slot,
+            StoreFile::Catalog,
+            "a certificate directory name is invalid",
+        )
+    })?)
+}
+
 fn read_identity(
     slot: &Path,
     query: &IssueQuery,
@@ -70,14 +123,7 @@ fn read_identity(
     }
     crate::state_file::ensure_directory(slot).map_err(file_error(&slot, StoreFile::Catalog))?;
     let config = selection(slot)?;
-    let name =
-        CertificateName::new(slot.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
-            corrupt(
-                slot,
-                StoreFile::Catalog,
-                "a certificate directory name is invalid",
-            )
-        })?)?;
+    let name = slot_name(slot)?;
     if config.cert.name != name {
         return Err(corrupt(
             slot.join("cert.toml"),
@@ -88,10 +134,7 @@ fn read_identity(
     if query.in_use == Some(true) && config.cert.in_use.is_none() {
         return Ok(Vec::new());
     }
-    // Renewal due-ness depends on the certificate's unfinished renewals, so a
-    // due query reads every generation instead of pruning to one directory.
     let operation = match query.view {
-        _ if query.renewal_due_at.is_some() => None,
         IssueView::All => query.operation_id.as_deref().or_else(|| {
             if query.in_use == Some(true) {
                 config.cert.in_use.as_deref()

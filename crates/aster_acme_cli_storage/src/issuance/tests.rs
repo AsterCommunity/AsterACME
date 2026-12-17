@@ -17,6 +17,7 @@ mod resume;
 mod retry;
 mod revocation;
 mod rfc_errors;
+mod snapshot;
 mod store_errors;
 mod store_triggers;
 mod submission;

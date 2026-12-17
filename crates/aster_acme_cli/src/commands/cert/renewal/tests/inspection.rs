@@ -49,9 +49,89 @@ async fn list_and_show_report_a_resumable_renewal_as_due() {
     assert!(renewal_due(&list));
     let show = inspect(&fixture, &["show", "web"], true).await;
     assert!(renewal_due(&show));
-    // The text table does not report due-ness and keeps its single read.
-    let CertificateReport::List { saved, .. } = inspect(&fixture, &["list"], false).await else {
-        panic!("expected list");
-    };
-    assert!(saved.is_empty());
+}
+
+fn json(report: &CertificateReport) -> serde_json::Value {
+    serde_json::from_str(
+        &crate::commands::cert::render::render(report, Format::plain(true)).unwrap(),
+    )
+    .unwrap()
+}
+
+// Shown and due-ness come from one snapshot: only the in_use generation of a
+// due certificate is due, never another generation shown from it.
+#[tokio::test]
+async fn show_reports_due_only_for_the_in_use_generation_of_its_snapshot() {
+    let fixture = LocalFixture::create().await;
+    let current = fixture.seed("web", true).await;
+    let child = fixture
+        .store
+        .renew_now(&current.name, &fixture.account)
+        .await
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
+    let shown = json(&inspect(&fixture, &["show", "web"], true).await);
+    assert_eq!(shown[0]["operation_id"], current.operation_id);
+    assert_eq!(shown[0]["in_use"], true);
+    assert_eq!(shown[0]["renewal_due"], true);
+    let other = json(
+        &inspect(
+            &fixture,
+            &["show", "web", "--operation", &child.operation_id],
+            true,
+        )
+        .await,
+    );
+    assert_eq!(other[0]["operation_id"], child.operation_id);
+    assert_eq!(other[0]["in_use"], false);
+    assert_eq!(other[0]["renewal_due"], false);
+}
+
+// A certificate whose history cannot be read is one row with its error; the
+// other certificates are listed and the command succeeds.
+#[tokio::test]
+async fn list_shows_an_unreadable_certificate_as_an_error_row() {
+    let fixture = LocalFixture::create().await;
+    let broken = fixture.seed("broken", true).await;
+    let healthy = fixture.seed("healthy", true).await;
+    let child = fixture
+        .store
+        .renew_now(&broken.name, &fixture.account)
+        .await
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
+    std::fs::write(
+        fixture
+            .settings
+            .data_dir
+            .join("certs/broken")
+            .join(child.generation_name())
+            .join("operation.toml"),
+        b"not a journal",
+    )
+    .unwrap();
+    let rows = json(&inspect(&fixture, &["list"], true).await);
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["operation_id"], healthy.operation_id);
+    assert_eq!(rows[1]["name"], "broken");
+    assert!(
+        rows[1]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("corrupt or inconsistent")
+    );
+    let text = crate::commands::cert::render::render(
+        &inspect(&fixture, &["list"], false).await,
+        Format::plain(false),
+    )
+    .unwrap();
+    assert!(text.contains("healthy"));
+    assert!(text.contains("broken: cannot be read:"));
 }

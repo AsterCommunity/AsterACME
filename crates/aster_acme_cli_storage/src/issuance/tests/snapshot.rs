@@ -1,0 +1,212 @@
+//! The scheduler, `renew`, the backoff checkpoint and previews decide from one
+//! renewal snapshot per certificate.
+use crate::issuance::tests::*;
+use aster_acme::storage::issuance::{CertStoreError, StoreFile};
+
+fn due_query(now: time::OffsetDateTime) -> IssueQuery {
+    IssueQuery {
+        in_use: Some(true),
+        renewal_due_at: Some(now),
+        ..IssueQuery::default()
+    }
+}
+
+async fn named(fixture: &Fixture, name: &str) -> IssueRecord {
+    let mut issue = request();
+    issue.name = CertificateName::new(name).unwrap();
+    let session = fixture
+        .store
+        .create(&issue, &fixture.account)
+        .await
+        .unwrap();
+    complete(fixture, session.as_ref()).await
+}
+
+// A resumable renewal makes a certificate due before its renewal time. When its
+// preparation fails before a generation opens (the local account was removed),
+// the failure is checkpointed like any other admitted attempt: the scheduler
+// stops selecting it until the backoff elapses, so it is counted once.
+#[tokio::test]
+async fn a_failed_resumable_renewal_before_renew_at_is_counted_once() {
+    let fixture = fixture().await;
+    let current = completed_generation(&fixture).await;
+    let now = time::OffsetDateTime::now_utc();
+    assert!(current.renewal.as_ref().unwrap().renew_at > now);
+    drop(
+        fixture
+            .store
+            .renew_now(&current.name, &fixture.account)
+            .await
+            .unwrap(),
+    );
+    let selected = fixture.store.query(due_query(now)).await.unwrap();
+    assert_eq!(selected.len(), 1);
+    let scheduled = renewal(&current.operation_id, false, None);
+    let first = fixture
+        .store
+        .record_renewal_preparation_failure(&selected[0].record, &scheduled, now)
+        .await
+        .unwrap()
+        .expect("the selected attempt's failure is checkpointed");
+    assert_eq!(first.failures, 1);
+    assert!(
+        fixture
+            .store
+            .query(due_query(now))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // A second failure inside the backoff is not admitted, so it is not counted.
+    let saved = fixture
+        .store
+        .renewal_snapshot(&current.name)
+        .await
+        .unwrap()
+        .generations()
+        .iter()
+        .find(|generation| generation.in_use())
+        .unwrap()
+        .record
+        .clone();
+    assert!(
+        fixture
+            .store
+            .record_renewal_preparation_failure(&saved, &scheduled, now)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+// One certificate's unreadable history neither hides it nor stops the others:
+// the due query still offers it, `renew` reports its error, and the other
+// certificate renews.
+#[tokio::test]
+async fn an_unreadable_history_fails_only_its_own_certificate() {
+    let fixture = fixture().await;
+    let broken = named(&fixture, "broken").await;
+    let healthy = named(&fixture, "healthy").await;
+    let child = fixture
+        .store
+        .renew_now(&broken.name, &fixture.account)
+        .await
+        .unwrap()
+        .generation()
+        .await
+        .unwrap()
+        .record;
+    let journal = fixture
+        .store
+        .slot(&broken.name)
+        .join(child.generation_name())
+        .join("operation.toml");
+    atomic_write(&journal, b"not a journal").unwrap();
+    let later = [&broken, &healthy]
+        .iter()
+        .map(|record| record.renewal.as_ref().unwrap().renew_at)
+        .max()
+        .unwrap()
+        + time::Duration::seconds(1);
+    let mut selected = fixture
+        .store
+        .query(due_query(later))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|generation| generation.record.operation_id)
+        .collect::<Vec<_>>();
+    selected.sort();
+    let mut expected = vec![broken.operation_id.clone(), healthy.operation_id.clone()];
+    expected.sort();
+    assert_eq!(selected, expected);
+    assert!(matches!(
+        fixture.store.renewal_snapshot(&broken.name).await,
+        Err(IssueError::Store(CertStoreError::Corrupt {
+            file: StoreFile::Journal,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        fixture
+            .store
+            .renew(
+                &broken.name,
+                &renewal(&broken.operation_id, true, None),
+                &fixture.account,
+            )
+            .await,
+        Err(IssueError::Store(CertStoreError::Corrupt {
+            file: StoreFile::Journal,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        fixture
+            .store
+            .renew(
+                &healthy.name,
+                &renewal(&healthy.operation_id, true, None),
+                &fixture.account,
+            )
+            .await,
+        Ok(RenewalPreparation::Ready(_))
+    ));
+}
+
+// A crash after the catalog commit leaves in_use at Downloading. `renew`
+// finishes that download before admission; the preview verifies it read-only
+// and reaches the same decision, and a corrupt download fails both.
+#[tokio::test]
+async fn the_preview_of_a_committed_download_matches_renew() {
+    for (due, corrupt) in [(false, false), (true, false), (true, true)] {
+        let fixture = fixture().await;
+        let mut committed = completed_generation(&fixture).await;
+        let generation = fixture
+            .store
+            .slot(&committed.name)
+            .join(committed.generation_name());
+        committed.phase = IssuancePhase::Downloading;
+        let now = time::OffsetDateTime::now_utc();
+        committed.renewal.as_mut().unwrap().renew_at = if due {
+            now - time::Duration::seconds(1)
+        } else {
+            now + time::Duration::days(1)
+        };
+        write_journal(&generation.join("operation.toml"), &committed).unwrap();
+        if corrupt {
+            atomic_write(&generation.join("ca.pem"), b"corrupt chain").unwrap();
+        }
+        let request = renewal(&committed.operation_id, false, None);
+        let preview = fixture
+            .store
+            .renewal_snapshot(&committed.name)
+            .await
+            .and_then(|snapshot| snapshot.preview(&request, &fixture.account, now));
+        let renewed = fixture
+            .store
+            .renew(&committed.name, &request, &fixture.account)
+            .await;
+        match (preview, renewed) {
+            (Ok(RenewalPreview::NotDue), Ok(RenewalPreparation::NotDue(_))) => assert!(!due),
+            (Ok(RenewalPreview::Due), Ok(RenewalPreparation::Ready(_))) => assert!(due),
+            (Err(preview), Err(renewed)) => {
+                assert!(corrupt);
+                for error in [preview, renewed] {
+                    assert!(matches!(
+                        error,
+                        IssueError::Store(CertStoreError::Corrupt {
+                            file: StoreFile::Artifacts,
+                            ..
+                        })
+                    ));
+                }
+            }
+            (preview, renewed) => panic!(
+                "due={due} corrupt={corrupt}: preview {:?} but renew {:?}",
+                preview,
+                renewed.map(|_| ())
+            ),
+        }
+    }
+}

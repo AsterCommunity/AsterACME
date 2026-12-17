@@ -12,15 +12,9 @@ pub(crate) enum CertificateReport {
         report: RenewalBatch,
         data_dir: std::path::PathBuf,
     },
-    List {
-        generations: Vec<Generation>,
-        /// Every saved generation of the listed certificates.
-        saved: Vec<IssueRecord>,
-    },
+    List(Listing),
     Show {
-        record: Box<Generation>,
-        /// Every saved generation of this certificate.
-        saved: Vec<IssueRecord>,
+        record: Box<Inspected>,
         verified: bool,
         view: crate::commands::cert::render::inspection::DetailView,
     },
@@ -204,6 +198,45 @@ pub(super) struct RenewalSummary {
     pub(super) cancelled: usize,
 }
 
+/// One generation as inspection shows it, with whether the scheduler renews
+/// it now, both from the certificate's one renewal snapshot.
+#[derive(Debug, Clone)]
+pub(crate) struct Inspected {
+    pub(crate) generation: Generation,
+    pub(crate) renewal_due: bool,
+}
+
+/// What `cert list` shows: the listed generations, then one row per
+/// certificate whose renewal snapshot cannot be read. One unreadable
+/// certificate never fails the list.
+#[derive(Debug, Default)]
+pub(crate) struct Listing {
+    pub(crate) generations: Vec<Inspected>,
+    pub(crate) unreadable: Vec<Unreadable>,
+}
+
+/// A certificate whose saved state cannot be read, with the typed storage
+/// error's message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Unreadable {
+    #[serde(skip)]
+    pub(crate) name: String,
+    pub(crate) message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) hint: Option<String>,
+}
+
+impl Unreadable {
+    pub(crate) fn new(name: &str, error: &(dyn std::error::Error + 'static)) -> Self {
+        let (message, hint) = crate::common::error::diagnostic(error);
+        Self {
+            name: name.into(),
+            message,
+            hint,
+        }
+    }
+}
+
 /// Snapshot counts for one concise progress announcement, from the same
 /// checks the run repeats under its certificate lease.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -212,21 +245,32 @@ pub(super) struct RenewalWork {
     pub(super) not_due: usize,
     /// Certificates whose renewal fails before any CA request.
     pub(super) failed: usize,
+    /// Certificates whose saved state cannot be read; the run reports each.
+    pub(super) unreadable: Vec<Unreadable>,
 }
 
 impl RenewalWork {
     pub(super) fn announcement(&self) -> String {
+        let mut parts = vec![
+            format!("Renewing {} certificates", self.scheduled),
+            format!("{} not due", self.not_due),
+        ];
         if self.failed > 0 {
-            format!(
-                "Renewing {} certificates; {} not due; {} cannot be renewed (see results).",
-                self.scheduled, self.not_due, self.failed
-            )
-        } else {
-            format!(
-                "Renewing {} certificates; {} not due.",
-                self.scheduled, self.not_due
-            )
+            parts.push(format!("{} cannot be renewed", self.failed));
         }
+        parts.extend(self.unreadable.iter().map(|unreadable| {
+            format!(
+                "{} cannot be read: {}",
+                crate::common::output::safe(&unreadable.name),
+                unreadable.message
+            )
+        }));
+        let see = if self.failed > 0 || !self.unreadable.is_empty() {
+            " (see results)"
+        } else {
+            ""
+        };
+        format!("{}{see}.", parts.join("; "))
     }
 }
 

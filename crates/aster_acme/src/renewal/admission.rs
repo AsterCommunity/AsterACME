@@ -305,34 +305,26 @@ pub fn evaluate<'a>(
     Ok(RenewalAdmission::Resume(child))
 }
 
-/// Calculate a retry checkpoint for one admitted preparation failure, with the
-/// same effective timing as admission (a key change is an early request).
-/// Identity and previous-checkpoint comparisons remain the adapter's atomic write condition.
+/// The retry checkpoint for a renewal that failed before its generation
+/// opened. It is written exactly when `admission`, evaluated for the failed
+/// request over the same snapshot, started or resumed a renewal: whatever
+/// made the certificate due (its renewal time, a resumable unfinished renewal,
+/// an early request) also delays the next attempt, so a failure that recurs on
+/// every attempt is counted once per backoff period instead of once per pass.
+/// Identity and previous-checkpoint comparisons remain the adapter's atomic
+/// write condition.
 #[must_use]
 pub fn preparation_failure(
     current: &IssueRecord,
-    request: &RenewalRequest,
+    admission: &RenewalAdmission<'_>,
     now: OffsetDateTime,
 ) -> Option<RenewalRetryState> {
-    let timing = effective_timing(current, request.timing, request.key_algorithm);
-    if !current.deployment_eligible()
-        || current.renewal.as_ref().is_none_or(|plan| match timing {
-            RenewalTiming::Scheduled => plan.renew_at > now,
-            RenewalTiming::Now => false,
-        })
-        || current
-            .renewal_retry
-            .as_ref()
-            .is_some_and(|retry| retry.admission(now, timing) != RetryAdmission::Ready)
-    {
-        return None;
+    match admission {
+        RenewalAdmission::NotDue => None,
+        RenewalAdmission::Start | RenewalAdmission::Resume(_) => Some(
+            RenewalRetryState::after_failure(current.renewal_retry.as_ref(), now, None, None),
+        ),
     }
-    Some(RenewalRetryState::after_failure(
-        current.renewal_retry.as_ref(),
-        now,
-        None,
-        None,
-    ))
 }
 
 /// Whether a failed renewal attempt advances the certificate's retry backoff.

@@ -24,7 +24,8 @@ pub(super) async fn show(
 ) -> CliResult<crate::commands::cert::report::CertificateReport> {
     let settings = CliSettings::load(local.data_dir.as_deref()).await?;
     let store = CliIssueStore::new(settings.data_dir.clone());
-    let mut generation = selected_record(
+    let slot = settings.data_dir.join("certs");
+    let selected = selected_record(
         &store,
         &target,
         cli,
@@ -34,7 +35,8 @@ pub(super) async fn show(
             selection::RequestSelection::InUse
         },
     )
-    .await?;
+    .await?
+    .record;
     if verify {
         let operation_timeout = settings
             .config
@@ -45,44 +47,44 @@ pub(super) async fn show(
             .operation_timeout;
         let context = settings
             .account(&crate::common::context::AccountSelection {
-                name: Some(generation.record.account_name.clone()),
+                name: Some(selected.account_name.clone()),
                 ca_directory: None,
             })
             .await?;
-        generation.record = inspect_remote(
-            context,
-            &http,
-            operation_timeout,
-            &generation.record,
-            &store,
-            cli,
-        )
-        .await?;
+        // Verification saves what it refreshes under the certificate lease,
+        // so the snapshot read below already holds the CA's answers.
+        inspect_remote(context, &http, operation_timeout, &selected, &store, cli).await?;
     }
     let view = if history || target.operation.is_some() {
         render::inspection::DetailView::Version
     } else {
         render::inspection::DetailView::InUse
     };
-    // "renewal_due" needs the certificate's unfinished renewals; take the
-    // shown generation's selection from the same snapshot so a promotion
-    // between the two reads cannot mix them.
-    let snapshot = store
-        .query(IssueQuery {
-            name: Some(generation.record.name.clone()),
-            ..IssueQuery::default()
-        })
-        .await?;
-    if let Some(current) = snapshot
+    // The shown generation and its due-ness come whole from one renewal
+    // snapshot, so a promotion between the selection and this read cannot
+    // mix two states.
+    let snapshot = store.renewal_snapshot(&selected.name).await?;
+    let generation = snapshot
+        .generations()
         .iter()
-        .find(|saved| saved.record.operation_id == generation.record.operation_id)
-    {
-        generation.selection = current.selection;
-    }
-    let saved = snapshot.into_iter().map(|saved| saved.record).collect();
+        .find(|saved| saved.record.operation_id == selected.operation_id)
+        .cloned()
+        .ok_or_else(|| {
+            aster_acme::issuance::IssueError::from(
+                aster_acme::storage::issuance::CertStoreError::NotFound {
+                    entry: aster_acme::storage::issuance::StoreEntry::Request(
+                        selected.operation_id.clone(),
+                    ),
+                    path: slot.join(selected.name.as_str()),
+                },
+            )
+        })?;
+    let renewal_due = generation.in_use() && snapshot.due(time::OffsetDateTime::now_utc());
     Ok(crate::commands::cert::report::CertificateReport::Show {
-        record: Box::new(generation),
-        saved,
+        record: Box::new(crate::commands::cert::report::Inspected {
+            generation,
+            renewal_due,
+        }),
         verified: verify,
         view,
     })

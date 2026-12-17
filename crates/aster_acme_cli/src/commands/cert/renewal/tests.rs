@@ -146,7 +146,8 @@ async fn real_transactions_keep_not_due_material_unchanged_skip_unissued_and_con
         crate::commands::cert::report::RenewalWork {
             scheduled: 0,
             not_due: 1,
-            failed: 1
+            failed: 1,
+            unreadable: vec![],
         }
     );
     let early = preview(&host, RenewalTiming::Now, &records).await;
@@ -155,7 +156,8 @@ async fn real_transactions_keep_not_due_material_unchanged_skip_unissued_and_con
         crate::commands::cert::report::RenewalWork {
             scheduled: 1,
             not_due: 0,
-            failed: 1
+            failed: 1,
+            unreadable: vec![],
         }
     );
     let before = records
