@@ -450,6 +450,14 @@ fn tls_alpn_configuration_defaults_to_public_port_443_and_is_immutable_on_resume
     let value = configuration(ValidationMethod::TlsAlpn, None, None).unwrap();
     let saved: StandaloneConfig = serde_json::from_value(value).unwrap();
     assert_eq!(saved.listen_address.to_string(), "0.0.0.0:443");
+    assert!(
+        configuration(
+            ValidationMethod::TlsAlpn,
+            None,
+            Some("127.0.0.1:0".parse().unwrap())
+        )
+        .is_err()
+    );
     let value = configuration(
         ValidationMethod::TlsAlpn,
         None,
@@ -749,5 +757,54 @@ async fn an_unknown_provider_for_a_new_request_names_the_profile_and_keeps_the_c
             assert_ne!(detail, "");
         }
         other => panic!("expected a provider profile failure, got {other:?}"),
+    }
+}
+
+/// Saved settings are read again on every resume and renewal; a damaged one
+/// names the setting to repair.
+#[test]
+fn unusable_saved_validation_settings_name_the_setting() {
+    use aster_acme::issuance::PublicationError;
+    let zero_port = serde_json::json!({"listen_address": "127.0.0.1:0"});
+    let unknown = serde_json::json!({"unknown": true});
+    for (solver, challenge, config, setting) in [
+        ("webroot", "dns-01", serde_json::json!({}), "solver_id"),
+        ("standalone", "http-01", unknown.clone(), "solver_config"),
+        (
+            "standalone",
+            "http-01",
+            zero_port.clone(),
+            "solver_config.listen_address",
+        ),
+        ("tls_alpn", "tls-alpn-01", unknown.clone(), "solver_config"),
+        (
+            "tls_alpn",
+            "tls-alpn-01",
+            zero_port,
+            "solver_config.listen_address",
+        ),
+        ("manual_dns", "dns-01", unknown.clone(), "solver_config"),
+        ("webroot", "http-01", unknown, "solver_config"),
+        (
+            "webroot",
+            "http-01",
+            serde_json::json!({"root": "relative/www"}),
+            "solver_config.root",
+        ),
+    ] {
+        let record: IssueRecord = serde_json::from_value(serde_json::json!({
+            "key_algorithm":"ecdsa-p256","challenge":challenge,"solver_config":config,"solver_id":solver,"operation_id":"a".repeat(43),"name":"example.com",
+            "created_at":"2026-01-01T00:00:00Z","account_name":"default","account_id":"id","account_thumbprint":"key",
+            "directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],"phase":"creating_order","new_order_intent_saved":false,"authorizations":[],"finalize_submitted":"not_submitted"
+        })).unwrap();
+        let error = adapter(&record, false, false, progress()).err();
+        assert!(
+            matches!(
+                &error,
+                Some(IssueError::Publication(PublicationError::Configuration { field, .. }))
+                    if *field == setting
+            ),
+            "{solver} {config}: {error:?}"
+        );
     }
 }
