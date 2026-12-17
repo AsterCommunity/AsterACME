@@ -127,8 +127,8 @@ impl RenewalPlan {
     /// # Errors
     /// Rejects malformed certificates, duplicate extensions or empty validity intervals.
     pub fn from_certificate(chain: &[u8]) -> Result<Self, IssueError> {
-        let der = leaf_der(chain)?;
-        let cert = parse_leaf(&der)?;
+        let der = leaf_der(chain).map_err(renewal_input)?;
+        let cert = parse_leaf(&der).map_err(renewal_input)?;
         let invalid = || IssueError::InvalidInput("invalid certificate renewal metadata");
         let certificate_id = certificate_identifier(&cert);
         let not_before =
@@ -203,8 +203,10 @@ impl RenewalPlan {
 /// # Errors
 /// Rejects malformed certificates and duplicate extensions; expired leaves remain valid inputs.
 pub fn identifier_from_certificate(chain: &[u8]) -> Result<Option<String>, IssueError> {
-    let der = leaf_der(chain)?;
-    Ok(certificate_identifier(&parse_leaf(&der)?))
+    let der = leaf_der(chain).map_err(renewal_input)?;
+    Ok(certificate_identifier(
+        &parse_leaf(&der).map_err(renewal_input)?,
+    ))
 }
 
 fn certificate_identifier(cert: &x509_parser::certificate::X509Certificate<'_>) -> Option<String> {
@@ -360,6 +362,12 @@ fn next_check(retry: &RetryAfter, now: OffsetDateTime) -> OffsetDateTime {
             .map_or(60, |delay| delay.as_secs().clamp(60, 86400)),
     };
     now + time::Duration::seconds(i64::try_from(seconds).unwrap_or(86400))
+}
+
+/// Renewal plans are derived from a chain the caller already validated; a
+/// failed check here is a caller input error.
+fn renewal_input(error: crate::issuance::certificate::CertificateError) -> IssueError {
+    IssueError::InvalidInput(error.0)
 }
 
 #[cfg(test)]

@@ -216,6 +216,11 @@ fn io_error(file: StoreFile, detail: &'static str) -> IssueError {
     CertStoreError::Io { file, detail }.into()
 }
 
+/// Saved certificate artifacts that fail a certificate check are corrupt.
+fn artifact_check(error: aster_acme::issuance::certificate::CertificateError) -> IssueError {
+    corrupt(StoreFile::Artifacts, error.0)
+}
+
 /// Name the managed file in a typed [`FileError`].
 fn file_error(file: StoreFile) -> impl Fn(FileError) -> IssueError {
     move |error| {

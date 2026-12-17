@@ -85,7 +85,7 @@ fn target(session: &Session, record: &IssueRecord) -> Result<RevocationTarget, I
         .map_err(file_error(StoreFile::Artifacts))?;
     Ok(RevocationTarget {
         directory: record.directory.clone(),
-        certificate_der: certificate::leaf_der(&chain)?,
+        certificate_der: certificate::leaf_der(&chain).map_err(crate::issuance::artifact_check)?,
         issuer: Some(RevocationIssuer {
             account_id: record.account_id.clone(),
             account_url: record.account_url.clone(),

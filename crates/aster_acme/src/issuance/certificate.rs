@@ -1,7 +1,13 @@
 //! Fixed PKCS#10 CSR generation and issued leaf identity/key checks.
 use crate::identifier::{DnsIdentifier, Identifier};
 use crate::issuance::IssueError;
-use crate::issuance::ViolationKind;
+
+/// A certificate chain, leaf or private key failed a check. The library uses
+/// these checks both for CA downloads and for saved artifacts, so the caller
+/// that knows where the bytes came from turns this into its own error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct CertificateError(pub &'static str);
 use rcgen::{CertificateParams, DistinguishedName, KeyPair, PublicKeyData as _, SanType};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use x509_parser::{
@@ -13,7 +19,7 @@ use zeroize::Zeroizing;
 ///
 /// # Errors
 /// Rejects any other length as a malformed address.
-fn parse_san_address(bytes: &[u8]) -> Result<IpAddr, IssueError> {
+fn parse_san_address(bytes: &[u8]) -> Result<IpAddr, CertificateError> {
     match bytes {
         [a, b, c, d] => Ok(IpAddr::V4(Ipv4Addr::new(*a, *b, *c, *d))),
         octets if octets.len() == 16 => {
@@ -32,10 +38,7 @@ fn parse_san_address(bytes: &[u8]) -> Result<IpAddr, IssueError> {
                 segments[7],
             )))
         }
-        _ => Err(IssueError::ProtocolViolation(
-            ViolationKind::Certificate,
-            "issued certificate has a malformed iPAddress SAN",
-        )),
+        _ => Err(CertificateError("issued certificate has a malformed iPAddress SAN")),
     }
 }
 
@@ -105,13 +108,11 @@ pub fn validate(
     chain: &[u8],
     key_der: &[u8],
     identifiers: &[Identifier],
-) -> Result<time::OffsetDateTime, IssueError> {
+) -> Result<time::OffsetDateTime, CertificateError> {
     let validity = validate_integrity(chain, key_der, identifiers)?;
     let now = time::OffsetDateTime::now_utc();
     if now < validity.not_before || now > validity.not_after {
-        return Err(IssueError::InvalidInput(
-            "issued certificate is not currently valid",
-        ));
+        return Err(CertificateError("issued certificate is not currently valid"));
     }
     Ok(validity.not_after)
 }
@@ -134,11 +135,9 @@ pub fn validate_integrity(
     chain: &[u8],
     key_der: &[u8],
     identifiers: &[Identifier],
-) -> Result<CertificateValidity, IssueError> {
+) -> Result<CertificateValidity, CertificateError> {
     let invalid = || {
-        IssueError::InvalidInput(
-            "issued certificate does not match the saved key, identifiers or validity",
-        )
+        CertificateError("issued certificate does not match the saved key, identifiers or validity")
     };
     if chain.len() > 1024 * 1024 {
         return Err(invalid());
@@ -184,7 +183,11 @@ pub fn validate_integrity(
     for name in &names.value.general_names {
         match name {
             x509_parser::extensions::GeneralName::DNSName(name) => {
-                actual.push(San::Dns(DnsIdentifier::new(name)?.value()));
+                actual.push(San::Dns(
+                    DnsIdentifier::new(name)
+                        .map_err(|_| CertificateError("issued certificate has a malformed DNS SAN"))?
+                        .value(),
+                ));
             }
             x509_parser::extensions::GeneralName::IPAddress(bytes) => {
                 actual.push(San::Ip(parse_san_address(bytes)?));
@@ -231,26 +234,26 @@ pub struct CertificateArtifacts {
 ///
 /// # Errors
 /// Rejects malformed PEM or invalid PKCS#8; callers must validate leaf identity first.
-pub fn artifacts(chain: &[u8], key_der: &[u8]) -> Result<CertificateArtifacts, IssueError> {
+pub fn artifacts(chain: &[u8], key_der: &[u8]) -> Result<CertificateArtifacts, CertificateError> {
     let (remaining, leaf) =
-        parse_x509_pem(chain).map_err(|_| IssueError::InvalidInput("invalid certificate PEM"))?;
+        parse_x509_pem(chain).map_err(|_| CertificateError("invalid certificate PEM"))?;
     if leaf.label != "CERTIFICATE" {
-        return Err(IssueError::InvalidInput("invalid certificate PEM label"));
+        return Err(CertificateError("invalid certificate PEM label"));
     }
     let certificate = encode_certificate(&leaf.contents);
     let mut ca_chain = String::new();
     let mut remaining = remaining;
     while !remaining.iter().all(u8::is_ascii_whitespace) {
         let (rest, pem) = parse_x509_pem(remaining)
-            .map_err(|_| IssueError::InvalidInput("invalid CA chain PEM"))?;
+            .map_err(|_| CertificateError("invalid CA chain PEM"))?;
         if pem.label != "CERTIFICATE" {
-            return Err(IssueError::InvalidInput("invalid CA chain PEM label"));
+            return Err(CertificateError("invalid CA chain PEM label"));
         }
         ca_chain.push_str(&encode_certificate(&pem.contents));
         remaining = rest;
     }
     let key = KeyPair::try_from(key_der)
-        .map_err(|_| IssueError::InvalidInput("invalid certificate PKCS#8 key"))?;
+        .map_err(|_| CertificateError("invalid certificate PKCS#8 key"))?;
     Ok(CertificateArtifacts {
         certificate,
         ca_chain,
@@ -275,11 +278,11 @@ fn encode_certificate(der: &[u8]) -> String {
 ///
 /// # Errors
 /// Rejects missing, non-certificate or malformed leaf data.
-pub fn leaf_der(chain: &[u8]) -> Result<Vec<u8>, IssueError> {
+pub fn leaf_der(chain: &[u8]) -> Result<Vec<u8>, CertificateError> {
     let (_, pem) =
-        parse_x509_pem(chain).map_err(|_| IssueError::InvalidInput("invalid leaf PEM"))?;
+        parse_x509_pem(chain).map_err(|_| CertificateError("invalid leaf PEM"))?;
     if pem.label != "CERTIFICATE" {
-        return Err(IssueError::InvalidInput("invalid leaf PEM label"));
+        return Err(CertificateError("invalid leaf PEM label"));
     }
     parse_leaf(&pem.contents)?;
     Ok(pem.contents)
@@ -290,15 +293,15 @@ pub fn leaf_der(chain: &[u8]) -> Result<Vec<u8>, IssueError> {
 ///
 /// # Errors
 /// Rejects malformed DER, trailing bytes and duplicate extensions.
-pub(crate) fn parse_leaf(der: &[u8]) -> Result<X509Certificate<'_>, IssueError> {
+pub(crate) fn parse_leaf(der: &[u8]) -> Result<X509Certificate<'_>, CertificateError> {
     let (rest, certificate) =
-        X509Certificate::from_der(der).map_err(|_| IssueError::InvalidInput("invalid leaf DER"))?;
+        X509Certificate::from_der(der).map_err(|_| CertificateError("invalid leaf DER"))?;
     if !rest.is_empty() {
-        return Err(IssueError::InvalidInput("trailing leaf DER data"));
+        return Err(CertificateError("trailing leaf DER data"));
     }
     certificate
         .extensions_map()
-        .map_err(|_| IssueError::InvalidInput("invalid leaf certificate extensions"))?;
+        .map_err(|_| CertificateError("invalid leaf certificate extensions"))?;
     Ok(certificate)
 }
 

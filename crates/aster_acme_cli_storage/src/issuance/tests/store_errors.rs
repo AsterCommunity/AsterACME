@@ -101,3 +101,38 @@ async fn a_session_holds_the_certificate_lease_and_an_unusable_lock_is_a_store_e
         "{error:?}"
     );
 }
+
+#[tokio::test]
+async fn a_saved_chain_that_fails_its_checks_is_corrupt_artifacts() {
+    let fixture = fixture().await;
+    let session = fixture
+        .store
+        .create(&request(), &fixture.account)
+        .await
+        .unwrap();
+    let mut record = session.record().await.unwrap();
+    let generation = fixture
+        .store
+        .slot(&record.name)
+        .join(record.generation_name());
+    let (chain, _) = test_chain(&generation, &record.identifiers, "Saved CA");
+    record.phase = IssuancePhase::Completed;
+    session.complete(&record, chain.as_bytes()).await.unwrap();
+    drop(session);
+    atomic_write(&generation.join("fullchain.pem"), b"not a certificate chain").unwrap();
+    let error = fixture
+        .store
+        .open_revocation(&record.name, &record.operation_id)
+        .await
+        .err();
+    assert!(
+        matches!(
+            error,
+            Some(IssueError::Store(CertStoreError::Corrupt {
+                file: StoreFile::Artifacts,
+                ..
+            }))
+        ),
+        "{error:?}"
+    );
+}

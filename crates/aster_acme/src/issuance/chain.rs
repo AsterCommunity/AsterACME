@@ -322,8 +322,10 @@ pub trait ChainSelector: Send + Sync {
 ///
 /// # Errors
 /// Rejects empty, non-certificate or malformed PEM data.
-pub fn chain_identity(chain: &[u8]) -> Result<ChainIdentity, IssueError> {
-    let invalid = || IssueError::InvalidInput("invalid certificate chain PEM");
+pub fn chain_identity(
+    chain: &[u8],
+) -> Result<ChainIdentity, crate::issuance::certificate::CertificateError> {
+    let invalid = || crate::issuance::certificate::CertificateError("invalid certificate chain PEM");
     let mut tail_der = None;
     let mut remaining = chain;
     while remaining.iter().any(|byte| !u8::is_ascii_whitespace(byte)) {
