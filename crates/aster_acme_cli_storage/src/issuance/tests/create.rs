@@ -14,9 +14,10 @@ async fn unknown_creation_outcome_is_never_reposted_and_material_survives() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let initial = session.record().await.unwrap();
+    let initial = session.generation().await.unwrap().record;
     let mut execution = execution();
-    execution.context.deadline = Instant::now() + Duration::from_secs(1);
+    execution.context.deadline =
+        aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(1));
     assert!(
         fixture
             .service
@@ -55,7 +56,7 @@ async fn names_generations_locks_and_material_tampering_have_explicit_boundaries
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = first.record().await.unwrap();
+    let record = first.generation().await.unwrap().record;
     // An open session holds the certificate lease for its whole lifetime.
     let lock = toml_file::object_lock(
         &fixture.store.root,
@@ -72,8 +73,9 @@ async fn names_generations_locks_and_material_tampering_have_explicit_boundaries
         Ok(toml_file::Round::Held)
     );
     // A renewal waits for the open session's lease and proceeds once it is dropped.
+    complete(&fixture, first.as_ref()).await;
     let name = request().name;
-    let mut renewal = Box::pin(fixture.store.renew(&name, &fixture.account));
+    let mut renewal = Box::pin(fixture.store.renew_now(&name, &fixture.account));
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(200), &mut renewal)
             .await
@@ -84,7 +86,7 @@ async fn names_generations_locks_and_material_tampering_have_explicit_boundaries
     let second = renewal.await.unwrap();
     assert_ne!(
         record.operation_id,
-        second.record().await.unwrap().operation_id
+        second.generation().await.unwrap().record.operation_id
     );
     drop(second);
     assert_eq!(
@@ -147,8 +149,8 @@ async fn malformed_order_and_wrong_identifier_keep_location_but_never_notify_cha
             .await
             .unwrap()
             .remove(0);
-        assert!(saved.order_url.is_some());
-        assert!(saved.new_order_intent_saved);
+        assert!(saved.record.order_url.is_some());
+        assert!(saved.record.new_order_intent_saved);
         assert!(
             !fixture
                 .server
@@ -300,6 +302,7 @@ impl aster_acme::issuance::progress::IssueObserver for Events {
         self.0.lock().unwrap().push(event.clone());
     }
 }
+impl aster_acme::issuance::workflow::WorkflowObserver for Events {}
 
 #[tokio::test]
 async fn issuance_reports_typed_progress_in_order_without_private_or_txt_material() {
@@ -341,8 +344,8 @@ async fn issuance_reports_typed_progress_in_order_without_private_or_txt_materia
     ));
     let formatted = format!("{observed:?}");
     for requirement in records {
-        if let ValidationRequirement::Dns01 { value, .. } = requirement {
-            assert!(!formatted.contains(&value));
+        if let ChallengeMaterial::Dns01(record) = requirement {
+            assert!(!formatted.contains(&record.txt_value));
         }
     }
     assert!(!observed.iter().any(|event| matches!(
@@ -361,7 +364,7 @@ async fn new_managed_name_is_exclusive_and_duplicate_new_issue_preserves_definit
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     let slot = fixture.store.slot(&record.name);
     let key_path = slot.join(record.generation_name()).join("private-key.pk8");
     let key = fs::read(&key_path).unwrap();
@@ -410,7 +413,7 @@ async fn concurrent_new_issue_claims_exactly_one_managed_name_under_the_certific
         handles.push(tokio::spawn(async move {
             match store.create(&request(), &account).await {
                 Ok(session) => {
-                    let record = session.record().await.unwrap();
+                    let record = session.generation().await.unwrap().record;
                     drop(session);
                     Ok(record.operation_id)
                 }

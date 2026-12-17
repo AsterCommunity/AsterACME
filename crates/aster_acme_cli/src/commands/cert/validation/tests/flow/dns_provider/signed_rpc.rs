@@ -706,7 +706,7 @@ async fn vendor_throttle_persists_retry_floor_and_blocks_an_early_restart() {
             #[cfg(feature = "dns-huawei-cloud")]
             Vendor::Huawei => assert!(error.to_string().contains("API request: POST")),
         }
-        let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+        let saved = fixture.saved().await;
         assert!(
             saved.authorizations[0].publication_retry_at.unwrap()
                 >= start + time::Duration::seconds(74)

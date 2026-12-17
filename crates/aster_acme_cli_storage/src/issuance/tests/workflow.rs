@@ -24,15 +24,16 @@ async fn composed_workflow_discovers_resumes_and_commits_the_original_material()
         },
     )
     .unwrap();
+    let exec = execution();
     let mut session = f.store.create(&request(), &f.account).await.unwrap();
     assert!(matches!(
         workflow
-            .run(identity(), session.as_mut(), &Dns(false), &execution())
+            .run(identity(), session.as_mut(), &Dns(false), &exec, None)
             .await
             .unwrap(),
         IssueOutcome::ActionRequired { .. }
     ));
-    let saved = session.record().await.unwrap();
+    let saved = session.generation().await.unwrap().record;
     let generation = f.store.slot(&saved.name).join(saved.generation_name());
     let key = fs::read(generation.join("private-key.pk8")).unwrap();
     let csr = fs::read(generation.join("request.der")).unwrap();
@@ -74,7 +75,7 @@ async fn composed_workflow_discovers_resumes_and_commits_the_original_material()
         .unwrap();
     assert!(matches!(
         workflow
-            .run(identity(), resumed.as_mut(), &Dns(true), &execution())
+            .run(identity(), resumed.as_mut(), &Dns(true), &exec, None)
             .await
             .unwrap(),
         IssueOutcome::Completed { .. }

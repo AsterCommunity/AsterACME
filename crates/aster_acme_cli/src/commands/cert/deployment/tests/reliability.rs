@@ -1,7 +1,7 @@
 //! Cross-generation barriers, deployment artifact validation and batch cancellation.
 
 use crate::commands::cert::deployment::publication::run_one;
-use crate::commands::cert::deployment::tests::{Fixture, child_command};
+use crate::commands::cert::deployment::tests::{Fixture, child_command, unbounded};
 use aster_acme::deployment::DeploymentPhase;
 use aster_acme::storage::issuance::IssueStore;
 use aster_acme::storage::query::IssueQuery;
@@ -25,7 +25,7 @@ async fn wrong_certificate_is_rejected_and_private_pem_is_derived_from_the_verif
         .temp
         .path()
         .join("certs/web")
-        .join(record.generation_name());
+        .join(record.record.generation_name());
     let expected = std::fs::read(source.join("private-key.pem")).unwrap();
     aster_acme_cli_storage::state_file::StateDirectory::open(&source)
         .unwrap()
@@ -105,7 +105,7 @@ async fn uncertain_reload_survives_configuration_update_and_a_new_generation() {
             "barrier",
             aster_acme::deployment::DeploymentIntent::Explicit,
             None,
-            None,
+            &unbounded(),
             Some(&crate::common::session::OutputSession::new(true)),
         )
         .await

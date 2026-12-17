@@ -24,10 +24,11 @@ fn timed_publication(id: &str, ownership: RecordOwnership) -> ChallengePublicati
             aster_acme::identifier::DnsIdentifier::new("example.com").unwrap(),
         ),
         publication_id: id.parse().unwrap(),
-        requirement: ValidationRequirement::Dns01 {
-            name: "_acme-challenge.example.com".into(),
-            value: "expected".into(),
-        },
+        requirement: ChallengeMaterial::Dns01(aster_acme::challenge::dns01::Dns01Record {
+            record_name: aster_acme::identifier::DnsName::new("_acme-challenge.example.com")
+                .unwrap(),
+            txt_value: "expected".into(),
+        }),
         receipt: Some(receipt),
         plan: Some(plan),
     }
@@ -36,7 +37,7 @@ fn timed_publication(id: &str, ownership: RecordOwnership) -> ChallengePublicati
 fn short_execution(deadline: Duration) -> aster_acme::solver::ExecutionContext {
     aster_acme::solver::ExecutionContext {
         cancellation: tokio_util::sync::CancellationToken::new(),
-        deadline: std::time::Instant::now() + deadline,
+        deadline: aster_acme::solver::Deadline::At(std::time::Instant::now() + deadline),
     }
 }
 
@@ -55,9 +56,9 @@ async fn provider_timeouts_respect_the_execution_deadline_and_cancellation() {
         .await
         .unwrap();
     assert!(
-        matches!(present.failure, Some(IssueError::TimedOut)),
+        matches!(present.outcome, ReadyOutcome::Failed(IssueError::TimedOut)),
         "{:?}",
-        present.failure
+        present.outcome
     );
     assert_eq!(
         present.receipts,
@@ -72,7 +73,10 @@ async fn provider_timeouts_respect_the_execution_deadline_and_cancellation() {
         .ready(&[unpublished], &short_execution(Duration::from_millis(100)))
         .await
         .unwrap();
-    assert!(matches!(present.failure, Some(IssueError::Cancelled)));
+    assert!(matches!(
+        present.outcome,
+        ReadyOutcome::Failed(IssueError::Cancelled)
+    ));
 
     dns.timeout_cleanup.store(true, Ordering::SeqCst);
     let cleanup = provider
@@ -114,8 +118,10 @@ async fn per_record_timeouts_preserve_successful_receipts_and_cleanup_results() 
         .ready(&publications, &short_execution(Duration::from_millis(100)))
         .await
         .unwrap();
-    assert!(matches!(present.failure, Some(IssueError::TimedOut)));
-    assert!(!present.ready);
+    assert!(matches!(
+        present.outcome,
+        ReadyOutcome::Failed(IssueError::TimedOut)
+    ));
     assert_eq!(present.receipts.len(), 1);
     assert_eq!(present.receipts[0].publication_id.as_str(), "success");
     assert_eq!(dns.writes.load(Ordering::SeqCst), 1);

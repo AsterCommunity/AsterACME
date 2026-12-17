@@ -2,26 +2,37 @@
 use crate::storage::query::IssueQuery;
 use crate::{
     account::AccountRecord,
-    issuance::{CertificateName, IssueError, IssueRecord, IssueRequest, RenewalRetryState},
+    issuance::{
+        CertificateName, Generation, IssueError, IssueRecord, IssueRequest, RenewalRetryState,
+    },
+    renewal::admission::RenewalRequest,
 };
 use async_trait::async_trait;
 
 mod error;
 pub use error::{CertStoreError, DeploymentStage, StaleState, StoreEntry, StoreFile, StoreLimit};
 
-/// Locked recoverable generation. Blocking persistence must retain its lease on cancellation.
+/// A locked generation opened only to read it and save metadata such as its
+/// renewal plan. It cannot reach key material or complete issuance.
 #[async_trait]
-pub trait IssueSession: Send + Sync {
-    /// Latest durable snapshot under the generation/certificate lease, including prior calls.
+pub trait ObservationSession: Send + Sync {
+    /// Latest durable journal under the generation/certificate lease, including
+    /// prior calls, with the definition's selection. There is one read; callers
+    /// that only need the journal take `.record`.
     ///
     /// # Errors
-    /// Reports journal, identity and pending persistence failures.
-    async fn record(&self) -> Result<IssueRecord, IssueError>;
+    /// Reports journal, catalog, identity and pending persistence failures.
+    async fn generation(&self) -> Result<Generation, IssueError>;
     /// Persist the next checkpoint before performing an external mutation.
     ///
     /// # Errors
     /// Reports identity, journal and durability failures.
     async fn save(&self, record: &IssueRecord) -> Result<(), IssueError>;
+}
+
+/// Locked recoverable generation. Blocking persistence must retain its lease on cancellation.
+#[async_trait]
+pub trait IssueSession: ObservationSession {
     /// Load the fixed DER CSR; never generate a replacement on read failure.
     ///
     /// # Errors
@@ -70,16 +81,19 @@ pub trait IssueStore: Send + Sync {
         request: &IssueRequest,
         account: &AccountRecord,
     ) -> Result<Box<dyn IssueSession>, IssueError>;
-    /// Prepare another generation using the existing certificate's immutable definition.
-    /// This is storage groundwork for renewal, not a CA request or a scheduler.
+    /// Prepare or resume a renewal of the `in_use` generation under its
+    /// certificate lease, applying [`crate::renewal::admission::evaluate`] to the
+    /// live snapshot before creating keys or any remote side effect.
     ///
     /// # Errors
-    /// Rejects missing definitions, changed account bindings and persistence failures.
+    /// Rejects a stale `expected_in_use`, changed account bindings, the admission
+    /// barriers and persistence failures. `NotDue` writes nothing.
     async fn renew(
         &self,
         name: &CertificateName,
+        request: &RenewalRequest,
         account: &AccountRecord,
-    ) -> Result<Box<dyn IssueSession>, IssueError>;
+    ) -> Result<RenewalPreparation, IssueError>;
     /// Open one exact generation and acquire an exclusive execution lease.
     ///
     /// # Errors
@@ -89,21 +103,29 @@ pub trait IssueStore: Send + Sync {
         name: &CertificateName,
         operation_id: &str,
     ) -> Result<Box<dyn IssueSession>, IssueError>;
-    /// Open a locked metadata observation session without loading signing/key material.
-    /// Execution sessions still use `open` and validate their fixed key/CSR artifacts.
+    /// Lock one exact generation for observation without loading key material.
+    ///
     /// # Errors
     /// Rejects missing identity, inconsistent catalogs and unavailable leases.
     /// Implementations must bound lease acquisition without abandoning started IO.
-    async fn open_observation(
+    async fn observe(
         &self,
         name: &CertificateName,
         operation_id: &str,
-    ) -> Result<Box<dyn IssueSession>, IssueError>;
+    ) -> Result<Box<dyn ObservationSession>, IssueError>;
 
     /// Query local snapshots only; never load private keys or contact a CA.
     /// Implementations should apply the filters before materializing unrelated records.
     ///
     /// # Errors
     /// Rejects invalid filters and unsafe, oversized or corrupt matching journals.
-    async fn query(&self, query: IssueQuery) -> Result<Vec<IssueRecord>, IssueError>;
+    async fn query(&self, query: IssueQuery) -> Result<Vec<Generation>, IssueError>;
+}
+
+/// A renewal check can legitimately finish without a new generation.
+pub enum RenewalPreparation {
+    /// The `in_use` generation is not due; no request or key artifacts were created.
+    NotDue(Box<IssueRecord>),
+    /// A new or resumed generation with its exclusive lease.
+    Ready(Box<dyn IssueSession>),
 }

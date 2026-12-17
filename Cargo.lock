@@ -239,6 +239,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml",
+ "tracing",
  "winapi-util",
  "wiremock",
  "zeroize",

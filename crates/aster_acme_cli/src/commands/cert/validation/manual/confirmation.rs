@@ -112,13 +112,13 @@ fn read_answer(
         output.flush().map_err(confirmation_failure)?;
         // poll/read are paired on this one thread, with a bounded poll even
         // when the terminal has no input. No other task reads terminal events.
-        while !event::poll(
-            POLL_INTERVAL.min(
-                execution
-                    .deadline
-                    .saturating_duration_since(std::time::Instant::now()),
-            ),
-        )
+        while !event::poll({
+            let now = std::time::Instant::now();
+            execution
+                .deadline
+                .at_most(now + POLL_INTERVAL)
+                .saturating_duration_since(now)
+        })
         .map_err(confirmation_failure)?
         {
             check(execution, stop)?;

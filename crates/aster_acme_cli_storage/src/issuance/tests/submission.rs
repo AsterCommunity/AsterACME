@@ -43,7 +43,7 @@ impl JwsSigner for FailOnce {
     }
 }
 
-async fn service(fixture: &Fixture, step: Step) -> IssueService {
+async fn service(fixture: &Fixture, step: Step) -> Issuance {
     let directory = AcmeUrl::new(&format!("{}/directory", fixture.server.uri())).unwrap();
     let client = aster_acme::transport::HttpPool::default()
         .discover(
@@ -60,7 +60,7 @@ async fn service(fixture: &Fixture, step: Step) -> IssueService {
         .signer(&directory, "default", KeyAccess::Existing)
         .await
         .unwrap();
-    IssueService::new(
+    Issuance::new(
         Arc::new(client),
         IssueIdentity {
             account: fixture.account.clone(),
@@ -71,7 +71,6 @@ async fn service(fixture: &Fixture, step: Step) -> IssueService {
             }),
         },
     )
-    .unwrap()
 }
 
 fn marker(record: &IssueRecord, step: Step) -> bool {
@@ -109,7 +108,7 @@ async fn preparation_failure_before_a_mutation_leaves_it_retryable() {
             "{step:?}: {:?}",
             result.as_ref().err()
         );
-        let saved = session.record().await.unwrap();
+        let saved = session.generation().await.unwrap().record;
         assert!(!marker(&saved, step), "{step:?}");
         let posts = fixture.server.received_requests().await.unwrap();
         let sent = |prefix: &str| posts.iter().any(|r| r.url.path().starts_with(prefix));
@@ -141,9 +140,9 @@ struct LandsThenFails {
 }
 
 #[async_trait]
-impl aster_acme::storage::issuance::IssueSession for LandsThenFails {
-    async fn record(&self) -> Result<IssueRecord, IssueError> {
-        self.inner.record().await
+impl aster_acme::storage::issuance::ObservationSession for LandsThenFails {
+    async fn generation(&self) -> Result<aster_acme::issuance::Generation, IssueError> {
+        self.inner.generation().await
     }
     async fn save(&self, record: &IssueRecord) -> Result<(), IssueError> {
         self.inner.save(record).await?;
@@ -152,6 +151,10 @@ impl aster_acme::storage::issuance::IssueSession for LandsThenFails {
         }
         Ok(())
     }
+}
+
+#[async_trait]
+impl aster_acme::storage::issuance::IssueSession for LandsThenFails {
     async fn csr(&self) -> Result<Vec<u8>, IssueError> {
         self.inner.csr().await
     }
@@ -204,7 +207,8 @@ async fn an_intent_write_that_landed_but_failed_is_rolled_back_on_disk() {
             .query(IssueQuery::default())
             .await
             .unwrap()
-            .remove(0);
+            .remove(0)
+            .record;
         assert!(!marker(&durable, step), "{step:?}");
         if matches!(step, Step::NewOrder) {
             // The create mock expects exactly one newOrder; send it now.

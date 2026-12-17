@@ -5,11 +5,13 @@ use crate::{
 };
 
 /// Inputs for an ALPN validation certificate for one non-wildcard hostname or address.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Saved journals spell the digest field `digest`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TlsAlpn01Response {
     /// Non-wildcard certificate identifier for SNI and the SAN.
     pub identifier: Identifier,
     /// Digest for the critical acmeIdentifier extension.
+    #[serde(rename = "digest")]
     pub authorization_digest: [u8; 32],
 }
 

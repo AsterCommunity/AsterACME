@@ -5,7 +5,7 @@ use tokio_util::sync::CancellationToken;
 fn execution() -> ExecutionContext {
     ExecutionContext {
         cancellation: CancellationToken::new(),
-        deadline: Instant::now() + Duration::from_secs(5),
+        deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(5)),
     }
 }
 
@@ -35,7 +35,7 @@ async fn run_rejects_expired_execution_before_resolver_initialization() {
     let (output, stdout, diagnostics) = crate::common::session::tests::session(false);
     let progress = Progress::new(output);
     let expired = ExecutionContext {
-        deadline: Instant::now(),
+        deadline: aster_acme::solver::Deadline::At(Instant::now()),
         ..execution()
     };
     assert!(matches!(
@@ -92,7 +92,7 @@ async fn initialization_failure_never_overrides_cancellation_or_overall_deadline
         if cancelled {
             execution.cancellation.cancel();
         } else {
-            execution.deadline = Instant::now();
+            execution.deadline = aster_acme::solver::Deadline::At(Instant::now());
         }
         let (output, _, diagnostics) = crate::common::session::tests::session(false);
         let result = observe(

@@ -12,8 +12,8 @@ use crate::{
         IssueError, IssueExecution, IssueIdentity, IssueOutcome, IssueRecord,
         workflow::{Workflow, WorkflowObserver},
     },
-    solver::{ChallengeSolver, ExecutionContext, ReadyResult},
-    storage::issuance::IssueSession,
+    solver::{ChallengeSolver, ExecutionContext, PublicationReport, ReadyOutcome},
+    storage::issuance::{IssueSession, ObservationSession},
     transport::{HttpPool, TransportOptions},
 };
 use aster_acme_protocol::directory::Directory;
@@ -31,21 +31,53 @@ use wiremock::{
     matchers::{method, path},
 };
 
+/// Journal, committed chain, fixed key, one injected completion failure, and
+/// what fails once the generation is committed: 1 = saves, 2 = saves and reads.
 struct Session(
     Mutex<IssueRecord>,
     Mutex<Option<Vec<u8>>>,
     Vec<u8>,
     std::sync::atomic::AtomicBool,
+    std::sync::atomic::AtomicU8,
 );
 #[async_trait]
-impl IssueSession for Session {
-    async fn record(&self) -> Result<IssueRecord, IssueError> {
-        Ok(self.0.lock().unwrap().clone())
+impl ObservationSession for Session {
+    // The completed generation is the one this fixture selects.
+    async fn generation(&self) -> Result<crate::issuance::Generation, IssueError> {
+        let record = self.0.lock().unwrap().clone();
+        if self.4.load(Ordering::SeqCst) == 2 && !record.unfinished() {
+            return Err(IssueError::Store(
+                crate::storage::issuance::CertStoreError::Worker {
+                    path: std::path::PathBuf::from("operation.toml"),
+                },
+            ));
+        }
+        let selection = if record.unfinished() {
+            crate::issuance::Selection::Historical
+        } else {
+            crate::issuance::Selection::InUse
+        };
+        Ok(crate::issuance::Generation {
+            record,
+            selection,
+            deployments: 0,
+        })
     }
     async fn save(&self, record: &IssueRecord) -> Result<(), IssueError> {
+        if self.4.load(Ordering::SeqCst) > 0 && !record.unfinished() {
+            return Err(IssueError::Store(
+                crate::storage::issuance::CertStoreError::Worker {
+                    path: std::path::PathBuf::from("operation.toml"),
+                },
+            ));
+        }
         *self.0.lock().unwrap() = record.clone();
         Ok(())
     }
+}
+
+#[async_trait]
+impl IssueSession for Session {
     async fn csr(&self) -> Result<Vec<u8>, IssueError> {
         Ok(b"fixed-csr".to_vec())
     }
@@ -68,7 +100,6 @@ impl IssueSession for Session {
         }
         let mut completed = record.clone();
         let now = time::OffsetDateTime::now_utc();
-        completed.is_in_use = true;
         if completed.renewal.is_none() {
             completed.renewal = Some(crate::renewal::RenewalPlan {
                 certificate_id: Some("aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE".into()),
@@ -111,11 +142,12 @@ impl ChallengeSolver for Solver {
         &self,
         _: &[crate::solver::ChallengePublication],
         _: &ExecutionContext,
-    ) -> Result<ReadyResult, IssueError> {
-        Ok(ReadyResult {
-            ready: self.1,
-            ..ReadyResult::default()
-        })
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
+        Ok(PublicationReport::new(if self.1 {
+            ReadyOutcome::Ready
+        } else {
+            ReadyOutcome::ActionRequired
+        }))
     }
     async fn shutdown(&self) {
         self.0.fetch_add(1, Ordering::SeqCst);
@@ -287,6 +319,7 @@ impl Fixture {
                 Mutex::new(None),
                 material.key.to_vec(),
                 std::sync::atomic::AtomicBool::new(false),
+                std::sync::atomic::AtomicU8::new(0),
             ),
             observer: Arc::new(Observer::default()),
             issued_chain,
@@ -333,7 +366,7 @@ fn execution() -> IssueExecution {
         poll_interval: Duration::from_millis(1),
         context: ExecutionContext {
             cancellation: tokio_util::sync::CancellationToken::new(),
-            deadline: Instant::now() + Duration::from_secs(5),
+            deadline: crate::solver::Deadline::At(Instant::now() + Duration::from_secs(5)),
         },
     }
 }

@@ -46,13 +46,11 @@ impl IssueService {
                 .as_ref()
                 .is_some_and(|order| matches!(order.status, OrderStatus::Pending))
         {
-            let result = solver.restore(&pending, &execution.context).await?;
-            if checkpoint(record, &result.receipts, result.retry_at)? {
+            let report = solver.restore(&pending, &execution.context).await?;
+            if checkpoint(record, solver, &report.receipts, report.retry_at)? {
                 session.save(record).await?;
             }
-            if let Some(error) = result.failure {
-                return Err(error);
-            }
+            report.outcome?;
         }
         Ok(())
     }

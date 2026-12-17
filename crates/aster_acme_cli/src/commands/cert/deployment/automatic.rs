@@ -1,13 +1,13 @@
 //! Deployment automatic stage.
 
 use crate::commands::cert::deployment::event;
-use crate::commands::cert::deployment::execution::Execution;
 use crate::commands::cert::deployment::publication::run_target;
 use crate::commands::cert::{
     progress::Progress,
     report::{DeploymentEvent, DeploymentReport},
 };
 use crate::common::output::MessageKind;
+use aster_acme::solver::{Deadline, ExecutionContext};
 use aster_acme::{
     deployment::{DeploymentIntent, DeploymentPhase},
     issuance::CertificateName,
@@ -20,12 +20,12 @@ pub(crate) async fn retry_due(
     timeout: Duration,
     cancellation: &tokio_util::sync::CancellationToken,
     cli: &crate::common::context::CommandContext,
-    records: Vec<aster_acme::issuance::IssueRecord>,
+    records: Vec<aster_acme::issuance::Generation>,
 ) -> Vec<DeploymentReport> {
     let now = time::OffsetDateTime::now_utc();
     let progress = Progress::new(cli.output.clone());
     let mut reports = Vec::new();
-    for record in records {
+    for record in records.into_iter().map(|generation| generation.record) {
         if cancellation.is_cancelled() {
             break;
         }
@@ -63,9 +63,10 @@ pub(crate) async fn retry_due(
         if selected.is_empty() {
             continue;
         }
-        let execution = Execution {
+        // run_cycle already rejected a timeout that cannot be added to now.
+        let execution = ExecutionContext {
             cancellation: cancellation.clone(),
-            deadline: std::time::Instant::now().checked_add(timeout),
+            deadline: Deadline::At(std::time::Instant::now() + timeout),
         };
         let mut events = Vec::new();
         let entries = run_selected(
@@ -96,7 +97,7 @@ pub(super) async fn run_selected(
     name: &CertificateName,
     selected: Vec<DeploymentBinding>,
     progress: &Progress,
-    execution: &Execution,
+    execution: &ExecutionContext,
     execution_events: &mut Vec<DeploymentEvent>,
     retry_generation: Option<&str>,
 ) -> Vec<DeploymentBinding> {
@@ -125,7 +126,7 @@ pub(super) async fn run_selected(
             &definition,
             intent,
             Some(progress),
-            Some(execution),
+            execution,
             Some(&progress.output),
         )
         .await;
@@ -158,7 +159,6 @@ pub(super) async fn automatic_inner(
     execution: &aster_acme::solver::ExecutionContext,
     output: &crate::common::session::OutputSession,
 ) -> (Vec<DeploymentBinding>, Vec<DeploymentEvent>) {
-    let execution = Execution::from(execution);
     let definitions = match store.deployments(name).await {
         Ok(definitions) => definitions,
         Err(error) => {
@@ -214,7 +214,7 @@ pub(super) async fn automatic_inner(
             &definition,
             DeploymentIntent::AfterIssuance { generation },
             None,
-            Some(&execution),
+            execution,
             Some(output),
         ))
         .await;

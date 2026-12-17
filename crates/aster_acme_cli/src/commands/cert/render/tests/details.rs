@@ -1,12 +1,15 @@
 //! Saved CA constraints and authorization instructions stay visible after module moves.
 use crate::commands::cert::render::details::{authorization_lines, renewal_lines, request_lines};
 use crate::commands::cert::render::tests::detailed_record;
-use aster_acme::issuance::{RenewalRetryState, ValidationRequirement};
+use aster_acme::challenge::ChallengeMaterial;
+use aster_acme::issuance::RenewalRetryState;
+use aster_acme::issuance::Selection;
 use time::Duration;
 
 #[test]
 fn renewal_details_show_saved_ari_and_effective_retry_without_rescheduling_history() {
     let mut record = detailed_record();
+    let selection = Selection::InUse;
     let now = record.created_at;
     let plan = record.renewal.as_mut().unwrap();
     plan.source = aster_acme::renewal::RenewalSource::Ari;
@@ -23,7 +26,7 @@ fn renewal_details_show_saved_ari_and_effective_retry_without_rescheduling_histo
         ca_retry_at: Some(now + Duration::hours(2)),
         blocked_reason: None,
     });
-    let text = renewal_lines(&record, now, false).join("\n");
+    let text = renewal_lines(&record, selection, now, false).join("\n");
     for field in [
         "ARI window:",
         "ARI next check:",
@@ -38,11 +41,11 @@ fn renewal_details_show_saved_ari_and_effective_retry_without_rescheduling_histo
     assert_eq!(text.matches(&effective).count(), 2);
     record.renewal_retry.as_mut().unwrap().blocked_reason =
         Some("newOrder outcome unconfirmed".into());
-    let blocked = renewal_lines(&record, now, false).join("\n");
+    let blocked = renewal_lines(&record, selection, now, false).join("\n");
     assert!(blocked.contains("blocked: newOrder outcome unconfirmed"));
     assert!(!blocked.contains("CA Retry-After:"));
-    record.is_in_use = false;
-    let history = renewal_lines(&record, now, false).join("\n");
+    let selection = Selection::Historical;
+    let history = renewal_lines(&record, selection, now, false).join("\n");
     assert!(history.contains("not scheduled (historical version)"));
     assert!(!history.contains("Automatic retry:"));
 }
@@ -50,28 +53,41 @@ fn renewal_details_show_saved_ari_and_effective_retry_without_rescheduling_histo
 #[test]
 fn authorization_details_escape_materials_and_keep_wildcard_and_status_observations() {
     let mut record = detailed_record();
+    let selection = Selection::InUse;
+    let token = aster_acme::challenge::ChallengeToken::new("token-with-enough-entropy-01").unwrap();
+    let identifier = aster_acme::identifier::Identifier::new("example.com").unwrap();
+    let thumbprint = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     for (status, requirement) in [
         (
             "pending",
-            ValidationRequirement::Http01 {
-                url: "http://example.com/path\n".into(),
-                path: "/.well-known/acme-challenge/token".into(),
-                content: "exact\nbytes".into(),
-            },
+            ChallengeMaterial::Http01(
+                aster_acme::challenge::http01::Http01Response::derive(
+                    &identifier,
+                    &token,
+                    thumbprint,
+                )
+                .unwrap(),
+            ),
         ),
         (
             "valid",
-            ValidationRequirement::TlsAlpn01 {
-                identifier: "example.com\n".into(),
-                digest: [0; 32],
-            },
+            ChallengeMaterial::TlsAlpn01(
+                aster_acme::challenge::tls_alpn01::TlsAlpn01Response::derive(
+                    &identifier,
+                    &token,
+                    thumbprint,
+                )
+                .unwrap(),
+            ),
         ),
         (
             "expired",
-            ValidationRequirement::Dns01 {
-                name: "_acme-challenge.example.com".into(),
-                value: "value".into(),
-            },
+            // TXT values are free text in a saved journal; they must be escaped.
+            ChallengeMaterial::Dns01(aster_acme::challenge::dns01::Dns01Record {
+                record_name: aster_acme::identifier::DnsName::new("_acme-challenge.example.com")
+                    .unwrap(),
+                txt_value: "exact\nbytes".into(),
+            }),
         ),
     ] {
         record.authorizations = vec![serde_json::from_value(serde_json::json!({
@@ -83,7 +99,9 @@ fn authorization_details_escape_materials_and_keep_wildcard_and_status_observati
         assert!(lines.contains("Saved validation:"));
         assert!(!lines.contains("exact\nbytes"));
         if status == "pending" {
-            assert!(lines.contains("File: .well-known/acme-challenge/token"));
+            assert!(
+                lines.contains("File: .well-known/acme-challenge/token-with-enough-entropy-01")
+            );
             assert!(lines.contains("Content (exact, no newline required):"));
         }
     }
@@ -91,14 +109,14 @@ fn authorization_details_escape_materials_and_keep_wildcard_and_status_observati
     record.challenge = aster_acme::challenge::ChallengeKind::Http01;
     record.solver_config = serde_json::json!({"root":"/srv/www"});
     assert!(
-        request_lines(&record, record.created_at, false)
+        request_lines(&record, selection, record.created_at, false)
             .join("\n")
             .contains("Webroot:")
     );
     record.solver_id = "standalone".into();
     record.solver_config = serde_json::json!({"listen_address":"127.0.0.1:80"});
     assert!(
-        request_lines(&record, record.created_at, false)
+        request_lines(&record, selection, record.created_at, false)
             .join("\n")
             .contains("127.0.0.1:80")
     );
@@ -108,6 +126,7 @@ fn authorization_details_escape_materials_and_keep_wildcard_and_status_observati
 fn request_details_display_the_published_chain_and_preference() {
     use aster_acme::issuance::{ChainIdentity, ChainName, ChainSelection};
     let mut record = detailed_record();
+    let selection = Selection::InUse;
     record.chain_selection = Some(ChainSelection::Named {
         chain: ChainName::new("Root CA").unwrap(),
         remember: true,
@@ -118,7 +137,7 @@ fn request_details_display_the_published_chain_and_preference() {
         common_name: Some("Root CA".into()),
         fingerprint_sha256: "ab".repeat(32),
     });
-    let text = request_lines(&record, record.created_at, false).join("\n");
+    let text = request_lines(&record, selection, record.created_at, false).join("\n");
     assert!(text.contains("Preferred chain:") && text.contains("Published chain:"));
     assert!(text.contains(&format!("CN=Root CA,O=Issuer (sha256:{})", "ab".repeat(32))));
     record.chain_selection = Some(ChainSelection::Named {
@@ -126,16 +145,16 @@ fn request_details_display_the_published_chain_and_preference() {
         remember: false,
         fingerprint_sha256: None,
     });
-    let once = request_lines(&record, record.created_at, false).join("\n");
+    let once = request_lines(&record, selection, record.created_at, false).join("\n");
     assert!(once.contains("One-time chain:"));
     assert!(!once.contains("Preferred chain:"));
     record.chain_selection = Some(ChainSelection::Default);
-    let default = request_lines(&record, record.created_at, false).join("\n");
+    let default = request_lines(&record, selection, record.created_at, false).join("\n");
     assert!(default.contains("Chain policy:") && default.contains("CA default"));
 
     record.phase = aster_acme_core::workflow::IssuancePhase::Downloading;
-    record.is_in_use = false;
-    let pending = request_lines(&record, record.created_at, false).join("\n");
+    let selection = Selection::Historical;
+    let pending = request_lines(&record, selection, record.created_at, false).join("\n");
     assert!(pending.contains("Selected chain:"));
     assert!(!pending.contains("Published chain:"));
 }

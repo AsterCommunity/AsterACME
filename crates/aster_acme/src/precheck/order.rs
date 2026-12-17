@@ -52,7 +52,11 @@ impl<'a, C: BeforeOrder + ?Sized> Stage<'a, C> {
         self.observer = Some(observer);
         self
     }
-    pub(crate) async fn run(
+}
+
+#[async_trait]
+impl<C: BeforeOrder + ?Sized> crate::issuance::workflow::OrderAdvice for Stage<'_, C> {
+    async fn advise(
         &self,
         directory: &Directory,
         record: &IssueRecord,

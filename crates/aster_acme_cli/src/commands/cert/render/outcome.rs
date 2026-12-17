@@ -10,7 +10,8 @@ use crate::commands::cert::report::CertificateResult;
 use crate::common::error::CliResult;
 use crate::common::output;
 use crate::common::session::Format;
-use aster_acme::issuance::{IssueOutcome, IssueRecord, ValidationRequirement};
+use aster_acme::challenge::ChallengeMaterial;
+use aster_acme::issuance::{IssueOutcome, IssueRecord};
 use serde::Serialize;
 
 /// A result cannot simultaneously expose pending instructions and completed artifacts.
@@ -19,12 +20,12 @@ use serde::Serialize;
 pub(in crate::commands::cert::render) enum ResultOutput<'a> {
     ActionRequired {
         operation: &'a IssueRecord,
-        records: &'a [ValidationRequirement],
+        records: &'a [ChallengeMaterial],
         resume: String,
     },
     Completed {
         operation: &'a IssueRecord,
-        records: &'a [ValidationRequirement],
+        records: &'a [ChallengeMaterial],
         artifacts: ArtifactPaths,
         deployments: Vec<DeploymentStatusView<'a>>,
         deployment_events: &'a [crate::commands::cert::report::DeploymentEvent],
@@ -223,6 +224,7 @@ pub(in crate::commands::cert) fn outcome(
     if let IssueOutcome::Completed { .. } = outcome {
         lines.extend(renewal_lines(
             record,
+            aster_acme::issuance::Selection::InUse,
             time::OffsetDateTime::now_utc(),
             color,
         ));
@@ -277,6 +279,7 @@ pub(in crate::commands::cert) fn not_due(
     )];
     lines.extend(renewal_lines(
         record,
+        aster_acme::issuance::Selection::InUse,
         time::OffsetDateTime::now_utc(),
         color,
     ));

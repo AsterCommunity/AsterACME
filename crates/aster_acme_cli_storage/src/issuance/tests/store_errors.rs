@@ -34,7 +34,7 @@ async fn an_unknown_operation_is_not_found_rather_than_a_storage_fault() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     drop(session);
     let error = fixture
         .store
@@ -113,7 +113,7 @@ async fn a_saved_chain_that_fails_its_checks_is_corrupt_artifacts() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     let generation = fixture
         .store
         .slot(&record.name)

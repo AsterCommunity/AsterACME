@@ -1,6 +1,7 @@
 //! TXT observation classification and the injected-resolver precheck adapter.
 use crate::txt::*;
 use aster_acme::precheck::Runner;
+use aster_acme::solver::Deadline;
 use hickory_resolver::{
     Resolver,
     config::{NameServerConfig, ResolverConfig},
@@ -10,6 +11,7 @@ use hickory_resolver::{
         rr::{Name, RData, Record, RecordType, rdata::TXT},
     },
 };
+use std::time::{Duration, Instant};
 #[tokio::test]
 async fn embedded_txt_checker_uses_injected_resolver_and_reports_mismatch_without_rejection() {
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -53,34 +55,39 @@ async fn embedded_txt_checker_uses_injected_resolver_and_reports_mismatch_withou
     let resolver = builder.build().unwrap();
     let check = Txt::new(resolver);
     let inputs = [
-        ValidationRequirement::Dns01 {
-            name: "_acme-challenge.one.example".into(),
+        ChallengeMaterial::Dns01(aster_acme::challenge::dns01::Dns01Record {
+            record_name: aster_acme::identifier::DnsName::new("_acme-challenge.one.example")
+                .unwrap(),
+            txt_value: "token.thumb".into(),
+        }),
+        ChallengeMaterial::Dns01(aster_acme::challenge::dns01::Dns01Record {
+            record_name: aster_acme::identifier::DnsName::new("_acme-challenge.two.example")
+                .unwrap(),
+            txt_value: "wrong".into(),
+        }),
+        ChallengeMaterial::DnsPersist01(aster_acme::challenge::dns_persist::DnsPersistRecord {
+            name: aster_acme::identifier::DnsName::new("_validation-persist.three.example")
+                .unwrap(),
             value: "token.thumb".into(),
-        },
-        ValidationRequirement::Dns01 {
-            name: "_acme-challenge.two.example".into(),
-            value: "wrong".into(),
-        },
-        ValidationRequirement::DnsPersist01 {
-            record: aster_acme::challenge::dns_persist::DnsPersistRecord {
-                name: aster_acme::identifier::DnsName::new("_validation-persist.three.example")
+        }),
+        ChallengeMaterial::Http01(
+            aster_acme::challenge::http01::Http01Response::derive(
+                &aster_acme::identifier::Identifier::new("example.com").unwrap(),
+                &aster_acme::challenge::ChallengeToken::new("long-enough-opaque-challenge-token")
                     .unwrap(),
-                value: "token.thumb".into(),
-            },
-        },
-        ValidationRequirement::Http01 {
-            url: "http://example.com/".into(),
-            path: "/".into(),
-            content: "token.thumb".into(),
-        },
-        ValidationRequirement::Dns01 {
-            name: "_acme-challenge.four.example".into(),
-            value: "token.thumb".into(),
-        },
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            )
+            .unwrap(),
+        ),
+        ChallengeMaterial::Dns01(aster_acme::challenge::dns01::Dns01Record {
+            record_name: aster_acme::identifier::DnsName::new("_acme-challenge.four.example")
+                .unwrap(),
+            txt_value: "token.thumb".into(),
+        }),
     ];
     let execution = ExecutionContext {
         cancellation: tokio_util::sync::CancellationToken::new(),
-        deadline: std::time::Instant::now() + std::time::Duration::from_secs(3),
+        deadline: Deadline::At(Instant::now() + Duration::from_secs(3)),
     };
     let report = Runner::default()
         .run(&check, &inputs, &execution)

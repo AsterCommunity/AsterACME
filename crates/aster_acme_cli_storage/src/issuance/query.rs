@@ -1,7 +1,8 @@
 //! Bounded file query planner: narrow names and generation prefixes before journal reads.
+use crate::issuance::snapshot::RenewalSnapshot;
 use crate::issuance::{
-    CertificateName, IssueError, IssueRecord, managed_file_present, read_journal, selection,
-    valid_operation_id,
+    CertificateName, Generation, IssueError, generation_of, managed_file_present, read_journal,
+    selection, valid_operation_id,
 };
 use crate::issuance::{corrupt, file_error, io_error};
 use crate::issuance::{data_dir, shown};
@@ -12,8 +13,9 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+use time::OffsetDateTime;
 
-pub(super) fn read(root: &Path, query: &IssueQuery) -> Result<Vec<IssueRecord>, IssueError> {
+pub(super) fn read(root: &Path, query: &IssueQuery) -> Result<Vec<Generation>, IssueError> {
     // `root` is the catalog `<data-dir>/certs`.
     let data = root.parent().unwrap_or(root);
     if let Some(id) = query
@@ -26,17 +28,9 @@ pub(super) fn read(root: &Path, query: &IssueQuery) -> Result<Vec<IssueRecord>, 
             path: shown(data, root),
         }));
     }
-    if !root
-        .try_exists()
-        .map_err(|_| io_error(data, root, StoreFile::Catalog, "cannot inspect the catalog"))?
-    {
+    if !catalog_exists(data, root)? {
         return Ok(Vec::new());
     }
-    crate::state_file::ensure_directory(root).map_err(file_error(
-        data,
-        &root,
-        StoreFile::Catalog,
-    ))?;
     let slots = match &query.name {
         Some(name) => vec![root.join(name.as_str())],
         None => directories(data, root, 1024)?,
@@ -44,24 +38,118 @@ pub(super) fn read(root: &Path, query: &IssueQuery) -> Result<Vec<IssueRecord>, 
     let mut records = Vec::new();
     let mut scanned = 0;
     for slot in slots {
-        records.extend(read_identity(&slot, query, &mut scanned)?);
+        records.extend(match query.renewal_due_at {
+            Some(now) => due(&slot, query, now)?,
+            None => read_identity(&slot, query, &mut scanned)?,
+        });
     }
     records.sort_by(|a, b| {
-        b.created_at
-            .cmp(&a.created_at)
-            .then(a.operation_id.cmp(&b.operation_id))
+        b.record
+            .created_at
+            .cmp(&a.record.created_at)
+            .then(a.record.operation_id.cmp(&b.record.operation_id))
     });
     if query.view == IssueView::Managed {
-        records.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
+        records.sort_by(|a, b| a.record.name.as_str().cmp(b.record.name.as_str()));
     }
     Ok(records)
+}
+
+/// Names of the managed certificates in the catalog, sorted.
+pub(super) fn names(root: &Path) -> Result<Vec<CertificateName>, IssueError> {
+    let data = root.parent().unwrap_or(root);
+    if !catalog_exists(data, root)? {
+        return Ok(Vec::new());
+    }
+    let mut names = Vec::new();
+    for slot in directories(data, root, 1024)? {
+        if managed_file_present(data, &slot.join("cert.toml"), StoreFile::Configuration)? {
+            names.push(slot_name(data, &slot)?);
+        }
+    }
+    names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    Ok(names)
+}
+
+fn catalog_exists(data: &Path, root: &Path) -> Result<bool, IssueError> {
+    if !root
+        .try_exists()
+        .map_err(|_| io_error(data, root, StoreFile::Catalog, "cannot inspect the catalog"))?
+    {
+        return Ok(false);
+    }
+    crate::state_file::ensure_directory(root).map_err(file_error(
+        data,
+        &root,
+        StoreFile::Catalog,
+    ))?;
+    Ok(true)
+}
+
+// The scheduler's view of one certificate: its renewal snapshot decides due-ness,
+// as `renew` decides admission, with the same per-certificate read budget. A
+// certificate whose history cannot be read is not dropped and does not stop the
+// others: its in_use generation goes to `renew`, which reports the error under
+// its lease. An in_use generation that is itself missing is an error.
+fn due(
+    slot: &Path,
+    query: &IssueQuery,
+    now: OffsetDateTime,
+) -> Result<Vec<Generation>, IssueError> {
+    let data = data_dir(slot);
+    if !managed_file_present(data, &slot.join("cert.toml"), StoreFile::Configuration)? {
+        return Ok(Vec::new());
+    }
+    let name = slot_name(data, slot)?;
+    let others = IssueQuery {
+        renewal_due_at: None,
+        ..query.clone()
+    };
+    let candidates = match RenewalSnapshot::read(slot, &name) {
+        Ok(snapshot) if snapshot.due(now)? => snapshot
+            .generations()
+            .iter()
+            .filter(|generation| generation.in_use())
+            .filter(|generation| others.matches(generation, snapshot.records()))
+            .cloned()
+            .collect(),
+        Ok(_) => Vec::new(),
+        Err(error) => {
+            tracing::warn!(
+                certificate = name.as_str(),
+                %error,
+                "cannot read the certificate's renewal state; renewing it to report the error"
+            );
+            let current = IssueQuery {
+                in_use: Some(true),
+                view: IssueView::All,
+                ..others.clone()
+            };
+            read_identity(slot, &current, &mut 0)?
+                .into_iter()
+                .filter(|generation| others.matches(generation, &[]))
+                .collect()
+        }
+    };
+    query.view.project(candidates)
+}
+
+fn slot_name(data: &Path, slot: &Path) -> Result<CertificateName, IssueError> {
+    CertificateName::new(slot.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
+        corrupt(
+            data,
+            slot,
+            StoreFile::Catalog,
+            "a certificate directory name is invalid",
+        )
+    })?)
 }
 
 fn read_identity(
     slot: &Path,
     query: &IssueQuery,
     scanned: &mut usize,
-) -> Result<Vec<IssueRecord>, IssueError> {
+) -> Result<Vec<Generation>, IssueError> {
     let data = data_dir(slot);
     if !managed_file_present(data, &slot.join("cert.toml"), StoreFile::Configuration)? {
         return Ok(Vec::new());
@@ -103,7 +191,7 @@ fn read_identity(
                 path: shown(data, slot),
             }));
         }
-        let mut record = read_journal(&path.join("operation.toml"))?;
+        let record = read_journal(&path.join("operation.toml"))?;
         if record.name != name
             || path.file_name().and_then(|n| n.to_str()) != Some(record.generation_name().as_str())
         {
@@ -122,23 +210,25 @@ fn read_identity(
                 "two generations share one operation ID",
             ));
         }
-        record.is_in_use = config.cert.in_use.as_deref() == Some(record.operation_id.as_str());
-        record.deployment_count = Some(config.cert.deployments.len());
-        versions.push(record);
+        versions.push(generation_of(record, &config));
     }
     if let Some(selected) = config.cert.in_use.as_ref()
         && (query.in_use == Some(true) || !matches!(query.view, IssueView::All))
         && !versions
             .iter()
-            .any(|record| &record.operation_id == selected)
+            .any(|version| &version.record.operation_id == selected)
     {
         return Err(crate::issuance::generation::missing_in_use(slot, selected));
     }
+    let records = versions
+        .iter()
+        .map(|version| version.record.clone())
+        .collect::<Vec<_>>();
     Ok(query
         .view
         .project(versions)?
         .into_iter()
-        .filter(|record| query.matches(record))
+        .filter(|version| query.matches(version, &records))
         .collect())
 }
 
@@ -153,15 +243,7 @@ fn definition(
         StoreFile::Catalog,
     ))?;
     let config = selection(slot)?;
-    let name =
-        CertificateName::new(slot.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
-            corrupt(
-                data,
-                slot,
-                StoreFile::Catalog,
-                "a certificate directory name is invalid",
-            )
-        })?)?;
+    let name = slot_name(data, slot)?;
     if config.cert.name != name {
         return Err(corrupt(
             data,

@@ -133,6 +133,7 @@ pub(in crate::commands::cert) fn revoked(
     }
     lines.extend(renewal_lines(
         record,
+        aster_acme::issuance::Selection::InUse,
         time::OffsetDateTime::now_utc(),
         color,
     ));

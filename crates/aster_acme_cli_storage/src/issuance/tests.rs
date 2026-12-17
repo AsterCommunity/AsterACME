@@ -2,6 +2,7 @@
 mod alpha4_receipt;
 mod artifacts;
 mod chain;
+mod challenge_material;
 mod cleanup;
 mod corrupt_state;
 mod create;
@@ -18,6 +19,7 @@ mod resume;
 mod retry;
 mod revocation;
 mod rfc_errors;
+mod snapshot;
 mod store_errors;
 mod store_triggers;
 mod submission;
@@ -26,13 +28,16 @@ use crate::issuance::*;
 use aster_acme::crypto::key_algorithm::KeyAlgorithm;
 use aster_acme::identifier::{DnsIdentifier, Identifier};
 use aster_acme::issuance::service::IssueService;
+use aster_acme::issuance::workflow::Workflow;
 use aster_acme::solver::ChallengeSolver;
 use aster_acme::storage::account::KeyAccess;
 use aster_acme::storage::account::{AccountKeyStore, AccountStore};
+use aster_acme::storage::issuance::RenewalPreparation;
 use aster_acme::storage::query::IssueQuery;
 use aster_acme::{
+    challenge::ChallengeMaterial,
     deployment::DeploymentPhase,
-    issuance::{IssueExecution, IssueIdentity, IssueOutcome, ValidationRequirement},
+    issuance::{IssueExecution, IssueIdentity, IssueOutcome},
     solver::ExecutionContext,
     transport::TransportOptions,
 };
@@ -60,7 +65,145 @@ struct Fixture {
     server: MockServer,
     store: CliIssueStore,
     account: AccountRecord,
-    service: Arc<IssueService>,
+    service: Arc<Issuance>,
+}
+
+/// Runs issuance through the public `Workflow` entry, and inspects through
+/// `IssueService`, against the fixture's loopback CA.
+struct Issuance {
+    workflow: Workflow,
+    service: IssueService,
+    account: aster_acme::account::AccountRecord,
+    signer: Arc<dyn aster_acme::crypto::JwsSigner>,
+}
+
+impl Issuance {
+    fn new(client: Arc<aster_acme::transport::AcmeClient>, identity: IssueIdentity) -> Self {
+        let workflow = Workflow::new(
+            aster_acme::transport::HttpPool::default(),
+            client.directory_url().clone(),
+            TransportOptions {
+                allow_loopback_http: true,
+                ..TransportOptions::default()
+            },
+        )
+        .unwrap();
+        Self {
+            workflow,
+            account: identity.account.clone(),
+            signer: identity.signer.clone(),
+            service: IssueService::new(client, identity).unwrap(),
+        }
+    }
+
+    fn with_observer(
+        self,
+        observer: Arc<dyn aster_acme::issuance::workflow::WorkflowObserver>,
+    ) -> Self {
+        Self {
+            workflow: self.workflow.with_observer(observer),
+            ..self
+        }
+    }
+
+    async fn run(
+        &self,
+        session: &mut dyn aster_acme::storage::issuance::IssueSession,
+        solver: &dyn ChallengeSolver,
+        execution: &IssueExecution,
+    ) -> Result<IssueOutcome, IssueError> {
+        let identity = IssueIdentity {
+            account: self.account.clone(),
+            signer: self.signer.clone(),
+        };
+        self.workflow
+            .run(identity, session, solver, execution, None)
+            .await
+    }
+
+    async fn inspect(
+        &self,
+        session: &mut dyn aster_acme::storage::issuance::IssueSession,
+        execution: &ExecutionContext,
+    ) -> Result<IssueRecord, IssueError> {
+        self.service.inspect(session, execution).await
+    }
+}
+
+impl CliIssueStore {
+    /// Renew `name` now, resuming an unfinished renewal, through the public entry.
+    async fn renew_now(
+        &self,
+        name: &CertificateName,
+        account: &AccountRecord,
+    ) -> Result<Box<dyn IssueSession>, IssueError> {
+        let in_use = selection(&self.slot(name))?.cert.in_use.ok_or_else(|| {
+            IssueError::from(CertStoreError::NotFound {
+                entry: StoreEntry::InUse,
+                path: self.slot(name).join("cert.toml"),
+            })
+        })?;
+        match self
+            .renew(name, &renewal(&in_use, true, None), account)
+            .await?
+        {
+            RenewalPreparation::Ready(session) => Ok(session),
+            RenewalPreparation::NotDue(_) => Err(IssueError::InvalidInput("renewal not due")),
+        }
+    }
+}
+
+/// A renewal request for `expected_in_use` at its saved time or now.
+fn renewal(
+    expected_in_use: &str,
+    now: bool,
+    key_algorithm: Option<aster_acme::crypto::key_algorithm::KeyAlgorithm>,
+) -> aster_acme::renewal::admission::RenewalRequest {
+    aster_acme::renewal::admission::RenewalRequest {
+        expected_in_use: expected_in_use.into(),
+        timing: if now {
+            aster_acme_core::renewal::RenewalTiming::Now
+        } else {
+            aster_acme_core::renewal::RenewalTiming::Scheduled
+        },
+        key_algorithm,
+    }
+}
+
+/// One ARI maintenance pass through the public cycle, with no host tasks.
+async fn run_maintenance(
+    store: &dyn IssueStore,
+    pool: &aster_acme::transport::HttpPool,
+    options: &aster_acme::maintenance::Options,
+    cancellation: &CancellationToken,
+    observer: Option<&dyn aster_acme::maintenance::Observer>,
+) -> Result<aster_acme::maintenance::Report, IssueError> {
+    struct NoTasks;
+    #[async_trait::async_trait(?Send)]
+    impl aster_acme::maintenance::AutomaticTasks for NoTasks {
+        type Renewals = ();
+        type Deployments = ();
+        async fn renew(&self, _: Vec<aster_acme::issuance::Generation>, _: &CancellationToken) {}
+        async fn deploy(&self, _: Vec<aster_acme::issuance::Generation>, _: &CancellationToken) {}
+    }
+    Ok(
+        aster_acme::maintenance::run_cycle(store, pool, options, cancellation, observer, &NoTasks)
+            .await?
+            .ari,
+    )
+}
+
+/// Requests that act on the CA: everything except directory discovery, which
+/// every `Workflow` run performs first.
+async fn ca_requests(fixture: &Fixture) -> usize {
+    fixture
+        .server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path() != "/directory")
+        .count()
 }
 
 async fn fixture() -> Fixture {
@@ -95,16 +238,13 @@ async fn fixture() -> Fixture {
         .await
         .unwrap();
     let store = CliIssueStore::new(temp.path().into());
-    let service = Arc::new(
-        IssueService::new(
-            Arc::new(client),
-            IssueIdentity {
-                account: account.clone(),
-                signer,
-            },
-        )
-        .unwrap(),
-    );
+    let service = Arc::new(Issuance::new(
+        Arc::new(client),
+        IssueIdentity {
+            account: account.clone(),
+            signer,
+        },
+    ));
     Fixture {
         temp,
         server,
@@ -136,7 +276,7 @@ fn execution() -> IssueExecution {
         max_polls: 30,
         context: ExecutionContext {
             cancellation: CancellationToken::new(),
-            deadline: Instant::now() + Duration::from_secs(5),
+            deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(5)),
         },
 
         poll_interval: Duration::from_millis(100),
@@ -153,28 +293,22 @@ impl ChallengeSolver for Dns {
         &self,
         records: &[aster_acme::solver::ChallengePublication],
         _execution: &ExecutionContext,
-    ) -> Result<aster_acme::solver::ReadyResult, IssueError> {
+    ) -> Result<aster_acme::solver::PublicationReport<aster_acme::solver::ReadyOutcome>, IssueError>
+    {
         assert_eq!(records.len(), 2);
-        let ValidationRequirement::Dns01 {
-            name: first_name,
-            value: first_value,
-        } = &records[0].requirement
-        else {
+        let ChallengeMaterial::Dns01(first) = &records[0].requirement else {
             panic!("expected DNS");
         };
-        let ValidationRequirement::Dns01 {
-            name: second_name,
-            value: second_value,
-        } = &records[1].requirement
-        else {
+        let ChallengeMaterial::Dns01(second) = &records[1].requirement else {
             panic!("expected DNS");
         };
-        assert_eq!(first_name, second_name);
-        assert_ne!(first_value, second_value);
-        Ok(aster_acme::solver::ReadyResult {
-            ready: self.0,
-            ..Default::default()
-        })
+        assert_eq!(first.record_name, second.record_name);
+        assert_ne!(first.txt_value, second.txt_value);
+        Ok(aster_acme::solver::PublicationReport::new(if self.0 {
+            aster_acme::solver::ReadyOutcome::Ready
+        } else {
+            aster_acme::solver::ReadyOutcome::ActionRequired
+        }))
     }
 }
 
@@ -308,11 +442,16 @@ async fn completed_generation(fixture: &Fixture) -> IssueRecord {
     } else {
         fixture
             .store
-            .renew(&request().name, &fixture.account)
+            .renew_now(&request().name, &fixture.account)
             .await
             .unwrap()
     };
-    let mut record = session.record().await.unwrap();
+    complete(fixture, session.as_ref()).await
+}
+
+/// Issue the session's fixed key with a local leaf and promote it to `in_use`.
+async fn complete(fixture: &Fixture, session: &dyn IssueSession) -> IssueRecord {
+    let mut record = session.generation().await.unwrap().record;
     let generation = fixture
         .store
         .slot(&record.name)

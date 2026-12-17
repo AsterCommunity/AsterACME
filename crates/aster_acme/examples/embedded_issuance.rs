@@ -40,20 +40,23 @@ use std::{
 
 use aster_acme::{
     account::{AccountRecord, AccountService, RegistrationOptions},
-    challenge::ChallengeKind,
+    challenge::{ChallengeKind, ChallengeMaterial},
     crypto::{JwsSigner, key::SoftwareSigningKey, key_algorithm::KeyAlgorithm},
     identifier::Identifier,
     issuance::{
-        CertificateName, IssueError, IssueExecution, IssueIdentity, IssueOutcome, IssueRecord,
-        IssueRequest, PublicationError, RenewalRetryState, ValidationRequirement, certificate,
+        CertificateName, Generation, IssueError, IssueExecution, IssueIdentity, IssueOutcome,
+        IssueRecord, IssueRequest, PublicationError, RenewalRetryState, Selection, certificate,
         progress::{IssueEvent, IssueObserver},
         workflow::{Workflow, WorkflowObserver},
     },
-    renewal::RenewalPlan,
-    solver::{ChallengePublication, ChallengeSolver, CleanupResult, ExecutionContext, ReadyResult},
+    renewal::{RenewalPlan, admission::RenewalRequest},
+    solver::{
+        ChallengePublication, ChallengeSolver, CleanupOutcome, ExecutionContext, PublicationReport,
+        ReadyOutcome,
+    },
     storage::{
         account::{AccountKeyStore, AccountLease, AccountStore, AccountStoreError, KeyAccess},
-        issuance::{IssueSession, IssueStore},
+        issuance::{IssueSession, IssueStore, ObservationSession, RenewalPreparation},
         query::IssueQuery,
     },
     transport::{HttpPool, TransportOptions},
@@ -288,10 +291,24 @@ fn same_generation_identity(saved: &IssueRecord, candidate: &IssueRecord) -> boo
         && saved.identifiers == candidate.identifiers
 }
 
+/// One generation per name: once completed it is the selected certificate.
+fn embedded_generation(record: IssueRecord) -> Generation {
+    let selection = if record.phase == IssuancePhase::Completed {
+        Selection::InUse
+    } else {
+        Selection::Historical
+    };
+    Generation {
+        record,
+        selection,
+        deployments: 0,
+    }
+}
+
 #[async_trait]
-impl IssueSession for EmbeddedIssueSession {
-    async fn record(&self) -> Result<IssueRecord, IssueError> {
-        self.with_generation(|generation| Ok(generation.record.clone()))
+impl ObservationSession for EmbeddedIssueSession {
+    async fn generation(&self) -> Result<Generation, IssueError> {
+        self.with_generation(|generation| Ok(embedded_generation(generation.record.clone())))
     }
 
     async fn save(&self, record: &IssueRecord) -> Result<(), IssueError> {
@@ -305,7 +322,10 @@ impl IssueSession for EmbeddedIssueSession {
             Ok(())
         })
     }
+}
 
+#[async_trait]
+impl IssueSession for EmbeddedIssueSession {
     async fn certificate_key(&self) -> Result<Vec<u8>, IssueError> {
         self.with_generation(|generation| Ok(generation.key.to_vec()))
     }
@@ -367,7 +387,6 @@ impl IssueSession for EmbeddedIssueSession {
                 return Err(account_store_error("cannot expose example artifacts").into());
             }
             let mut completed = record.clone();
-            completed.is_in_use = true;
             completed.renewal = Some(renewal);
             generation.record = completed.clone();
             Ok(completed)
@@ -433,8 +452,9 @@ impl IssueStore for EmbeddedIssueStore {
     async fn renew(
         &self,
         _name: &CertificateName,
+        _request: &RenewalRequest,
         _account: &AccountRecord,
-    ) -> Result<Box<dyn IssueSession>, IssueError> {
+    ) -> Result<RenewalPreparation, IssueError> {
         Err(IssueError::InvalidInput(
             "renewal is outside this example store's scope",
         ))
@@ -445,36 +465,39 @@ impl IssueStore for EmbeddedIssueStore {
         name: &CertificateName,
         operation_id: &str,
     ) -> Result<Box<dyn IssueSession>, IssueError> {
-        self.session(name, operation_id)
+        Ok(self.session(name, operation_id)?)
     }
 
-    async fn open_observation(
+    async fn observe(
         &self,
-        _name: &CertificateName,
-        _operation_id: &str,
-    ) -> Result<Box<dyn IssueSession>, IssueError> {
-        Err(IssueError::InvalidInput(
-            "observation sessions are outside this example store's scope",
-        ))
+        name: &CertificateName,
+        operation_id: &str,
+    ) -> Result<Box<dyn ObservationSession>, IssueError> {
+        Ok(self.session(name, operation_id)?)
     }
 
-    async fn query(&self, query: IssueQuery) -> Result<Vec<IssueRecord>, IssueError> {
+    async fn query(&self, query: IssueQuery) -> Result<Vec<Generation>, IssueError> {
         let generations = self
             .generations
             .lock()
             .map_err(|_| IssueError::InvalidInput("example issuance state unavailable"))?;
+        // Unrelated records are ignored by admission: it only follows renewal_of.
+        let records = generations
+            .iter()
+            .map(|generation| generation.record.clone())
+            .collect::<Vec<_>>();
         query
             .view
             .project(
                 generations
                     .iter()
-                    .map(|generation| generation.record.clone())
+                    .map(|generation| embedded_generation(generation.record.clone()))
                     .collect(),
             )
-            .map(|records| {
-                records
+            .map(|generations| {
+                generations
                     .into_iter()
-                    .filter(|record| query.matches(record))
+                    .filter(|generation| query.matches(generation, &records))
                     .collect()
             })
     }
@@ -485,7 +508,7 @@ impl EmbeddedIssueStore {
         &self,
         name: &CertificateName,
         operation_id: &str,
-    ) -> Result<Box<dyn IssueSession>, IssueError> {
+    ) -> Result<Box<EmbeddedIssueSession>, IssueError> {
         let generations = self
             .generations
             .lock()
@@ -542,18 +565,17 @@ impl EmbeddedWebroot {
         }
     }
 
-    fn target(&self, requirement: &ValidationRequirement) -> Option<(PathBuf, String)> {
+    fn target(&self, requirement: &ChallengeMaterial) -> Option<(PathBuf, String)> {
         // Accept only the library-derived HTTP-01 path; other challenge material is out of scope.
-        let ValidationRequirement::Http01 { path, content, .. } = requirement else {
+        let ChallengeMaterial::Http01(response) = requirement else {
             return None;
         };
-        let token = path.strip_prefix("/.well-known/acme-challenge/")?;
         Some((
             self.root
                 .join(".well-known")
                 .join("acme-challenge")
-                .join(token),
-            content.clone(),
+                .join(response.token.as_str()),
+            response.key_authorization.as_str().to_owned(),
         ))
     }
 }
@@ -568,14 +590,14 @@ impl ChallengeSolver for EmbeddedWebroot {
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<ReadyResult, IssueError> {
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
         // Track only files this solver wrote so cleanup never claims unrelated paths.
         let mut newly = Vec::new();
         for publication in publications {
             execution.check().map_err(IssueError::from)?;
             let Some((target, content)) = self.target(&publication.requirement) else {
                 return Err(PublicationError::Material {
-                    target: publication.requirement.target().to_owned(),
+                    target: publication.requirement.target(),
                     detail: "webroot solver received non-HTTP-01 material",
                 }
                 .into());
@@ -603,17 +625,14 @@ impl ChallengeSolver for EmbeddedWebroot {
             .lock()
             .map(|mut published| published.extend(newly))
             .map_err(|_| IssueError::Cancelled)?;
-        Ok(ReadyResult {
-            ready: true,
-            ..ReadyResult::default()
-        })
+        Ok(PublicationReport::new(ReadyOutcome::Ready))
     }
 
     async fn cleanup(
         &self,
         publications: &[ChallengePublication],
         _execution: &ExecutionContext,
-    ) -> Result<CleanupResult, IssueError> {
+    ) -> Result<CleanupOutcome, IssueError> {
         let mut completed = Vec::new();
         for publication in publications {
             let Some((target, content)) = self.target(&publication.requirement) else {
@@ -646,7 +665,7 @@ impl ChallengeSolver for EmbeddedWebroot {
             }
             completed.push(publication.publication_id.clone());
         }
-        Ok(CleanupResult {
+        Ok(CleanupOutcome {
             completed,
             failure: None,
             retry_at: None,
@@ -851,6 +870,7 @@ async fn open_or_create(
         .await?;
     match saved.into_iter().next() {
         Some(saved) => {
+            let saved = saved.record;
             println!("resuming saved request {}", saved.operation_id);
             Ok(store.open(&saved.name, &saved.operation_id).await?)
         }
@@ -904,7 +924,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         max_polls: MAX_POLLS,
         context: ExecutionContext {
             cancellation: CancellationToken::new(),
-            deadline: Instant::now() + TOTAL_BUDGET,
+            deadline: aster_acme::solver::Deadline::At(Instant::now() + TOTAL_BUDGET),
         },
         poll_interval: POLL_INTERVAL,
     };
@@ -917,6 +937,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             session.as_mut(),
             &solver,
             &execution,
+            None,
         )
         .await?;
 

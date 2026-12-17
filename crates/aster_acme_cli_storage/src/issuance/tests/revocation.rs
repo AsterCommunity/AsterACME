@@ -7,7 +7,7 @@ async fn confirmed_revocation_is_durable_preserves_in_use_and_suppresses_renewal
     use aster_acme_protocol::revocation::RevocationReason;
     let fixture = fixture().await;
     let record = completed_generation(&fixture).await;
-    let (client, service) = revocation_service(&fixture).await;
+    let service = revocation_service(&fixture).await;
     let mut session = fixture
         .store
         .open_revocation(&record.name, &record.operation_id)
@@ -31,7 +31,7 @@ async fn confirmed_revocation_is_durable_preserves_in_use_and_suppresses_renewal
         .open(&record.name, &record.operation_id)
         .await
         .unwrap();
-    let durable = reopened.record().await.unwrap();
+    let durable = reopened.generation().await.unwrap().record;
     assert_eq!(durable.revocation.state(), RevocationState::Confirmed);
     let reason = Some(RevocationReason::Superseded);
     assert_eq!(
@@ -58,10 +58,17 @@ async fn confirmed_revocation_is_durable_preserves_in_use_and_suppresses_renewal
         .open(&record.name, &record.operation_id)
         .await
         .unwrap();
-    aster_acme::renewal::RenewalService::new(client)
-        .refresh(reopened.as_mut(), &execution().context)
-        .await
-        .unwrap();
+    let pool = aster_acme::transport::HttpPool::default();
+    aster_acme::renewal::refresh::RefreshCycle::new(
+        &pool,
+        TransportOptions {
+            allow_loopback_http: true,
+            ..TransportOptions::default()
+        },
+    )
+    .refresh(reopened.as_ref(), &execution().context)
+    .await
+    .unwrap();
     assert_eq!(
         fs::read_to_string(generation.join("fullchain.pem")).unwrap(),
         chain
@@ -89,12 +96,7 @@ async fn confirmed_revocation_is_durable_preserves_in_use_and_suppresses_renewal
     );
 }
 
-async fn revocation_service(
-    fixture: &Fixture,
-) -> (
-    Arc<aster_acme::transport::AcmeClient>,
-    aster_acme::revocation::RevocationService,
-) {
+async fn revocation_service(fixture: &Fixture) -> aster_acme::revocation::RevocationService {
     Mock::given(method("GET")).and(path("/directory"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "newNonce":format!("{}/nonce",fixture.server.uri()),"newAccount":format!("{}/unused",fixture.server.uri()),
@@ -128,14 +130,13 @@ async fn revocation_service(
         )
         .await
         .unwrap();
-    let service = aster_acme::revocation::RevocationService::new(
-        client.clone(),
+    aster_acme::revocation::RevocationService::new(
+        client,
         aster_acme::revocation::authority::RevocationAuthority::Account {
             account: Arc::new(fixture.account.clone()),
             signer,
         },
-    );
-    (client, service)
+    )
 }
 
 #[tokio::test]

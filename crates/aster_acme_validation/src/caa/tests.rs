@@ -129,7 +129,7 @@ async fn observer_preserves_lookup_cause_as_lookup_failure() {
             &"example.com".into(),
             &aster_acme::solver::ExecutionContext {
                 cancellation: CancellationToken::new(),
-                deadline: Instant::now() + Duration::from_secs(1),
+                deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(1)),
             },
         )
         .await
@@ -283,7 +283,9 @@ async fn an_invalid_name_is_a_name_validation_failure_without_a_query() {
             &"bad..name".into(),
             &aster_acme::solver::ExecutionContext {
                 cancellation: tokio_util::sync::CancellationToken::new(),
-                deadline: std::time::Instant::now() + std::time::Duration::from_secs(1),
+                deadline: aster_acme::solver::Deadline::At(
+                    std::time::Instant::now() + std::time::Duration::from_secs(1),
+                ),
             },
         )
         .await

@@ -4,7 +4,6 @@ use crate::commands::cert::deployment::automatic::run_selected;
 use crate::commands::cert::deployment::configuration::{
     binding_id, complete_add, definition, remove_id, select_certificate, select_targets, update,
 };
-use crate::commands::cert::deployment::execution::Execution;
 use crate::commands::cert::deployment::publication::run_target;
 use crate::commands::cert::{
     args::deployment::{DeployArgs, DeployCommand},
@@ -13,6 +12,7 @@ use crate::commands::cert::{
 };
 use crate::common::{context::CliSettings, error::CliResult};
 use aster_acme::deployment::DeploymentIntent;
+use aster_acme::solver::{Deadline, ExecutionContext};
 use aster_acme_cli_storage::issuance::CliIssueStore;
 
 pub(in crate::commands::cert) async fn execute(
@@ -23,17 +23,22 @@ pub(in crate::commands::cert) async fn execute(
     let _signal = crate::common::signal::InterruptGuard::new(cancellation.clone());
     // Never drop the command future while publication owns a blocking task.
     // Cancellation is propagated to the shared execution boundaries instead.
-    let execution = Execution {
+    // Manual deployment has no time budget: the operator ends the wait.
+    let execution = ExecutionContext {
         cancellation,
-        deadline: None,
+        deadline: Deadline::Unbounded,
     };
     execute_inner(args, cli, &execution).await
 }
 
+// Cancellation here can follow a started publication or reload, so it must not
+// claim that nothing was submitted.
+const INTERRUPTED: &str = "Deployment cancelled or execution deadline exceeded; saved state retained. Inspect cert deploy list/show before retrying.";
+
 pub(super) async fn execute_inner(
     args: DeployArgs,
     cli: &crate::common::context::CommandContext,
-    execution: &Execution,
+    execution: &ExecutionContext,
 ) -> CliResult<crate::commands::cert::report::CertificateReport> {
     let settings = CliSettings::load(args.local().data_dir.as_deref()).await?;
     let store = CliIssueStore::new(settings.data_dir);
@@ -45,7 +50,7 @@ pub(super) async fn execute_inner(
             | DeployCommand::Update(_)
     );
     let name = select_certificate(&store, args.name(), managing, &cli.output).await?;
-    execution.check()?;
+    execution.check().map_err(|_| INTERRUPTED)?;
     let progress = Progress::new(cli.output.clone());
     let mut execution_events = Vec::new();
     let (entries, attempted) = match args.command {
@@ -88,7 +93,7 @@ pub(super) async fn execute_inner(
         DeployCommand::Add(mut args) => {
             complete_add(&store, &name, &mut args, &cli.output).await?;
             let definition = definition(args)?;
-            execution.check()?;
+            execution.check().map_err(|_| INTERRUPTED)?;
             let configured = store.add_deployment(&name, definition).await?;
             let execution = run_target(
                 &store,
@@ -96,7 +101,7 @@ pub(super) async fn execute_inner(
                 &configured,
                 DeploymentIntent::Explicit,
                 Some(&progress),
-                Some(execution),
+                execution,
                 None,
             )
             .await;

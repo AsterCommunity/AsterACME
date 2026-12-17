@@ -483,7 +483,7 @@ async fn cleanup_filters_other_solver_foreign_idle_and_nonterminal_requests() {
             account_name: "default".into(),
         };
         let session = issues.create(&request, &account).await.unwrap();
-        let mut record = session.record().await.unwrap();
+        let mut record = session.generation().await.unwrap().record;
         record.authorizations = serde_json::from_value(serde_json::json!([{
             "url":"https://ca.example/auth",
             "resource":{"identifier":{"type":"dns","value":"example.com"},"status":"pending","challenges":[]},
@@ -560,7 +560,7 @@ async fn cleanup_records_open_failures_and_continues_to_later_matching_certifica
             account_name: "default".into(),
         };
         let session = issues.create(&request, &account).await.unwrap();
-        let mut record = session.record().await.unwrap();
+        let mut record = session.generation().await.unwrap().record;
         record.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
             status: 400,
             problem: None,

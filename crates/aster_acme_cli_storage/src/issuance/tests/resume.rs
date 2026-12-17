@@ -8,7 +8,7 @@ async fn order_and_authorization_extension_nulls_roundtrip_through_journal() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     record.order = Some(
         serde_json::from_value(serde_json::json!({
             "status":"pending",
@@ -48,9 +48,10 @@ async fn order_and_authorization_extension_nulls_roundtrip_through_journal() {
         .open(&record.name, &record.operation_id)
         .await
         .unwrap()
-        .record()
+        .generation()
         .await
-        .unwrap();
+        .unwrap()
+        .record;
     assert_eq!(
         serde_json::to_value(&restored.order).unwrap(),
         serde_json::to_value(&record.order).unwrap(),
@@ -114,7 +115,7 @@ async fn manual_dns_yields_then_resumes_to_validated_certificate_without_recreat
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let initial = session.record().await.unwrap();
+    let initial = session.generation().await.unwrap().record;
     let outcome = fixture
         .service
         .run(session.as_mut(), &Dns(false), &execution())
@@ -202,8 +203,8 @@ async fn manual_dns_yields_then_resumes_to_validated_certificate_without_recreat
     );
     let saved = restarted.query(IssueQuery::default()).await.unwrap();
     assert_eq!(saved.len(), 1);
-    assert!(matches!(saved[0].phase, IssuancePhase::Completed));
-    assert!(saved[0].certificate_not_after().is_some());
+    assert!(matches!(saved[0].record.phase, IssuancePhase::Completed));
+    assert!(saved[0].record.certificate_not_after().is_some());
 }
 
 #[tokio::test]
@@ -252,7 +253,7 @@ async fn cancellation_and_pending_finalization_never_replay_a_mutation() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     record.new_order_intent_saved = true;
     record.order_url =
         Some(AcmeUrl::new(&format!("{}/order/custom", fixture.server.uri())).unwrap());
@@ -287,7 +288,8 @@ async fn cancellation_and_pending_finalization_never_replay_a_mutation() {
         .await
         .unwrap();
     let mut execution = execution();
-    execution.context.deadline = Instant::now() + Duration::from_millis(250);
+    execution.context.deadline =
+        aster_acme::solver::Deadline::At(Instant::now() + Duration::from_millis(250));
     assert!(matches!(
         fixture
             .service
@@ -325,7 +327,7 @@ async fn unsafe_material_and_unknown_journal_versions_fail_without_replacing_fil
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     drop(session);
     let generation = fixture
         .store
@@ -454,7 +456,8 @@ impl ChallengeSolver for PublicationOutlivesOrder {
         &self,
         _records: &[aster_acme::solver::ChallengePublication],
         _execution: &ExecutionContext,
-    ) -> Result<aster_acme::solver::ReadyResult, IssueError> {
+    ) -> Result<aster_acme::solver::PublicationReport<aster_acme::solver::ReadyOutcome>, IssueError>
+    {
         self.started.store(true, Ordering::SeqCst);
         let expires = self
             .order_expires
@@ -464,10 +467,9 @@ impl ChallengeSolver for PublicationOutlivesOrder {
         while time::OffsetDateTime::now_utc() <= expires {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        Ok(aster_acme::solver::ReadyResult {
-            ready: true,
-            ..Default::default()
-        })
+        Ok(aster_acme::solver::PublicationReport::new(
+            aster_acme::solver::ReadyOutcome::Ready,
+        ))
     }
 }
 
@@ -531,12 +533,13 @@ async fn expiry_during_manual_publication_is_rechecked_before_ca_notification() 
 async fn recovery_refuses_key_algorithm_mismatch_even_when_material_digest_is_unchanged() {
     use aster_acme::crypto::key_algorithm::KeyAlgorithm;
     let fixture = fixture().await;
+    completed_generation(&fixture).await;
     let session = fixture
         .store
-        .create(&request(), &fixture.account)
+        .renew_now(&request().name, &fixture.account)
         .await
         .unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     let path = fixture
         .store
         .slot(&record.name)
@@ -554,16 +557,24 @@ async fn recovery_refuses_key_algorithm_mismatch_even_when_material_digest_is_un
             .await
             .is_err()
     );
-    // A tampered unfinished record is not resumed as renewal material; a new
-    // generation is created using the definition's saved key choice.
-    let renewed = fixture
-        .store
-        .renew(&record.name, &fixture.account)
-        .await
-        .unwrap();
-    let next = renewed.record().await.unwrap();
-    assert_ne!(next.operation_id, record.operation_id);
-    assert_eq!(next.key_algorithm, KeyAlgorithm::EcdsaP256);
+    // Renewal never resumes the tampered generation as renewal material and
+    // never silently starts over beside it.
+    assert!(
+        fixture
+            .store
+            .renew_now(&record.name, &fixture.account)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .query(IssueQuery::default())
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[tokio::test]
@@ -581,7 +592,7 @@ async fn rejected_fixed_csr_survives_restart_even_when_another_request_completes
         .create(&requested, &fixture.account)
         .await
         .unwrap();
-    let initial = session.record().await.unwrap();
+    let initial = session.generation().await.unwrap().record;
     let generation = fixture
         .store
         .slot(&initial.name)
@@ -609,7 +620,7 @@ async fn rejected_fixed_csr_survives_restart_even_when_another_request_completes
     assert!(
         matches!(error,IssueError::Transport(ref error) if error.is_problem(&ProblemKind::BadCsr))
     );
-    let rejected = session.record().await.unwrap();
+    let rejected = session.generation().await.unwrap().record;
     assert_eq!(
         rejected
             .finalize_rejection
@@ -624,7 +635,7 @@ async fn rejected_fixed_csr_survives_restart_even_when_another_request_completes
     );
     drop(session);
     complete_shared_order_with_p384(&fixture, stage, rejected.order_url.as_ref().unwrap()).await;
-    let requests_before = fixture.server.received_requests().await.unwrap().len();
+    let requests_before = ca_requests(&fixture).await;
     let mut restarted = fixture
         .store
         .open(&initial.name, &initial.operation_id)
@@ -639,10 +650,7 @@ async fn rejected_fixed_csr_survives_restart_even_when_another_request_completes
     assert!(
         matches!(error,IssueError::Transport(crate_error) if matches!(&crate_error,aster_acme::transport::TransportError::Problem {status:400,problem,..} if problem.kind==ProblemKind::BadCsr && problem.detail.as_deref()==Some("ECDSA curve P-521 not allowed")))
     );
-    assert_eq!(
-        fixture.server.received_requests().await.unwrap().len(),
-        requests_before
-    );
+    assert_eq!(ca_requests(&fixture).await, requests_before);
     assert_eq!(fs::read(generation.join("private-key.pk8")).unwrap(), key);
     assert_eq!(fs::read(generation.join("request.der")).unwrap(), csr);
     assert!(!generation.join("fullchain.pem").exists());
@@ -671,7 +679,7 @@ async fn complete_shared_order_with_p384(
         .create(&other, &fixture.account)
         .await
         .unwrap();
-    let second_record = second.record().await.unwrap();
+    let second_record = second.generation().await.unwrap().record;
     let second_generation = fixture
         .store
         .slot(&second_record.name)

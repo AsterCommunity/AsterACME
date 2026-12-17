@@ -11,11 +11,12 @@ use crate::common::{
 };
 use aster_acme::storage::account::{AccountKeyStore, AccountStore};
 use aster_acme::storage::issuance::IssueStore as _;
+use aster_acme::storage::issuance::RenewalPreparation;
 use aster_acme::{
     issuance::{IssueError, IssueIdentity, IssueOutcome, IssueRecord},
     solver::ExecutionContext,
 };
-use aster_acme_cli_storage::issuance::{CliIssueStore, RenewalPreparation};
+use aster_acme_cli_storage::issuance::CliIssueStore;
 use std::{sync::Arc, time::Instant};
 
 pub(in crate::commands::cert) async fn transact(
@@ -29,7 +30,7 @@ pub(in crate::commands::cert) async fn transact(
 ) -> CliResult<crate::commands::cert::report::CertificateResult> {
     let progress = Arc::new(Progress::new(cli.output.clone()));
     let data_dir = settings.data_dir.clone();
-    let context = settings.account(&account).await?;
+    let (context, signer, thumbprint) = account_key(&settings, &account).await?;
     let limits = context.config.limits(&run.limits);
     let cancellation = match &mode {
         RunMode::Single(token) | RunMode::Batch(token) => token.clone(),
@@ -38,18 +39,8 @@ pub(in crate::commands::cert) async fn transact(
         .then(|| crate::common::signal::InterruptGuard::new(cancellation.clone()));
     let execution = ExecutionContext {
         cancellation,
-        deadline: Instant::now() + limits.operation_timeout,
+        deadline: aster_acme::solver::Deadline::At(Instant::now() + limits.operation_timeout),
     };
-    let signer = context
-        .store
-        .signer(
-            &context.directory,
-            &context.name,
-            aster_acme::storage::account::KeyAccess::Existing,
-        )
-        .await
-        .map_err(IssueError::from)?;
-    let thumbprint = signer.jwk()?.thumbprint()?;
     // Lock order is account, then certificate. Rotation/deactivation/removal cannot
     // change the account identity during challenge material derivation or signing.
     let _account_lease = context
@@ -69,16 +60,7 @@ pub(in crate::commands::cert) async fn transact(
     let allow_chain_prompt = matches!(start, Start::Issue(_)) && matches!(mode, RunMode::Single(_));
     let mut session = match start {
         Start::Issue(input) => prepare_session(store, input, &account, &progress).await?,
-        Start::Renew(start) => match store
-            .prepare_renewal(
-                &start.name,
-                &start.expected_in_use,
-                start.now,
-                start.key_algorithm,
-                &account,
-            )
-            .await?
-        {
+        Start::Renew(start) => match store.renew(&start.name, &start.request, &account).await? {
             RenewalPreparation::Ready(session) => session,
             RenewalPreparation::NotDue(record) => {
                 return Ok(crate::commands::cert::report::CertificateResult::NotDue(
@@ -87,7 +69,7 @@ pub(in crate::commands::cert) async fn transact(
             }
         },
     };
-    let record = session.record().await?;
+    let record = session.generation().await?.record;
     let previous_algorithm = predecessor_algorithm(store, &record).await;
     report_material(&context, &record, previous_algorithm, &progress)?;
     let foreground = Foreground {
@@ -112,6 +94,31 @@ pub(in crate::commands::cert) async fn transact(
     };
     drop(session);
     Ok(attach_deployment_results(outcome, store, &execution, &progress.output).await)
+}
+
+/// The saved local account and its existing key, read without any lease or
+/// network request. A renewal preview and the transaction resolve the
+/// account the same way, so the preview fails exactly where the run would.
+pub(in crate::commands::cert) async fn account_key(
+    settings: &CliSettings,
+    account: &AccountSelection,
+) -> CliResult<(
+    crate::common::context::CliContext,
+    Arc<dyn aster_acme::crypto::JwsSigner>,
+    String,
+)> {
+    let context = settings.clone().account(account).await?;
+    let signer = context
+        .store
+        .signer(
+            &context.directory,
+            &context.name,
+            aster_acme::storage::account::KeyAccess::Existing,
+        )
+        .await
+        .map_err(IssueError::from)?;
+    let thumbprint = signer.jwk()?.thumbprint()?;
+    Ok((context, signer, thumbprint))
 }
 
 pub(in crate::commands::cert) async fn validate_new_provider_binding(
@@ -185,8 +192,8 @@ async fn predecessor_algorithm(
         .await
         .ok()?
         .into_iter()
-        .find(|saved| saved.operation_id == previous.operation_id)
-        .map(|saved| saved.key_algorithm)
+        .find(|saved| saved.record.operation_id == previous.operation_id)
+        .map(|saved| saved.record.key_algorithm)
 }
 
 pub(super) fn report_material(

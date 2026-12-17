@@ -1,5 +1,5 @@
 //! Metadata-only retry checkpoints protect against stale workers and duplicate accounting.
-use crate::issuance::tests::{completed_generation, fixture};
+use crate::issuance::tests::{completed_generation, fixture, renewal};
 use aster_acme::storage::issuance::IssueStore;
 use time::OffsetDateTime;
 
@@ -9,8 +9,8 @@ async fn child_submission_evidence_blocks_new_orders_even_without_parent_retry_c
     for status in [None, Some(408), Some(429), Some(500)] {
         let f = fixture().await;
         let current = completed_generation(&f).await;
-        let child = f.store.renew(&current.name, &f.account).await.unwrap();
-        let mut pending = child.record().await.unwrap();
+        let child = f.store.renew_now(&current.name, &f.account).await.unwrap();
+        let mut pending = child.generation().await.unwrap().record;
         pending.new_order_intent_saved = true;
         pending.creation_failure = status.map(|status| RequestFailure {
             status,
@@ -21,7 +21,11 @@ async fn child_submission_evidence_blocks_new_orders_even_without_parent_retry_c
         drop(child);
         let error = f
             .store
-            .prepare_renewal(&current.name, &current.operation_id, true, None, &f.account)
+            .renew(
+                &current.name,
+                &renewal(&current.operation_id, true, None),
+                &f.account,
+            )
             .await
             .err()
             .unwrap();
@@ -46,8 +50,8 @@ async fn child_submission_evidence_blocks_new_orders_even_without_parent_retry_c
 async fn definitive_creation_rejection_keeps_history_and_allows_a_fresh_renewal() {
     let f = fixture().await;
     let current = completed_generation(&f).await;
-    let child = f.store.renew(&current.name, &f.account).await.unwrap();
-    let mut rejected = child.record().await.unwrap();
+    let child = f.store.renew_now(&current.name, &f.account).await.unwrap();
+    let mut rejected = child.generation().await.unwrap().record;
     rejected.new_order_intent_saved = true;
     rejected.creation_failure = Some(aster_acme::issuance::RequestFailure {
         status: 400,
@@ -61,9 +65,9 @@ async fn definitive_creation_rejection_keeps_history_and_allows_a_fresh_renewal(
     });
     child.save(&rejected).await.unwrap();
     drop(child);
-    let next = f.store.renew(&current.name, &f.account).await.unwrap();
+    let next = f.store.renew_now(&current.name, &f.account).await.unwrap();
     assert_ne!(
-        next.record().await.unwrap().operation_id,
+        next.generation().await.unwrap().record.operation_id,
         rejected.operation_id
     );
 }
@@ -83,22 +87,24 @@ async fn preparation_failure_is_compare_and_update_and_never_loads_private_mater
         .join("private-key.pk8");
     std::fs::write(&key, b"unavailable key").unwrap();
     let now = OffsetDateTime::now_utc();
+    let request = renewal(&current.operation_id, true, None);
     let (first, second) = tokio::join!(
         f.store
-            .record_renewal_preparation_failure(&current, true, now),
+            .record_renewal_preparation_failure(&current, &request, now),
         f.store
-            .record_renewal_preparation_failure(&current, true, now),
+            .record_renewal_preparation_failure(&current, &request, now),
     );
     let results = [first.unwrap(), second.unwrap()];
     assert_eq!(results.iter().filter(|state| state.is_some()).count(), 1);
     let saved = f
         .store
-        .open_observation(&current.name, &current.operation_id)
+        .observe(&current.name, &current.operation_id)
         .await
         .unwrap()
-        .record()
+        .generation()
         .await
-        .unwrap();
+        .unwrap()
+        .record;
     let retry = saved.renewal_retry.unwrap();
     assert_eq!(retry.failures, 1);
     assert_eq!(retry.retry_at, Some(now + time::Duration::minutes(1)));
@@ -117,16 +123,17 @@ async fn preparation_failure_waits_for_the_certificate_lease_and_then_counts_onc
     std::fs::write(&key, b"unavailable key").unwrap();
     let session = f
         .store
-        .open_observation(&current.name, &current.operation_id)
+        .observe(&current.name, &current.operation_id)
         .await
         .unwrap();
     // The open session holds the certificate lease the retry update needs:
     // the update waits and records nothing while it is held.
-    let before = session.record().await.unwrap();
+    let before = session.generation().await.unwrap().record;
     let now = OffsetDateTime::now_utc();
+    let request = renewal(&current.operation_id, true, None);
     let mut pending = Box::pin(
         f.store
-            .record_renewal_preparation_failure(&current, true, now),
+            .record_renewal_preparation_failure(&current, &request, now),
     );
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(200), &mut pending)
@@ -134,7 +141,7 @@ async fn preparation_failure_waits_for_the_certificate_lease_and_then_counts_onc
             .is_err(),
         "the retry update must wait for the certificate lease"
     );
-    let after = session.record().await.unwrap();
+    let after = session.generation().await.unwrap().record;
     assert_eq!(after.operation_id, before.operation_id);
     assert!(after.renewal_retry.is_none());
     assert_eq!(std::fs::read(&key).unwrap(), b"unavailable key");
@@ -152,21 +159,25 @@ async fn stale_preparation_failure_does_not_overwrite_a_new_selected_generation(
     let current = completed_generation(&f).await;
     assert!(
         f.store
-            .record_renewal_preparation_failure(&old, true, OffsetDateTime::now_utc())
+            .record_renewal_preparation_failure(
+                &old,
+                &renewal(&old.operation_id, true, None),
+                OffsetDateTime::now_utc()
+            )
             .await
             .unwrap()
             .is_none()
     );
     let saved = f
         .store
-        .open_observation(&current.name, &current.operation_id)
+        .observe(&current.name, &current.operation_id)
         .await
         .unwrap()
-        .record()
+        .generation()
         .await
         .unwrap();
-    assert!(saved.renewal_retry.is_none());
-    assert!(saved.is_in_use);
+    assert!(saved.record.renewal_retry.is_none());
+    assert!(saved.in_use());
 }
 
 #[tokio::test]
@@ -176,26 +187,38 @@ async fn preparation_failure_respects_normal_schedule_backoff_and_ca_deadline() 
     let now = OffsetDateTime::now_utc();
     assert!(
         f.store
-            .record_renewal_preparation_failure(&current, false, now)
+            .record_renewal_preparation_failure(
+                &current,
+                &renewal(&current.operation_id, false, None),
+                now
+            )
             .await
             .unwrap()
             .is_none()
     );
     f.store
-        .record_renewal_preparation_failure(&current, true, now)
+        .record_renewal_preparation_failure(
+            &current,
+            &renewal(&current.operation_id, true, None),
+            now,
+        )
         .await
         .unwrap()
         .unwrap();
     let session = f
         .store
-        .open_observation(&current.name, &current.operation_id)
+        .observe(&current.name, &current.operation_id)
         .await
         .unwrap();
-    let mut saved = session.record().await.unwrap();
+    let mut saved = session.generation().await.unwrap().record;
     drop(session);
     assert!(
         f.store
-            .record_renewal_preparation_failure(&saved, false, now)
+            .record_renewal_preparation_failure(
+                &saved,
+                &renewal(&saved.operation_id, false, None),
+                now
+            )
             .await
             .unwrap()
             .is_none()
@@ -203,14 +226,18 @@ async fn preparation_failure_respects_normal_schedule_backoff_and_ca_deadline() 
     saved.renewal_retry.as_mut().unwrap().ca_retry_at = Some(now + time::Duration::hours(1));
     let session = f
         .store
-        .open_observation(&saved.name, &saved.operation_id)
+        .observe(&saved.name, &saved.operation_id)
         .await
         .unwrap();
     session.save(&saved).await.unwrap();
     drop(session);
     assert!(
         f.store
-            .record_renewal_preparation_failure(&saved, true, now)
+            .record_renewal_preparation_failure(
+                &saved,
+                &renewal(&saved.operation_id, true, None),
+                now
+            )
             .await
             .unwrap()
             .is_none()
@@ -221,8 +248,8 @@ async fn preparation_failure_respects_normal_schedule_backoff_and_ca_deadline() 
 async fn expired_early_renewal_does_not_override_future_renewal_schedule() {
     let f = fixture().await;
     let current = completed_generation(&f).await;
-    let child = f.store.renew(&current.name, &f.account).await.unwrap();
-    let mut saved = child.record().await.unwrap();
+    let child = f.store.renew_now(&current.name, &f.account).await.unwrap();
+    let mut saved = child.generation().await.unwrap().record;
     saved.order_url =
         Some(aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order/early").unwrap());
     saved.order=Some(serde_json::from_value(serde_json::json!({"status":"pending","expires":"2000-01-01T00:00:00Z","identifiers":[{"type":"dns","value":"example.com"}],"authorizations":[],"finalize":"https://ca.example/finalize"})).unwrap());
@@ -230,11 +257,9 @@ async fn expired_early_renewal_does_not_override_future_renewal_schedule() {
     drop(child);
     let result = f
         .store
-        .prepare_renewal(
+        .renew(
             &current.name,
-            &current.operation_id,
-            false,
-            None,
+            &renewal(&current.operation_id, false, None),
             &f.account,
         )
         .await
@@ -257,8 +282,8 @@ async fn expired_early_renewal_does_not_override_future_renewal_schedule() {
 async fn finalize_rejection_retry_after_blocks_new_generation_even_with_now() {
     let f = fixture().await;
     let current = completed_generation(&f).await;
-    let child = f.store.renew(&current.name, &f.account).await.unwrap();
-    let mut saved = child.record().await.unwrap();
+    let child = f.store.renew_now(&current.name, &f.account).await.unwrap();
+    let mut saved = child.generation().await.unwrap().record;
     saved.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
         status: 429,
         problem: None,
@@ -268,7 +293,11 @@ async fn finalize_rejection_retry_after_blocks_new_generation_even_with_now() {
     drop(child);
     assert!(matches!(
         f.store
-            .prepare_renewal(&current.name, &current.operation_id, true, None, &f.account)
+            .renew(
+                &current.name,
+                &renewal(&current.operation_id, true, None),
+                &f.account
+            )
             .await,
         Err(aster_acme::issuance::IssueError::Transport(_))
     ));
@@ -301,7 +330,11 @@ async fn an_unsafe_provider_registry_is_a_storage_failure_that_creates_no_genera
     std::fs::write(directory, b"not a directory").unwrap();
     let unsafe_registry = f
         .store
-        .prepare_renewal(&current.name, &current.operation_id, true, None, &f.account)
+        .renew(
+            &current.name,
+            &renewal(&current.operation_id, true, None),
+            &f.account,
+        )
         .await
         .err()
         .unwrap();

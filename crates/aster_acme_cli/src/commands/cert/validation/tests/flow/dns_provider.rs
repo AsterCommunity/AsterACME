@@ -6,10 +6,11 @@ use crate::commands::cert::validation::{
     tests::{execution, progress},
 };
 use aster_acme::{
-    issuance::{IssueError, IssueExecution, IssueOutcome, ValidationRequirement},
+    challenge::ChallengeMaterial,
+    issuance::{IssueError, IssueExecution, IssueOutcome},
     solver::{
-        ChallengePublication, ChallengeSolver, CleanupResult as SolverCleanupResult,
-        ExecutionContext, PublicationReceiptUpdate, ReadyResult,
+        ChallengePublication, ChallengeSolver, CleanupOutcome, DnsPublication, ExecutionContext,
+        PublicationReceiptUpdate, PublicationReport, ReadyOutcome,
     },
 };
 use aster_acme_dns::{
@@ -239,7 +240,9 @@ fn solver(dns: Arc<Dns>) -> ProviderDns {
 fn controls() -> IssueExecution {
     IssueExecution {
         context: ExecutionContext {
-            deadline: std::time::Instant::now() + Duration::from_secs(10),
+            deadline: aster_acme::solver::Deadline::At(
+                std::time::Instant::now() + Duration::from_secs(10),
+            ),
             ..execution()
         },
         poll_interval: Duration::from_millis(1),

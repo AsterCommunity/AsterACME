@@ -40,6 +40,17 @@ async fn seed_account(root: &Path) {
     store.save(&record).await.unwrap();
 }
 
+/// The operation ID of the one generation a list report shows.
+fn only_listed(report: crate::common::error::CliResult<CertificateReport>) -> String {
+    let Ok(CertificateReport::List(listing)) = report else {
+        panic!("expected list");
+    };
+    let ([row], 0) = (listing.generations.as_slice(), listing.unreadable.len()) else {
+        panic!("expected one listed generation");
+    };
+    row.generation.record.operation_id.clone()
+}
+
 #[tokio::test]
 async fn issue_resume_and_show_entrypoints_preserve_fixed_material_on_transport_rejection() {
     let temp = tempfile::tempdir().unwrap();
@@ -70,7 +81,8 @@ async fn issue_resume_and_show_entrypoints_preserve_fixed_material_on_transport_
         .await
         .unwrap()
         .pop()
-        .unwrap();
+        .unwrap()
+        .record;
     assert_eq!(record.name.as_str(), "web");
     assert!(!record.new_order_intent_saved);
     let generation = temp.path().join("certs/web").join(record.generation_name());
@@ -115,7 +127,7 @@ async fn issue_resume_and_show_entrypoints_preserve_fixed_material_on_transport_
         else {
             panic!("expected show");
         };
-        assert_eq!(shown.operation_id, record.operation_id);
+        assert_eq!(shown.generation.record.operation_id, record.operation_id);
         assert!(!verified);
     }
     assert!(
@@ -124,14 +136,10 @@ async fn issue_resume_and_show_entrypoints_preserve_fixed_material_on_transport_
             .is_err()
     );
     for extra in [vec!["list"], vec!["list", "-n", "web", "--history"]] {
-        let CertificateReport::List(records) = execute::execute(command(temp.path(), &extra), &cli)
-            .await
-            .unwrap()
-        else {
-            panic!("expected list");
-        };
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].operation_id, record.operation_id);
+        assert_eq!(
+            only_listed(execute::execute(command(temp.path(), &extra), &cli).await),
+            record.operation_id
+        );
     }
     assert!(
         execute::execute(
@@ -195,11 +203,11 @@ async fn dns_provider_issue_resolves_profile_and_targets_before_transport_failur
         .pop()
         .unwrap();
     assert_eq!(
-        record.solver_config["dns_targets"]["example.com"],
+        record.record.solver_config["dns_targets"]["example.com"],
         "verify.validation.net."
     );
     assert_eq!(
-        record.solver_config["backend_id"],
+        record.record.solver_config["backend_id"],
         aster_acme_dns::backend::ADPP_BACKEND_ID
     );
 }
@@ -220,7 +228,7 @@ async fn automatic_issue_names_and_similar_recovery_do_not_allocate_duplicate_ge
         );
         let records = store.query(IssueQuery::default()).await.unwrap();
         assert_eq!(records.len(), 1);
-        assert!(records[0].name.as_str().starts_with("example.com-"));
+        assert!(records[0].record.name.as_str().starts_with("example.com-"));
     }
     let record = store
         .query(IssueQuery::default())
@@ -230,10 +238,10 @@ async fn automatic_issue_names_and_similar_recovery_do_not_allocate_duplicate_ge
         .unwrap();
     // Terminal records stay inspectable but cannot be selected for resume.
     let session = store
-        .open(&record.name, &record.operation_id)
+        .open(&record.record.name, &record.record.operation_id)
         .await
         .unwrap();
-    let mut rejected = session.record().await.unwrap();
+    let mut rejected = session.generation().await.unwrap().record;
     rejected.creation_failure = Some(aster_acme::issuance::RequestFailure {
         status: 400,
         problem: None,
@@ -248,9 +256,9 @@ async fn automatic_issue_names_and_similar_recovery_do_not_allocate_duplicate_ge
                 &[
                     "issue",
                     "--resume",
-                    record.name.as_str(),
+                    record.record.name.as_str(),
                     "--operation",
-                    &record.operation_id
+                    &record.record.operation_id
                 ]
             ),
             &cli
@@ -298,7 +306,7 @@ async fn renew_with_a_different_key_type_issues_immediately_and_keeps_its_own_ke
         account_name: "default".into(),
     };
     let session = store.create(&request, &account).await.unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     let generation = temp.path().join("certs/web").join(record.generation_name());
     let old_key = std::fs::read(generation.join("private-key.pk8")).unwrap();
     let key = rcgen::KeyPair::try_from(old_key.as_slice()).unwrap();
@@ -335,17 +343,17 @@ async fn renew_with_a_different_key_type_issues_immediately_and_keeps_its_own_ke
     assert_eq!(records.len(), 2);
     let rekeyed = records
         .iter()
-        .find(|candidate| candidate.operation_id != record.operation_id)
+        .find(|candidate| candidate.record.operation_id != record.operation_id)
         .expect("new generation");
-    assert_eq!(rekeyed.key_algorithm, KeyAlgorithm::EcdsaP384);
+    assert_eq!(rekeyed.record.key_algorithm, KeyAlgorithm::EcdsaP384);
     assert_eq!(
-        rekeyed.renewal_of.as_ref().unwrap().operation_id,
+        rekeyed.record.renewal_of.as_ref().unwrap().operation_id,
         record.operation_id
     );
     let next_generation = temp
         .path()
         .join("certs/web")
-        .join(rekeyed.generation_name());
+        .join(rekeyed.record.generation_name());
     let next_key = std::fs::read(next_generation.join("private-key.pk8")).unwrap();
     KeyAlgorithm::EcdsaP384.validate_key(&next_key).unwrap();
     // Repeating the same request (without CA) resumes that generation, creating no third one.
@@ -374,8 +382,8 @@ async fn renew_with_a_different_key_type_issues_immediately_and_keeps_its_own_ke
     let resumed = store.query(IssueQuery::default()).await.unwrap();
     assert_eq!(resumed.len(), 2);
     assert!(resumed.iter().any(|candidate| {
-        candidate.operation_id == rekeyed.operation_id
-            && candidate.key_algorithm == KeyAlgorithm::EcdsaP384
+        candidate.record.operation_id == rekeyed.record.operation_id
+            && candidate.record.key_algorithm == KeyAlgorithm::EcdsaP384
     }));
     assert_eq!(
         std::fs::read(next_generation.join("private-key.pk8")).unwrap(),
@@ -393,7 +401,7 @@ async fn renew_with_a_different_key_type_issues_immediately_and_keeps_its_own_ke
             .pop()
             .unwrap()
     };
-    let retry_before = in_use().await.renewal_retry;
+    let retry_before = in_use().await.record.renewal_retry;
     // A different algorithm is refused while the P-384 renewal is unfinished.
     // `--now` would make any counted failure write a retry checkpoint, so this
     // also shows the conflict is not accounted as a failed renewal attempt.
@@ -420,10 +428,10 @@ async fn renew_with_a_different_key_type_issues_immediately_and_keeps_its_own_ke
     // The refused key change leaves the old in_use generation's schedule,
     // retry checkpoint and material intact.
     let current = in_use().await;
-    assert_eq!(current.renewal_retry, retry_before);
-    assert_eq!(current.operation_id, record.operation_id);
-    assert_eq!(current.key_algorithm, KeyAlgorithm::EcdsaP256);
-    assert!(current.renewal.is_some());
+    assert_eq!(current.record.renewal_retry, retry_before);
+    assert_eq!(current.record.operation_id, record.operation_id);
+    assert_eq!(current.record.key_algorithm, KeyAlgorithm::EcdsaP256);
+    assert!(current.record.renewal.is_some());
     // The old generation's material is unchanged.
     assert_eq!(
         std::fs::read(generation.join("private-key.pk8")).unwrap(),

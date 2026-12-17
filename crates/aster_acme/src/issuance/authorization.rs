@@ -7,7 +7,7 @@ use crate::{
         tls_alpn01::TlsAlpn01Response,
     },
     identifier::authorization_identifier,
-    issuance::{IssueError, IssueRecord, ValidationRequirement},
+    issuance::{IssueError, IssueRecord},
 };
 use aster_acme_core::{
     machine::{AuthorizationAction, authorization_action},
@@ -20,7 +20,7 @@ pub(super) fn prepare(
     record: &mut IssueRecord,
     meta: &DirectoryMeta,
     now: time::OffsetDateTime,
-) -> Result<Vec<ValidationRequirement>, IssueError> {
+) -> Result<Vec<ChallengeMaterial>, IssueError> {
     let materials = AuthorizationMaterials {
         method: record.challenge,
         directory: meta,
@@ -60,13 +60,10 @@ pub(super) fn prepare(
                     auth.resource.identifier.clone(),
                     auth.resource.wildcard,
                 )?;
-                if !record.challenge.validates_identifier(&identifier) {
-                    // No acknowledgement for a method that cannot validate this
-                    // identifier kind (RFC 8738 section 7).
-                    return Err(IssueError::IdentifierKindMismatch {
-                        method: record.challenge,
-                    });
-                }
+                // No acknowledgement for a method that cannot validate this identifier.
+                record
+                    .challenge
+                    .check_identifiers(std::slice::from_ref(&identifier))?;
                 let requirement = materials.derive(
                     &identifier,
                     challenge,
@@ -130,7 +127,7 @@ struct AuthorizationMaterials<'a> {
     directory: &'a DirectoryMeta,
     account_url: &'a AcmeUrl,
     account_thumbprint: &'a str,
-    retained: &'a [ValidationRequirement],
+    retained: &'a [ChallengeMaterial],
 }
 
 impl AuthorizationMaterials<'_> {
@@ -138,15 +135,15 @@ impl AuthorizationMaterials<'_> {
         &self,
         identifier: &crate::identifier::Identifier,
         challenge: &ChallengeObject,
-        saved: Option<&ValidationRequirement>,
-    ) -> Result<ValidationRequirement, IssueError> {
+        saved: Option<&ChallengeMaterial>,
+    ) -> Result<ChallengeMaterial, IssueError> {
         let dns = || match identifier {
             crate::identifier::Identifier::Dns(dns) => Ok(dns),
             crate::identifier::Identifier::Ip(_) => Err(IssueError::IdentifierKindMismatch {
                 method: self.method,
             }),
         };
-        let material = match self.method {
+        Ok(match self.method {
             ChallengeKind::DnsPersist01 => {
                 let parameters = challenge.dns_persist_parameters().map_err(|_| {
                     IssueError::ProtocolViolation(
@@ -164,10 +161,10 @@ impl AuthorizationMaterials<'_> {
                         .into_iter()
                         .chain(self.retained.iter())
                         .filter_map(|requirement| match requirement {
-                            ValidationRequirement::DnsPersist01 { record } => Some(record.clone()),
-                            ValidationRequirement::Dns01 { .. }
-                            | ValidationRequirement::Http01 { .. }
-                            | ValidationRequirement::TlsAlpn01 { .. } => None,
+                            ChallengeMaterial::DnsPersist01(record) => Some(record.clone()),
+                            ChallengeMaterial::Dns01(_)
+                            | ChallengeMaterial::Http01(_)
+                            | ChallengeMaterial::TlsAlpn01(_) => None,
                         })
                         .collect::<Vec<_>>(),
                 )?)
@@ -187,8 +184,7 @@ impl AuthorizationMaterials<'_> {
                 &token(challenge)?,
                 self.account_thumbprint,
             )?),
-        };
-        Ok(ValidationRequirement::from_material(material))
+        })
     }
 }
 

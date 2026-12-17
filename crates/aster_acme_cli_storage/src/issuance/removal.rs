@@ -8,6 +8,7 @@ use crate::issuance::{corrupt, file_error, io_error};
 use crate::issuance::{data_dir, journal_data_dir, shown};
 use crate::toml_file::FileLease;
 use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile};
+use aster_acme::storage::query::{IssueQuery, IssueView};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -29,6 +30,56 @@ pub enum RemovalScope {
     Failed,
 }
 
+impl RemovalScope {
+    /// Inventory snapshot of what this scope removes, read before the lease is
+    /// taken to resolve a name and show the operator what will be deleted.
+    /// `prepare_removal` repeats the same selection under the lease; the `All`
+    /// preview lists one entry per certificate name.
+    #[must_use]
+    pub fn preview_query(&self, name: Option<CertificateName>) -> IssueQuery {
+        let base = IssueQuery {
+            name,
+            ..IssueQuery::default()
+        };
+        match self {
+            Self::Operation(id) => IssueQuery {
+                operation_id: Some(id.clone()),
+                ..base
+            },
+            Self::History => IssueQuery {
+                in_use: Some(false),
+                unfinished: Some(false),
+                ..base
+            },
+            Self::Revoked => IssueQuery {
+                revocation: Some(aster_acme_core::revocation::RevocationState::Confirmed),
+                ..base
+            },
+            Self::All => IssueQuery {
+                view: IssueView::Managed,
+                ..base
+            },
+            Self::Failed => IssueQuery {
+                in_use: Some(false),
+                failed_at: Some(time::OffsetDateTime::now_utc()),
+                ..base
+            },
+        }
+    }
+}
+
+/// What a removal does to the certificate definition and its `in_use` selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CatalogEffect {
+    /// The definition and its `in_use` selection stay.
+    Retain,
+    /// The selected generation is removed; `in_use` is cleared and no older
+    /// generation is promoted.
+    ClearInUse,
+    /// Every generation is removed together with the definition.
+    RemoveCatalog,
+}
+
 /// Prepared removal retains the execution lease through confirmation and blocking cleanup.
 pub struct CertificateRemoval {
     name: CertificateName,
@@ -36,8 +87,8 @@ pub struct CertificateRemoval {
     records: Vec<IssueRecord>,
     files: Vec<PathBuf>,
     links: Vec<PathBuf>,
-    remove_catalog: bool,
-    remove_in_use: bool,
+    effect: CatalogEffect,
+    removes_in_use: bool,
     scope: RemovalScope,
     lease: Arc<FileLease>,
 }
@@ -79,10 +130,8 @@ impl CliIssueStore {
             }
             let inventory = read_generations(&slot, &name)?;
             let records = select_records(&slot, &inventory, config.cert.in_use.as_deref(), &scope)?;
-            let remove_catalog = matches!(scope, RemovalScope::All)
-                || (!records.is_empty() && records.len() == inventory.len());
             let links = managed_links(&slot, &inventory, &records)?;
-            let remove_in_use = config
+            let removes_in_use = config
                 .cert
                 .in_use
                 .as_ref()
@@ -90,6 +139,15 @@ impl CliIssueStore {
                 || links
                     .iter()
                     .any(|path| path.file_name().is_some_and(|name| name == "in_use"));
+            let effect = if matches!(scope, RemovalScope::All)
+                || (!records.is_empty() && records.len() == inventory.len())
+            {
+                CatalogEffect::RemoveCatalog
+            } else if removes_in_use {
+                CatalogEffect::ClearInUse
+            } else {
+                CatalogEffect::Retain
+            };
             validate_file(&slot.join("cert.toml"))?;
             let files = artifact_paths(&slot, &records)?;
             Ok(CertificateRemoval {
@@ -98,8 +156,8 @@ impl CliIssueStore {
                 records,
                 files,
                 links,
-                remove_catalog,
-                remove_in_use,
+                effect,
+                removes_in_use,
                 scope,
                 lease,
             })
@@ -140,10 +198,12 @@ impl CertificateRemoval {
         self.records.len()
     }
 
-    /// Whether `in_use` will be cleared. Historical versions are never automatically promoted.
+    /// Whether the current `in_use` certificate is among the removed files,
+    /// whether by clearing the selection or by removing the whole definition.
+    /// Historical versions are never automatically promoted.
     #[must_use]
-    pub fn removes_in_use(&self) -> bool {
-        self.remove_in_use
+    pub const fn removes_in_use(&self) -> bool {
+        self.removes_in_use
     }
 
     /// Delete the prepared scope. No network, account mutation or DNS cleanup.
@@ -167,7 +227,7 @@ impl CertificateRemoval {
         tokio::task::spawn_blocking(move || {
             let _lease = self.lease;
             let data = data_dir(&self.slot);
-            if self.records.is_empty() && !self.remove_catalog {
+            if self.records.is_empty() && self.effect != CatalogEffect::RemoveCatalog {
                 return Ok(());
             }
             let marker = self.slot.join(".removing");
@@ -185,19 +245,23 @@ impl CertificateRemoval {
                 StoreFile::Marker,
             ))?;
             sync_directory(data, &self.slot)?;
-            if self.remove_catalog {
-                fs::remove_file(self.slot.join("cert.toml")).map_err(|_| {
-                    io_error(
-                        data,
-                        self.slot.join("cert.toml"),
-                        StoreFile::Configuration,
-                        "cannot remove the configuration; the .removing marker is retained",
-                    )
-                })?;
-            } else if self.remove_in_use {
-                let mut config = selection(&self.slot)?;
-                config.cert.in_use = None;
-                write_selection(&self.slot, &config)?;
+            match self.effect {
+                CatalogEffect::RemoveCatalog => {
+                    fs::remove_file(self.slot.join("cert.toml")).map_err(|_| {
+                        io_error(
+                            data,
+                            self.slot.join("cert.toml"),
+                            StoreFile::Configuration,
+                            "cannot remove the configuration; the .removing marker is retained",
+                        )
+                    })?;
+                }
+                CatalogEffect::ClearInUse => {
+                    let mut config = selection(&self.slot)?;
+                    config.cert.in_use = None;
+                    write_selection(&self.slot, &config)?;
+                }
+                CatalogEffect::Retain => {}
             }
             for link in self.links {
                 publication::NATIVE.remove(&link)?;
@@ -223,7 +287,7 @@ impl CertificateRemoval {
                 )
             })?;
             sync_directory(data, &self.slot)?;
-            if self.remove_catalog {
+            if self.effect == CatalogEffect::RemoveCatalog {
                 remove_catalog_directory(&self.slot)?;
             }
             Ok(())

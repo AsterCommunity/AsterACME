@@ -8,7 +8,6 @@ const DEFAULT_TIMEOUT_SECONDS: u64 = 30;
 const DEFAULT_RETRIES: u8 = 3;
 const MAX_BACKOFF: Duration = Duration::from_secs(4);
 
-pub(crate) mod execution;
 pub(crate) mod interaction;
 pub(crate) mod reload;
 

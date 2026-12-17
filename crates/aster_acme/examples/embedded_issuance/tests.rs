@@ -37,6 +37,7 @@ use wiremock::{
 
 fn request() -> IssueRequest {
     IssueRequest {
+        chain_selection: None,
         challenge: ChallengeKind::Http01,
         solver_id: "embedded-webroot".into(),
         solver_config: serde_json::json!({}),
@@ -132,7 +133,7 @@ async fn checkpoints_and_csr_survive_reopening_without_changing_the_definition()
         Err(IssueError::NameAlreadyExists(_))
     ));
     let csr = session.csr().await.unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     record.new_order_intent_saved = true;
     session.save(&record).await.unwrap();
     let reopened = store
@@ -140,12 +141,19 @@ async fn checkpoints_and_csr_survive_reopening_without_changing_the_definition()
         .await
         .unwrap();
     assert_eq!(csr, reopened.csr().await.unwrap());
-    assert!(reopened.record().await.unwrap().new_order_intent_saved);
+    assert!(
+        reopened
+            .generation()
+            .await
+            .unwrap()
+            .record
+            .new_order_intent_saved
+    );
     let mut changed = record.clone();
     changed.identifiers = vec![Identifier::new("other.example").unwrap()];
     assert!(reopened.save(&changed).await.is_err());
     assert_eq!(
-        reopened.record().await.unwrap().identifiers,
+        reopened.generation().await.unwrap().record.identifiers,
         request.identifiers
     );
     assert!(store.open(&record.name, "missing").await.is_err());
@@ -158,7 +166,7 @@ async fn checkpoints_and_csr_survive_reopening_without_changing_the_definition()
         .await
         .unwrap();
     assert_eq!(saved.len(), 1);
-    assert!(saved[0].new_order_intent_saved);
+    assert!(saved[0].record.new_order_intent_saved);
 }
 
 #[tokio::test]
@@ -168,7 +176,7 @@ async fn promotion_validates_material_and_leaves_checkpoint_on_write_failure() {
     let store = EmbeddedIssueStore::new(temp.path().into());
     let request = request();
     let session = store.create(&request, &account().await).await.unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     record.phase = IssuancePhase::Downloading;
     session.save(&record).await.unwrap();
     let (pem, wrong_san) = {
@@ -189,7 +197,7 @@ async fn promotion_validates_material_and_leaves_checkpoint_on_write_failure() {
         assert!(session.complete(&record, invalid).await.is_err());
         assert!(!artifact_paths(temp.path(), &record.name).exists());
         assert_eq!(
-            session.record().await.unwrap().phase,
+            session.generation().await.unwrap().record.phase,
             IssuancePhase::Downloading
         );
     }
@@ -197,12 +205,12 @@ async fn promotion_validates_material_and_leaves_checkpoint_on_write_failure() {
     std::fs::write(&blocker, b"prevent directory creation").unwrap();
     assert!(session.complete(&record, pem.as_bytes()).await.is_err());
     assert_eq!(
-        session.record().await.unwrap().phase,
+        session.generation().await.unwrap().record.phase,
         IssuancePhase::Downloading
     );
     std::fs::remove_file(blocker).unwrap();
     let completed = session.complete(&record, pem.as_bytes()).await.unwrap();
-    assert!(completed.is_in_use);
+    assert!(session.generation().await.unwrap().in_use());
     assert!(completed.renewal.is_some());
     let output = artifact_paths(temp.path(), &record.name);
     assert_eq!(
@@ -335,7 +343,7 @@ async fn loopback_ca_drives_the_real_workflow_and_example_adapters_to_completion
         poll_interval: Duration::from_millis(1),
         context: ExecutionContext {
             cancellation: CancellationToken::new(),
-            deadline: Instant::now() + Duration::from_secs(10),
+            deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(10)),
         },
     };
     // The mock CA reuses prior authorizations, so no public challenge server is needed.
@@ -345,13 +353,14 @@ async fn loopback_ca_drives_the_real_workflow_and_example_adapters_to_completion
             session.as_mut(),
             &EmbeddedWebroot::new(temp.path().join("webroot")),
             &execution,
+            None,
         )
         .await
         .unwrap();
     let IssueOutcome::Completed { record, .. } = outcome else {
         panic!("issuance did not complete")
     };
-    assert!(record.is_in_use);
+    assert!(session.generation().await.unwrap().in_use());
     assert!(record.renewal.is_some());
     assert_eq!(
         std::fs::read_to_string(artifact_paths(temp.path(), &record.name).join("fullchain.pem"))
@@ -360,7 +369,7 @@ async fn loopback_ca_drives_the_real_workflow_and_example_adapters_to_completion
         pem.replace("\r\n", "\n")
     );
     assert_eq!(
-        session.record().await.unwrap().phase,
+        session.generation().await.unwrap().record.phase,
         IssuancePhase::Completed
     );
 }

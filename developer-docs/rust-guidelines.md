@@ -3,7 +3,7 @@
 ## 所有权与依赖
 
 - stable、edition 2024；每个crate显式声明版本，包/目录用下划线，可执行文件为aster-acme。
-- 版本、来源、features只定义在根workspace.dependencies，成员只写workspace=true；增加依赖使用cargo add，再核对根表和策略脚本。
+- 版本、来源、features只定义在根workspace.dependencies，成员只写workspace=true，唯一例外是dev-dependencies的tokio可加test-util（测试用可控时钟，check-dependency-features保证它不进生产构建）；增加依赖使用cargo add，再核对根表和策略脚本。
 - 禁止 `use super` / `use super::...` 隐式导入（含测试），改用 `crate::` 实际所有者路径；明确的 `super::module::Item` 路径可以保留，不做机械改写。内部API不保留旧路径转发别名。禁止生产 `unsafe`；各crate根通过 `cfg_attr(not(test), deny(...))` 禁止生产unwrap/expect/panic/unreachable/unimplemented/todo，这些不是workspace lint。
 - 领域枚举分发优先穷尽match；普通条件保留if。新抽象应承担策略、转换、生命周期、所有权或测试隔离，不增加纯透传facade。
 - 公开API说明失败策略，wire使用具名类型序列化；库不安装宿主panic hook。Box用于对象所有权或有证据的布局收益，不仅为压lint。

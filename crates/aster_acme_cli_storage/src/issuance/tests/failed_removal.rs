@@ -35,8 +35,8 @@ async fn failed_scope_selects_definitive_failures_but_preserves_unknown_outcomes
     ] {
         let f = fixture().await;
         let current = completed_generation(&f).await;
-        let session = f.store.renew(&current.name, &f.account).await.unwrap();
-        let mut record = session.record().await.unwrap();
+        let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
+        let mut record = session.generation().await.unwrap().record;
         record.new_order_intent_saved = true;
         record.creation_failure = Some(failure);
         session.save(&record).await.unwrap();
@@ -71,7 +71,7 @@ async fn failed_scope_selects_definitive_failures_but_preserves_unknown_outcomes
                 .await
                 .unwrap()
                 .iter()
-                .any(|candidate| candidate.operation_id == current.operation_id)
+                .any(|candidate| candidate.record.operation_id == current.operation_id)
         );
     }
 }
@@ -81,8 +81,8 @@ async fn failed_renewal_cleanup_retains_current_history_user_files_and_lock_iden
     let f = fixture().await;
     let history = completed_generation(&f).await;
     let current = completed_generation(&f).await;
-    let session = f.store.renew(&current.name, &f.account).await.unwrap();
-    let mut failed = session.record().await.unwrap();
+    let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
+    let mut failed = session.generation().await.unwrap().record;
     failed.creation_failure = Some(rejection(400));
     failed.new_order_intent_saved = true;
     session.save(&failed).await.unwrap();
@@ -127,7 +127,7 @@ async fn failed_renewal_cleanup_retains_current_history_user_files_and_lock_iden
 async fn failed_selection_is_rechecked_under_lease_instead_of_trusting_inventory_snapshot() {
     let f = fixture().await;
     let session = f.store.create(&request(), &f.account).await.unwrap();
-    let mut saved = session.record().await.unwrap();
+    let mut saved = session.generation().await.unwrap().record;
     saved.creation_failure = Some(rejection(400));
     session.save(&saved).await.unwrap();
     drop(session);
@@ -170,7 +170,7 @@ async fn failed_selection_is_rechecked_under_lease_instead_of_trusting_inventory
 async fn failed_cleanup_keeps_expired_unconfirmed_finalize_key_csr_and_journal() {
     let f = fixture().await;
     let session = f.store.create(&request(), &f.account).await.unwrap();
-    let mut saved = session.record().await.unwrap();
+    let mut saved = session.generation().await.unwrap().record;
     saved.new_order_intent_saved = true;
     saved.finalize_submitted = SubmissionState::Submitted;
     saved.order_url =
@@ -205,7 +205,7 @@ async fn bad_csr_external_publication_must_be_cleaned_before_certificate_removal
         "provider_profile_version":1
     });
     let session = f.store.create(&external_request, &f.account).await.unwrap();
-    let mut saved = session.record().await.unwrap();
+    let mut saved = session.generation().await.unwrap().record;
     saved.phase = aster_acme_core::workflow::IssuancePhase::Finalizing;
     saved.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
         status: 400,
@@ -248,7 +248,7 @@ async fn bad_csr_external_publication_must_be_cleaned_before_certificate_removal
         .open(&saved.name, &saved.operation_id)
         .await
         .unwrap();
-    let mut cleaned = session.record().await.unwrap();
+    let mut cleaned = session.generation().await.unwrap().record;
     for auth in &mut cleaned.authorizations {
         auth.cleanup_pending = false;
     }
@@ -274,7 +274,7 @@ async fn non_provider_cleanup_checkpoint_does_not_block_removal() {
     let mut other_request = request();
     other_request.solver_id = "retired_solver".into();
     let session = f.store.create(&other_request, &f.account).await.unwrap();
-    let mut saved = session.record().await.unwrap();
+    let mut saved = session.generation().await.unwrap().record;
     saved.phase = aster_acme_core::workflow::IssuancePhase::Finalizing;
     saved.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
         status: 400,
@@ -312,4 +312,77 @@ async fn non_provider_cleanup_checkpoint_does_not_block_removal() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn preview_query_selects_exactly_what_prepared_removal_deletes() {
+    let f = fixture().await;
+    let history = completed_generation(&f).await;
+    let current = completed_generation(&f).await;
+    let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
+    let mut failed = session.generation().await.unwrap().record;
+    failed.creation_failure = Some(rejection(400));
+    failed.new_order_intent_saved = true;
+    session.save(&failed).await.unwrap();
+    drop(session);
+    for (scope, expected) in [
+        (RemovalScope::History, vec![history.operation_id.clone()]),
+        (RemovalScope::Failed, vec![failed.operation_id.clone()]),
+        (
+            RemovalScope::Operation(current.operation_id.clone()),
+            vec![current.operation_id.clone()],
+        ),
+        (RemovalScope::Revoked, Vec::new()),
+    ] {
+        let mut previewed = f
+            .store
+            .query(scope.preview_query(Some(current.name.clone())))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|record| record.record.operation_id)
+            .collect::<Vec<_>>();
+        let removal = f
+            .store
+            .prepare_removal(&current.name, scope.clone())
+            .await
+            .unwrap();
+        let mut removed = removal
+            .records()
+            .iter()
+            .map(|record| record.operation_id.clone())
+            .collect::<Vec<_>>();
+        drop(removal);
+        previewed.sort();
+        removed.sort();
+        let mut expected = expected;
+        expected.sort();
+        assert_eq!(previewed, expected, "{scope:?} preview");
+        assert_eq!(removed, expected, "{scope:?} removal");
+    }
+}
+
+#[tokio::test]
+async fn removing_the_in_use_generation_clears_the_selection_and_keeps_the_definition() {
+    let f = fixture().await;
+    let history = completed_generation(&f).await;
+    let current = completed_generation(&f).await;
+    let removal = f
+        .store
+        .prepare_removal(
+            &current.name,
+            RemovalScope::Operation(current.operation_id.clone()),
+        )
+        .await
+        .unwrap();
+    assert!(removal.removes_in_use());
+    removal.remove().await.unwrap();
+    let slot = f.store.slot(&current.name);
+    assert_eq!(selection(&slot).unwrap().cert.in_use, None);
+    assert!(
+        slot.join(history.generation_name())
+            .join("private-key.pk8")
+            .exists()
+    );
+    assert!(!slot.join(current.generation_name()).exists());
 }

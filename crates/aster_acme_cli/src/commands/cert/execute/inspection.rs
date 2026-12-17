@@ -24,7 +24,7 @@ pub(super) async fn show(
 ) -> CliResult<crate::commands::cert::report::CertificateReport> {
     let settings = CliSettings::load(local.data_dir.as_deref()).await?;
     let store = CliIssueStore::new(settings.data_dir.clone());
-    let mut record = selected_record(
+    let selected = selected_record(
         &store,
         &target,
         cli,
@@ -34,7 +34,8 @@ pub(super) async fn show(
             selection::RequestSelection::InUse
         },
     )
-    .await?;
+    .await?
+    .record;
     if verify {
         let operation_timeout = settings
             .config
@@ -45,19 +46,44 @@ pub(super) async fn show(
             .operation_timeout;
         let context = settings
             .account(&crate::common::context::AccountSelection {
-                name: Some(record.account_name.clone()),
+                name: Some(selected.account_name.clone()),
                 ca_directory: None,
             })
             .await?;
-        record = inspect_remote(context, &http, operation_timeout, &record, &store, cli).await?;
+        // Verification saves what it refreshes under the certificate lease,
+        // so the snapshot read below already holds the CA's answers.
+        inspect_remote(context, &http, operation_timeout, &selected, &store, cli).await?;
     }
     let view = if history || target.operation.is_some() {
         render::inspection::DetailView::Version
     } else {
         render::inspection::DetailView::InUse
     };
+    // The shown generation and its due-ness come whole from one renewal
+    // snapshot, so a promotion between the selection and this read cannot
+    // mix two states.
+    let snapshot = store.renewal_snapshot(&selected.name).await?;
+    let generation = snapshot
+        .generations()
+        .iter()
+        .find(|saved| saved.record.operation_id == selected.operation_id)
+        .cloned()
+        .ok_or_else(|| {
+            aster_acme::issuance::IssueError::from(
+                aster_acme::storage::issuance::CertStoreError::NotFound {
+                    entry: aster_acme::storage::issuance::StoreEntry::Request(
+                        selected.operation_id.clone(),
+                    ),
+                    path: std::path::Path::new("certs").join(selected.name.as_str()),
+                },
+            )
+        })?;
+    let renewal_due = generation.in_use() && snapshot.due(time::OffsetDateTime::now_utc())?;
     Ok(crate::commands::cert::report::CertificateReport::Show {
-        record: Box::new(record),
+        record: Box::new(crate::commands::cert::report::Inspected {
+            generation,
+            renewal_due,
+        }),
         verified: verify,
         view,
     })
@@ -68,7 +94,7 @@ pub(in crate::commands::cert) async fn selected_record(
     target: &crate::commands::cert::args::SavedTargetArgs,
     cli: &crate::common::context::CommandContext,
     mode: selection::RequestSelection,
-) -> CliResult<IssueRecord> {
+) -> CliResult<aster_acme::issuance::Generation> {
     let query = IssueQuery {
         name: target
             .identity
@@ -117,7 +143,7 @@ pub(super) async fn inspect_remote(
     let _signal = crate::common::signal::InterruptGuard::new(cancellation.clone());
     let execution = aster_acme::solver::ExecutionContext {
         cancellation,
-        deadline: std::time::Instant::now() + operation_timeout,
+        deadline: aster_acme::solver::Deadline::At(std::time::Instant::now() + operation_timeout),
     };
     let signer = context
         .store

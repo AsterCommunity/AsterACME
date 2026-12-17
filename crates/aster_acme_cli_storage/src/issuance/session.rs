@@ -1,20 +1,21 @@
 //! Locked generation reads, durable updates and certificate promotion.
 use crate::issuance::{
-    IssuancePhase, IssueError, IssueRecord, Session, atomic_write, certificate, check_material,
-    publication, read_generations, read_journal, read_private, selection, write_journal,
-    write_selection,
+    CertificateConfig, IssuancePhase, IssueError, IssueRecord, Session, atomic_write, certificate,
+    check_material, generation_of, publication, read_generations, read_journal, read_private,
+    selection, write_journal, write_selection,
 };
 use crate::issuance::{corrupt, file_error};
 use crate::issuance::{data_dir, entry_data_dir, shown};
+use aster_acme::issuance::Generation;
 use aster_acme::issuance::RenewalRetryState;
-use aster_acme::storage::issuance::IssueSession;
 use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreFile};
+use aster_acme::storage::issuance::{IssueSession, ObservationSession};
 use async_trait::async_trait;
 use std::path::Path;
 
 #[async_trait]
-impl IssueSession for Session {
-    async fn record(&self) -> Result<IssueRecord, IssueError> {
+impl ObservationSession for Session {
+    async fn generation(&self) -> Result<Generation, IssueError> {
         let permit = self.io.clone().lock_owned().await;
         let generation = self.generation.clone();
         let slot = self.slot.clone();
@@ -24,8 +25,6 @@ impl IssueSession for Session {
             let _lease = lease;
             let mut record = read_journal(&generation.join("operation.toml"))?;
             let config = selection(&slot)?;
-            record.is_in_use = config.cert.in_use.as_deref() == Some(record.operation_id.as_str());
-            record.deployment_count = Some(config.cert.deployments.len());
             // A generation's own selection takes precedence. The definition
             // supplies the named policy when the journal has no preference.
             record.chain_selection = record.chain_selection.or_else(|| {
@@ -37,13 +36,13 @@ impl IssueSession for Session {
                     }
                 })
             });
-            Ok::<_, IssueError>(record)
+            Ok::<_, IssueError>(generation_of(record, &config))
         })
         .await
         .map_err(|_| {
             crate::issuance::worker(entry_data_dir(&self.generation), &self.generation)
         })??;
-        self.verify_identity(&record)?;
+        self.verify_identity(&record.record)?;
         Ok(record)
     }
 
@@ -61,12 +60,15 @@ impl IssueSession for Session {
         .await
         .map_err(|_| crate::issuance::worker(entry_data_dir(&self.generation), &self.generation))?
     }
+}
 
+#[async_trait]
+impl IssueSession for Session {
     async fn record_renewal_failure(
         &self,
         retry_evidence: aster_acme::renewal::admission::RenewalFailure,
     ) -> Result<RenewalRetryState, IssueError> {
-        let child = self.record().await?;
+        let child = self.generation().await?.record;
         let predecessor = child.renewal_of.as_ref().ok_or_else(|| {
             corrupt(
                 data_dir(&self.slot),
@@ -322,7 +324,6 @@ fn promote_generation(
     }
     publication::NATIVE.recover(slot, Some(&record.generation_name()))?;
     record.phase = IssuancePhase::Completed;
-    record.is_in_use = true;
     write_journal(&generation.join("operation.toml"), record)
 }
 
@@ -358,17 +359,10 @@ pub(super) fn recover_committed_download(
         return Ok(());
     }
     let mut committed = read_journal(&generation.join("operation.toml"))?;
-    if committed.generation_identity() != record.generation_identity()
-        || config.cert.identity() != committed.definition_identity()
-    {
-        return Err(corrupt(
-            data_dir(slot),
-            generation.join("operation.toml"),
-            StoreFile::Journal,
-            "the committed generation does not match its journal",
-        ));
+    if committed.generation_identity() != record.generation_identity() {
+        return Err(committed_mismatch(generation));
     }
-    validate_generation_artifacts(generation, &committed)?;
+    verify_committed_download(&config, generation, &committed)?;
     publication::recover_selection(slot)?;
     if !publication::NATIVE.matches(slot, &committed)? {
         return Err(corrupt(
@@ -391,9 +385,32 @@ pub(super) fn recover_committed_download(
     }
     committed.phase = IssuancePhase::Completed;
     write_journal(&generation.join("operation.toml"), &committed)?;
-    committed.is_in_use = true;
     *record = committed;
     Ok(())
+}
+
+/// The read-only half of finishing a committed download: the journal matches
+/// the definition and its saved artifacts are the committed chain. Recovery
+/// writes after it; read-only renewal decisions count a generation that
+/// passes it as completed, which is what recovery makes it.
+pub(super) fn verify_committed_download(
+    config: &CertificateConfig,
+    generation: &Path,
+    committed: &IssueRecord,
+) -> Result<(), IssueError> {
+    if config.cert.identity() != committed.definition_identity() {
+        return Err(committed_mismatch(generation));
+    }
+    validate_generation_artifacts(generation, committed)
+}
+
+fn committed_mismatch(generation: &Path) -> IssueError {
+    corrupt(
+        entry_data_dir(generation),
+        generation.join("operation.toml"),
+        StoreFile::Journal,
+        "the committed generation does not match its journal",
+    )
 }
 
 pub(super) fn validate_generation_artifacts(

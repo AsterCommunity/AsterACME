@@ -6,7 +6,7 @@ async fn discovers_then_drives_protocol_and_always_shuts_down_without_recreating
     let solver = Solver::default();
     assert!(matches!(
         f.workflow()
-            .run(f.identity(), &mut f.session, &solver, &execution())
+            .run(f.identity(), &mut f.session, &solver, &execution(), None)
             .await
             .unwrap(),
         IssueOutcome::ActionRequired { .. }
@@ -16,11 +16,11 @@ async fn discovers_then_drives_protocol_and_always_shuts_down_without_recreating
         ["discovering", "discovered", "new-order"]
     );
     assert_eq!(solver.0.load(Ordering::SeqCst), 1);
-    let before = f.session.record().await.unwrap();
+    let before = f.session.generation().await.unwrap().record;
     assert!(before.order_url.is_some());
     assert!(matches!(
         f.workflow()
-            .run(f.identity(), &mut f.session, &solver, &execution())
+            .run(f.identity(), &mut f.session, &solver, &execution(), None)
             .await
             .unwrap(),
         IssueOutcome::ActionRequired { .. }
@@ -39,12 +39,13 @@ async fn finalize_download_and_complete_follow_the_real_http_transport() {
     let workflow = f.workflow();
     let identity = f.identity();
     let mut context = execution();
-    context.context.deadline = Instant::now() + Duration::from_secs(30);
+    context.context.deadline =
+        crate::solver::Deadline::At(Instant::now() + Duration::from_secs(30));
     let cancellation = context.context.cancellation.clone();
     let server = &f.server;
     let session = &mut f.session;
     let result = tokio::time::timeout(Duration::from_secs(10), async {
-        let task = workflow.run(identity, session, &solver, &context);
+        let task = workflow.run(identity, session, &solver, &context, None);
         tokio::pin!(task);
         tokio::select! {
             result = &mut task => panic!("workflow returned before ARI cancellation: {:?}", result.err()),
@@ -91,7 +92,7 @@ async fn finalize_download_and_complete_follow_the_real_http_transport() {
     assert_eq!(f.count("/finalize").await, 1);
     assert_eq!(f.count("/certificate").await, 1);
     assert_eq!(f.count("/ari/aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE").await, 1);
-    let persisted = f.session.record().await.unwrap();
+    let persisted = f.session.generation().await.unwrap().record;
     let returned_next_check_at = record.renewal.as_ref().unwrap().next_check_at;
     let persisted_next_check_at = persisted.renewal.as_ref().unwrap().next_check_at;
     assert!(persisted_next_check_at.is_some());
@@ -111,11 +112,11 @@ async fn uncertain_creation_fails_offline_and_cancelled_expired_inputs_never_dis
             limits.context.cancellation.cancel();
         }
         if mode == "expired" {
-            limits.context.deadline = Instant::now();
+            limits.context.deadline = crate::solver::Deadline::At(Instant::now());
         }
         assert!(
             f.workflow()
-                .run(f.identity(), &mut f.session, &solver, &limits)
+                .run(f.identity(), &mut f.session, &solver, &limits, None)
                 .await
                 .is_err()
         );
@@ -144,11 +145,11 @@ async fn inspect_honors_caller_cancellation_and_deadline_without_mutations() {
         let service = IssueService::new(Arc::new(client), f.identity()).unwrap();
         f.session.0.lock().unwrap().order_url =
             Some(AcmeUrl::new(&format!("{}/order", f.server.uri())).unwrap());
-        let before = serde_json::to_value(f.session.record().await.unwrap()).unwrap();
+        let before = serde_json::to_value(f.session.generation().await.unwrap().record).unwrap();
         let mut scope = execution().context;
         match mode {
             "cancelled" => scope.cancellation.cancel(),
-            "expired" => scope.deadline = Instant::now(),
+            "expired" => scope.deadline = crate::solver::Deadline::At(Instant::now()),
             "timeout" | "during_query" => {
                 let token = scope.cancellation.clone();
                 Mock::given(method("POST"))
@@ -163,7 +164,8 @@ async fn inspect_honors_caller_cancellation_and_deadline_without_mutations() {
                     .mount(&f.server)
                     .await;
                 if mode == "timeout" {
-                    scope.deadline = Instant::now() + Duration::from_millis(100);
+                    scope.deadline =
+                        crate::solver::Deadline::At(Instant::now() + Duration::from_millis(100));
                 }
             }
             _ => unreachable!(),
@@ -183,7 +185,7 @@ async fn inspect_honors_caller_cancellation_and_deadline_without_mutations() {
         assert_eq!(f.count("/create").await, 0);
         assert_eq!(f.count("/finalize").await, 0);
         assert_eq!(
-            serde_json::to_value(f.session.record().await.unwrap()).unwrap(),
+            serde_json::to_value(f.session.generation().await.unwrap().record).unwrap(),
             before
         );
     }
@@ -210,9 +212,8 @@ async fn inspect_returns_cancellation_during_ari_query() {
         .await;
     let now = time::OffsetDateTime::now_utc();
     {
-        let mut record = f.session.record().await.unwrap();
+        let mut record = f.session.generation().await.unwrap().record;
         record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
-        record.is_in_use = true;
         record.order_url = Some(AcmeUrl::new(&url("/order")).unwrap());
         record.renewal = Some(RenewalPlan {
             certificate_id: Some("aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE".into()),
@@ -286,7 +287,7 @@ async fn inspect_returns_cancellation_during_ari_query() {
 #[tokio::test]
 async fn expired_pending_order_can_cleanup_publication_before_finalize_was_submitted() {
     let fixture = Fixture::new().await;
-    let mut record = fixture.session.record().await.unwrap();
+    let mut record = fixture.session.generation().await.unwrap().record;
     record.phase = aster_acme_core::workflow::IssuancePhase::Authorizing;
     record.order = Some(
         serde_json::from_value(serde_json::json!({
@@ -325,7 +326,7 @@ async fn discovery_failure_and_deadline_keep_checkpoint_and_shutdown() {
     for status in [500, 200] {
         let mut f = Fixture::new().await;
         let solver = Solver::default();
-        let before = serde_json::to_value(f.session.record().await.unwrap()).unwrap();
+        let before = serde_json::to_value(f.session.generation().await.unwrap().record).unwrap();
         Mock::given(method("GET"))
             .and(path("/directory"))
             .respond_with(ResponseTemplate::new(status).set_delay(if status == 200 {
@@ -338,17 +339,18 @@ async fn discovery_failure_and_deadline_keep_checkpoint_and_shutdown() {
             .await;
         let mut limits = execution();
         if status == 200 {
-            limits.context.deadline = Instant::now() + Duration::from_millis(30);
+            limits.context.deadline =
+                crate::solver::Deadline::At(Instant::now() + Duration::from_millis(30));
         }
         assert!(
             f.workflow()
-                .run(f.identity(), &mut f.session, &solver, &limits)
+                .run(f.identity(), &mut f.session, &solver, &limits, None)
                 .await
                 .is_err()
         );
         assert_eq!(f.count("/create").await, 0);
         assert_eq!(
-            serde_json::to_value(f.session.record().await.unwrap()).unwrap(),
+            serde_json::to_value(f.session.generation().await.unwrap().record).unwrap(),
             before
         );
         assert_eq!(solver.0.load(Ordering::SeqCst), 1);
@@ -369,7 +371,7 @@ async fn cancellation_during_discovery_stops_without_submitting_order_and_releas
     let identity = f.identity();
     let execution = execution();
     let server = &f.server;
-    let mut running = Box::pin(workflow.run(identity, &mut f.session, &solver, &execution));
+    let mut running = Box::pin(workflow.run(identity, &mut f.session, &solver, &execution, None));
     tokio::select! {
         _ = &mut running => panic!("discovery exited before cancellation"),
         () = async {
@@ -382,4 +384,229 @@ async fn cancellation_during_discovery_stops_without_submitting_order_and_releas
     assert!(matches!(running.await, Err(IssueError::Cancelled)));
     assert_eq!(solver.0.load(Ordering::SeqCst), 1);
     assert_eq!(f.count("/create").await, 0);
+}
+
+/// A DNS publication solver that reports readiness without provider receipts.
+struct ReceiptlessDns;
+
+#[async_trait]
+impl ChallengeSolver for ReceiptlessDns {
+    fn kind(&self) -> ChallengeKind {
+        ChallengeKind::Dns01
+    }
+    fn dns_publication(&self) -> Option<&dyn crate::solver::DnsPublication> {
+        Some(self)
+    }
+    async fn ready(
+        &self,
+        _: &[crate::solver::ChallengePublication],
+        _: &ExecutionContext,
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
+        Ok(PublicationReport::new(ReadyOutcome::Ready))
+    }
+}
+
+#[async_trait]
+impl crate::solver::DnsPublication for ReceiptlessDns {
+    async fn prepare(
+        &self,
+        _: &[crate::solver::ChallengePublication],
+        _: &ExecutionContext,
+    ) -> Result<Vec<crate::solver::PublicationPlanUpdate>, IssueError> {
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test]
+async fn dns_publication_without_receipts_is_never_acknowledged() {
+    let mut f = Fixture::new().await;
+    let result = f
+        .workflow()
+        .run(
+            f.identity(),
+            &mut f.session,
+            &ReceiptlessDns,
+            &execution(),
+            None,
+        )
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(IssueError::SolverContract(
+                "publication did not return all required receipts"
+            ))
+        ),
+        "{:?}",
+        result.err()
+    );
+    assert!(
+        f.server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| !request.url.path().contains("challenge"))
+    );
+}
+
+/// A solver for another method than the saved request's.
+struct WrongMethod;
+
+#[async_trait]
+impl ChallengeSolver for WrongMethod {
+    fn kind(&self) -> ChallengeKind {
+        ChallengeKind::Http01
+    }
+    async fn ready(
+        &self,
+        _: &[crate::solver::ChallengePublication],
+        _: &ExecutionContext,
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
+        Ok(PublicationReport::new(ReadyOutcome::Ready))
+    }
+}
+
+#[tokio::test]
+async fn a_solver_for_another_method_is_rejected_before_discovery() {
+    let mut f = Fixture::new().await;
+    let result = f
+        .workflow()
+        .run(
+            f.identity(),
+            &mut f.session,
+            &WrongMethod,
+            &execution(),
+            None,
+        )
+        .await;
+    assert!(
+        matches!(result, Err(IssueError::SolverContract(_))),
+        "{:?}",
+        result.err()
+    );
+    assert!(f.server.received_requests().await.unwrap().is_empty());
+}
+
+/// A manual solver (no DNS publication) that reports a provider deadline or,
+/// against its contract, a DNS receipt.
+struct ManualWithDeadline {
+    calls: AtomicUsize,
+    retry_at: Option<time::OffsetDateTime>,
+    receipt: bool,
+}
+
+#[async_trait]
+impl ChallengeSolver for ManualWithDeadline {
+    fn kind(&self) -> ChallengeKind {
+        ChallengeKind::Dns01
+    }
+    async fn ready(
+        &self,
+        publications: &[crate::solver::ChallengePublication],
+        _: &ExecutionContext,
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let mut report = PublicationReport::new(ReadyOutcome::ActionRequired);
+        report.retry_at = self.retry_at;
+        if self.receipt {
+            report.receipts = publications
+                .iter()
+                .map(|publication| crate::solver::PublicationReceiptUpdate {
+                    publication_id: publication.publication_id.clone(),
+                    receipt: aster_acme_dns::PublicationReceipt {
+                        record_id: "record-1".into(),
+                        effective_ttl_seconds: None,
+                        ownership: aster_acme_dns::RecordOwnership::Created,
+                    },
+                })
+                .collect();
+        }
+        Ok(report)
+    }
+}
+
+#[tokio::test]
+async fn a_saved_provider_deadline_stops_any_solver_before_it_publishes_again() {
+    let mut f = Fixture::new().await;
+    let solver = ManualWithDeadline {
+        calls: AtomicUsize::new(0),
+        retry_at: Some(time::OffsetDateTime::now_utc() + time::Duration::hours(1)),
+        receipt: false,
+    };
+    let first = f
+        .workflow()
+        .run(f.identity(), &mut f.session, &solver, &execution(), None)
+        .await;
+    assert!(
+        matches!(first, Ok(IssueOutcome::ActionRequired { .. })),
+        "{:?}",
+        first.as_ref().err()
+    );
+    let second = f
+        .workflow()
+        .run(f.identity(), &mut f.session, &solver, &execution(), None)
+        .await;
+    assert!(
+        matches!(second, Err(IssueError::DnsRetryAt(_))),
+        "{:?}",
+        second.as_ref().err()
+    );
+    assert_eq!(solver.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn receipts_from_a_solver_without_dns_publication_are_refused() {
+    let mut f = Fixture::new().await;
+    let solver = ManualWithDeadline {
+        calls: AtomicUsize::new(0),
+        retry_at: None,
+        receipt: true,
+    };
+    let result = f
+        .workflow()
+        .run(f.identity(), &mut f.session, &solver, &execution(), None)
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(IssueError::SolverContract(
+                "only a DNS publication solver may return receipts"
+            ))
+        ),
+        "{:?}",
+        result.err()
+    );
+}
+
+// The certificate is committed before the renewal plan is refreshed; a failed
+// plan save, even with a failed read-back, must not turn that issuance into a
+// failure.
+#[tokio::test]
+async fn a_failed_renewal_plan_save_after_commit_keeps_the_issuance_completed() {
+    for failure in [1, 2] {
+        let mut f = Fixture::new().await;
+        mount_complete_ca(&f).await;
+        f.session.0.lock().unwrap().renewal = None;
+        f.session.4.store(failure, Ordering::SeqCst);
+        let solver = Solver(AtomicUsize::new(0), true);
+        let workflow = f.workflow();
+        let identity = f.identity();
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            workflow.run(identity, &mut f.session, &solver, &execution(), None),
+        )
+        .await
+        .expect("the workflow must not wait on ARI after a failed save");
+        assert!(
+            matches!(result, Ok(IssueOutcome::Completed { .. })),
+            "{failure}: {:?}",
+            result.as_ref().err()
+        );
+        assert_eq!(
+            f.session.1.lock().unwrap().as_deref(),
+            Some(f.issued_chain.as_slice())
+        );
+        assert_eq!(f.count("/ari/aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE").await, 0);
+    }
 }

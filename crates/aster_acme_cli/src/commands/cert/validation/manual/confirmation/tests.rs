@@ -126,7 +126,7 @@ fn pasted_newlines_never_submit_and_pasted_text_stays_bounded() {
 fn execution() -> ExecutionContext {
     ExecutionContext {
         cancellation: CancellationToken::new(),
-        deadline: Instant::now() + Duration::from_secs(5),
+        deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(5)),
     }
 }
 #[test]
@@ -135,7 +135,7 @@ fn exact_deadline_cancellation_and_stop_reject_before_terminal_access() {
         let mut execution = execution();
         let stop = CancellationToken::new();
         match mode {
-            "deadline" => execution.deadline = Instant::now(),
+            "deadline" => execution.deadline = aster_acme::solver::Deadline::At(Instant::now()),
             "cancel" => execution.cancellation.cancel(),
             _ => stop.cancel(),
         }

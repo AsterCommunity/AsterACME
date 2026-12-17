@@ -180,10 +180,10 @@ async fn links_to_the_wrong_generation_are_refused_where_they_are() {
 
     let session = fixture
         .store
-        .renew(&current.name, &fixture.account)
+        .renew_now(&current.name, &fixture.account)
         .await
         .unwrap();
-    let mut pending = session.record().await.unwrap();
+    let mut pending = session.generation().await.unwrap().record;
     let stage = slot.join(format!(".in_use-{}", pending.operation_id));
     symlink(current.generation_name(), &stage).unwrap();
     let chain = leaf_for(&slot.join(pending.generation_name()), &pending.identifiers);
@@ -244,13 +244,7 @@ async fn an_unfinished_in_use_generation_is_not_treated_as_issued() {
         corruption(
             fixture
                 .store
-                .prepare_renewal(
-                    &current.name,
-                    &current.operation_id,
-                    true,
-                    None,
-                    &fixture.account,
-                )
+                .renew_now(&current.name, &fixture.account)
                 .await
         ),
         inconsistent
@@ -345,7 +339,12 @@ async fn renewal_refuses_a_definition_edited_after_issuance() {
         saved.phase = phase;
         write_journal(&journal, &saved).unwrap();
         assert_eq!(
-            corruption(fixture.store.renew(&current.name, &fixture.account).await),
+            corruption(
+                fixture
+                    .store
+                    .renew_now(&current.name, &fixture.account)
+                    .await
+            ),
             (file, shown(&fixture, path), detail)
         );
     }
@@ -359,7 +358,7 @@ async fn a_chain_that_disagrees_with_its_request_is_not_promoted() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     let slot = fixture.store.slot(&record.name);
     let generation = slot.join(record.generation_name());
     let chain = leaf_for(&generation, &record.identifiers);
@@ -412,7 +411,7 @@ async fn a_directory_in_place_of_a_managed_file_is_reported_and_kept() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     let journal = fixture
         .store
         .slot(&record.name)
@@ -460,7 +459,7 @@ async fn renewal_under_an_unusable_account_names_the_saved_account() {
     let current = completed_generation(&fixture).await;
     let mut account = fixture.account.clone();
     account.account_url = None;
-    let error = store_error(fixture.store.renew(&current.name, &account).await);
+    let error = store_error(fixture.store.renew_now(&current.name, &account).await);
     assert!(
         matches!(
             &error,
@@ -662,7 +661,7 @@ async fn a_directory_others_can_write_is_unsafe_and_named_itself() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     let slot = fixture.store.slot(&record.name);
     let generation = slot.join(record.generation_name());
 
@@ -700,7 +699,7 @@ async fn a_private_directory_that_cannot_be_opened_is_an_io_failure() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     let generation = fixture
         .store
         .slot(&record.name)

@@ -85,7 +85,7 @@ impl Fixture {
             account_name: "issuer".into(),
         };
         let session = store.create(&request, &account).await.unwrap();
-        let mut record = session.record().await.unwrap();
+        let mut record = session.generation().await.unwrap().record;
         let generation = temp.path().join("certs/web").join(record.generation_name());
         let key = std::fs::read(generation.join("private-key.pk8")).unwrap();
         let leaf = certificate(&key, false);
@@ -157,7 +157,7 @@ impl Fixture {
     fn execution() -> ExecutionContext {
         ExecutionContext {
             cancellation: CancellationToken::new(),
-            deadline: Instant::now() + Duration::from_secs(10),
+            deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(10)),
         }
     }
     async fn prepared(&self, mode: &str) -> preparation::PreparedRevocation {

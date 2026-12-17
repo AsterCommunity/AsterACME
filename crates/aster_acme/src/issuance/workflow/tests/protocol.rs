@@ -6,7 +6,7 @@ async fn violation(f: &mut Fixture) -> (ViolationKind, &'static str) {
     let solver = Solver::default();
     let error = f
         .workflow()
-        .run(f.identity(), &mut f.session, &solver, &execution())
+        .run(f.identity(), &mut f.session, &solver, &execution(), None)
         .await
         .err()
         .expect("a nonconforming CA response must fail the run");
@@ -76,10 +76,11 @@ async fn a_downloaded_chain_that_fails_its_checks_is_a_certificate_violation() {
     mount_complete_ca(&f).await;
     let solver = Solver(AtomicUsize::new(0), true);
     let mut context = execution();
-    context.context.deadline = Instant::now() + Duration::from_secs(30);
+    context.context.deadline =
+        crate::solver::Deadline::At(Instant::now() + Duration::from_secs(30));
     let error = f
         .workflow()
-        .run(f.identity(), &mut f.session, &solver, &context)
+        .run(f.identity(), &mut f.session, &solver, &context, None)
         .await
         .err()
         .expect("an invalid chain must not be published");

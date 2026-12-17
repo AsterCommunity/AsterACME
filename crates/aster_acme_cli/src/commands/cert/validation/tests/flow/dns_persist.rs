@@ -1,5 +1,6 @@
 //! Real CLI solver + file journals + loopback CA, without public DNS/CA side effects.
 
+use crate::commands::cert::test_support::RenewNow as _;
 use crate::commands::cert::validation::tests::flow::*;
 use aster_acme::crypto::{JwsSigner as _, key::SoftwareSigningKey, key_algorithm::KeyAlgorithm};
 
@@ -11,10 +12,7 @@ async fn dns_persist_initial_setup_restart_and_unattended_renewal_keep_exact_txt
         panic!("expected setup");
     };
     assert_eq!(records.len(), 1);
-    let ValidationRequirement::DnsPersist01 {
-        record: publication,
-    } = &records[0]
-    else {
+    let ChallengeMaterial::DnsPersist01(publication) = &records[0] else {
         panic!("expected persistent TXT");
     };
     assert_eq!(publication.name.as_str(), "_validation-persist.example.com");
@@ -43,12 +41,10 @@ async fn dns_persist_initial_setup_restart_and_unattended_renewal_keep_exact_txt
     let IssueOutcome::Completed { record, cleanup } = fixture.run(true).await.unwrap() else {
         panic!("expected issued certificate");
     };
-    assert_eq!(cleanup, Vec::<ValidationRequirement>::new());
+    assert_eq!(cleanup, Vec::<ChallengeMaterial>::new());
     assert_eq!(
         record.retained_validation_requirements(),
-        vec![ValidationRequirement::DnsPersist01 {
-            record: publication.clone()
-        }]
+        vec![ChallengeMaterial::DnsPersist01(publication.clone())]
     );
     assert_eq!(fixture.count("/orders/create").await, 1);
     assert_eq!(fixture.count("/persist-challenge").await, 1);
@@ -64,15 +60,13 @@ async fn dns_persist_initial_setup_restart_and_unattended_renewal_keep_exact_txt
     drop(fixture.session.take());
     let session = fixture
         .store
-        .renew(&record.name, &fixture.account)
+        .renew_now(&record.name, &fixture.account)
         .await
         .unwrap();
-    let renewal = session.record().await.unwrap();
+    let renewal = session.generation().await.unwrap().record;
     assert_eq!(
         renewal.renewal_of.as_ref().unwrap().retained_validation,
-        vec![ValidationRequirement::DnsPersist01 {
-            record: publication.clone()
-        }]
+        vec![ChallengeMaterial::DnsPersist01(publication.clone())]
     );
     assert_ne!(renewal.account_thumbprint, record.account_thumbprint);
     *fixture.generation.lock().unwrap() = fixture
@@ -90,12 +84,10 @@ async fn dns_persist_initial_setup_restart_and_unattended_renewal_keep_exact_txt
     else {
         panic!("expected unattended renewal");
     };
-    assert_eq!(cleanup, Vec::<ValidationRequirement>::new());
+    assert_eq!(cleanup, Vec::<ChallengeMaterial>::new());
     assert_eq!(
         renewed.retained_validation_requirements(),
-        vec![ValidationRequirement::DnsPersist01 {
-            record: publication.clone()
-        }]
+        vec![ChallengeMaterial::DnsPersist01(publication.clone())]
     );
     assert_eq!(fixture.count("/orders/create").await, 2);
     assert_eq!(fixture.count("/persist-challenge").await, 2);
@@ -111,7 +103,7 @@ async fn persistent_completion_reports_retention_and_no_cleanup_permission_in_te
     let IssueOutcome::Completed { record, cleanup } = fixture.run(true).await.unwrap() else {
         panic!("expected completion");
     };
-    assert_eq!(cleanup, Vec::<ValidationRequirement>::new());
+    assert_eq!(cleanup, Vec::<ChallengeMaterial>::new());
     let rendered = crate::commands::cert::render::outcome::outcome(
         &IssueOutcome::Completed {
             record: record.clone(),
@@ -156,14 +148,13 @@ async fn rotate_account_identity(fixture: &mut Fixture) {
         )
         .await
         .unwrap();
-    fixture.service = IssueService::new(
-        Arc::new(client),
+    fixture.service = Issuance::new(
+        &client,
         aster_acme::issuance::IssueIdentity {
             account: fixture.account.clone(),
             signer: key,
         },
-    )
-    .unwrap();
+    );
 }
 
 #[tokio::test]
@@ -233,8 +224,9 @@ async fn dns_persist_ack_parameter_changes_are_uncertain_and_not_replayed() {
         poll_interval: Duration::from_millis(1),
         context: execution(),
     };
-    execution.context.deadline = Instant::now() + Duration::from_secs(3);
-    let record = fixture.session.as_ref().unwrap().record().await.unwrap();
+    execution.context.deadline =
+        aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(3));
+    let record = fixture.saved().await;
     let solver = adapter(&record, false, true, progress()).unwrap();
     assert!(
         fixture
@@ -269,7 +261,7 @@ async fn dns_persist_changed_prefix_requires_manual_publication_and_account_reta
     assert!(
         fixture
             .store
-            .renew(&record.name, &retargeted)
+            .renew_now(&record.name, &retargeted)
             .await
             .is_err()
     );
@@ -282,10 +274,10 @@ async fn dns_persist_changed_prefix_requires_manual_publication_and_account_reta
     rotate_account_identity(&mut fixture).await;
     let session = fixture
         .store
-        .renew(&record.name, &fixture.account)
+        .renew_now(&record.name, &fixture.account)
         .await
         .unwrap();
-    let renewal = session.record().await.unwrap();
+    let renewal = session.generation().await.unwrap().record;
     *fixture.generation.lock().unwrap() = fixture
         .temp
         .path()
@@ -295,10 +287,7 @@ async fn dns_persist_changed_prefix_requires_manual_publication_and_account_reta
     let IssueOutcome::ActionRequired { records, .. } = fixture.run(true).await.unwrap() else {
         panic!("new hash needs publication");
     };
-    let ValidationRequirement::DnsPersist01 {
-        record: publication,
-    } = &records[0]
-    else {
+    let ChallengeMaterial::DnsPersist01(publication) = &records[0] else {
         panic!("expected TXT");
     };
     assert!(publication.value.contains("/new-prefix/sha-256/"));
@@ -366,16 +355,7 @@ async fn dns_persist_missing_or_invalid_hash_prefix_fails_before_creating_remote
         assert!(fixture.run(true).await.is_err());
         assert_eq!(fixture.count("/orders/create").await, 0);
         assert_eq!(fixture.count("/account/1").await, 0);
-        assert!(
-            !fixture
-                .session
-                .as_ref()
-                .unwrap()
-                .record()
-                .await
-                .unwrap()
-                .new_order_intent_saved
-        );
+        assert!(!fixture.saved().await.new_order_intent_saved);
     }
 }
 
@@ -394,7 +374,7 @@ impl ChallengeSolver for PublicationLifecycle {
         &self,
         requirements: &[aster_acme::solver::ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<aster_acme::solver::RestoreResult, IssueError> {
+    ) -> Result<PublicationReport<Result<(), IssueError>>, IssueError> {
         self.restored.fetch_add(1, Ordering::SeqCst);
         self.inner.restore(requirements, execution).await
     }
@@ -402,14 +382,14 @@ impl ChallengeSolver for PublicationLifecycle {
         &self,
         requirements: &[aster_acme::solver::ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<aster_acme::solver::ReadyResult, IssueError> {
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
         self.inner.ready(requirements, execution).await
     }
     async fn cleanup(
         &self,
         requirements: &[aster_acme::solver::ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<aster_acme::solver::CleanupResult, IssueError> {
+    ) -> Result<CleanupOutcome, IssueError> {
         self.cleaned.fetch_add(1, Ordering::SeqCst);
         self.inner.cleanup(requirements, execution).await
     }
@@ -430,7 +410,7 @@ async fn publication_lifetime_drives_restore_cleanup_and_completed_instructions(
             IssueOutcome::ActionRequired { .. }
         ));
         fixture.reopen().await;
-        let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+        let saved = fixture.saved().await;
         let restored = Arc::new(AtomicUsize::new(0));
         let cleaned = Arc::new(AtomicUsize::new(0));
         let solver = PublicationLifecycle {
@@ -442,7 +422,9 @@ async fn publication_lifetime_drives_restore_cleanup_and_completed_instructions(
             max_polls: 30,
             poll_interval: Duration::from_millis(1),
             context: ExecutionContext {
-                deadline: Instant::now() + Duration::from_secs(10),
+                deadline: aster_acme::solver::Deadline::At(
+                    Instant::now() + Duration::from_secs(10),
+                ),
                 ..execution()
             },
         };
@@ -471,7 +453,7 @@ async fn cancelled_persistent_publication_keeps_checkpoint_and_never_acknowledge
         fixture.run(true).await.unwrap(),
         IssueOutcome::ActionRequired { .. }
     ));
-    let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let saved = fixture.saved().await;
     let csr = fixture.session.as_ref().unwrap().csr().await.unwrap();
     let solver = adapter(&saved, false, true, progress()).unwrap();
     let context = execution();
@@ -496,15 +478,7 @@ async fn cancelled_persistent_publication_keeps_checkpoint_and_never_acknowledge
     assert_eq!(fixture.count("/orders/create").await, 1);
     assert_eq!(fixture.session.as_ref().unwrap().csr().await.unwrap(), csr);
     assert_eq!(
-        fixture
-            .session
-            .as_ref()
-            .unwrap()
-            .record()
-            .await
-            .unwrap()
-            .authorizations[0]
-            .validation_requirement,
+        fixture.saved().await.authorizations[0].validation_requirement,
         saved.authorizations[0].validation_requirement
     );
 }

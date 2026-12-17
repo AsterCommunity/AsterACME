@@ -13,4 +13,6 @@ pub(crate) mod report;
 mod revocation;
 mod selection;
 mod similar;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub(crate) mod validation;

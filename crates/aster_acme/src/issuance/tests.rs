@@ -176,8 +176,6 @@ fn certificate_profile_names_are_bounded_and_become_resume_identity() {
         IssueRecord {
             challenge: request.challenge,
             solver_config: request.solver_config.clone(),
-            is_in_use: false,
-            deployment_count: None,
             renewal_of: None,
             solver_id: request.solver_id.clone(),
             operation_id: "a".repeat(43),

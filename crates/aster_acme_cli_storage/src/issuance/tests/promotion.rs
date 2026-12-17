@@ -1,5 +1,4 @@
 use crate::issuance::tests::*;
-use aster_acme::storage::issuance::{CertStoreError, StaleState};
 
 #[cfg(unix)]
 #[tokio::test]
@@ -17,11 +16,11 @@ async fn in_use_link_atomically_selects_readable_generations_and_preserves_histo
                 .unwrap(),
             _ => fixture
                 .store
-                .renew(&request().name, &fixture.account)
+                .renew_now(&request().name, &fixture.account)
                 .await
                 .unwrap(),
         };
-        let mut record = session.record().await.unwrap();
+        let mut record = session.generation().await.unwrap().record;
         let slot = fixture.store.slot(&record.name);
         let generation = slot.join(record.generation_name());
         let directory_name = record.generation_name();
@@ -59,7 +58,7 @@ async fn in_use_link_atomically_selects_readable_generations_and_preserves_histo
     assert!(
         records
             .iter()
-            .all(|record| ids.contains(&record.operation_id))
+            .all(|record| ids.contains(&record.record.operation_id))
     );
 }
 
@@ -73,7 +72,7 @@ async fn in_use_promotion_refuses_foreign_targets_and_keeps_user_entries() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     let slot = fixture.store.slot(&record.name);
     let chain = leaf_for(&slot.join(record.generation_name()), &record.identifiers);
     record.phase = IssuancePhase::Completed;
@@ -101,11 +100,9 @@ async fn failed_renewal_cannot_promote_an_old_result_after_in_use_changes() {
     let first = completed_generation(&fixture).await;
     let RenewalPreparation::Ready(session) = fixture
         .store
-        .prepare_renewal(
+        .renew(
             &first.name,
-            &first.operation_id,
-            true,
-            None,
+            &renewal(&first.operation_id, true, None),
             &fixture.account,
         )
         .await
@@ -113,7 +110,7 @@ async fn failed_renewal_cannot_promote_an_old_result_after_in_use_changes() {
     else {
         panic!("renewal session expected")
     };
-    let mut pending = session.record().await.unwrap();
+    let mut pending = session.generation().await.unwrap().record;
     drop(session);
     // Simulate an independent replacement already selected by a previous executor.
     let slot = fixture.store.slot(&first.name);
@@ -133,62 +130,37 @@ async fn failed_renewal_cannot_promote_an_old_result_after_in_use_changes() {
     assert!(selection(&slot).unwrap().cert.in_use.is_none());
 }
 
+// The API cannot reach this state: a generation without a predecessor is only
+// created when the name has no definition yet, under the certificate lease.
+// A hand-edited or corrupted cert.toml can still name another generation, and
+// promotion must then refuse to overwrite that selection.
 #[tokio::test]
-async fn no_predecessor_generation_cannot_promote_over_a_later_selected_certificate() {
+async fn no_predecessor_generation_cannot_promote_over_a_corrupted_selection() {
     let fixture = fixture().await;
-    let first = fixture
+    let session = fixture
         .store
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let stale = first.record().await.unwrap();
-    drop(first);
-    let winner = fixture
-        .store
-        .renew(&stale.name, &fixture.account)
-        .await
-        .unwrap();
-    let mut record = winner.record().await.unwrap();
-    let folder = fixture
-        .temp
-        .path()
-        .join("certs")
-        .join(record.name.as_str())
-        .join(record.generation_name());
-    let leaf = leaf_for(&folder, &record.identifiers);
-    record.phase = IssuancePhase::Completed;
-    winner.complete(&record, leaf.as_bytes()).await.unwrap();
-    drop(winner);
-    let first = fixture
-        .store
-        .open(&stale.name, &stale.operation_id)
-        .await
-        .unwrap();
-    let mut attempted = first.record().await.unwrap();
-    let folder = fixture
-        .temp
-        .path()
-        .join("certs")
-        .join(attempted.name.as_str())
-        .join(attempted.generation_name());
-    let leaf = leaf_for(&folder, &attempted.identifiers);
-    attempted.phase = IssuancePhase::Completed;
+    let mut pending = session.generation().await.unwrap().record;
+    assert!(pending.renewal_of.is_none());
+    let slot = fixture.store.slot(&pending.name);
+    let mut config = selection(&slot).unwrap();
+    let other = "o".repeat(43);
+    config.cert.in_use = Some(other.clone());
+    write_selection(&slot, &config).unwrap();
+    let before = fs::read(slot.join("cert.toml")).unwrap();
+    let generation = slot.join(pending.generation_name());
+    let chain = leaf_for(&generation, &pending.identifiers);
+    pending.phase = IssuancePhase::Completed;
     assert!(matches!(
-        first
-            .complete(&attempted, leaf.as_bytes())
-            .await
-            .unwrap_err(),
-        IssueError::Store(CertStoreError::Stale {
-            state: StaleState::InUse,
+        session.complete(&pending, chain.as_bytes()).await,
+        Err(IssueError::Store(CertStoreError::Stale {
+            state: aster_acme::storage::issuance::StaleState::InUse,
             path,
-        }) if path.ends_with("cert.toml")
+        })) if path.ends_with("cert.toml")
     ));
-    assert_eq!(
-        selection(&fixture.temp.path().join("certs").join(stale.name.as_str()))
-            .unwrap()
-            .cert
-            .in_use
-            .as_deref(),
-        Some(record.operation_id.as_str())
-    );
+    assert!(!generation.join("fullchain.pem").exists());
+    assert_eq!(fs::read(slot.join("cert.toml")).unwrap(), before);
+    assert_eq!(selection(&slot).unwrap().cert.in_use, Some(other));
 }

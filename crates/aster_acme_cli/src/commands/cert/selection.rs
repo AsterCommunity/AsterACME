@@ -1,24 +1,23 @@
 //! Deterministic name-to-generation selection; scripts never silently pick the newest.
 use crate::common::{error::CliResult, terminal};
-use aster_acme::issuance::{CertificateName, IssueRecord};
+use aster_acme::issuance::{CertificateName, Generation};
 
 /// Return a saved terminal problem for an explicit target, without hiding valid
 /// unfinished siblings under the same managed name or performing a CA query.
 pub(super) fn check_explicit_resume(
-    records: &[IssueRecord],
+    records: &[Generation],
     explicit: &crate::commands::cert::args::ResumeTarget,
     operation: Option<&str>,
 ) -> CliResult<()> {
     if let crate::commands::cert::args::ResumeTarget::Named(name) = explicit {
-        let matches = |record: &&IssueRecord| {
+        let matches = |record: &&aster_acme::issuance::IssueRecord| {
             record.name.as_str() == name && operation.is_none_or(|id| id == record.operation_id)
         };
-        if !records
-            .iter()
+        let records = || records.iter().map(|generation| &generation.record);
+        if !records()
             .filter(matches)
-            .any(IssueRecord::resume_candidate)
-            && let Some(invalid) = records
-                .iter()
+            .any(aster_acme::issuance::IssueRecord::resume_candidate)
+            && let Some(invalid) = records()
                 .filter(matches)
                 .find(|record| record.unfinished() && !record.resume_candidate())
         {
@@ -35,7 +34,7 @@ pub(super) enum CertificateLabel {
 }
 
 pub(super) fn certificate_name(
-    records: &[IssueRecord],
+    records: &[Generation],
     explicit: Option<&str>,
     operation: Option<&str>,
     label: CertificateLabel,
@@ -47,16 +46,18 @@ pub(super) fn certificate_name(
     if let Some(id) = operation {
         return records
             .iter()
-            .find(|record| record.operation_id == id)
-            .map(|record| record.name.clone())
+            .find(|generation| generation.record.operation_id == id)
+            .map(|generation| generation.record.name.clone())
             .ok_or_else(|| "No saved certificate request matches --operation.".into());
     }
     if !terminal::interactive(output.is_json()) {
         return Err("Specify a certificate NAME or --operation <ID>, or use an interactive terminal to select a certificate.".into());
     }
     let mut names = std::collections::BTreeMap::new();
-    for record in records {
-        names.entry(record.name.as_str()).or_insert(record);
+    for generation in records {
+        names
+            .entry(generation.record.name.as_str())
+            .or_insert(generation);
     }
     let certificates = names.into_values().collect::<Vec<_>>();
     if certificates.is_empty() {
@@ -70,19 +71,23 @@ pub(super) fn certificate_name(
     Ok(certificates
         .get(index)
         .ok_or("Invalid certificate selection.")?
+        .record
         .name
         .clone())
 }
 
 /// Resolve a deployment target from the completed `in_use` rows returned by storage.
 pub(super) fn deployment_certificate_name(
-    records: &[IssueRecord],
+    records: &[Generation],
     explicit: Option<&str>,
     output: &crate::common::session::OutputSession,
 ) -> CliResult<CertificateName> {
     if let Some(name) = explicit {
         let name = CertificateName::new(name)?;
-        if records.iter().any(|record| record.name == name) {
+        if records
+            .iter()
+            .any(|generation| generation.record.name == name)
+        {
             return Ok(name);
         }
         return Err(format!(
@@ -99,13 +104,13 @@ pub(super) fn deployment_certificate_name(
     certificate_name(records, None, None, CertificateLabel::Deployment, output)
 }
 
-fn certificate_label(record: &IssueRecord, label: CertificateLabel) -> String {
+fn certificate_label(generation: &Generation, label: CertificateLabel) -> String {
+    let record = &generation.record;
     let deployments = match label {
         CertificateLabel::Standard => None,
-        CertificateLabel::Deployment => Some(match record.deployment_count {
-            Some(0) => "deployments: none".into(),
-            Some(count) => format!("deployments: {count}"),
-            None => "deployments: unknown".into(),
+        CertificateLabel::Deployment => Some(match generation.deployments {
+            0 => "deployments: none".into(),
+            count => format!("deployments: {count}"),
         }),
     };
     crate::common::selection::ChoiceLabel {
@@ -114,6 +119,7 @@ fn certificate_label(record: &IssueRecord, label: CertificateLabel) -> String {
         at: Some(record.created_at),
         status: Some(crate::commands::cert::render::request_status(
             record,
+            generation.selection,
             time::OffsetDateTime::now_utc(),
         )),
         marker: deployments.as_deref(),
@@ -130,14 +136,17 @@ pub(super) enum RequestSelection {
 }
 
 pub(super) fn choose(
-    records: Vec<IssueRecord>,
+    records: Vec<Generation>,
     name: &CertificateName,
     id: Option<&str>,
     output: &crate::common::session::OutputSession,
-) -> CliResult<IssueRecord> {
+) -> CliResult<Generation> {
     let candidates = records
         .into_iter()
-        .filter(|record| record.name == *name && id.is_none_or(|id| record.operation_id == id))
+        .filter(|generation| {
+            generation.record.name == *name
+                && id.is_none_or(|id| generation.record.operation_id == id)
+        })
         .collect::<Vec<_>>();
     match candidates.len() {
         0 => Err("No matching saved request. Use cert list to inspect existing requests; a new request must be started explicitly.".into()),
@@ -151,16 +160,18 @@ pub(super) fn choose(
     }
 }
 
-fn choice_label(record: &IssueRecord) -> String {
+fn choice_label(generation: &Generation) -> String {
+    let record = &generation.record;
     crate::common::selection::ChoiceLabel {
         name: &crate::commands::cert::render::domain_summary(record),
         summary: None,
         at: Some(record.created_at),
         status: Some(crate::commands::cert::render::request_status(
             record,
+            generation.selection,
             time::OffsetDateTime::now_utc(),
         )),
-        marker: if record.is_in_use {
+        marker: if generation.in_use() {
             Some("in use")
         } else {
             None
