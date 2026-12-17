@@ -207,7 +207,7 @@ fn remove_accepts_only_name_confirmation_and_local_options() {
     }
 }
 #[test]
-fn all_certificate_key_types_parse_with_default_p256_and_cannot_replace_resumed_material() {
+fn all_certificate_key_types_parse_with_default_p384_and_cannot_replace_resumed_material() {
     for algorithm in KeyAlgorithm::ALL.iter().copied() {
         let args = Args::try_parse_from([
             "aster-acme",
@@ -245,7 +245,7 @@ fn all_certificate_key_types_parse_with_default_p256_and_cannot_replace_resumed_
     let CertCommand::Issue(options) = command else {
         panic!("issue expected")
     };
-    assert_eq!(options.key_algorithm, KeyAlgorithm::EcdsaP256);
+    assert_eq!(options.key_algorithm, KeyAlgorithm::EcdsaP384);
     assert!(Args::try_parse_from(["aster-acme", "cert", "issue", "--resume", "web"]).is_ok());
     for args in [
         vec!["--resume", "web", "--key-type", "ecdsa-p256"],

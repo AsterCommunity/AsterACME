@@ -65,7 +65,7 @@
 | `--chain` |  | cert issue 本次使用候选链（RFC 8555 §7.4.2 alternate）；按链顶 RFC 4514 DN 大小写不敏感精确匹配，CN 相等兜底；找不到时失败关闭；可用于 --resume，不写入长期偏好 |
 | `--preferred-chain` |  | cert issue 保存软偏好并在匹配时使用；本次及后续 CA 未提供唯一匹配链时均回退 CA 默认并告警；可用于 --resume |
 |  | `--default-chain` | 本次使用 CA 默认链，不改变已保存偏好；可用于 --resume |
-| `-k` | `--key-type` | cert issue 的证书公钥算法，默认 ecdsa-p256；与 resume 互斥。cert renew 的指定值用于更换证书算法并立即签发新版本，与 --all 互斥 |
+| `-k` | `--key-type` | cert issue 的证书公钥算法，默认 ecdsa-p384（只影响新签发，续期和恢复沿用已保存的算法）；与 resume 互斥。cert renew 的指定值用于更换证书算法并立即签发新版本，与 --all 互斥 |
 | `-c` | `--challenge` | manual_dns/dns_persist/dns_provider/manual_http/webroot/standalone/tls_alpn；webroot用-w，监听用--listen-address |
 | `-m` | `--contact` | account register/update 的邮箱，可重复 |
 | `-y` | `--yes` | 上述命令的操作确认 |

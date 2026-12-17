@@ -171,7 +171,7 @@ pub(crate) struct IssueArgs {
     #[arg(short = 'a', long, conflicts_with = "resume",value_parser=parse_account_name)]
     pub account: Option<String>,
     /// Certificate key algorithm; CA acceptance varies. Account signing key is unchanged.
-    #[arg(short = 'k', long = "key-type", value_parser = key_algorithm_parser(), default_value = "ecdsa-p256", conflicts_with = "resume")]
+    #[arg(short = 'k', long = "key-type", value_parser = key_algorithm_parser(), default_value = "ecdsa-p384", conflicts_with = "resume")]
     pub key_algorithm: KeyAlgorithm,
     /// CA certificate profile (e.g. shortlived for IP identifiers on Let's Encrypt);
     /// the CA directory must advertise it. Omitted keeps the CA default.

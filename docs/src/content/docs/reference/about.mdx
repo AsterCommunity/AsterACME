@@ -35,7 +35,7 @@ AsterACME 是 AsterCommunity 的证书基础设施项目:一个可嵌入的 Rust
 
 ## 证书密钥算法
 
-账户与证书独立选择,共用一组实现:ecdsa-p256(默认)、ecdsa-p384、ecdsa-p521、ed25519、rsa-2048、rsa-3072、rsa-4096、rsa-8192。CA 是否接受由 CA 决定;被拒绝时保留原始错误,不自动降级。Let's Encrypt 当前接受 P-256/P-384 与 RSA 2048/3072/4096。
+账户与证书独立选择,共用一组实现:ecdsa-p256(账户默认)、ecdsa-p384(证书默认)、ecdsa-p521、ed25519、rsa-2048、rsa-3072、rsa-4096、rsa-8192。CA 是否接受由 CA 决定;被拒绝时保留原始错误,不自动降级。Let's Encrypt 当前接受 P-256/P-384 与 RSA 2048/3072/4096。
 
 ## Crate 布局
 

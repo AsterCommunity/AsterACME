@@ -911,7 +911,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         name: name.clone(),
         identifiers: vec![identifier],
         profile: None,
-        key_algorithm: KeyAlgorithm::default(),
+        key_algorithm: KeyAlgorithm::EcdsaP384,
         account_name: ACCOUNT_NAME.to_owned(),
     };
     request.validate()?;

@@ -35,7 +35,7 @@ Normative conclusions and per-extension testing status live in the in-repo [RFC 
 
 ## Certificate key algorithms
 
-Account and certificate keys are chosen independently from one shared set: ecdsa-p256 (default), ecdsa-p384, ecdsa-p521, ed25519, rsa-2048, rsa-3072, rsa-4096, rsa-8192. Acceptance is the CA's call; rejections surface the original error with no silent downgrade. Let's Encrypt currently accepts P-256/P-384 and RSA 2048/3072/4096.
+Account and certificate keys are chosen independently from one shared set: ecdsa-p256 (default for accounts), ecdsa-p384 (default for certificates), ecdsa-p521, ed25519, rsa-2048, rsa-3072, rsa-4096, rsa-8192. Acceptance is the CA's call; rejections surface the original error with no silent downgrade. Let's Encrypt currently accepts P-256/P-384 and RSA 2048/3072/4096.
 
 ## Crate layout
 
