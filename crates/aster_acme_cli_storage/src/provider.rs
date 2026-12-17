@@ -1,6 +1,6 @@
 //! Private, per-profile storage for external and built-in DNS providers.
 
-use crate::toml_file::{LockError, LockMode};
+use crate::toml_file::LockMode;
 use aster_acme::issuance::{IssueError, LeaseKind};
 use aster_acme::storage::issuance::{CertStoreError, StoreFile};
 use aster_acme_dns::RequestedTtl;
@@ -191,14 +191,7 @@ impl ProviderProfileStore {
             })?;
             crate::toml_file::lock(&path, LockMode::Shared)
                 .map(|lease| ProviderLease { _lease: lease })
-                .map_err(|error| match error {
-                    LockError::Busy => IssueError::LeaseUnavailable(LeaseKind::ProviderRegistry),
-                    LockError::Io => CertStoreError::Io {
-                        file: StoreFile::Lock,
-                        detail: "cannot lock the provider registry",
-                    }
-                    .into(),
-                })
+                .map_err(|error| crate::toml_file::lease_error(error, LeaseKind::ProviderRegistry))
         })
         .await
         .map_err(|_| CertStoreError::Worker)?

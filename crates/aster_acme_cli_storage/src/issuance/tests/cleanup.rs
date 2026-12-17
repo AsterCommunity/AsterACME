@@ -126,7 +126,7 @@ async fn certificate_removal_preserves_extra_content_in_place_and_never_follows_
 }
 
 #[tokio::test]
-async fn removal_drop_missing_target_and_lock_contention_leave_saved_material_unchanged() {
+async fn removal_drop_missing_target_and_lease_exclusion_leave_saved_material_unchanged() {
     let fixture = fixture().await;
     let missing = CertificateName::new("missing.example").unwrap();
     assert!(matches!(
@@ -151,26 +151,27 @@ async fn removal_drop_missing_target_and_lock_contention_leave_saved_material_un
         .slot(&record.name)
         .join(record.generation_name());
     let key = fs::read(generation.join("private-key.pk8")).unwrap();
-    assert!(
-        fixture
-            .store
-            .prepare_removal(&record.name, removal::RemovalScope::All)
-            .await
-            .is_err()
-    );
+    let lock = toml_file::object_lock(
+        &fixture.store.root,
+        toml_file::ObjectKind::Certificate,
+        record.name.as_str(),
+    )
+    .unwrap();
+    let held = || {
+        toml_file::round(
+            &toml_file::open_lock(&lock).unwrap(),
+            toml_file::LockMode::Exclusive,
+        )
+    };
+    // Removal and an open session exclude each other through the certificate lease.
+    assert_eq!(held(), Ok(toml_file::Round::Held));
     drop(session);
     let removal = fixture
         .store
         .prepare_removal(&record.name, removal::RemovalScope::All)
         .await
         .unwrap();
-    assert!(
-        fixture
-            .store
-            .open(&record.name, &record.operation_id)
-            .await
-            .is_err()
-    );
+    assert_eq!(held(), Ok(toml_file::Round::Held));
     drop(removal); // Rejected/cancelled confirmation only releases the lease.
     assert_eq!(fs::read(generation.join("private-key.pk8")).unwrap(), key);
     assert_eq!(

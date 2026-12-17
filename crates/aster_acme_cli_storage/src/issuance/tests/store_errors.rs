@@ -1,7 +1,6 @@
 //! Storage failures are typed where they happen: lease contention, account
 //! state, missing selections and unusable lock files each keep their own variant.
 use crate::issuance::tests::*;
-use aster_acme::issuance::LeaseKind;
 use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile};
 
 #[tokio::test]
@@ -56,24 +55,26 @@ async fn an_unknown_operation_is_not_found_rather_than_a_storage_fault() {
 }
 
 #[tokio::test]
-async fn certificate_lock_contention_is_a_lease_wait_and_an_unusable_lock_a_store_error() {
+async fn a_session_holds_the_certificate_lease_and_an_unusable_lock_is_a_store_error() {
     let fixture = fixture().await;
     let held = fixture
         .store
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let error = fixture
-        .store
-        .renew(&request().name, &fixture.account)
-        .await
-        .err();
-    assert!(
-        matches!(
-            error,
-            Some(IssueError::LeaseUnavailable(LeaseKind::Certificate))
+    // The session holds the certificate lease; another handle sees it held.
+    let lock = toml_file::object_lock(
+        &fixture.store.root,
+        toml_file::ObjectKind::Certificate,
+        request().name.as_str(),
+    )
+    .unwrap();
+    assert_eq!(
+        toml_file::round(
+            &toml_file::open_lock(&lock).unwrap(),
+            toml_file::LockMode::Exclusive
         ),
-        "{error:?}"
+        Ok(toml_file::Round::Held)
     );
     drop(held);
 

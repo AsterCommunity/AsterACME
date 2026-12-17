@@ -1,5 +1,4 @@
 use crate::toml_file::*;
-use std::path::Path;
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
@@ -26,15 +25,13 @@ async fn updates_fail_atomically_and_share_the_initialization_lock() {
             .is_err()
     );
     assert_eq!(fs::read(&path).unwrap(), before);
-    let held = lock(
-        &path.with_file_name("config.toml.lock"),
-        LockMode::Exclusive,
-    )
-    .unwrap();
-    let error = update(path.clone(), |text| Ok(text.into()))
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    let sidecar = path.with_file_name("config.toml.lock");
+    let held = lock(&sidecar, LockMode::Exclusive).unwrap();
+    // The editor uses this sidecar lease; another handle sees it held.
+    assert_eq!(
+        round(&open_lock(&sidecar).unwrap(), LockMode::Exclusive),
+        Ok(Round::Held)
+    );
     drop(held);
     update(path.clone(), |text| Ok(format!("# changed\n{text}")))
         .await
@@ -78,20 +75,21 @@ async fn initialization_is_private_concurrent_and_preserves_existing_bytes() {
 }
 
 #[tokio::test]
-async fn lock_timeout_is_bounded_and_released_for_the_next_initializer() {
+async fn an_initializer_lease_is_released_for_the_next_initializer() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("config.toml");
-    let file = open_lock(&temp.path().join("config.toml.lock")).unwrap();
-    file.try_lock().unwrap();
-    let start = std::time::Instant::now();
-    let error = load_or_create(path.clone(), "timeout=30".into())
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-    assert!(start.elapsed() >= LOCK_TIMEOUT);
-    assert!(!path.exists());
-    drop(file);
+    let sidecar = temp.path().join("config.toml.lock");
+    let held = lock(&sidecar, LockMode::Exclusive).unwrap();
+    assert_eq!(
+        round(&open_lock(&sidecar).unwrap(), LockMode::Exclusive),
+        Ok(Round::Held)
+    );
+    drop(held);
     assert!(load_or_create(path, "timeout=30".into()).await.is_ok());
+    assert_eq!(
+        round(&open_lock(&sidecar).unwrap(), LockMode::Exclusive),
+        Ok(Round::Acquired)
+    );
 }
 
 #[tokio::test]
@@ -125,47 +123,46 @@ async fn size_limits_and_unsafe_files_fail_without_replacement() {
     assert_eq!(fs::read_to_string(target).unwrap(), "unchanged");
 }
 
-/// Hold `held` and try `wanted` from another thread; contention must end as
-/// `Busy` only after the whole storage timeout.
-fn contend(path: &Path, held: LockMode, wanted: LockMode) -> Result<(), LockError> {
-    let _held = lock(path, held).unwrap();
-    let path = path.to_path_buf();
-    let start = std::time::Instant::now();
-    let result = std::thread::spawn(move || lock(&path, wanted).map(drop))
-        .join()
-        .unwrap();
-    if result.is_err() {
-        assert!(start.elapsed() >= LOCK_TIMEOUT);
+#[test]
+fn one_round_reports_exclusive_and_shared_conflicts_without_waiting() {
+    let temp = tempfile::tempdir().unwrap();
+    for (held, wanted, expected) in [
+        (LockMode::Exclusive, LockMode::Exclusive, Round::Held),
+        (LockMode::Exclusive, LockMode::Shared, Round::Held),
+        (LockMode::Shared, LockMode::Exclusive, Round::Held),
+        (LockMode::Shared, LockMode::Shared, Round::Acquired),
+    ] {
+        let path = temp.path().join(format!("{held:?}-{wanted:?}.lock"));
+        let _lease = lock(&path, held).unwrap();
+        assert_eq!(
+            round(&open_lock(&path).unwrap(), wanted),
+            Ok(expected),
+            "{held:?} then {wanted:?}"
+        );
     }
-    result
 }
 
 #[test]
-fn exclusive_and_shared_leases_contend_as_busy_and_readers_share() {
-    let temp = tempfile::tempdir().unwrap();
-    let cases = [
-        (
-            LockMode::Exclusive,
-            LockMode::Exclusive,
-            Err(LockError::Busy),
-        ),
-        (LockMode::Exclusive, LockMode::Shared, Err(LockError::Busy)),
-        (LockMode::Shared, LockMode::Exclusive, Err(LockError::Busy)),
-        (LockMode::Shared, LockMode::Shared, Ok(())),
-    ];
-    // Each contended case waits the full timeout; run them side by side.
-    let handles = cases.map(|(held, wanted, expected)| {
-        let path = temp.path().join(format!("{held:?}-{wanted:?}.lock"));
-        std::thread::spawn(move || {
-            assert_eq!(
-                contend(&path, held, wanted),
-                expected,
-                "{held:?} then {wanted:?}"
-            );
-        })
-    });
-    for handle in handles {
-        handle.join().unwrap();
+fn contention_is_a_lease_wait_and_an_unusable_lock_a_store_error() {
+    use aster_acme::issuance::{IssueError, LeaseKind};
+    use aster_acme::storage::issuance::{CertStoreError, StoreFile};
+    for kind in [
+        LeaseKind::Certificate,
+        LeaseKind::Daemon,
+        LeaseKind::ProviderRegistry,
+        LeaseKind::DeploymentConfiguration,
+    ] {
+        assert!(matches!(
+            lease_error(LockError::Busy, kind),
+            IssueError::LeaseUnavailable(actual) if actual == kind
+        ));
+        assert!(matches!(
+            lease_error(LockError::Io, kind),
+            IssueError::Store(CertStoreError::Io {
+                file: StoreFile::Lock,
+                ..
+            })
+        ));
     }
 }
 

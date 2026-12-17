@@ -1,5 +1,5 @@
 //! Resident daemon process lease, independent of per-certificate transactions.
-use crate::toml_file::{self, FileLease, LockError, LockMode, ObjectKind};
+use crate::toml_file::{self, FileLease, LockMode, ObjectKind};
 use aster_acme::issuance::{IssueError, LeaseKind};
 use aster_acme::storage::issuance::{CertStoreError, StoreFile};
 use std::path::PathBuf;
@@ -25,15 +25,8 @@ impl DaemonLease {
                         detail: "cannot prepare the daemon lock",
                     }
                 })?;
-            let lease =
-                toml_file::lock(&path, LockMode::Exclusive).map_err(|error| match error {
-                    LockError::Busy => IssueError::LeaseUnavailable(LeaseKind::Daemon),
-                    LockError::Io => CertStoreError::Io {
-                        file: StoreFile::Lock,
-                        detail: "cannot lock the daemon instance",
-                    }
-                    .into(),
-                })?;
+            let lease = toml_file::lock(&path, LockMode::Exclusive)
+                .map_err(|error| toml_file::lease_error(error, LeaseKind::Daemon))?;
             Ok(Self { _lease: lease })
         })
         .await

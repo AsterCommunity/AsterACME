@@ -4,7 +4,7 @@ use crate::issuance::io_error;
 use crate::issuance::{
     CertificateName, CliIssueStore, IssueError, managed_file_present, selection,
 };
-use crate::toml_file::{self, FileLease, LockError, LockMode};
+use crate::toml_file::{self, FileLease, LockMode};
 use aster_acme::issuance::LeaseKind;
 use aster_acme::storage::issuance::DeploymentStage;
 use aster_acme::storage::issuance::{CertStoreError, StoreFile, StoreLimit};
@@ -24,11 +24,8 @@ impl CliIssueStore {
             tokio::task::spawn_blocking(move || toml_file::lock(&path, LockMode::Exclusive))
                 .await
                 .map_err(|_| IssueError::from(CertStoreError::Worker))?
-                .map_err(|error| match error {
-                    LockError::Busy => {
-                        IssueError::LeaseUnavailable(LeaseKind::DeploymentConfiguration)
-                    }
-                    LockError::Io => io_error(StoreFile::Lock, "cannot lock deployment ownership"),
+                .map_err(|error| {
+                    toml_file::lease_error(error, LeaseKind::DeploymentConfiguration)
                 })?;
         Ok(Arc::new(lease))
     }

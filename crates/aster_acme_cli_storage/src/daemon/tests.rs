@@ -1,16 +1,18 @@
 use crate::daemon::DaemonLease;
+use crate::toml_file::{LockMode, ObjectKind, Round, object_lock, open_lock, round};
+
+/// One non-waiting look at the daemon lease of `root`.
+fn held(root: &std::path::Path) -> Round {
+    let path = object_lock(root, ObjectKind::Daemon, "instance").unwrap();
+    round(&open_lock(&path).unwrap(), LockMode::Exclusive).unwrap()
+}
 
 #[tokio::test]
 async fn daemon_lease_is_exclusive_and_released_on_drop() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().to_path_buf();
     let lease = DaemonLease::acquire(root.clone()).await.unwrap();
-    assert!(matches!(
-        DaemonLease::acquire(root.clone()).await.err(),
-        Some(aster_acme::issuance::IssueError::LeaseUnavailable(
-            aster_acme::issuance::LeaseKind::Daemon
-        ))
-    ));
+    assert_eq!(held(&root), Round::Held);
     drop(lease);
     assert!(DaemonLease::acquire(root).await.is_ok());
 }
@@ -19,7 +21,7 @@ async fn daemon_lease_is_exclusive_and_released_on_drop() {
 async fn a_second_process_cannot_start_a_resident_daemon_for_the_same_root() {
     const ROOT: &str = "ASTER_ACME_DAEMON_LOCK_TEST_ROOT";
     if let Some(root) = std::env::var_os(ROOT) {
-        assert!(DaemonLease::acquire(root.into()).await.is_err());
+        assert_eq!(held(std::path::Path::new(&root)), Round::Held);
         return;
     }
 

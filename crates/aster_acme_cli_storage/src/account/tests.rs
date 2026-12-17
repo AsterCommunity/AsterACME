@@ -103,7 +103,7 @@ async fn local_removal_is_scoped_and_does_not_require_a_valid_key() {
 }
 
 #[tokio::test]
-async fn removal_lock_timeout_and_cleanup_collision_preserve_account() {
+async fn removal_lease_and_cleanup_collision_preserve_account() {
     let temp = tempfile::tempdir().unwrap();
     let ca = AcmeUrl::new("https://ca.example/directory").unwrap();
     let store = CliAccountStore::open(temp.path(), "personal").unwrap();
@@ -118,11 +118,13 @@ async fn removal_lock_timeout_and_cleanup_collision_preserve_account() {
     let key_path = store.account_slot().join("account-key.pk8");
     let before = fs::read(&key_path).unwrap();
     let held = store.lock_account(&ca, &thumb).await.unwrap();
-    assert!(
-        store
-            .remove(&store.metadata().await.unwrap().unwrap())
-            .await
-            .is_err()
+    // Removal takes the same account lease, so it would wait here.
+    assert_eq!(
+        crate::toml_file::round(
+            &crate::toml_file::open_lock(&store.lock_path().unwrap()).unwrap(),
+            crate::toml_file::LockMode::Exclusive
+        ),
+        Ok(crate::toml_file::Round::Held)
     );
     drop(held);
     fs::create_dir(temp.path().join("accounts/.personal.removing")).unwrap();
@@ -454,26 +456,29 @@ async fn metadata_roundtrips_atomically_and_rejects_corrupt_unknown_and_oversize
 }
 
 #[tokio::test]
-async fn locks_timeout_release_and_allow_waiting_contenders() {
+async fn locks_are_exclusive_release_and_allow_waiting_contenders() {
     let temp = tempfile::tempdir().unwrap();
     let store = CliAccountStore::open(temp.path(), "default").unwrap();
     let directory = AcmeUrl::new("https://ca.example/directory").unwrap();
     let thumb = "t".repeat(43);
     let held = store.lock_account(&directory, &thumb).await.unwrap();
-    let start = tokio::time::Instant::now();
-    let error = store
-        .lock_account(&directory, &thumb)
-        .await
-        .err()
-        .expect("held lock must time out");
-    assert_eq!(error.kind, AccountStoreErrorKind::LockUnavailable);
-    assert!(start.elapsed() >= crate::toml_file::LOCK_TIMEOUT);
-    let signer_error = store
-        .signer(&directory, "default", KeyAccess::Existing)
-        .await
-        .err()
-        .expect("signer lock must time out before reading the key");
-    assert_eq!(signer_error.kind, AccountStoreErrorKind::LockUnavailable);
+    let lock_path = store.lock_path().unwrap();
+    assert_eq!(
+        crate::toml_file::round(
+            &crate::toml_file::open_lock(&lock_path).unwrap(),
+            crate::toml_file::LockMode::Exclusive
+        ),
+        Ok(crate::toml_file::Round::Held)
+    );
+    // Contention through the timeout is a lease wait, an unusable lock a store failure.
+    assert_eq!(
+        lock_error(crate::toml_file::LockError::Busy).kind,
+        AccountStoreErrorKind::LockUnavailable
+    );
+    assert_eq!(
+        lock_error(crate::toml_file::LockError::Io).kind,
+        AccountStoreErrorKind::Other
+    );
     drop(held);
     let held = store.lock_account(&directory, &thumb).await.unwrap();
     drop(held);

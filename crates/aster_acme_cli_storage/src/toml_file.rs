@@ -8,6 +8,8 @@
 //! <https://github.com/AsterCommunity/AsterFs/issues/4>
 
 use crate::state_file::FileError;
+use aster_acme::issuance::{IssueError, LeaseKind};
+use aster_acme::storage::issuance::{CertStoreError, StoreFile};
 use std::{
     fs::File,
     io,
@@ -109,11 +111,42 @@ pub(crate) enum LockError {
 // contention stays recognizable there as a timeout.
 impl From<LockError> for io::Error {
     fn from(error: LockError) -> Self {
-        let kind = match error {
-            LockError::Busy => io::ErrorKind::TimedOut,
-            LockError::Io => io::ErrorKind::Other,
-        };
-        Self::new(kind, error)
+        Self::other(error)
+    }
+}
+
+/// Outcome of one non-blocking attempt on an open lock file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Round {
+    /// This handle now holds the lease.
+    Acquired,
+    /// Another handle holds a conflicting lease.
+    Held,
+}
+
+/// Try the lease once without waiting; [`lock`] repeats this until its deadline.
+pub(crate) fn round(file: &File, mode: LockMode) -> Result<Round, LockError> {
+    let attempt = match mode {
+        LockMode::Shared => file.try_lock_shared(),
+        LockMode::Exclusive => file.try_lock(),
+    };
+    match attempt {
+        Ok(()) => Ok(Round::Acquired),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(Round::Held),
+        Err(std::fs::TryLockError::Error(_)) => Err(LockError::Io),
+    }
+}
+
+/// Contention through the lock timeout is a lease wait that never counts as a
+/// failed attempt; an unusable lock file is a storage failure.
+pub(crate) fn lease_error(error: LockError, kind: LeaseKind) -> IssueError {
+    match error {
+        LockError::Busy => IssueError::LeaseUnavailable(kind),
+        LockError::Io => CertStoreError::Io {
+            file: StoreFile::Lock,
+            detail: "cannot open or lock the lock file",
+        }
+        .into(),
     }
 }
 
@@ -139,17 +172,12 @@ pub(crate) fn lock(path: &Path, mode: LockMode) -> Result<FileLease, LockError> 
     let file = open_lock(path).map_err(|_| LockError::Io)?;
     let deadline = std::time::Instant::now() + LOCK_TIMEOUT;
     loop {
-        let attempt = match mode {
-            LockMode::Shared => file.try_lock_shared(),
-            LockMode::Exclusive => file.try_lock(),
-        };
-        match attempt {
-            Ok(()) => return Ok(FileLease(file)),
-            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+        match round(&file, mode)? {
+            Round::Acquired => return Ok(FileLease(file)),
+            Round::Held if std::time::Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(std::fs::TryLockError::WouldBlock) => return Err(LockError::Busy),
-            Err(std::fs::TryLockError::Error(_)) => return Err(LockError::Io),
+            Round::Held => return Err(LockError::Busy),
         }
     }
 }
