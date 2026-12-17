@@ -20,10 +20,11 @@ impl LocalFixture {
     /// A registered account at an unreachable CA: any transaction that needs
     /// the network fails at discovery.
     async fn create() -> Self {
-        Self::with_ca("https://127.0.0.1:1").await
+        Self::with_ca("https://127.0.0.1:1", 1).await
     }
 
-    async fn with_ca(base: &str) -> Self {
+    /// `budget` is both the request and the operation timeout, in seconds.
+    async fn with_ca(base: &str, budget: u64) -> Self {
         use aster_acme::storage::account::{AccountKeyStore, AccountStore};
 
         let temp = tempfile::tempdir().unwrap();
@@ -47,9 +48,9 @@ impl LocalFixture {
             poll_interval: None,
             yes: false,
 
-            operation_timeout: Some(1),
+            operation_timeout: Some(budget),
             http: crate::common::args::HttpArgs {
-                request_timeout: Some(1),
+                request_timeout: Some(budget),
                 ..crate::common::args::HttpArgs::default()
             },
             local: crate::common::args::LocalArgs {

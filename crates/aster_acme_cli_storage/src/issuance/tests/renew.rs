@@ -439,17 +439,6 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
     use aster_acme_core::revocation::RevocationState;
     let fixture = fixture().await;
     let in_use = completed_generation(&fixture).await;
-    assert!(
-        fixture
-            .store
-            .renew(
-                &in_use.name,
-                &renewal("stale", true, None),
-                &fixture.account
-            )
-            .await
-            .is_err()
-    );
     let session = fixture
         .store
         .open(&in_use.name, &in_use.operation_id)
@@ -849,5 +838,37 @@ async fn a_recreated_account_fails_renewal_and_its_preview_before_the_certificat
             .unwrap()
             .len(),
         1
+    );
+}
+
+// expected_in_use must name the live selection: a real generation that is no
+// longer in_use is stale, not missing.
+#[tokio::test]
+async fn renewal_from_a_superseded_in_use_generation_is_stale() {
+    let fixture = fixture().await;
+    let first = completed_generation(&fixture).await;
+    let session = fixture
+        .store
+        .renew_now(&first.name, &fixture.account)
+        .await
+        .unwrap();
+    complete(&fixture, session.as_ref()).await;
+    drop(session);
+    let error = fixture
+        .store
+        .renew(
+            &first.name,
+            &renewal(&first.operation_id, true, None),
+            &fixture.account,
+        )
+        .await
+        .err()
+        .expect("the superseded generation is no longer in_use");
+    assert!(
+        matches!(
+            error,
+            IssueError::Store(CertStoreError::Stale(StaleState::InUse))
+        ),
+        "{error}"
     );
 }

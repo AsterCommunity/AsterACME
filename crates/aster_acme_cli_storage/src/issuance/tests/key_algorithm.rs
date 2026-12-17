@@ -179,17 +179,36 @@ async fn explicit_key_change_refuses_stale_in_use_and_unfinished_renewals_before
             .key_algorithm,
         KeyAlgorithm::EcdsaP256
     );
-    // A stale in_use selection is rejected regardless of the algorithm request.
+    // A selection that is not the live in_use one is stale regardless of the
+    // algorithm request, even when it names a real generation.
+    let child = fixture
+        .store
+        .query(IssueQuery::default())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|generation| generation.record.operation_id != first.operation_id)
+        .unwrap()
+        .record
+        .operation_id;
+    let error = fixture
+        .store
+        .renew(
+            &first.name,
+            &renewal(&child, false, Some(KeyAlgorithm::EcdsaP521)),
+            &fixture.account,
+        )
+        .await
+        .err()
+        .unwrap();
     assert!(
-        fixture
-            .store
-            .renew(
-                &first.name,
-                &renewal("stale", false, Some(KeyAlgorithm::EcdsaP521)),
-                &fixture.account
-            )
-            .await
-            .is_err()
+        matches!(
+            error,
+            IssueError::Store(aster_acme::storage::issuance::CertStoreError::Stale(
+                aster_acme::storage::issuance::StaleState::InUse
+            ))
+        ),
+        "{error}"
     );
     // Same algorithm as the unfinished child resumes it instead of starting a new one.
     let RenewalPreparation::Ready(resumed) = fixture

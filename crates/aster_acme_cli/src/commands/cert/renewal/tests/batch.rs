@@ -177,7 +177,9 @@ fn mixed_batch_renders_every_status_without_treating_failure_or_action_as_succes
 #[tokio::test]
 async fn cancellation_stops_in_flight_work_and_marks_remaining_items_unattempted() {
     let (ca, server) = unresponsive_ca().await;
-    let fixture = LocalFixture::with_ca(&ca).await;
+    // A budget far longer than the test: only cancellation can end the
+    // transaction in time, so ignoring the token fails the outer timeout.
+    let fixture = LocalFixture::with_ca(&ca, 120).await;
     fixture.seed("a-blocked", true).await;
     fixture.seed("b-later", true).await;
     let token = CancellationToken::new();
@@ -188,16 +190,18 @@ async fn cancellation_stops_in_flight_work_and_marks_remaining_items_unattempted
     };
     let mut records = fixture.store.query(IssueQuery::default()).await.unwrap();
     records.sort_by(|left, right| left.record.name.as_str().cmp(right.record.name.as_str()));
+    let cancelled_at = std::sync::OnceLock::new();
     let cancel = async {
         tokio::time::sleep(Duration::from_millis(200)).await;
+        cancelled_at.set(std::time::Instant::now()).unwrap();
         token.cancel();
     };
-    // The request budget is one second; cancellation must win well before it.
-    let (report, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+    let (report, ()) = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::join!(run_batch(&host, batch, records), cancel)
     })
     .await
-    .expect("a cancelled batch must return");
+    .expect("cancellation must end the in-flight transaction");
+    assert!(cancelled_at.get().unwrap().elapsed() < Duration::from_secs(5));
     server.abort();
     assert!(matches!(report.entries[0].result, RenewalResult::Cancelled));
     assert!(matches!(

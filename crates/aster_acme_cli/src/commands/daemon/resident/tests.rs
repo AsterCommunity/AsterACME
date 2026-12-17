@@ -44,7 +44,10 @@ fn run_once_args(data_dir: &std::path::Path) -> RunOnceArgs {
 // Real maintenance cycles over a real data directory: an unreadable
 // certificate definition fails the first cycle, the operator repairs it during
 // the wait, the second cycle succeeds, and cancellation during the next wait
-// ends the loop.
+// ends the loop. Each step has a 2.5 s margin around cycles that take
+// milliseconds. A paused clock would order them exactly, but tokio's
+// test-util feature would have to be enabled workspace-wide (dependency
+// features are root-owned), which puts it in production builds.
 #[tokio::test]
 async fn resident_loop_runs_serially_recovers_after_a_failed_cycle_and_stops_after_cancellation() {
     let temp = tempfile::tempdir().unwrap();
@@ -57,9 +60,9 @@ async fn resident_loop_runs_serially_recovers_after_a_failed_cycle_and_stops_aft
     let cli = CommandContext::new(true);
     let cancellation = CancellationToken::new();
     let operator = async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(2500)).await;
         std::fs::remove_dir_all(&slot).unwrap();
-        tokio::time::sleep(Duration::from_millis(1000)).await;
+        tokio::time::sleep(Duration::from_millis(5000)).await;
         cancellation.cancel();
     };
     let (statistics, ()) = tokio::time::timeout(Duration::from_secs(30), async {
@@ -68,7 +71,7 @@ async fn resident_loop_runs_serially_recovers_after_a_failed_cycle_and_stops_aft
                 &args,
                 &settings,
                 &store,
-                Duration::from_secs(1),
+                Duration::from_secs(5),
                 &cli,
                 &cancellation
             ),
