@@ -104,7 +104,63 @@ async fn the_newest_issued_versions_stay_and_in_use_is_one_of_them() {
     }
 }
 
-// A resumed or re-selected older version is still the one in use.
+#[tokio::test]
+async fn keeping_more_versions_than_exist_deletes_nothing() {
+    let fixture = fixture().await;
+    let versions = issued(&fixture, 2).await;
+    for keep in [2, 3, usize::MAX] {
+        let removal = cleanup(&fixture, keep).await;
+        assert_eq!(removal.generations(), 0, "keep {keep}");
+        assert!(removal.retained().is_empty());
+        removal.remove().await.unwrap();
+        let mut all = ids(&versions);
+        all.sort_unstable();
+        assert_eq!(saved_ids(&fixture).await, all);
+    }
+}
+
+#[tokio::test]
+async fn without_an_in_use_version_every_retention_count_is_refused() {
+    let fixture = fixture().await;
+    let versions = issued(&fixture, 2).await;
+    fixture
+        .store
+        .prepare_removal(
+            &versions[1].name,
+            RemovalScope::Operation(versions[1].operation_id.clone()),
+        )
+        .await
+        .unwrap()
+        .remove()
+        .await
+        .unwrap();
+    for keep in [1, 5] {
+        let refused = fixture
+            .store
+            .prepare_removal(
+                &versions[0].name,
+                RemovalScope::History {
+                    keep: NonZeroUsize::new(keep).unwrap(),
+                },
+            )
+            .await
+            .err();
+        assert!(
+            matches!(
+                refused,
+                Some(IssueError::Store(CertStoreError::NotFound {
+                    entry: StoreEntry::InUse,
+                    ..
+                }))
+            ),
+            "keep {keep}: {refused:?}"
+        );
+    }
+    assert_eq!(saved_ids(&fixture).await, ids(&versions[..1]));
+}
+
+// A resumed or re-selected older version is still the one in use: it takes one
+// place, and the others go to the newest of the rest.
 #[tokio::test]
 async fn in_use_stays_even_when_other_issued_versions_are_newer() {
     let fixture = fixture().await;
@@ -125,8 +181,18 @@ async fn in_use_stays_even_when_other_issued_versions_are_newer() {
     rewrite(&fixture, &versions[2]);
     publication::NATIVE.remove(&slot.join("in_use")).unwrap();
     publication::NATIVE.publish(&slot, &versions[2]).unwrap();
-    let removal = cleanup(&fixture, 2).await;
-    assert_eq!(ids(removal.records()), [&versions[0].operation_id]);
+    for (keep, expected) in [
+        (3, vec![]),
+        (2, vec![&versions[0].operation_id]),
+        (
+            1,
+            vec![&versions[1].operation_id, &versions[0].operation_id],
+        ),
+    ] {
+        let removal = cleanup(&fixture, keep).await;
+        assert_eq!(ids(removal.records()), expected, "keep {keep}");
+        assert!(!removal.removes_in_use());
+    }
 }
 
 #[tokio::test]
@@ -301,6 +367,62 @@ async fn an_interrupted_cleanup_blocks_nothing_and_the_next_one_finishes_it() {
             assert!(!removed.exists());
             assert_eq!(saved_ids(&fixture).await.len(), 2);
         }
+    }
+}
+
+/// Interrupt a history cleanup of the older versions: the oldest one's key
+/// cannot be deleted. Returns what is left of it.
+async fn interrupted(fixture: &Fixture, oldest: &IssueRecord) -> PathBuf {
+    let slot = fixture.store.slot(&oldest.name);
+    let removal = cleanup(fixture, 1).await;
+    let key = slot.join(oldest.generation_name()).join("private-key.pk8");
+    fs::remove_file(&key).unwrap();
+    fs::create_dir(&key).unwrap();
+    removal.remove().await.unwrap_err();
+    slot.join(".removed").join(oldest.generation_name())
+}
+
+// Deleting the leftovers comes before anything else of `--all` changes, so a
+// failure there leaves a certificate the same command removes completely.
+#[tokio::test]
+async fn removing_everything_can_run_again_after_it_failed_on_a_leftover() {
+    let fixture = fixture().await;
+    let versions = issued(&fixture, 2).await;
+    let slot = fixture.store.slot(&versions[0].name);
+    let left = interrupted(&fixture, &versions[0]).await;
+    let remove_all = || async {
+        fixture
+            .store
+            .prepare_removal(&versions[0].name, RemovalScope::All)
+            .await
+            .unwrap()
+            .remove()
+            .await
+    };
+    assert!(remove_all().await.is_err());
+    assert!(left.exists());
+    assert!(!slot.join(".removing").exists());
+    assert_eq!(saved_ids(&fixture).await, ids(&versions[1..]));
+    fs::remove_dir(left.join("private-key.pk8")).unwrap();
+    remove_all().await.unwrap();
+    assert!(!slot.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn removed_versions_are_as_private_as_generations() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fixture = fixture().await;
+    let versions = issued(&fixture, 2).await;
+    let slot = fixture.store.slot(&versions[0].name);
+    let left = interrupted(&fixture, &versions[0]).await;
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    for path in [
+        slot.join(versions[1].generation_name()),
+        slot.join(".removed"),
+        left,
+    ] {
+        assert_eq!(mode(&path), 0o700, "{}", path.display());
     }
 }
 

@@ -271,6 +271,12 @@ impl CertificateRemoval {
             if self.records.is_empty() && self.effect != CatalogEffect::RemoveCatalog {
                 return Ok(());
             }
+            if self.effect == CatalogEffect::RemoveCatalog {
+                // An interrupted history cleanup may still hold private keys.
+                // They go first, while a failure leaves everything else as it
+                // was and the same removal can simply run again.
+                history::finish(&self.slot)?;
+            }
             let marker = self.slot.join(".removing");
             fs::create_dir(&marker).map_err(|_| {
                 io_error(
@@ -318,10 +324,6 @@ impl CertificateRemoval {
                 })?;
             }
             remove_generations(&self.slot, &self.records)?;
-            if self.effect == CatalogEffect::RemoveCatalog {
-                // An interrupted history cleanup may still hold private keys.
-                history::finish(&self.slot)?;
-            }
             sync_directory(data, &self.slot)?;
             fs::remove_dir(&marker).map_err(|_| {
                 io_error(
