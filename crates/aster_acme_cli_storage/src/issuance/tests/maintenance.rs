@@ -2,9 +2,11 @@
 mod ari;
 mod renew_due;
 mod renewal_retry;
+use crate::issuance::CliIssueStore;
 use crate::issuance::tests::{Fixture, fixture, leaf_for, request};
-use crate::issuance::{CliIssueStore, RenewalPreparation};
+use crate::issuance::tests::{renewal, run_maintenance};
 use aster_acme::storage::account::AccountStore;
+use aster_acme::storage::issuance::RenewalPreparation;
 use aster_acme::{
     issuance::{CertificateName, IssueError, IssueRecord},
     maintenance::{self, Options, Outcome, Report},
@@ -30,7 +32,7 @@ fn options() -> Options {
     }
 }
 async fn cycle(f: &Fixture) -> Report {
-    maintenance::run_once(
+    run_maintenance(
         &f.store,
         &HttpPool::default(),
         &options(),
@@ -44,7 +46,7 @@ async fn completed(f: &Fixture, name: &str) -> IssueRecord {
     let mut req = request();
     req.name = CertificateName::new(name).unwrap();
     let session = f.store.create(&req, &f.account).await.unwrap();
-    let mut record = session.record().await.unwrap();
+    let mut record = session.generation().await.unwrap().record;
     let generation = f.store.slot(&record.name).join(record.generation_name());
     let chain = leaf_for(&generation, &record.identifiers);
     record.phase = IssuancePhase::Completed;
@@ -52,7 +54,7 @@ async fn completed(f: &Fixture, name: &str) -> IssueRecord {
 }
 async fn save(f: &Fixture, record: &IssueRecord) {
     f.store
-        .open_observation(&record.name, &record.operation_id)
+        .observe(&record.name, &record.operation_id)
         .await
         .unwrap()
         .save(record)
@@ -61,12 +63,26 @@ async fn save(f: &Fixture, record: &IssueRecord) {
 }
 async fn read(f: &Fixture, record: &IssueRecord) -> IssueRecord {
     f.store
-        .open_observation(&record.name, &record.operation_id)
+        .observe(&record.name, &record.operation_id)
         .await
         .unwrap()
-        .record()
+        .generation()
         .await
         .unwrap()
+        .record
+}
+fn in_use(record: IssueRecord) -> aster_acme::issuance::Generation {
+    aster_acme::issuance::Generation {
+        record,
+        selection: aster_acme::issuance::Selection::InUse,
+        deployments: 0,
+    }
+}
+fn historical(record: IssueRecord) -> aster_acme::issuance::Generation {
+    aster_acme::issuance::Generation {
+        selection: aster_acme::issuance::Selection::Historical,
+        ..in_use(record)
+    }
 }
 async fn directory(f: &Fixture, ari: bool) {
     Mock::given(method("GET")).and(path("/directory")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({

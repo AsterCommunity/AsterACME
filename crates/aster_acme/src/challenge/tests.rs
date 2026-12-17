@@ -97,16 +97,20 @@ fn response_identity_allows_status_and_unknown_extensions_but_never_retargets_ma
 
 #[test]
 fn retained_snapshots_filter_temporary_wrong_method_and_duplicate_material() {
-    use crate::issuance::{IssueRecord, RenewalPredecessor, ValidationRequirement};
-    let persistent=ValidationRequirement::DnsPersist01 { record:crate::challenge::dns_persist::DnsPersistRecord {
+    use crate::challenge::ChallengeMaterial;
+    use crate::issuance::{IssueRecord, RenewalPredecessor};
+    let persistent=ChallengeMaterial::DnsPersist01(crate::challenge::dns_persist::DnsPersistRecord {
         name:crate::identifier::DnsName::new("_validation-persist.example.com").unwrap(),
         value:"ca.example; accounturi=https://ca.example/hash/sha-256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
-    }};
-    let temporary = ValidationRequirement::Http01 {
-        url: "http://example.com/path".into(),
-        path: "/path".into(),
-        content: "token.thumb".into(),
-    };
+    });
+    let temporary = ChallengeMaterial::Http01(
+        crate::challenge::http01::Http01Response::derive(
+            &crate::identifier::Identifier::new("example.com").unwrap(),
+            &crate::challenge::ChallengeToken::new("long-enough-opaque-challenge-token").unwrap(),
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        )
+        .unwrap(),
+    );
     let mut record:IssueRecord=serde_json::from_value(json!({
         "key_algorithm":"ecdsa-p256","challenge":"dns-persist-01","solver_config":{},"solver_id":"dns_persist","operation_id":"a".repeat(43),"name":"web",
         "created_at":"2026-11-14T00:00:00Z","account_name":"default","account_id":"stable","account_thumbprint":"key",
@@ -122,12 +126,12 @@ fn retained_snapshots_filter_temporary_wrong_method_and_duplicate_material() {
     record.challenge = ChallengeKind::Http01;
     assert_eq!(
         record.retained_validation_requirements(),
-        Vec::<ValidationRequirement>::new()
+        Vec::<ChallengeMaterial>::new()
     );
     record.challenge = ChallengeKind::Dns01;
     assert_eq!(
         record.retained_validation_requirements(),
-        Vec::<ValidationRequirement>::new()
+        Vec::<ChallengeMaterial>::new()
     );
 }
 

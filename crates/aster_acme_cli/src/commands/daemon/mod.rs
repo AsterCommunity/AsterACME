@@ -2,6 +2,7 @@
 use crate::config::LimitOverrides;
 use crate::{
     commands::cert::execute::RunInput,
+    commands::cert::renewal::{BatchMode, BatchRun, Host, run_batch},
     common::{
         args::{HttpArgs, LocalArgs},
         context::{CliSettings, CommandContext, http_options},
@@ -12,6 +13,7 @@ use crate::{
     },
 };
 use aster_acme::maintenance::{self, Observer, Options, Outcome, Report};
+use aster_acme::renewal::refresh::RefreshStatus;
 use aster_acme_cli_storage::issuance::CliIssueStore;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -187,15 +189,22 @@ impl maintenance::AutomaticTasks for CliAutomaticTasks<'_> {
 
     async fn renew(
         &self,
-        candidates: Vec<aster_acme::issuance::IssueRecord>,
+        candidates: Vec<aster_acme::issuance::Generation>,
         cancellation: &CancellationToken,
     ) -> Self::Renewals {
-        crate::commands::cert::renewal::execute_automatic(
-            self.settings.clone(),
-            self.store,
-            self.run,
-            self.cli,
-            cancellation,
+        // Method eligibility is checked before the transaction, which still
+        // revalidates under the certificate lease.
+        run_batch(
+            &Host {
+                settings: &self.settings,
+                store: self.store,
+                run: self.run,
+                cli: self.cli,
+            },
+            BatchRun {
+                mode: BatchMode::Automatic,
+                cancellation,
+            },
             candidates,
         )
         .await
@@ -203,7 +212,7 @@ impl maintenance::AutomaticTasks for CliAutomaticTasks<'_> {
 
     async fn deploy(
         &self,
-        candidates: Vec<aster_acme::issuance::IssueRecord>,
+        candidates: Vec<aster_acme::issuance::Generation>,
         cancellation: &CancellationToken,
     ) -> Self::Deployments {
         crate::commands::cert::deployment::automatic::retry_due(
@@ -220,12 +229,12 @@ impl maintenance::AutomaticTasks for CliAutomaticTasks<'_> {
 pub(crate) fn exit_status(report: &DaemonReport) -> ExitStatus {
     if report.ari.cancelled || report.renewals.was_cancelled() || report.deployment_cancelled {
         ExitStatus::Cancelled
-    } else if report
-        .ari
-        .entries
-        .iter()
-        .any(|entry| matches!(entry.outcome, Outcome::Failed(_) | Outcome::RetryScheduled))
-        || report.renewals.has_failures()
+    } else if report.ari.entries.iter().any(|entry| {
+        matches!(
+            entry.outcome,
+            Outcome::Failed(_) | Outcome::Refresh(RefreshStatus::RetryScheduled)
+        )
+    }) || report.renewals.has_failures()
         || report
             .deployment_retries
             .iter()

@@ -11,14 +11,14 @@ impl ChallengeSolver for ReceiptRecovery {
     fn kind(&self) -> aster_acme::challenge::ChallengeKind {
         aster_acme::challenge::ChallengeKind::Dns01
     }
-    fn requires_receipt(&self) -> bool {
-        true
+    fn dns_publication(&self) -> Option<&dyn DnsPublication> {
+        Some(self)
     }
     async fn ready(
         &self,
         publications: &[ChallengePublication],
         _: &ExecutionContext,
-    ) -> Result<ReadyResult, IssueError> {
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
         let receipts = publications
             .iter()
             .map(|publication| PublicationReceiptUpdate {
@@ -30,26 +30,38 @@ impl ChallengeSolver for ReceiptRecovery {
                 },
             })
             .collect();
-        Ok(ReadyResult {
-            ready: true,
+        Ok(PublicationReport {
+            outcome: ReadyOutcome::Ready,
             receipts,
             retry_at: Some(time::OffsetDateTime::now_utc() + time::Duration::minutes(1)),
-            ..ReadyResult::default()
         })
     }
     async fn cleanup(
         &self,
         publications: &[ChallengePublication],
         _: &ExecutionContext,
-    ) -> Result<SolverCleanupResult, IssueError> {
+    ) -> Result<CleanupOutcome, IssueError> {
         self.cleanup_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(SolverCleanupResult {
+        Ok(CleanupOutcome {
             completed: publications
                 .iter()
                 .map(|publication| publication.publication_id.clone())
                 .collect(),
-            ..SolverCleanupResult::default()
+            failure: None,
+            retry_at: None,
         })
+    }
+}
+
+// Routes are already saved by the fixture; only the receipt policy matters here.
+#[async_trait]
+impl DnsPublication for ReceiptRecovery {
+    async fn prepare(
+        &self,
+        _: &[ChallengePublication],
+        _: &ExecutionContext,
+    ) -> Result<Vec<aster_acme::solver::PublicationPlanUpdate>, IssueError> {
+        Ok(Vec::new())
     }
 }
 
@@ -63,7 +75,7 @@ async fn recovered_receipt_retry_checkpoint_blocks_provider_cleanup() {
         panic!("issuance did not complete");
     };
     let session = fixture.session.as_ref().unwrap();
-    let mut saved = session.record().await.unwrap();
+    let mut saved = session.generation().await.unwrap().record;
     let auth = &mut saved.authorizations[0];
     auth.cleanup_pending = true;
     auth.publication_receipt = None;
@@ -78,7 +90,7 @@ async fn recovered_receipt_retry_checkpoint_blocks_provider_cleanup() {
     assert!(matches!(result, Err(IssueError::DnsRetryAt(_))));
     assert_eq!(cleanup_calls.load(Ordering::SeqCst), 0);
     assert!(
-        session.record().await.unwrap().authorizations[0]
+        session.generation().await.unwrap().record.authorizations[0]
             .publication_receipt
             .is_some()
     );
@@ -91,9 +103,9 @@ struct FailSave<'a> {
 }
 
 #[async_trait]
-impl aster_acme::storage::issuance::IssueSession for FailSave<'_> {
-    async fn record(&self) -> Result<aster_acme::issuance::IssueRecord, IssueError> {
-        self.inner.record().await
+impl aster_acme::storage::issuance::ObservationSession for FailSave<'_> {
+    async fn generation(&self) -> Result<aster_acme::issuance::Generation, IssueError> {
+        self.inner.generation().await
     }
     async fn save(&self, record: &aster_acme::issuance::IssueRecord) -> Result<(), IssueError> {
         let reached = record.authorizations.iter().any(|auth| {
@@ -110,6 +122,10 @@ impl aster_acme::storage::issuance::IssueSession for FailSave<'_> {
         }
         self.inner.save(record).await
     }
+}
+
+#[async_trait]
+impl aster_acme::storage::issuance::IssueSession for FailSave<'_> {
     async fn certificate_key(&self) -> Result<Vec<u8>, IssueError> {
         self.inner.certificate_key().await
     }
@@ -174,13 +190,13 @@ async fn rate_limit_backoff_is_saved_and_resume_cannot_reinvoke_before_it() {
     dns.rate_limited.store(true, Ordering::SeqCst);
     let solver = solver(dns.clone());
     assert!(run(&mut fixture, &solver, &controls()).await.is_err());
-    let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let saved = fixture.saved().await;
     assert!(saved.authorizations[0].publication_retry_at.is_some());
     fixture.reopen().await;
     assert!(run(&mut fixture, &solver, &controls()).await.is_err());
     assert_eq!(dns.present_calls.load(Ordering::SeqCst), 1);
     assert_eq!(dns.writes.load(Ordering::SeqCst), 0);
-    let mut saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let mut saved = fixture.saved().await;
     saved.authorizations[0].publication_retry_at =
         Some(time::OffsetDateTime::now_utc() - time::Duration::seconds(1));
     fixture

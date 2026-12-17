@@ -6,9 +6,9 @@
 
 托管证书是稳定的本地管理身份，独立于主域名和 CA order。每次新的 cert issue 创建新托管证书；默认名称为首个规范化域名（必要时截短显示前缀）加八位小写十六进制随机后缀。自动分配遇到 NameAlreadyExists 会换随机串重试，最多十六次；权限、损坏、锁失败等其他错误直接返回。显式 -n/--name 已存在时拒绝，不静默追加。
 
-cert.toml 保存稳定的域名集合、账户名称/ID、CA directory、验证实现和 in_use。每个 operation 是一次签发版本，拥有自己的订单观察、固定密钥/CSR 与产物。IssueStore::create 原子声明新身份；IssueStore::renew 只为已有定义准备新版本，不接收新的域名/账户配置，也不会发起 CA 请求。调用方再使用 IssueService 推进该版本。cert renew 和由外部调度器触发的 `daemon run-once` 已提供。
+cert.toml 保存稳定的域名集合、账户名称/ID、CA directory、验证实现和 in_use。每个 operation 是一次签发版本，拥有自己的订单观察、固定密钥/CSR 与产物。IssueStore::create 原子声明新身份；IssueStore::renew 只为已有定义准备新版本，不接收新的域名/账户配置，也不会发起 CA 请求。调用方再使用 `Workflow::run` 推进该版本。cert renew 和由外部调度器触发的 `daemon run-once` 已提供。
 
-每份托管证书只有一个 in_use；成功提交新版本后才切换，失败保留旧 in_use。只有 in_use 的续期计划可作为活跃任务；历史日期只是过去的观察。is_in_use 从本地选择读取，不写入版本 journal。预发布operation journal保持version=1，字段改为准确的新订单意图和授权发布要求，并从RenewalPlan获取证书到期时间；旧字段布局不提供兼容读取或自动迁移。
+每份托管证书只有一个 in_use；成功提交新版本后才切换，失败保留旧 in_use。只有 in_use 的续期计划可作为活跃任务；历史日期只是过去的观察。是否 in_use 由存储按本地选择投影为 `Generation.selection`，不写入版本 journal。预发布operation journal保持version=1，字段改为准确的新订单意图和授权发布要求，并从RenewalPlan获取证书到期时间；旧字段布局不提供兼容读取或自动迁移。
 
 cert list 默认每份托管证书一行，优先当前版本；没有 in_use 时仅显示未完成/历史库存摘要，不激活旧版本。cert list --history 展开全部版本。cert show NAME 默认当前版本，尚无 in_use 时允许查看唯一未完成申请；不会默认选择历史证书。cert show NAME --history 引导选择具体版本，脚本使用 --operation 精确定位。列表和选择器显示最多三个 SAN 域名，更多的用 +N 提示；详情/JSON 保留完整域名。列表区分 ORDER STATUS 和 CERT EXPIRES，避免将订单期限当作证书到期时间。
 
@@ -24,7 +24,7 @@ cert list 默认每份托管证书一行，优先当前版本；没有 in_use �
 
 `RenewalPlan` 保存在每个版本的 `operation.toml` 内，包含证书标识、notBefore/notAfter、renew_at、来源 ari/fallback、建议窗口、说明 URL、最近查询及下次查询时间、失败标记。它不包含私钥。`cert issue` 完成后在产物路径下显示 Next renewal 和来源；`cert list` 的 NEXT RENEWAL 列与 `cert show` 使用相同计划。吊销后显示 disabled，未确认时显示 suspended，不把旧计划当成下一次续期。`cert list/show` 默认离线；`cert show --verify` 成功查询订单后刷新到期的 ARI 观察，未到期不额外查询。
 
-`RenewalService::refresh` 接受 `dyn IssueSession` 和调用方的 `ExecutionContext`。这提供嵌入式调度入口，不启动全局任务。CLI退出后不会自行唤醒；`maintenance::run_cycle`按持久化`next_check_at`刷新ARI，并统一查询到期续期和已配置部署重试候选。宿主注入续期事务和部署执行器，库控制阶段顺序、候选查询及取消边界；cert renew按发现的renewalInfo支持情况选择是否提交newOrder.replaces。
+`RefreshCycle::refresh` 接受 `dyn ObservationSession` 和调用方的 `ExecutionContext`，是唯一的 ARI 刷新入口。这提供嵌入式调度入口，不启动全局任务。CLI退出后不会自行唤醒；`maintenance::run_cycle`按持久化`next_check_at`刷新ARI，并统一查询到期续期和已配置部署重试候选。宿主注入续期事务和部署执行器，库控制阶段顺序、候选查询及取消边界；cert renew按发现的renewalInfo支持情况选择是否提交newOrder.replaces。
 
 ## 单次维护周期
 
@@ -34,11 +34,11 @@ aster-acme daemon run-once --data-dir /srv/aster-acme --json
 aster-acme daemon run-once --request-timeout 30 --operation-timeout 600 --poll-interval 5 --max-polls 30
 ```
 
-ARI刷新只扫描当前 in_use、已完成、未吊销、未过期且有ARI标识且`next_check_at`已到期的证书；这一阶段不需要账户密钥。随后自动续期独立筛选当前 in_use、已完成、未吊销且`renew_at`已到期的证书，不要求该轮先完成ARI刷新。两个阶段分别调用各自期限，不注册账户、不创建订单直到续期事务通过准入检查。最后重新查询当前证书及部署绑定，对到期的已知部署失败执行重试；续期成功仍通过既有自动部署/reload hook立即部署。
+ARI刷新只扫描当前 in_use、已完成、未吊销、未过期且有ARI标识且`next_check_at`已到期的证书；这一阶段不需要账户密钥。随后自动续期按与准入相同的规则（`renewal_due`，传入该证书的全部世代）筛选：当前 in_use、已完成、未吊销且退避已过，`renew_at` 已到期或存在可恢复的未完成续期；被结果未知的上次续期或 CA Retry-After 阻塞的证书不选，不要求该轮先完成ARI刷新。续期在判断是否到期之前先校验定义、in_use 选择与账户，账户同名重建等不一致即使未到期也失败。两个阶段分别调用各自期限，不注册账户、不创建订单直到续期事务通过准入检查。最后重新查询当前证书及部署绑定，对到期的已知部署失败执行重试；续期成功仍通过既有自动部署/reload hook立即部署。
 
-可嵌入入口`aster_acme::maintenance::run_cycle`协调ARI、续期与部署重试阶段；ARI资格判断、目录缓存与发现、延期重查和更新归`renewal::refresh::RefreshCycle`，实际GET及持久化复用`RenewalService`的同一实现。续期退避与部署重试准入属于库策略；租约及持锁快照重验由`IssueStore`实现，文件适配器用跨进程锁执行。ARI使用类型化`IssueQuery::ari_due_at`筛选，每项调用`IssueStore::open_observation`获取与前台执行共用的证书锁，锁内重验选用世代、到期与吊销状态。正常元数据会话不加载固定key/CSR，执行会话`open`仍做原有材料验证；Windows视图恢复仍遵循存储契约。查询快照过期则跳过，重叠进程不会基于旧快照重复更新。锁失败记录为该项失败，不跳过为成功。单证书 refresh 或本地 record 读取失败记录该项 Failed 并继续后续证书；refresh 失败后持锁读回也失败时保留两个错误，并把最新续期/查询时间标为未知，不用库存旧快照冒充最新状态。
+可嵌入入口`aster_acme::maintenance::run_cycle`协调ARI、续期与部署重试阶段；ARI资格判断、目录缓存与发现、延期重查和更新归`renewal::refresh::RefreshCycle`，实际GET及持久化由同一个`RefreshCycle`实现，签发完成时的续期计划也走这条路径。续期退避与部署重试准入属于库策略；租约及持锁快照重验由`IssueStore`实现，文件适配器用跨进程锁执行。ARI使用类型化`IssueQuery::ari_due_at`筛选，每项调用`IssueStore::observe`获取与前台执行共用的证书锁，锁内重验选用世代、到期与吊销状态。正常元数据会话不加载固定key/CSR，执行会话`open`仍做原有材料验证；Windows视图恢复仍遵循存储契约。查询快照过期则跳过，重叠进程不会基于旧快照重复更新。锁失败记录为该项失败，不跳过为成功。单证书 refresh 或本地 record 读取失败记录该项 Failed 并继续后续证书；refresh 失败后持锁读回也失败时保留两个错误，并把最新续期/查询时间标为未知，不用库存旧快照冒充最新状态。
 
-同一轮共用HTTP池，每个CA成功发现的directory复用一次。发现失败或无 `renewalInfo` 时保留原续期计划，将下一次发现延后六小时，避免频繁cron请求；这不冒充一次成功ARI GET，`last_checked_at`保持不变。实际ARI查询复用 `RenewalService` 的持久化意图、窗口、Retry-After和重试策略。缺少/非法Retry-After仍可应用有效窗口，结果为 `retry scheduled`。全部时间写回对应版本的现有计划，不增加独立任务状态文件。查询前保存一次重试意图；失败或响应没有新信息时不重复写journal，只有计划变化才保存响应结果。成功路径直接返回已保存记录，失败路径仍在锁内重读以报告真实持久化状态。
+同一轮共用HTTP池，每个CA成功发现的directory复用一次。发现失败或无 `renewalInfo` 时保留原续期计划，将下一次发现延后六小时，避免频繁cron请求；这不冒充一次成功ARI GET，`last_checked_at`保持不变。实际ARI查询复用 `RefreshCycle` 的持久化意图、窗口、Retry-After和重试策略。缺少/非法Retry-After仍可应用有效窗口，结果为 `retry scheduled`。全部时间写回对应版本的现有计划，不增加独立任务状态文件。查询前保存一次重试意图；失败或响应没有新信息时不重复写journal，只有计划变化才保存响应结果。成功路径直接返回已保存记录，失败路径仍在锁内重读以报告真实持久化状态。
 
 参数覆盖config.toml的`[config].request_timeout`（单请求，默认30秒）、`operation_timeout`（每张证书每个ARI/续期阶段，默认600秒）、`poll_interval`（默认5秒）和`max_polls`（默认30轮）；缺省配置回退默认，不设置整批超时。预算包含发现、锁等待和查询，但不强行丢弃已开始的存储IO；存储租约等待自身有界，超时/取消后必须等写入完成才释放租约。单项失败继续其他证书；Ctrl-C停止后续项，保留已完成和本项持久化结果。人类表格或一次JSON报告携带ARI和续期结果。成功/空库存/跳过人工验证退出0，查询失败或续期失败退出1，用户取消退出130。
 
@@ -150,9 +150,9 @@ renew 只接受托管名称（位置 NAME / -n 互斥），缺省在终端选择
 
 ## 批量续期
 
-`cert renew --all` 按托管名称排序顺序执行，每份托管证书只处理选用的 in_use 版本，历史版本不单独调度。--all 与位置 NAME / --name 互斥，--now、--yes、HTTP 参数和 --operation-timeout 保持单次含义；operation-timeout 是每项执行预算，不是整个批次预算。
+`cert renew --all` 按托管名称排序顺序执行，每份托管证书只处理选用的 in_use 版本，历史版本不单独调度。--all 与位置 NAME / --name 互斥，--now、--yes、HTTP 参数和 --operation-timeout 保持单次含义；operation-timeout 是每项执行预算，不是整个批次预算。开场提示 "Renewing N certificates; M not due." 来自与执行相同的检查：按事务相同方式离线解析本地账户，再由该证书的续期快照（`CliIssueStore::renewal_snapshot`，不取租约、不写入）给出 renew 的判定；会失败的证书计为 "K cannot be renewed (see results)"，快照读不出的证书连同错误列为 "NAME cannot be read: ..."。到期查询、续期、退避检查点、`cert show` 与 `cert list` 都从同一个快照判定；处在 catalog 提交后崩溃窗口里的 in_use 下载按恢复前的只读检查视为已完成；视图已切换但 catalog 尚未提交时，按租约恢复后的视图判定，与运行结果一致。
 
-批量复用单份证书的事务执行入口、账户→证书锁序、到期检查、未完成恢复、ARI/replaces 和产物校验，不另写签发逻辑。一项失败继续后续项；无 in_use 的托管证书标记 skipped，不隐式完成初次申请。目录损坏等无法安全枚举的库存错误在批次开始前整体报错。
+批量复用单份证书的事务执行入口、账户→证书锁序、到期检查、未完成恢复、ARI/replaces 和产物校验，不另写签发逻辑。一项失败继续后续项；无 in_use 的托管证书标记 skipped，不隐式完成初次申请。读不出的证书各自计为一项 failed，不影响其他证书；只有 certs 目录本身无法枚举时才在批次开始前整体报错。历史读不出或留有 .removing 的证书无法写入退避检查点，每次运行都会报告一次，直到修复。
 
 批量不弹逐项确认问题。手动 DNS 首次新材料始终先返回 action_required 并保存 TXT；已有材料则调用正常 DNS 检查（除非明确），不会因为 --all 自动假设已发布。逐项 action_required 不阻塞后续证书，也不计为完成。仍可用 `cert renew NAME` 或带完整 operation ID 的 issue --resume 继续。
 
@@ -167,7 +167,7 @@ renew 只接受托管名称（位置 NAME / -n 互斥），缺省在终端选择
 
 ### 自动续期准入
 
-daemon 只对当前 `in_use`、已完成、未过期、续期时间已到且吊销状态为 `NotRequested` 的证书执行自动续期。验证实现白名单是 `webroot`、`standalone`、`tls_alpn`、`dns_provider` 和 `dns_persist`；`dns_persist`只有与已签发前任快照完全相同的长期TXT才免确认，新增或改变的材料返回待办；`manual_dns`、`manual_http` 以及未知实现返回 `manual validation` 跳过，不创建续期世代。`dns_provider`沿用保存的Provider Profile引用，按发布回执与传播策略推进，不复制续期事务。
+daemon 只对 `renewal_due` 为真的证书执行自动续期：当前 `in_use`、已完成、未过期、吊销状态为 `NotRequested`、本地退避已过，且续期时间已到或存在可恢复的未完成续期；被 CA Retry-After 或结果未知的上次尝试阻塞时不选。验证实现白名单是 `webroot`、`standalone`、`tls_alpn`、`dns_provider` 和 `dns_persist`；`dns_persist`只有与已签发前任快照完全相同的长期TXT才免确认，新增或改变的材料返回待办；`manual_dns`、`manual_http` 以及未知实现返回 `manual validation` 跳过，不创建续期世代。`dns_provider`沿用保存的Provider Profile引用，按发布回执与传播策略推进，不复制续期事务。
 
 续期调用已有 `cert renew` 事务和签发后自动部署流程。账户锁、证书租约、`expected_in_use` 重验、固定 key/CSR、旧世代保护和部署 generation 检查全部复用；两个 daemon 或 daemon 与前台 renew 同时运行时，只有持锁成功的一方创建续期世代，另一方复用或报告锁竞争。
 

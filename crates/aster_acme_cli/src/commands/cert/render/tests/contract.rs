@@ -53,12 +53,25 @@ fn certificate_reports_match_pre_split_bytes_and_exit_statuses() {
     revoked.revocation =
         crate::commands::cert::render::tests::revocation_in(RevocationState::Confirmed);
     let mut reports = vec![
-        ("list", CertificateReport::List(vec![record.clone()])),
-        ("empty-list", CertificateReport::List(vec![])),
+        (
+            "list",
+            CertificateReport::List(crate::commands::cert::render::tests::listed(&[
+                crate::commands::cert::render::tests::in_use(&record),
+            ])),
+        ),
+        (
+            "empty-list",
+            CertificateReport::List(crate::commands::cert::report::Listing::default()),
+        ),
         (
             "show",
             CertificateReport::Show {
-                record: Box::new(record.clone()),
+                record: Box::new(
+                    crate::commands::cert::render::tests::inspected(&[
+                        crate::commands::cert::render::tests::in_use(&record),
+                    ])
+                    .remove(0),
+                ),
                 verified: false,
                 view: DetailView::InUse,
             },
@@ -66,7 +79,12 @@ fn certificate_reports_match_pre_split_bytes_and_exit_statuses() {
         (
             "verified-version",
             CertificateReport::Show {
-                record: Box::new(record.clone()),
+                record: Box::new(
+                    crate::commands::cert::render::tests::inspected(&[
+                        crate::commands::cert::render::tests::in_use(&record),
+                    ])
+                    .remove(0),
+                ),
                 verified: true,
                 view: DetailView::Version,
             },
@@ -90,10 +108,15 @@ fn certificate_reports_match_pre_split_bytes_and_exit_statuses() {
             CertificateReport::Result {
                 result: CertificateResult::Issuance(IssueOutcome::ActionRequired {
                     record: Box::new(record.clone()),
-                    records: vec![aster_acme::issuance::ValidationRequirement::Dns01 {
-                        name: "_acme-challenge.example.com".into(),
-                        value: "txt-value".into(),
-                    }],
+                    records: vec![aster_acme::challenge::ChallengeMaterial::Dns01(
+                        aster_acme::challenge::dns01::Dns01Record {
+                            record_name: aster_acme::identifier::DnsName::new(
+                                "_acme-challenge.example.com",
+                            )
+                            .unwrap(),
+                            txt_value: "txt-value".into(),
+                        },
+                    )],
                 }),
                 data_dir: "/data".into(),
             },

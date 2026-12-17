@@ -37,7 +37,7 @@ fn renewal_boundaries_keep_now_dns_and_uncertain_revocation_independent() {
             RevocationState::NotRequested,
             100,
             99,
-            false
+            RenewalTiming::Scheduled
         ),
         RenewalDecision::NotDue
     );
@@ -47,7 +47,7 @@ fn renewal_boundaries_keep_now_dns_and_uncertain_revocation_independent() {
             RevocationState::NotRequested,
             100,
             100,
-            false
+            RenewalTiming::Scheduled
         ),
         RenewalDecision::Start
     );
@@ -57,7 +57,7 @@ fn renewal_boundaries_keep_now_dns_and_uncertain_revocation_independent() {
             RevocationState::NotRequested,
             100,
             99,
-            true
+            RenewalTiming::Now
         ),
         RenewalDecision::Start
     );
@@ -67,12 +67,12 @@ fn renewal_boundaries_keep_now_dns_and_uncertain_revocation_independent() {
             RevocationState::NotRequested,
             100,
             99,
-            false
+            RenewalTiming::Scheduled
         ),
         RenewalDecision::Resume
     );
     for pending in [PendingRenewal::Absent, PendingRenewal::Exists] {
-        for now in [false, true] {
+        for now in [RenewalTiming::Scheduled, RenewalTiming::Now] {
             assert_eq!(
                 renewal_decision(pending, RevocationState::Pending, 0, 100, now),
                 RenewalDecision::RevocationUncertain
@@ -85,7 +85,7 @@ fn renewal_boundaries_keep_now_dns_and_uncertain_revocation_independent() {
             RevocationState::Confirmed,
             0,
             100,
-            false
+            RenewalTiming::Scheduled
         ),
         RenewalDecision::NotDue
     );
@@ -95,7 +95,7 @@ fn renewal_boundaries_keep_now_dns_and_uncertain_revocation_independent() {
             RevocationState::Confirmed,
             0,
             100,
-            true
+            RenewalTiming::Now
         ),
         RenewalDecision::Start
     );
@@ -114,7 +114,7 @@ fn renewal_retry_schedule_grows_then_caps_at_one_day() {
 #[test]
 fn uncertain_evidence_and_ca_deadlines_outrank_an_early_request() {
     use RetryEvidence::{Clear, Uncertain};
-    for now in [false, true] {
+    for now in [RenewalTiming::Scheduled, RenewalTiming::Now] {
         assert_eq!(
             retry_admission(Uncertain, None, None, 0, now),
             RetryAdmission::Uncertain
@@ -125,15 +125,15 @@ fn uncertain_evidence_and_ca_deadlines_outrank_an_early_request() {
         );
     }
     assert_eq!(
-        retry_admission(Clear, Some(1), None, 0, false),
+        retry_admission(Clear, Some(1), None, 0, RenewalTiming::Scheduled),
         RetryAdmission::LocalBackoff
     );
     assert_eq!(
-        retry_admission(Clear, Some(1), None, 0, true),
+        retry_admission(Clear, Some(1), None, 0, RenewalTiming::Now),
         RetryAdmission::Ready
     );
     assert_eq!(
-        retry_admission(Clear, Some(0), Some(0), 0, false),
+        retry_admission(Clear, Some(0), Some(0), 0, RenewalTiming::Scheduled),
         RetryAdmission::Ready
     );
 }

@@ -1,5 +1,6 @@
 //! Issuance authorization stage.
 
+use crate::challenge::ChallengeMaterial;
 use crate::issuance::ViolationKind;
 use crate::issuance::progress::IssueEvent;
 use crate::issuance::publication::{checkpoint, outstanding_publications};
@@ -8,10 +9,8 @@ use crate::issuance::service::{
     IssueService,
     response::{schedule, schedule_retry},
 };
-use crate::issuance::{
-    AuthorizationRecord, IssueError, IssueExecution, IssueRecord, ValidationRequirement,
-};
-use crate::solver::ChallengeSolver;
+use crate::issuance::{AuthorizationRecord, IssueError, IssueExecution, IssueRecord};
+use crate::solver::{ChallengeSolver, ReadyOutcome};
 use crate::storage::issuance::IssueSession;
 use crate::{
     challenge::PublicationAccountProof,
@@ -106,7 +105,7 @@ impl IssueService {
         record: &mut IssueRecord,
         solver: &dyn ChallengeSolver,
         execution: &IssueExecution,
-    ) -> Result<Option<Vec<ValidationRequirement>>, IssueError> {
+    ) -> Result<Option<Vec<ChallengeMaterial>>, IssueError> {
         record.phase = IssuancePhase::Authorizing;
         let urls = record
             .order
@@ -166,18 +165,17 @@ impl IssueService {
             crate::issuance::publication::prepare(session, record, solver, &execution.context)
                 .await?;
             let publications = outstanding_publications(record, &outstanding)?;
-            let result = solver.ready(&publications, &execution.context).await?;
-            if checkpoint(record, &result.receipts, result.retry_at)? {
+            let report = solver.ready(&publications, &execution.context).await?;
+            if checkpoint(record, solver, &report.receipts, report.retry_at)? {
                 session.save(record).await?;
             }
-            if let Some(error) = result.failure {
-                return Err(error);
-            }
-            if !result.ready {
-                return Ok(Some(outstanding));
+            match report.outcome {
+                ReadyOutcome::Ready => {}
+                ReadyOutcome::ActionRequired => return Ok(Some(outstanding)),
+                ReadyOutcome::Failed(error) => return Err(error),
             }
             let publications = outstanding_publications(record, &outstanding)?;
-            if solver.requires_receipt()
+            if solver.dns_publication().is_some()
                 && publications
                     .iter()
                     .any(|publication| publication.receipt.is_none())

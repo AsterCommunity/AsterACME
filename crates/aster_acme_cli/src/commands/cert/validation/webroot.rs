@@ -9,8 +9,11 @@ use crate::commands::cert::validation::{
 };
 use crate::common::output::MessageKind;
 use aster_acme::{
-    issuance::{PublicationError, ValidationRequirement},
-    solver::{ChallengePublication, CleanupResult, ExecutionContext, ReadyResult},
+    challenge::ChallengeMaterial,
+    issuance::PublicationError,
+    solver::{
+        ChallengePublication, CleanupOutcome, ExecutionContext, PublicationReport, ReadyOutcome,
+    },
 };
 use aster_acme_cli_storage::state_file;
 use async_trait::async_trait;
@@ -84,7 +87,7 @@ impl ChallengeSolver for Webroot {
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<ReadyResult, IssueError> {
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
         let root = self.root.clone();
         let operation = self.operation.clone();
         let requirements = publications
@@ -97,9 +100,9 @@ impl ChallengeSolver for Webroot {
             for requirement in &requirements {
                 execution.check().map_err(IssueError::from)?;
                 let (target, _, _) = paths(&root, &operation, requirement, true)?;
-                if let ValidationRequirement::Http01 { url, path, .. } = requirement {
-                    tracing::debug!(webroot = %root.display(), local_file = %target.display(), public_url = %url, "HTTP-01 server mapping: serve this local file at the public URL; HTTP port 80 must be reachable, permitted redirects may lead to HTTPS");
-                    tracing::debug!(request_path = %path, "Server setup: map /.well-known/acme-challenge/ to this webroot's matching directory; bypass authentication and application rewrites for this location");
+                if let ChallengeMaterial::Http01(response) = requirement {
+                    tracing::debug!(webroot = %root.display(), local_file = %target.display(), public_url = %response.url(), "HTTP-01 server mapping: serve this local file at the public URL; HTTP port 80 must be reachable, permitted redirects may lead to HTTPS");
+                    tracing::debug!(request_path = %response.path(), "Server setup: map /.well-known/acme-challenge/ to this webroot's matching directory; bypass authentication and application rewrites for this location");
                 }
                 let action = publish(&root, &operation, requirement)?;
                 progress.output.progress(MessageKind::Info, &action.message(&target));
@@ -108,16 +111,13 @@ impl ChallengeSolver for Webroot {
             Ok::<_, IssueError>(())
         })
         .await?;
-        Ok(ReadyResult {
-            ready: true,
-            ..ReadyResult::default()
-        })
+        Ok(PublicationReport::new(ReadyOutcome::Ready))
     }
     async fn cleanup(
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<CleanupResult, IssueError> {
+    ) -> Result<CleanupOutcome, IssueError> {
         let root = self.root.clone();
         let operation = self.operation.clone();
         let requirements = publications
@@ -147,7 +147,7 @@ impl ChallengeSolver for Webroot {
             MessageKind::Info,
             "HTTP challenge cleanup finished; preexisting or replaced user files were retained",
         );
-        Ok(CleanupResult {
+        Ok(CleanupOutcome {
             completed,
             failure: None,
             retry_at: None,
@@ -158,23 +158,21 @@ impl ChallengeSolver for Webroot {
 fn paths(
     root: &Path,
     operation: &str,
-    requirement: &ValidationRequirement,
+    requirement: &ChallengeMaterial,
     create: bool,
 ) -> Result<(PathBuf, PathBuf, String), IssueError> {
     if !aster_acme_cli_storage::issuance::valid_operation_id(operation) {
         return Err(failure(root, "invalid webroot publication identity"));
     }
-    let ValidationRequirement::Http01 { path, content, .. } = requirement else {
+    let ChallengeMaterial::Http01(response) = requirement else {
         return Err(IssueError::from(PublicationError::Material {
-            target: requirement.target().to_owned(),
+            target: requirement.target(),
             detail: "webroot received another validation method",
         }));
     };
-    let token = path
-        .strip_prefix("/.well-known/acme-challenge/")
-        .ok_or(failure(root, "invalid HTTP challenge path"))?;
-    aster_acme::challenge::ChallengeToken::new(token)?;
-    if token.len() > 255 || content.len() > 4096 || content.chars().any(char::is_control) {
+    let token = response.token.as_str();
+    // One path component; the token has no protocol length limit.
+    if token.len() > 255 {
         return Err(failure(
             root,
             "HTTP challenge file exceeds supported bounds",
@@ -196,7 +194,7 @@ fn paths(
     Ok((
         directory.join(token),
         directory.join(receipt),
-        content.clone(),
+        response.key_authorization.as_str().to_owned(),
     ))
 }
 
@@ -283,7 +281,7 @@ fn read(path: &Path) -> Result<Option<(File, Vec<u8>)>, IssueError> {
 fn publish(
     root: &Path,
     operation: &str,
-    requirement: &ValidationRequirement,
+    requirement: &ChallengeMaterial,
 ) -> Result<FileAction, IssueError> {
     anchored::publish(root, operation, requirement)
 }
@@ -291,7 +289,7 @@ fn publish(
 fn remove_owned(
     root: &Path,
     operation: &str,
-    requirement: &ValidationRequirement,
+    requirement: &ChallengeMaterial,
 ) -> Result<FileAction, IssueError> {
     anchored::remove(root, operation, requirement)
 }
@@ -312,7 +310,7 @@ fn pin_directories(root: &Path) -> Result<state_file::windows_guard::DirectoryGu
 fn publish(
     root: &Path,
     operation: &str,
-    requirement: &ValidationRequirement,
+    requirement: &ChallengeMaterial,
 ) -> Result<FileAction, IssueError> {
     let (target, receipt, content) = paths(root, operation, requirement, true)?;
     #[cfg(windows)]
@@ -392,7 +390,7 @@ fn publish(
 fn remove_owned(
     root: &Path,
     operation: &str,
-    requirement: &ValidationRequirement,
+    requirement: &ChallengeMaterial,
 ) -> Result<FileAction, IssueError> {
     let (target, receipt, content) = paths(root, operation, requirement, false)?;
     #[cfg(windows)]

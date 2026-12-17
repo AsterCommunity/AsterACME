@@ -82,7 +82,7 @@ async fn catalog_ignores_finder_files_at_both_levels_without_hiding_broken_gener
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     drop(session);
     let catalog = fixture.temp.path().join("certs");
     let generations = fixture.store.slot(&record.name);
@@ -96,13 +96,13 @@ async fn catalog_ignores_finder_files_at_both_levels_without_hiding_broken_gener
     }
     let records = fixture.store.query(IssueQuery::default()).await.unwrap();
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].operation_id, record.operation_id);
+    assert_eq!(records[0].record.operation_id, record.operation_id);
     let opened = fixture
         .store
         .open(&record.name, &record.operation_id)
         .await
         .unwrap();
-    assert_eq!(opened.record().await.unwrap().name, record.name);
+    assert_eq!(opened.generation().await.unwrap().record.name, record.name);
     drop(opened);
     let extra = generations.join("x".repeat(43));
     fs::create_dir(&extra).unwrap();
@@ -130,7 +130,7 @@ async fn catalog_ignores_unmanaged_links_but_rejects_managed_marker_links() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     drop(session);
     let target = fixture.temp.path().join("external-file");
     fs::write(&target, b"untouched").unwrap();

@@ -48,6 +48,8 @@ pub(super) fn choose(
                             } else {
                                 crate::commands::cert::render::request_status(
                                     record,
+                                    // Unfinished requests are never the `in_use` selection.
+                                    aster_acme::issuance::Selection::Historical,
                                     time::OffsetDateTime::now_utc(),
                                 )
                             },

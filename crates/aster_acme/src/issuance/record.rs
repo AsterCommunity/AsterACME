@@ -1,9 +1,9 @@
 //! Issuance record contracts.
 use crate::issuance::{
     AuthorizationRecord, CertificateName, IssueError, IssueRequest, PollWaitSource,
-    RenewalPredecessor, RenewalRetryState, RequestFailure, ValidationRequirement,
+    RenewalPredecessor, RenewalRetryState, RequestFailure,
 };
-use crate::{account::AccountRecord, identifier::Identifier};
+use crate::{account::AccountRecord, challenge::ChallengeMaterial, identifier::Identifier};
 use aster_acme_core::workflow::{IssuancePhase, SubmissionState};
 use aster_acme_protocol::{order::OrderObject, url::AcmeUrl};
 use serde::{Deserialize, Serialize};
@@ -16,13 +16,6 @@ pub struct IssueRecord {
     pub challenge: crate::challenge::ChallengeKind,
     /// Non-secret implementation configuration, interpreted only by the caller.
     pub solver_config: serde_json::Value,
-    /// Adapter-provided `in_use` selection snapshot; never persisted in the journal.
-    #[serde(skip)]
-    pub is_in_use: bool,
-    /// Adapter-provided deployment binding count; `None` means unavailable.
-    /// This local inventory snapshot is never persisted in the issuance journal.
-    #[serde(skip)]
-    pub deployment_count: Option<usize>,
     /// Previous `in_use` generation; retained across retries and restart.
     #[serde(default)]
     pub renewal_of: Option<RenewalPredecessor>,
@@ -164,8 +157,6 @@ impl IssueRecord {
         Ok(Self {
             challenge: request.challenge,
             solver_config: request.solver_config,
-            is_in_use: false,
-            deployment_count: None,
             renewal_of,
             solver_id: request.solver_id,
             operation_id,
@@ -231,22 +222,12 @@ impl IssueRecord {
         }
     }
 
-    /// Catalog commitment may precede the final journal phase write. This is
-    /// only a recovery candidate: the execution adapter must validate the saved
-    /// artifacts and finish publication before admitting another renewal.
-    pub(crate) fn publication_recovery_pending(&self) -> bool {
-        self.is_in_use
-            && self.phase == IssuancePhase::Downloading
-            && self.selected_chain.is_some()
-            && self.renewal.is_some()
-    }
-
     /// Long-lived publication carried forward from the confirmed generation.
     /// Current observations replace the same method-owned publication scope;
     /// unrefreshed scopes survive CA authorization reuse without history growth.
     #[must_use]
-    pub fn retained_validation_requirements(&self) -> Vec<ValidationRequirement> {
-        let retain = |requirement: &&ValidationRequirement| {
+    pub fn retained_validation_requirements(&self) -> Vec<ChallengeMaterial> {
+        let retain = |requirement: &&ChallengeMaterial| {
             requirement.kind() == self.challenge
                 && requirement.kind().publication_lifetime()
                     == crate::challenge::PublicationLifetime::Persistent

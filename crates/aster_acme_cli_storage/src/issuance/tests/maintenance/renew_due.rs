@@ -30,16 +30,18 @@ async fn cross_process_renewal_child() {
             .unwrap();
         assert_eq!(selected.len(), 1);
         assert_eq!(
-            selected[0].operation_id,
+            selected[0].record.operation_id,
             std::env::var("ASTER_ACME_RENEW_IN_USE").unwrap()
         );
     }
     let prep = store
-        .prepare_renewal(
+        .renew(
             &name,
-            &std::env::var("ASTER_ACME_RENEW_IN_USE").unwrap(),
-            true,
-            None,
+            &renewal(
+                &std::env::var("ASTER_ACME_RENEW_IN_USE").unwrap(),
+                true,
+                None,
+            ),
             &account,
         )
         .await
@@ -49,7 +51,7 @@ async fn cross_process_renewal_child() {
     };
     fs::write(
         root.join(std::env::var("ASTER_ACME_RENEW_RESULT").unwrap()),
-        session.record().await.unwrap().operation_id,
+        session.generation().await.unwrap().record.operation_id,
     )
     .unwrap();
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -110,17 +112,18 @@ async fn daemon_candidate_selection_and_foreground_renew_share_one_cross_process
         .iter()
         .filter(|record| {
             record
+                .record
                 .renewal_of
                 .as_ref()
                 .is_some_and(|previous| previous.operation_id == current.operation_id)
         })
         .collect::<Vec<_>>();
     assert_eq!(renewals.len(), 1);
-    assert_eq!(renewals[0].operation_id, identifiers[0]);
-    assert!(renewals[0].unfinished());
+    assert_eq!(renewals[0].record.operation_id, identifiers[0]);
+    assert!(renewals[0].record.unfinished());
     assert!(
         all.iter()
-            .any(|record| record.is_in_use && record.operation_id == current.operation_id)
+            .any(|record| record.in_use() && record.record.operation_id == current.operation_id)
     );
 }
 
@@ -150,11 +153,11 @@ async fn renewal_due_inventory_query_prunes_history_revocation_and_time_boundari
     assert_eq!(due.len(), 2);
     assert!(
         due.iter()
-            .any(|record| record.operation_id == first.operation_id)
+            .any(|record| record.record.operation_id == first.operation_id)
     );
     assert!(
         due.iter()
-            .any(|record| record.operation_id == eligible.operation_id)
+            .any(|record| record.record.operation_id == eligible.operation_id)
     );
     assert!(
         f.store
@@ -166,22 +169,29 @@ async fn renewal_due_inventory_query_prunes_history_revocation_and_time_boundari
             .unwrap()
             .is_empty()
     );
-    let session = f.store.renew(&first.name, &f.account).await.unwrap();
-    let mut current = session.record().await.unwrap();
+    let session = f.store.renew_now(&first.name, &f.account).await.unwrap();
+    let mut current = session.generation().await.unwrap().record;
     let generation = f.store.slot(&current.name).join(current.generation_name());
     let chain = leaf_for(&generation, &current.identifiers);
     current.phase = IssuancePhase::Completed;
-    let latest = session.complete(&current, chain.as_bytes()).await.unwrap();
-    assert!(latest.is_in_use);
+    session.complete(&current, chain.as_bytes()).await.unwrap();
+    assert!(session.generation().await.unwrap().in_use());
     drop(session);
-    let historical = read(&f, &first).await;
-    assert!(!historical.is_in_use);
+    let historical = f
+        .store
+        .observe(&first.name, &first.operation_id)
+        .await
+        .unwrap()
+        .generation()
+        .await
+        .unwrap();
+    assert!(!historical.in_use());
     assert!(
         !IssueQuery {
             renewal_due_at: Some(now),
             ..IssueQuery::default()
         }
-        .matches(&historical)
+        .matches(&historical, &[])
     );
     let due = f
         .store
@@ -192,5 +202,101 @@ async fn renewal_due_inventory_query_prunes_history_revocation_and_time_boundari
         .await
         .unwrap();
     assert_eq!(due.len(), 1);
-    assert_eq!(due[0].operation_id, eligible.operation_id);
+    assert_eq!(due[0].record.operation_id, eligible.operation_id);
+}
+
+// The scheduler reads the same generations as admission: an unfinished renewal
+// that can be resumed makes the certificate due before renew_at, and one whose
+// newOrder result is unknown keeps it out of the due list after renew_at.
+#[tokio::test]
+async fn due_query_follows_unfinished_renewals_like_admission() {
+    let f = fixture().await;
+    let current = completed(&f, "web").await;
+    let now = OffsetDateTime::now_utc();
+    assert!(read(&f, &current).await.renewal.unwrap().renew_at > now);
+    let due_query = || IssueQuery {
+        in_use: Some(true),
+        renewal_due_at: Some(now),
+        ..IssueQuery::default()
+    };
+    assert!(f.store.query(due_query()).await.unwrap().is_empty());
+    let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
+    let mut child = session.generation().await.unwrap().record;
+    drop(session);
+    let due = f.store.query(due_query()).await.unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].record.operation_id, current.operation_id);
+
+    let mut parent = read(&f, &current).await;
+    parent.renewal.as_mut().unwrap().renew_at = now;
+    save(&f, &parent).await;
+    child.new_order_intent_saved = true;
+    child.creation_failure = Some(aster_acme::issuance::RequestFailure {
+        status: 500,
+        problem: None,
+        retry_at: None,
+    });
+    f.store
+        .open(&child.name, &child.operation_id)
+        .await
+        .unwrap()
+        .save(&child)
+        .await
+        .unwrap();
+    assert!(f.store.query(due_query()).await.unwrap().is_empty());
+}
+
+// A due query reads every generation of each certificate. Its read budget is
+// per certificate, so retained history spread over many certificates does not
+// stop the scheduler, while an inventory-wide read keeps its global budget.
+#[cfg(unix)]
+#[tokio::test]
+async fn due_query_budget_is_per_certificate() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = fixture().await;
+    // 5 x 820 copies plus the five current generations: just over the global 4096.
+    for name in ["a", "b", "c", "d", "e"] {
+        let current = completed(&f, name).await;
+        let slot = f.store.slot(&current.name);
+        // Historical copies differ only in their operation ID; plain writes keep
+        // thousands of journals fast to create.
+        let journal =
+            fs::read_to_string(slot.join(current.generation_name()).join("operation.toml"))
+                .unwrap();
+        for _ in 0..820 {
+            let mut copy = current.clone();
+            copy.operation_id = crate::issuance::new_operation_id().unwrap();
+            let generation = slot.join(copy.generation_name());
+            fs::create_dir(&generation).unwrap();
+            fs::set_permissions(&generation, fs::Permissions::from_mode(0o700)).unwrap();
+            let file = generation.join("operation.toml");
+            fs::write(
+                &file,
+                journal.replace(&current.operation_id, &copy.operation_id),
+            )
+            .unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+    let now = OffsetDateTime::now_utc();
+    assert!(
+        f.store
+            .query(IssueQuery {
+                in_use: Some(true),
+                renewal_due_at: Some(now),
+                ..IssueQuery::default()
+            })
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        f.store.query(IssueQuery::default()).await,
+        Err(aster_acme::issuance::IssueError::Store(
+            aster_acme::storage::issuance::CertStoreError::Limit {
+                limit: aster_acme::storage::issuance::StoreLimit::Scan,
+                ..
+            }
+        ))
+    ));
 }

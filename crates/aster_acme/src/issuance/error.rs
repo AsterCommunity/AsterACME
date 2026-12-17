@@ -38,7 +38,7 @@ pub enum PublicationError {
     #[error("challenge material for {target} cannot be published: {detail}")]
     Material {
         /// Where the material is published: DNS record name, HTTP-01 URL or
-        /// TLS-ALPN-01 identifier ([`ValidationRequirement::target`](crate::issuance::ValidationRequirement::target)).
+        /// TLS-ALPN-01 identifier ([`ChallengeMaterial::target`](crate::challenge::ChallengeMaterial::target)).
         target: String,
         /// Sanitized description of the failed check.
         detail: &'static str,

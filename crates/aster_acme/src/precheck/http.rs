@@ -1,6 +1,6 @@
 //! Optional HTTP content checker; operator proxy policy and TLS verification apply.
 use crate::{
-    issuance::ValidationRequirement,
+    challenge::ChallengeMaterial,
     precheck::{Check, Failure},
     solver::ExecutionContext,
     transport::HttpPool,
@@ -20,21 +20,22 @@ impl<'a> Http<'a> {
 }
 #[async_trait]
 impl Check for Http<'_> {
-    type Input = ValidationRequirement;
+    type Input = ChallengeMaterial;
     type Output = bool;
     async fn observe(
         &self,
         input: &Self::Input,
         execution: &ExecutionContext,
     ) -> Result<bool, Failure> {
-        let ValidationRequirement::Http01 { url, content, .. } = input else {
+        let ChallengeMaterial::Http01(response) = input else {
             return Err(Failure::UnsupportedInput);
         };
-        let remaining = execution
-            .deadline
-            .saturating_duration_since(std::time::Instant::now());
         self.pool
-            .check_http_challenge(url, content.as_bytes(), remaining)
+            .check_http_challenge(
+                &response.url(),
+                response.key_authorization.as_str().as_bytes(),
+                execution.deadline,
+            )
             .await
             .map_err(|error| Failure::LookupFailed {
                 cause: crate::precheck::LookupCause::Http,
@@ -46,21 +47,24 @@ impl Check for Http<'_> {
 #[cfg(test)]
 mod tests {
     use crate::precheck::{Check, Failure, http::Http};
-    use crate::{issuance::ValidationRequirement, solver::ExecutionContext, transport::HttpPool};
+    use crate::{challenge::ChallengeMaterial, solver::ExecutionContext, transport::HttpPool};
     #[tokio::test]
     async fn wrong_method_is_reported_without_an_http_request() {
         let pool = HttpPool::default();
         let context = ExecutionContext {
             cancellation: tokio_util::sync::CancellationToken::new(),
-            deadline: std::time::Instant::now() + std::time::Duration::from_secs(1),
+            deadline: crate::solver::Deadline::At(
+                std::time::Instant::now() + std::time::Duration::from_secs(1),
+            ),
         };
         assert_eq!(
             Http::new(&pool)
                 .observe(
-                    &ValidationRequirement::Dns01 {
-                        name: "_acme-challenge.example.com".into(),
-                        value: "txt".into()
-                    },
+                    &ChallengeMaterial::Dns01(crate::challenge::dns01::Dns01Record {
+                        record_name: crate::identifier::DnsName::new("_acme-challenge.example.com")
+                            .unwrap(),
+                        txt_value: "txt".into()
+                    }),
                     &context
                 )
                 .await,
@@ -69,24 +73,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unreachable_challenge_url_is_an_http_lookup_failure() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
+    async fn an_http_transport_failure_is_an_http_lookup_failure() {
+        // An elapsed budget fails in the transport before any request is
+        // sent, so the mapping is checked without depending on a host port.
         let pool = HttpPool::default();
         let context = ExecutionContext {
             cancellation: tokio_util::sync::CancellationToken::new(),
-            deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
+            deadline: crate::solver::Deadline::At(std::time::Instant::now()),
         };
+        let material = crate::challenge::http01::Http01Response::derive(
+            &crate::identifier::Identifier::new("127.0.0.1").unwrap(),
+            &crate::challenge::ChallengeToken::new("AAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+            "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+        )
+        .unwrap();
         let result = Http::new(&pool)
-            .observe(
-                &ValidationRequirement::Http01 {
-                    url: format!("http://{address}/.well-known/acme-challenge/token"),
-                    path: "/.well-known/acme-challenge/token".into(),
-                    content: "token.thumbprint".into(),
-                },
-                &context,
-            )
+            .observe(&ChallengeMaterial::Http01(material), &context)
             .await;
         assert!(
             matches!(

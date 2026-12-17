@@ -42,7 +42,7 @@ async fn configuration_failure_details_are_retained_without_stopping_later_input
 fn context() -> ExecutionContext {
     ExecutionContext {
         cancellation: tokio_util::sync::CancellationToken::new(),
-        deadline: Instant::now() + Duration::from_secs(5),
+        deadline: crate::solver::Deadline::At(Instant::now() + Duration::from_secs(5)),
     }
 }
 #[tokio::test]
@@ -108,7 +108,7 @@ async fn cancellation_before_and_during_observation_and_overall_expiry_interrupt
     ctx.cancellation.cancel();
     assert!(matches!(running.await, Err(Error::Interrupted)));
     let ctx = ExecutionContext {
-        deadline: Instant::now() + Duration::from_millis(20),
+        deadline: crate::solver::Deadline::At(Instant::now() + Duration::from_millis(20)),
         ..context()
     };
     assert!(matches!(

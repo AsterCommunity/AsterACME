@@ -1,6 +1,7 @@
 //! Loopback CA drives the same ACME service with real manual/webroot CLI adapters.
 //! Finalization signs the persisted key; assertions verify no repeated newOrder on resume.
 use crate::commands::cert::validation::tests::*;
+use aster_acme::solver::{CleanupOutcome, PublicationReport, ReadyOutcome};
 use aster_acme::storage::account::{AccountKeyStore, AccountStore, KeyAccess};
 use aster_acme::storage::issuance::{IssueSession, IssueStore};
 use aster_acme::storage::query::IssueQuery;
@@ -8,7 +9,6 @@ use aster_acme::{
     account::AccountRecord,
     challenge::{ChallengeToken, tls_alpn01::TlsAlpn01Response},
     identifier::{DnsIdentifier, Identifier},
-    issuance::service::IssueService,
     issuance::{IssueExecution, IssueOutcome, IssueRequest},
     transport::{HttpPool, TransportOptions},
 };
@@ -63,6 +63,45 @@ fn fixture_solver_config(
     .unwrap()
 }
 
+/// Runs issuance through the public `Workflow` entry against the loopback CA.
+struct Issuance {
+    workflow: aster_acme::issuance::workflow::Workflow,
+    identity: aster_acme::issuance::IssueIdentity,
+}
+
+impl Issuance {
+    fn new(
+        client: &aster_acme::transport::AcmeClient,
+        identity: aster_acme::issuance::IssueIdentity,
+    ) -> Self {
+        let workflow = aster_acme::issuance::workflow::Workflow::new(
+            HttpPool::default(),
+            client.directory_url().clone(),
+            TransportOptions {
+                allow_loopback_http: true,
+                ..TransportOptions::default()
+            },
+        )
+        .unwrap();
+        Self { workflow, identity }
+    }
+
+    async fn run(
+        &self,
+        session: &mut dyn IssueSession,
+        solver: &dyn ChallengeSolver,
+        execution: &IssueExecution,
+    ) -> Result<IssueOutcome, IssueError> {
+        let identity = aster_acme::issuance::IssueIdentity {
+            account: self.identity.account.clone(),
+            signer: self.identity.signer.clone(),
+        };
+        self.workflow
+            .run(identity, session, solver, execution, None)
+            .await
+    }
+}
+
 struct Fixture {
     implementation: ValidationMethod,
     identifier: Identifier,
@@ -72,7 +111,7 @@ struct Fixture {
     server: MockServer,
     store: CliIssueStore,
     account: AccountRecord,
-    service: IssueService,
+    service: Issuance,
     session: Option<Box<dyn IssueSession>>,
     publication_fault: Arc<AtomicUsize>,
     generation: Arc<Mutex<PathBuf>>,
@@ -80,6 +119,17 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// The open session's saved journal.
+    async fn saved(&self) -> aster_acme::issuance::IssueRecord {
+        self.session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record
+    }
+
     async fn new(implementation: ValidationMethod) -> Self {
         Self::for_identifier(
             implementation,
@@ -129,14 +179,13 @@ impl Fixture {
             )
             .await
             .unwrap();
-        let service = IssueService::new(
-            Arc::new(client),
+        let service = Issuance::new(
+            &client,
             aster_acme::issuance::IssueIdentity {
                 account: account.clone(),
                 signer,
             },
-        )
-        .unwrap();
+        );
         let store = CliIssueStore::new(temp.path().into());
         let root = temp.path().join("www");
         std::fs::create_dir(&root).unwrap();
@@ -153,7 +202,7 @@ impl Fixture {
             solver_config,
         };
         let session = store.create(&request, &account).await.unwrap();
-        let record = session.record().await.unwrap();
+        let record = session.generation().await.unwrap().record;
         let generation = Arc::new(Mutex::new(
             temp.path().join("certs/web").join(record.generation_name()),
         ));
@@ -365,7 +414,14 @@ impl Fixture {
     }
 
     async fn run(&mut self, yes: bool) -> Result<IssueOutcome, IssueError> {
-        let record = self.session.as_ref().unwrap().record().await.unwrap();
+        let record = self
+            .session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record;
         let solver = adapter(&record, false, yes, progress()).unwrap();
         self.service
             .run(
@@ -374,7 +430,9 @@ impl Fixture {
                 &IssueExecution {
                     max_polls: 30,
                     context: ExecutionContext {
-                        deadline: Instant::now() + Duration::from_secs(10),
+                        deadline: aster_acme::solver::Deadline::At(
+                            Instant::now() + Duration::from_secs(10),
+                        ),
                         ..execution()
                     },
 
@@ -385,7 +443,14 @@ impl Fixture {
     }
 
     async fn reopen(&mut self) {
-        let record = self.session.as_ref().unwrap().record().await.unwrap();
+        let record = self
+            .session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record;
         drop(self.session.take());
         self.session = Some(
             self.store
@@ -396,12 +461,21 @@ impl Fixture {
     }
 
     async fn publish_then_cancel(&mut self) {
-        let initial = self.session.as_ref().unwrap().record().await.unwrap();
+        let initial = self
+            .session
+            .as_ref()
+            .unwrap()
+            .generation()
+            .await
+            .unwrap()
+            .record;
         let solver = CancelAfterPublication(adapter(&initial, false, false, progress()).unwrap());
         let controls = IssueExecution {
             max_polls: 30,
             context: ExecutionContext {
-                deadline: Instant::now() + Duration::from_secs(10),
+                deadline: aster_acme::solver::Deadline::At(
+                    Instant::now() + Duration::from_secs(10),
+                ),
                 ..execution()
             },
             poll_interval: Duration::from_millis(1),
@@ -476,7 +550,7 @@ impl ChallengeSolver for CancelAfterPublication {
         &self,
         requirements: &[aster_acme::solver::ChallengePublication],
         context: &ExecutionContext,
-    ) -> Result<aster_acme::solver::ReadyResult, IssueError> {
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
         let ready = self.0.ready(requirements, context).await?;
         context.cancellation.cancel();
         Ok(ready)

@@ -30,9 +30,10 @@ async fn run_to_completion(f: &mut Fixture, workflow: Workflow) -> IssueRecord {
     let solver = Solver(AtomicUsize::new(0), true);
     let identity = f.identity();
     let mut context = execution();
-    context.context.deadline = Instant::now() + Duration::from_secs(30);
+    context.context.deadline =
+        crate::solver::Deadline::At(Instant::now() + Duration::from_secs(30));
     let outcome = workflow
-        .run(identity, &mut f.session, &solver, &context)
+        .run(identity, &mut f.session, &solver, &context, None)
         .await
         .unwrap();
     let IssueOutcome::Completed { record, .. } = outcome else {
@@ -161,6 +162,7 @@ async fn an_ambiguous_preference_falls_back_and_a_one_time_name_fails_closed() {
             &mut f.session,
             &Solver::default(),
             &execution(),
+            None,
         )
         .await;
     let Err(error) = result else {
@@ -279,10 +281,11 @@ async fn an_unmatched_one_time_selection_fails_closed_before_interactive_fallbac
     });
     let solver = Solver(AtomicUsize::new(0), true);
     let mut context = execution();
-    context.context.deadline = Instant::now() + Duration::from_secs(30);
+    context.context.deadline =
+        crate::solver::Deadline::At(Instant::now() + Duration::from_secs(30));
     let error = f
         .workflow_with_selector(selector.clone())
-        .run(f.identity(), &mut f.session, &solver, &context)
+        .run(f.identity(), &mut f.session, &solver, &context, None)
         .await
         .err()
         .expect("issuance must fail with ChainUnavailable");
@@ -480,10 +483,11 @@ async fn selector_abandon_cancels_resumably_after_the_certificate_was_issued() {
     });
     let solver = Solver(AtomicUsize::new(0), true);
     let mut context = execution();
-    context.context.deadline = Instant::now() + Duration::from_secs(30);
+    context.context.deadline =
+        crate::solver::Deadline::At(Instant::now() + Duration::from_secs(30));
     let error = f
         .workflow_with_selector(selector)
-        .run(f.identity(), &mut f.session, &solver, &context)
+        .run(f.identity(), &mut f.session, &solver, &context, None)
         .await
         .err()
         .expect("abandoned issuance must fail cancelled");
@@ -508,10 +512,11 @@ async fn an_out_of_range_selection_is_a_selector_contract_violation() {
     });
     let solver = Solver(AtomicUsize::new(0), true);
     let mut context = execution();
-    context.context.deadline = Instant::now() + Duration::from_secs(30);
+    context.context.deadline =
+        crate::solver::Deadline::At(Instant::now() + Duration::from_secs(30));
     let error = f
         .workflow_with_selector(selector)
-        .run(f.identity(), &mut f.session, &solver, &context)
+        .run(f.identity(), &mut f.session, &solver, &context, None)
         .await
         .err()
         .expect("an unknown candidate must not be published");
@@ -606,10 +611,11 @@ async fn completion_failure_leaves_the_issued_order_resumable() {
     f.session.3.store(true, Ordering::SeqCst);
     let solver = Solver(AtomicUsize::new(0), true);
     let mut context = execution();
-    context.context.deadline = Instant::now() + Duration::from_secs(30);
+    context.context.deadline =
+        crate::solver::Deadline::At(Instant::now() + Duration::from_secs(30));
     let error = f
         .workflow()
-        .run(f.identity(), &mut f.session, &solver, &context)
+        .run(f.identity(), &mut f.session, &solver, &context, None)
         .await
         .err()
         .unwrap();
@@ -617,7 +623,7 @@ async fn completion_failure_leaves_the_issued_order_resumable() {
         error,
         IssueError::InvalidInput("injected completion failure")
     ));
-    let saved = f.session.record().await.unwrap();
+    let saved = f.session.generation().await.unwrap().record;
     assert_eq!(
         saved.phase,
         aster_acme_core::workflow::IssuancePhase::Downloading

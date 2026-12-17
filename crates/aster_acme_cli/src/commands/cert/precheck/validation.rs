@@ -6,7 +6,10 @@ use aster_acme::precheck::{Runner, http::Http};
 use aster_acme::{
     challenge::ChallengeKind,
     issuance::IssueError,
-    solver::{ChallengePublication, ChallengeSolver, CleanupResult, ReadyResult, RestoreResult},
+    solver::{
+        ChallengePublication, ChallengeSolver, CleanupOutcome, DnsPublication, PublicationReport,
+        ReadyOutcome,
+    },
 };
 use aster_acme::{solver::ExecutionContext, transport::HttpPool};
 use async_trait::async_trait;
@@ -26,27 +29,20 @@ impl ChallengeSolver for Checked {
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<RestoreResult, IssueError> {
+    ) -> Result<PublicationReport<Result<(), IssueError>>, IssueError> {
         self.inner.restore(publications, execution).await
     }
     async fn shutdown(&self) {
         self.inner.shutdown().await;
     }
-    fn requires_receipt(&self) -> bool {
-        self.inner.requires_receipt()
-    }
-    async fn prepare(
-        &self,
-        publications: &[ChallengePublication],
-        execution: &ExecutionContext,
-    ) -> Result<Vec<aster_acme::solver::PublicationPlanUpdate>, IssueError> {
-        self.inner.prepare(publications, execution).await
+    fn dns_publication(&self) -> Option<&dyn DnsPublication> {
+        self.inner.dns_publication()
     }
     async fn ready(
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<ReadyResult, IssueError> {
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
         self.inner.ready(publications, execution).await
     }
     async fn wait_ready(
@@ -62,7 +58,8 @@ impl ChallengeSolver for Checked {
             .collect::<Vec<_>>();
         match self.kind() {
             ChallengeKind::Dns01 | ChallengeKind::DnsPersist01 => {
-                if !self.requires_receipt() {
+                // A DNS provider confirms propagation itself in `wait_ready`.
+                if self.dns_publication().is_none() {
                     crate::commands::cert::precheck::dns::run(
                         &requirements,
                         execution,
@@ -111,7 +108,7 @@ impl ChallengeSolver for Checked {
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<CleanupResult, IssueError> {
+    ) -> Result<CleanupOutcome, IssueError> {
         self.inner.cleanup(publications, execution).await
     }
 }

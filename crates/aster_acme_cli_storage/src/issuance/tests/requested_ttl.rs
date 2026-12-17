@@ -14,7 +14,7 @@ fn released_authorizations(ttl: &str) -> String {
 async fn released_journal(ttl: &str) -> (crate::issuance::tests::Fixture, std::path::PathBuf) {
     let f = fixture().await;
     let session = f.store.create(&request(), &f.account).await.unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     drop(session);
     let path = f
         .temp

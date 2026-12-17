@@ -7,6 +7,7 @@ use crate::commands::cert::deployment::configuration::{
 use crate::commands::cert::deployment::publication::run_one;
 use crate::commands::cert::deployment::*;
 use crate::commands::cert::progress::Progress;
+use crate::commands::cert::test_support::RenewNow as _;
 use crate::common::error::CliResult;
 use aster_acme::storage::issuance::IssueStore as _;
 use aster_acme::storage::query::{IssueQuery, IssueView};
@@ -38,7 +39,7 @@ struct Fixture {
     progress: Progress,
 }
 
-async fn managed_candidates(store: &CliIssueStore) -> Vec<aster_acme::issuance::IssueRecord> {
+async fn managed_candidates(store: &CliIssueStore) -> Vec<aster_acme::issuance::Generation> {
     store
         .query(IssueQuery {
             view: IssueView::Managed,
@@ -60,6 +61,7 @@ impl Fixture {
             .await
             .unwrap()
             .remove(0)
+            .record
             .generation_name()
     }
     async fn new() -> Self {
@@ -100,7 +102,10 @@ impl Fixture {
             issuance::IssueRequest,
         };
         let session = if renewal {
-            self.store.renew(&self.name, &self.account).await.unwrap()
+            self.store
+                .renew_now(&self.name, &self.account)
+                .await
+                .unwrap()
         } else {
             self.store
                 .create(
@@ -122,7 +127,7 @@ impl Fixture {
                 .await
                 .unwrap()
         };
-        let mut record = session.record().await.unwrap();
+        let mut record = session.generation().await.unwrap().record;
         let path = self
             .temp
             .path()
@@ -201,6 +206,7 @@ impl Fixture {
             .await
             .unwrap()
             .remove(0)
+            .record
             .generation_name();
         after_issuance(
             store,
@@ -208,7 +214,9 @@ impl Fixture {
             &generation,
             &aster_acme::solver::ExecutionContext {
                 cancellation: tokio_util::sync::CancellationToken::new(),
-                deadline: std::time::Instant::now() + Duration::from_secs(30),
+                deadline: aster_acme::solver::Deadline::At(
+                    std::time::Instant::now() + Duration::from_secs(30),
+                ),
             },
             &crate::common::session::OutputSession::new(true),
         )
@@ -235,6 +243,14 @@ fn as_definition(binding: DeploymentBinding) -> DeploymentDefinition {
         reload_command: binding.reload_command,
         timeout_seconds: binding.timeout_seconds,
         max_retries: binding.max_retries,
+    }
+}
+
+/// Manual deployment's execution: cancellable, without a time budget.
+pub(in crate::commands::cert::deployment) fn unbounded() -> aster_acme::solver::ExecutionContext {
+    aster_acme::solver::ExecutionContext {
+        cancellation: tokio_util::sync::CancellationToken::new(),
+        deadline: aster_acme::solver::Deadline::Unbounded,
     }
 }
 

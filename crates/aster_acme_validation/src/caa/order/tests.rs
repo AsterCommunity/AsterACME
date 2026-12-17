@@ -48,7 +48,7 @@ async fn directory_identity_is_required_and_request_inputs_reach_the_evaluator()
     };
     let execution = ExecutionContext {
         cancellation: tokio_util::sync::CancellationToken::new(),
-        deadline: Instant::now() + Duration::from_secs(5),
+        deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(5)),
     };
     let mut saved = record();
     let report = checker.check(&directory, &saved, &execution).await.unwrap();
@@ -134,7 +134,7 @@ async fn each_challenge_type_matches_its_rfc_8657_method_label() {
     directory.meta.caa_identities = vec!["ca.example".into()];
     let execution = ExecutionContext {
         cancellation: tokio_util::sync::CancellationToken::new(),
-        deadline: Instant::now() + Duration::from_secs(5),
+        deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(5)),
     };
     for (challenge, label) in [
         (ChallengeKind::Http01, "http-01"),

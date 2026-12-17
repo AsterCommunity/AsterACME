@@ -10,8 +10,11 @@ use crate::commands::cert::validation::{
 };
 use crate::common::output::MessageKind;
 use aster_acme::{
-    issuance::{ListenerFailure, ListenerKind, PublicationError, ValidationRequirement},
-    solver::{ChallengePublication, CleanupResult, ExecutionContext, ReadyResult, RestoreResult},
+    challenge::ChallengeMaterial,
+    issuance::{ListenerFailure, ListenerKind, PublicationError},
+    solver::{
+        ChallengePublication, CleanupOutcome, ExecutionContext, PublicationReport, ReadyOutcome,
+    },
 };
 use async_trait::async_trait;
 use rcgen::{
@@ -50,7 +53,7 @@ impl TlsAlpn {
 
     async fn publish(
         &self,
-        requirements: &[ValidationRequirement],
+        requirements: &[ChallengeMaterial],
         execution: &ExecutionContext,
     ) -> Result<(), IssueError> {
         execution.check().map_err(IssueError::from)?;
@@ -129,36 +132,33 @@ impl ChallengeSolver for TlsAlpn {
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<ReadyResult, IssueError> {
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
         let requirements = publications
             .iter()
             .map(|publication| publication.requirement.clone())
             .collect::<Vec<_>>();
         self.publish(&requirements, execution).await?;
-        Ok(ReadyResult {
-            ready: true,
-            ..ReadyResult::default()
-        })
+        Ok(PublicationReport::new(ReadyOutcome::Ready))
     }
     async fn restore(
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<RestoreResult, IssueError> {
+    ) -> Result<PublicationReport<Result<(), IssueError>>, IssueError> {
         let requirements = publications
             .iter()
             .map(|publication| publication.requirement.clone())
             .collect::<Vec<_>>();
         self.publish(&requirements, execution).await?;
-        Ok(RestoreResult::default())
+        Ok(PublicationReport::new(Ok(())))
     }
     async fn cleanup(
         &self,
         publications: &[ChallengePublication],
         _: &ExecutionContext,
-    ) -> Result<CleanupResult, IssueError> {
+    ) -> Result<CleanupOutcome, IssueError> {
         self.shutdown().await;
-        Ok(CleanupResult {
+        Ok(CleanupOutcome {
             completed: publications
                 .iter()
                 .map(|publication| publication.publication_id.clone())
@@ -207,7 +207,7 @@ impl SniResolver {
     /// Validate and construct every new entry before changing the active table.
     /// Repeated publication keeps keys stable; conflicting digests never replace
     /// an active challenge and new SANs become visible to later handshakes.
-    fn publish(&self, requirements: &[ValidationRequirement]) -> Result<(), IssueError> {
+    fn publish(&self, requirements: &[ChallengeMaterial]) -> Result<(), IssueError> {
         let desired = validated_requirements(requirements)?;
         let mut entries = self
             .certificates
@@ -272,7 +272,7 @@ impl rustls::server::ResolvesServerCert for SniResolver {
 }
 
 fn validated_requirements(
-    requirements: &[ValidationRequirement],
+    requirements: &[ChallengeMaterial],
 ) -> Result<BTreeMap<String, ([u8; 32], aster_acme::identifier::Identifier)>, IssueError> {
     if requirements.is_empty() {
         return Err(IssueError::SolverContract(
@@ -281,26 +281,23 @@ fn validated_requirements(
     }
     if let Some(excess) = requirements.get(100) {
         return Err(IssueError::from(PublicationError::Material {
-            target: excess.target().to_owned(),
+            target: excess.target(),
             detail: "TLS-ALPN publishes at most 100 identifiers at once",
         }));
     }
     let mut result = BTreeMap::new();
     for requirement in requirements {
-        let ValidationRequirement::TlsAlpn01 {
-            identifier: value,
-            digest,
-        } = requirement
-        else {
+        let ChallengeMaterial::TlsAlpn01(response) = requirement else {
             return Err(IssueError::from(PublicationError::Material {
-                target: requirement.target().to_owned(),
+                target: requirement.target(),
                 detail: "TLS-ALPN received another validation method",
             }));
         };
-        let identifier = aster_acme::identifier::Identifier::new(value)?;
+        let (identifier, digest) = (response.identifier.clone(), &response.authorization_digest);
+        let value = identifier.value();
         if identifier.is_wildcard() {
             return Err(IssueError::from(PublicationError::Material {
-                target: value.clone(),
+                target: value,
                 detail: "TLS-ALPN does not support wildcard identifiers",
             }));
         }
@@ -312,7 +309,7 @@ fn validated_requirements(
         };
         if result.insert(sni, (*digest, identifier)).is_some() {
             return Err(IssueError::from(PublicationError::Material {
-                target: value.clone(),
+                target: value,
                 detail: "duplicate TLS-ALPN identifier",
             }));
         }

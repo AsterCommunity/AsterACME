@@ -20,7 +20,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let execution = ExecutionContext {
         cancellation: tokio_util::sync::CancellationToken::new(),
-        deadline: Instant::now() + Duration::from_secs(30),
+        deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(30)),
     };
     let report = Runner::default().run(&check, &names, &execution).await?;
     // Interpret/report the evidence as needed. Neither NoMatch nor DNS failure

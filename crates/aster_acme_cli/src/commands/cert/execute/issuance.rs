@@ -234,12 +234,7 @@ pub(super) async fn select_saved_issue(
                 selection::CertificateLabel::Standard,
                 &cli.output,
             )?;
-            Some(selection::choose(
-                records,
-                &name,
-                args.operation.as_deref(),
-                &cli.output,
-            )?)
+            Some(selection::choose(records, &name, args.operation.as_deref(), &cli.output)?.record)
         }
         None => {
             if args.name.is_some() {
@@ -259,6 +254,7 @@ pub(super) async fn select_saved_issue(
                     })
                     .await?
                     .into_iter()
+                    .map(|generation| generation.record)
                     .collect();
                 crate::commands::cert::similar::choose(
                     candidates,
@@ -353,7 +349,7 @@ pub(super) async fn prepare_session(
             );
             let session = store.open(&record.name, &record.operation_id).await?;
             if let Some(chain_override) = chain_override {
-                let mut current = session.record().await?;
+                let mut current = session.generation().await?.record;
                 if !matches!(
                     current.phase,
                     aster_acme_core::workflow::IssuancePhase::Completed

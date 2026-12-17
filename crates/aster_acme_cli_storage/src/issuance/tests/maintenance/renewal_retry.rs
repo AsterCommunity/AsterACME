@@ -15,7 +15,7 @@ async fn cross_process_renewal_retry_child() {
     match std::env::var("ASTER_ACME_RETRY_ROLE").as_deref() {
         Ok("daemon") => {
             let RenewalPreparation::Ready(session) = store
-                .prepare_renewal(&name, &in_use, false, None, &account)
+                .renew(&name, &renewal(&in_use, false, None), &account)
                 .await
                 .unwrap()
             else {
@@ -48,7 +48,7 @@ async fn cross_process_renewal_retry_child() {
             assert_eq!(candidate.len(), 1);
             fs::write(root.join("retry-foreground-snapshot"), "due").unwrap();
             let result = store
-                .prepare_renewal(&name, &in_use, false, None, &account)
+                .renew(&name, &renewal(&in_use, false, None), &account)
                 .await
                 .unwrap();
             assert!(matches!(result, RenewalPreparation::NotDue(_)));
@@ -149,13 +149,17 @@ async fn renewal_failure_backoff_persists_on_predecessor_and_admin_now_only_bypa
 
     let RenewalPreparation::Ready(attempt) = f
         .store
-        .prepare_renewal(&current.name, &current.operation_id, true, None, &f.account)
+        .renew(
+            &current.name,
+            &renewal(&current.operation_id, true, None),
+            &f.account,
+        )
         .await
         .unwrap()
     else {
         panic!("initial due renewal expected")
     };
-    let attempt_id = attempt.record().await.unwrap().operation_id;
+    let attempt_id = attempt.generation().await.unwrap().record.operation_id;
     let first = attempt
         .record_renewal_failure(aster_acme::renewal::admission::RenewalFailure {
             occurred_at: now,
@@ -194,11 +198,9 @@ async fn renewal_failure_backoff_persists_on_predecessor_and_admin_now_only_bypa
 
     let normal = f
         .store
-        .prepare_renewal(
+        .renew(
             &current.name,
-            &current.operation_id,
-            false,
-            None,
+            &renewal(&current.operation_id, false, None),
             &f.account,
         )
         .await
@@ -206,13 +208,20 @@ async fn renewal_failure_backoff_persists_on_predecessor_and_admin_now_only_bypa
     assert!(matches!(normal, RenewalPreparation::NotDue(_)));
     let RenewalPreparation::Ready(manual) = f
         .store
-        .prepare_renewal(&current.name, &current.operation_id, true, None, &f.account)
+        .renew(
+            &current.name,
+            &renewal(&current.operation_id, true, None),
+            &f.account,
+        )
         .await
         .unwrap()
     else {
         panic!("--now should bypass local retry timing")
     };
-    assert_eq!(manual.record().await.unwrap().operation_id, attempt_id);
+    assert_eq!(
+        manual.generation().await.unwrap().record.operation_id,
+        attempt_id
+    );
     let second = manual
         .record_renewal_failure(aster_acme::renewal::admission::RenewalFailure {
             occurred_at: now + time::Duration::minutes(11),
@@ -234,7 +243,11 @@ async fn ca_retry_after_is_not_bypassed_by_manual_now() {
     save(&f, &current).await;
     let RenewalPreparation::Ready(attempt) = f
         .store
-        .prepare_renewal(&current.name, &current.operation_id, true, None, &f.account)
+        .renew(
+            &current.name,
+            &renewal(&current.operation_id, true, None),
+            &f.account,
+        )
         .await
         .unwrap()
     else {
@@ -259,11 +272,9 @@ async fn ca_retry_after_is_not_bypassed_by_manual_now() {
     for immediate in [false, true] {
         assert!(
             f.store
-                .prepare_renewal(
+                .renew(
                     &current.name,
-                    &current.operation_id,
-                    immediate,
-                    None,
+                    &renewal(&current.operation_id, immediate, None),
                     &f.account
                 )
                 .await
@@ -276,11 +287,9 @@ async fn ca_retry_after_is_not_bypassed_by_manual_now() {
     save(&f, &elapsed).await;
     assert!(matches!(
         f.store
-            .prepare_renewal(
+            .renew(
                 &current.name,
-                &current.operation_id,
-                false,
-                None,
+                &renewal(&current.operation_id, false, None),
                 &f.account
             )
             .await
@@ -297,7 +306,11 @@ async fn uncertain_new_order_outcome_blocks_automatic_and_manual_new_attempts() 
     save(&f, &current).await;
     let RenewalPreparation::Ready(attempt) = f
         .store
-        .prepare_renewal(&current.name, &current.operation_id, true, None, &f.account)
+        .renew(
+            &current.name,
+            &renewal(&current.operation_id, true, None),
+            &f.account,
+        )
         .await
         .unwrap()
     else {
@@ -318,11 +331,9 @@ async fn uncertain_new_order_outcome_blocks_automatic_and_manual_new_attempts() 
     for immediate in [false, true] {
         assert!(
             f.store
-                .prepare_renewal(
+                .renew(
                     &current.name,
-                    &current.operation_id,
-                    immediate,
-                    None,
+                    &renewal(&current.operation_id, immediate, None),
                     &f.account
                 )
                 .await

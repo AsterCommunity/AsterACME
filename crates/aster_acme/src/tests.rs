@@ -305,14 +305,14 @@ fn materials_bind_the_account_and_token_to_the_correct_response() {
 fn solver_context_distinguishes_cancellation_and_deadline() {
     let context = ExecutionContext {
         cancellation: CancellationToken::new(),
-        deadline: Instant::now() + Duration::from_secs(60),
+        deadline: crate::solver::Deadline::At(Instant::now() + Duration::from_secs(60)),
     };
     assert!(context.check().is_ok());
     context.cancellation.cancel();
     assert!(matches!(context.check(), Err(SolverError::Cancelled)));
     let expired = ExecutionContext {
         cancellation: CancellationToken::new(),
-        deadline: Instant::now(),
+        deadline: crate::solver::Deadline::At(Instant::now()),
     };
     assert!(matches!(
         expired.check(),
@@ -322,32 +322,42 @@ fn solver_context_distinguishes_cancellation_and_deadline() {
 
 #[test]
 fn validation_requirements_roundtrip_without_a_parallel_unused_receipt_schema() {
-    use crate::issuance::ValidationRequirement;
+    use crate::challenge::{
+        ChallengeMaterial, ChallengeToken, dns01::Dns01Record, http01::Http01Response,
+        tls_alpn01::TlsAlpn01Response,
+    };
+    use crate::identifier::{DnsIdentifier, Identifier};
+    const THUMBPRINT: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let token = ChallengeToken::new("long-enough-opaque-challenge-token").unwrap();
+    let domain = Identifier::new("example.com").unwrap();
     let values = [
-        ValidationRequirement::Dns01 {
-            name: "_acme-challenge.example.com".into(),
-            value: "digest".into(),
-        },
-        ValidationRequirement::Http01 {
-            url: "http://example.com/.well-known/acme-challenge/token".into(),
-            path: "/.well-known/acme-challenge/token".into(),
-            content: "key.authorization".into(),
-        },
-        ValidationRequirement::TlsAlpn01 {
-            identifier: "example.com".into(),
-            digest: [1; 32],
-        },
+        ChallengeMaterial::Dns01(
+            Dns01Record::derive(
+                &DnsIdentifier::new("example.com").unwrap(),
+                &token,
+                THUMBPRINT,
+            )
+            .unwrap(),
+        ),
+        ChallengeMaterial::Http01(Http01Response::derive(&domain, &token, THUMBPRINT).unwrap()),
+        ChallengeMaterial::Http01(
+            Http01Response::derive(&Identifier::new("2001:db8::1").unwrap(), &token, THUMBPRINT)
+                .unwrap(),
+        ),
+        ChallengeMaterial::TlsAlpn01(
+            TlsAlpn01Response::derive(&domain, &token, THUMBPRINT).unwrap(),
+        ),
     ];
     for requirement in values {
         let json = serde_json::to_value(&requirement).unwrap();
         assert_eq!(
-            serde_json::from_value::<ValidationRequirement>(json).unwrap(),
+            serde_json::from_value::<ChallengeMaterial>(json).unwrap(),
             requirement
         );
     }
-    assert!(serde_json::from_value::<ValidationRequirement>(json!({"method":"unknown"})).is_err());
+    assert!(serde_json::from_value::<ChallengeMaterial>(json!({"method":"unknown"})).is_err());
     assert!(
-        serde_json::from_value::<ValidationRequirement>(
+        serde_json::from_value::<ChallengeMaterial>(
             json!({"method":"http-01","url":"http://example.com"})
         )
         .is_err()

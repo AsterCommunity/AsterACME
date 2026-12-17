@@ -66,6 +66,17 @@ pub enum RenewalDecision {
     RevocationUncertain,
 }
 
+/// When the operator wants a renewal: at its saved time, or now. `Now` bypasses
+/// the saved renewal time and the local retry delay, never a CA deadline,
+/// an uncertain earlier attempt or an uncertain revocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenewalTiming {
+    /// At the saved renewal time, after any local retry delay.
+    Scheduled,
+    /// As an explicit early request.
+    Now,
+}
+
 /// Delay after a failed issuance attempt, capped at one retry per day.
 /// `failure_count` is one-based: the first failure schedules the first retry.
 #[must_use]
@@ -78,7 +89,7 @@ pub const fn renewal_retry_delay_seconds(failure_count: u32) -> i64 {
     }
 }
 
-/// Resume a durable renewal before considering a new one; --now never bypasses an
+/// Resume a durable renewal before considering a new one; `Now` never bypasses an
 /// uncertain revocation. Confirmed revoked certificates require an explicit early request.
 #[must_use]
 pub fn renewal_decision<T: Ord + Copy>(
@@ -86,9 +97,13 @@ pub fn renewal_decision<T: Ord + Copy>(
     revocation: crate::revocation::RevocationState,
     renew_at: T,
     now: T,
-    immediate: bool,
+    timing: RenewalTiming,
 ) -> RenewalDecision {
     use crate::revocation::RevocationState;
+    let immediate = match timing {
+        RenewalTiming::Now => true,
+        RenewalTiming::Scheduled => false,
+    };
     match revocation {
         RevocationState::Pending => RenewalDecision::RevocationUncertain,
         RevocationState::NotRequested | RevocationState::Confirmed
@@ -126,13 +141,17 @@ pub fn retry_admission<T: Ord + Copy>(
     local_deadline: Option<T>,
     ca_deadline: Option<T>,
     now: T,
-    immediate: bool,
+    timing: RenewalTiming,
 ) -> RetryAdmission {
+    let local_backoff_applies = match timing {
+        RenewalTiming::Scheduled => true,
+        RenewalTiming::Now => false,
+    };
     if evidence == RetryEvidence::Uncertain {
         RetryAdmission::Uncertain
     } else if ca_deadline.is_some_and(|at| at > now) {
         RetryAdmission::CaBackoff
-    } else if !immediate && local_deadline.is_some_and(|at| at > now) {
+    } else if local_backoff_applies && local_deadline.is_some_and(|at| at > now) {
         RetryAdmission::LocalBackoff
     } else {
         RetryAdmission::Ready

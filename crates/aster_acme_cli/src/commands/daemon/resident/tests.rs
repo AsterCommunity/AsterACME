@@ -1,15 +1,16 @@
 use crate::{
-    commands::{
-        cert::report::tests::empty_batch,
-        daemon::{
-            DaemonReport,
-            resident::{Cycle, interval, run_loop},
-        },
+    commands::daemon::{
+        RunOnceArgs,
+        resident::{interval, run_loop},
     },
-    common::{context::CommandContext, error::CliResult, output::MessageKind, session::ExitStatus},
+    common::{
+        args::{HttpArgs, LocalArgs},
+        context::{CliSettings, CommandContext},
+        session::ExitStatus,
+    },
 };
-use aster_acme::maintenance::Report;
-use std::{cell::Cell, time::Duration};
+use aster_acme_cli_storage::issuance::CliIssueStore;
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
@@ -27,50 +28,83 @@ async fn interval_uses_cli_then_config_then_sixty_second_default_and_checks_limi
     }
 }
 
-struct CancellingCycle {
-    calls: Cell<u64>,
-    cancellation: CancellationToken,
-    fail_first: bool,
-}
-
-#[async_trait::async_trait(?Send)]
-impl Cycle for CancellingCycle {
-    async fn execute(&self, _: &CancellationToken) -> CliResult<DaemonReport> {
-        let calls = self.calls.get() + 1;
-        self.calls.set(calls);
-        if calls == 2 {
-            self.cancellation.cancel();
-        }
-        if self.fail_first && calls == 1 {
-            return Err("injected maintenance cycle failure".into());
-        }
-        Ok(DaemonReport {
-            ari: Report::default(),
-            renewals: empty_batch(),
-            deployment_retries: Vec::new(),
-            deployment_cancelled: false,
-            data_dir: ".".into(),
-        })
+fn run_once_args(data_dir: &std::path::Path) -> RunOnceArgs {
+    RunOnceArgs {
+        local: LocalArgs {
+            data_dir: Some(data_dir.into()),
+            json: true,
+        },
+        http: HttpArgs::default(),
+        operation_timeout: None,
+        poll_interval: None,
+        max_polls: None,
     }
 }
 
-#[tokio::test]
+// Real maintenance cycles over a real data directory: an unreadable
+// certificate definition fails the first cycle, the operator repairs it during
+// the wait, the second cycle succeeds, and cancellation during the next wait
+// ends the loop. The paused clock orders the steps exactly: it advances only
+// when every task is idle, and tokio's spawn_blocking (which backs tokio::fs)
+// holds it still while a cycle's file work runs, so a slow cycle cannot be
+// overtaken by the operator's virtual sleeps.
+#[tokio::test(start_paused = true)]
 async fn resident_loop_runs_serially_recovers_after_a_failed_cycle_and_stops_after_cancellation() {
+    let temp = tempfile::tempdir().unwrap();
+    let slot = temp.path().join("certs/web");
+    std::fs::create_dir_all(&slot).unwrap();
+    std::fs::write(slot.join("cert.toml"), b"not a certificate definition").unwrap();
+    let args = run_once_args(temp.path());
+    let settings = CliSettings::load(Some(temp.path())).await.unwrap();
+    let store = CliIssueStore::new(temp.path().into());
+    let cli = CommandContext::new(true);
     let cancellation = CancellationToken::new();
-    let task = CancellingCycle {
-        calls: Cell::new(0),
-        cancellation: cancellation.clone(),
-        fail_first: true,
+    let operator = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        std::fs::remove_dir_all(&slot).unwrap();
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        cancellation.cancel();
     };
-    let cli = CommandContext::new(false);
-    cli.output.progress(MessageKind::Info, "test start");
-    let statistics = run_loop(&task, Duration::from_millis(1), &cli, &cancellation)
-        .await
-        .unwrap();
+    let (statistics, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            run_loop(
+                &args,
+                &settings,
+                &store,
+                Duration::from_secs(1),
+                &cli,
+                &cancellation
+            ),
+            operator
+        )
+    })
+    .await
+    .expect("the resident loop must stop after cancellation");
+    let statistics = statistics.unwrap();
     assert_eq!(statistics.cycles, 2);
     assert_eq!(statistics.failed_cycles, 1);
-    assert_eq!(task.calls.get(), 2);
     cli.output.check_health().unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_resident_loop_starts_no_cycle() {
+    let temp = tempfile::tempdir().unwrap();
+    let args = run_once_args(temp.path());
+    let settings = CliSettings::load(Some(temp.path())).await.unwrap();
+    let store = CliIssueStore::new(temp.path().into());
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+    let statistics = run_loop(
+        &args,
+        &settings,
+        &store,
+        Duration::from_secs(1),
+        &CommandContext::new(true),
+        &cancellation,
+    )
+    .await
+    .unwrap();
+    assert_eq!(statistics.cycles, 0);
 }
 
 #[test]

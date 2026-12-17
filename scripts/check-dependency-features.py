@@ -14,6 +14,8 @@ ALLOWED = {
     "reqwest": {"__rustls", "__rustls-aws-lc-rs", "__tls", "json", "rustls", "rustls-no-provider", "system-proxy"},
     "rustls": {"aws-lc-rs", "aws_lc_rs", "std", "tls12"},
     "tokio-rustls": {"aws-lc-rs", "aws_lc_rs", "tls12"},
+    # test-util (a controllable clock) is only for dev-dependencies.
+    "tokio": {"bytes", "default", "fs", "io-util", "libc", "macros", "mio", "net", "process", "rt", "rt-multi-thread", "signal", "signal-hook-registry", "socket2", "sync", "time", "tokio-macros", "windows-sys"},
     "rcgen": {"crypto", "aws_lc_rs", "pem"},
     "inquire": {"crossterm", "fuzzy", "fuzzy-matcher"},
     "tracing-subscriber": {"alloc", "ansi", "env-filter", "fmt", "matchers", "nu-ansi-term", "once_cell", "registry", "sharded-slab", "std", "thread_local", "tracing"},
@@ -46,7 +48,7 @@ def main():
     errors = audit(tree)
     if errors:
         raise SystemExit("\n".join(errors))
-    print("Production feature policy: reviewed HTTP/TLS/crypto/UI/logging features only")
+    print("Production feature policy: reviewed runtime/HTTP/TLS/crypto/UI/logging features only")
 
 
 if __name__ == "__main__":

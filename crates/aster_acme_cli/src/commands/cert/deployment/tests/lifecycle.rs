@@ -6,10 +6,10 @@ use crate::commands::cert::deployment::publication::{
 use crate::commands::cert::deployment::reload_state::{
     finish_reload_attempt, record_reload_failure, settle_reload_attempt,
 };
+use crate::commands::cert::deployment::tests::unbounded;
 use crate::commands::cert::deployment::{
     automatic::{after_issuance, retry_due},
     command::execute,
-    execution::Execution,
     publication::run_one,
     reload,
 };
@@ -70,7 +70,7 @@ async fn started_reload_wait_failure_is_uncertain_and_never_authorizes_automatic
         "unobserved",
         aster_acme::deployment::DeploymentIntent::Explicit,
         None,
-        None,
+        &unbounded(),
         Some(&crate::common::session::OutputSession::new(true)),
     )
     .await
@@ -124,9 +124,9 @@ async fn manual_cancellation_after_publication_retains_files_and_skips_reload() 
         .save_state(DeploymentPhase::Publishing, 0, None)
         .await
         .unwrap();
-    let execution = Execution {
+    let execution = aster_acme::solver::ExecutionContext {
         cancellation: tokio_util::sync::CancellationToken::new(),
-        deadline: None,
+        deadline: aster_acme::solver::Deadline::Unbounded,
     };
     session.publish().await.unwrap();
     execution.cancellation.cancel();
@@ -135,7 +135,7 @@ async fn manual_cancellation_after_publication_retains_files_and_skips_reload() 
         &fixture.name,
         &mut Vec::new(),
         None,
-        Some(&execution),
+        &execution,
     )
     .await
     .unwrap();
@@ -155,9 +155,9 @@ async fn manual_cancel_before_start_does_not_publish_or_reload() {
     let target = fixture
         .add("cancel-before", child_command("success"), 0)
         .await;
-    let execution = Execution {
+    let execution = aster_acme::solver::ExecutionContext {
         cancellation: tokio_util::sync::CancellationToken::new(),
-        deadline: None,
+        deadline: aster_acme::solver::Deadline::Unbounded,
     };
     execution.cancellation.cancel();
     assert!(
@@ -167,7 +167,7 @@ async fn manual_cancel_before_start_does_not_publish_or_reload() {
             "cancel-before",
             aster_acme::deployment::DeploymentIntent::Explicit,
             None,
-            Some(&execution),
+            &execution,
             Some(&crate::common::session::OutputSession::new(true))
         )
         .await
@@ -222,18 +222,14 @@ async fn cancelled_publication_intent_restores_old_generation_and_complete_retry
             previous.generation.as_deref(),
             Some(session.artifacts().generation.as_str())
         );
-        let execution = Execution {
+        let execution = aster_acme::solver::ExecutionContext {
             cancellation: tokio_util::sync::CancellationToken::new(),
-            deadline: None,
+            deadline: aster_acme::solver::Deadline::Unbounded,
         };
         // prepare_publication records Publishing before rechecking cancellation,
         // reproducing a signal arriving during the intent write without timing races.
         execution.cancellation.cancel();
-        assert!(
-            prepare_publication(&mut session, Some(&execution))
-                .await
-                .is_err()
-        );
+        assert!(prepare_publication(&mut session, &execution).await.is_err());
         assert_eq!(session.definition(), &previous, "{phase:?}");
         assert_eq!(std::fs::read(target.join("fullchain.pem")).ok(), published);
         drop(session);
@@ -275,7 +271,9 @@ async fn cancelled_new_generation_is_queued_for_daemon_deployment() {
         &generation,
         &aster_acme::solver::ExecutionContext {
             cancellation: cancellation.clone(),
-            deadline: std::time::Instant::now() + Duration::from_secs(30),
+            deadline: aster_acme::solver::Deadline::At(
+                std::time::Instant::now() + Duration::from_secs(30),
+            ),
         },
         &crate::common::session::OutputSession::new(true),
     )
@@ -308,13 +306,13 @@ async fn cancelled_new_generation_is_queued_for_daemon_deployment() {
         .open_deployment(&fixture.name, "queued", None)
         .await
         .unwrap();
-    let publication_execution = Execution {
+    let publication_execution = aster_acme::solver::ExecutionContext {
         cancellation: tokio_util::sync::CancellationToken::new(),
-        deadline: None,
+        deadline: aster_acme::solver::Deadline::Unbounded,
     };
     publication_execution.cancellation.cancel();
     assert!(
-        prepare_publication(&mut session, Some(&publication_execution))
+        prepare_publication(&mut session, &publication_execution)
             .await
             .is_err()
     );
@@ -396,9 +394,9 @@ async fn manual_cancellation_during_publication_waits_for_completion_and_saves_o
             .save_state(DeploymentPhase::Publishing, 0, None)
             .await
             .unwrap();
-        let execution = Execution {
+        let execution = aster_acme::solver::ExecutionContext {
             cancellation: tokio_util::sync::CancellationToken::new(),
-            deadline: None,
+            deadline: aster_acme::solver::Deadline::Unbounded,
         };
         let entered = tokio::sync::Notify::new();
         let release = tokio::sync::Notify::new();
@@ -409,7 +407,7 @@ async fn manual_cancellation_during_publication_waits_for_completion_and_saves_o
                 &fixture.name,
                 &mut events,
                 None,
-                Some(&execution),
+                &execution,
                 async |session: &aster_acme_cli_storage::issuance::DeploymentSession| {
                     entered.notify_one();
                     release.notified().await;
@@ -505,9 +503,9 @@ async fn manual_add_and_run_propagate_cancellation_to_reload_and_preserve_the_ch
         else {
             panic!("expected deployment");
         };
-        let execution = Execution {
+        let execution = aster_acme::solver::ExecutionContext {
             cancellation: tokio_util::sync::CancellationToken::new(),
-            deadline: None,
+            deadline: aster_acme::solver::Deadline::Unbounded,
         };
         let cli = crate::common::context::CommandContext::new(true);
         let running = execute(args, &cli, execution.cancellation.clone());
@@ -612,9 +610,9 @@ async fn cancellation_after_reload_intent_does_not_invent_a_process_or_erase_pri
             .save_state(DeploymentPhase::Reloading, 1, None)
             .await
             .unwrap();
-        let execution = Execution {
+        let execution = aster_acme::solver::ExecutionContext {
             cancellation: tokio_util::sync::CancellationToken::new(),
-            deadline: None,
+            deadline: aster_acme::solver::Deadline::Unbounded,
         };
         execution.cancellation.cancel();
         let mut events = Vec::new();
@@ -625,7 +623,7 @@ async fn cancellation_after_reload_intent_does_not_invent_a_process_or_erase_pri
             1,
             &mut events,
             None,
-            Some(&execution),
+            &execution,
         )
         .await;
         assert!(!result.started);
@@ -638,7 +636,7 @@ async fn cancellation_after_reload_intent_does_not_invent_a_process_or_erase_pri
                 result,
                 &mut events,
                 None,
-                Some(&execution)
+                &execution
             )
             .await
             .is_err()
@@ -675,14 +673,14 @@ async fn explicit_retry_retains_uncertainty_through_publication_and_cancellation
                 .await
                 .unwrap();
             let previous = session.definition().clone();
-            let execution = Execution {
+            let execution = aster_acme::solver::ExecutionContext {
                 cancellation: tokio_util::sync::CancellationToken::new(),
-                deadline: None,
+                deadline: aster_acme::solver::Deadline::Unbounded,
             };
             if stage == "before-publication" {
                 execution.cancellation.cancel();
             }
-            let prepared = prepare_publication(&mut session, Some(&execution)).await;
+            let prepared = prepare_publication(&mut session, &execution).await;
             assert_eq!(session.definition(), &previous);
             if stage == "before-publication" {
                 assert!(prepared.is_err());
@@ -695,7 +693,7 @@ async fn explicit_retry_retains_uncertainty_through_publication_and_cancellation
                         &fixture.name,
                         &mut Vec::new(),
                         None,
-                        Some(&execution),
+                        &execution,
                         async |_| {
                             Err(aster_acme::issuance::IssueError::InvalidInput(
                                 "injected failure",
@@ -712,7 +710,7 @@ async fn explicit_retry_retains_uncertainty_through_publication_and_cancellation
                             &fixture.name,
                             &mut Vec::new(),
                             None,
-                            Some(&execution)
+                            &execution
                         )
                         .await
                         .is_err()
@@ -729,7 +727,7 @@ async fn explicit_retry_retains_uncertainty_through_publication_and_cancellation
                 "retry",
                 aster_acme::deployment::DeploymentIntent::Explicit,
                 None,
-                None,
+                &unbounded(),
                 Some(&crate::common::session::OutputSession::new(true)),
             )
             .await

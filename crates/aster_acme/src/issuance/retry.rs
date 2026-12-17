@@ -1,5 +1,6 @@
 //! Issuance retry contracts.
-use crate::issuance::{IssueError, ValidationRequirement};
+use crate::challenge::ChallengeMaterial;
+use crate::issuance::IssueError;
 use aster_acme_core::renewal::RetryEvidence;
 use serde::{Deserialize, Serialize};
 
@@ -14,7 +15,7 @@ pub struct RenewalPredecessor {
     /// They retain historical-key binding across account rollover without
     /// assuming that a freshly derived record has already been published.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub retained_validation: Vec<ValidationRequirement>,
+    pub retained_validation: Vec<ChallengeMaterial>,
 }
 
 /// Why the next CA query must wait. This records the winning deadline, not an
@@ -119,7 +120,7 @@ impl RenewalRetryState {
     pub fn admission(
         &self,
         now: time::OffsetDateTime,
-        immediate: bool,
+        timing: aster_acme_core::renewal::RenewalTiming,
     ) -> aster_acme_core::renewal::RetryAdmission {
         aster_acme_core::renewal::retry_admission(
             if self.blocked_reason.is_some() {
@@ -130,7 +131,7 @@ impl RenewalRetryState {
             self.retry_at,
             self.ca_retry_at,
             now,
-            immediate,
+            timing,
         )
     }
 

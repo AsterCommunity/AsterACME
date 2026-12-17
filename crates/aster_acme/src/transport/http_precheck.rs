@@ -1,9 +1,12 @@
 //! Advisory HTTP checks share the normal connection pool and operator proxy policy.
+use crate::solver::Deadline;
 use crate::transport::{HttpPool, TransportError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 impl HttpPool {
-    /// Observe challenge content with at most ten redirects and an overall budget.
+    /// Observe challenge content with at most ten redirects within `deadline`.
+    /// An unbounded deadline leaves each request to the caller's own budget, such
+    /// as the precheck runner's stage timeout.
     /// TLS remains verified. System/environment proxies and internal destinations
     /// are supported: this operator-initiated check is advisory, not an SSRF boundary.
     ///
@@ -13,17 +16,20 @@ impl HttpPool {
         &self,
         url: &str,
         expected: &[u8],
-        timeout: Duration,
+        deadline: Deadline,
     ) -> Result<bool, TransportError> {
         let mut current = url::Url::parse(url).map_err(|_| TransportError::InvalidOptions)?;
-        if current.scheme() != "http" || timeout.is_zero() {
+        if current.scheme() != "http" {
             return Err(TransportError::InvalidOptions);
         }
-        let deadline = Instant::now() + timeout;
         for hop in 0..=10 {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Ok(false);
+            let now = Instant::now();
+            if deadline.expired(now) {
+                // Not checked is not "content absent": report it as a timeout.
+                return Err(TransportError::Network(crate::transport::NetworkFailure {
+                    kind: crate::transport::NetworkFailureKind::Timeout,
+                    detail: "precheck budget elapsed before the request".into(),
+                }));
             }
             validate_target(&current)?;
             // Preserve the CA-compatible redirect port restriction. Numeric
@@ -43,9 +49,11 @@ impl HttpPool {
                 return Err(TransportError::InvalidOptions);
             }
             let client = self.client().await?;
-            let mut response = client
-                .get(current.as_str())
-                .timeout(remaining)
+            let mut request = client.get(current.as_str());
+            if let Deadline::At(deadline) = deadline {
+                request = request.timeout(deadline.saturating_duration_since(now));
+            }
+            let mut response = request
                 .send()
                 .await
                 .map_err(crate::transport::TransportError::network)?;

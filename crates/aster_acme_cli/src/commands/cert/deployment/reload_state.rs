@@ -1,10 +1,10 @@
 //! Reload attempts, durable outcomes and retry scheduling.
 
-use crate::commands::cert::deployment::execution::Execution;
 use crate::commands::cert::deployment::reload;
 use crate::commands::cert::deployment::{MAX_BACKOFF, record_event};
 use crate::commands::cert::{progress::Progress, report::DeploymentEvent};
 use crate::common::{error::CliResult, output::MessageKind};
+use aster_acme::solver::ExecutionContext;
 use aster_acme::{deployment::DeploymentPhase, issuance::CertificateName};
 use aster_acme_cli_storage::issuance::DeploymentBinding;
 use std::time::Duration;
@@ -15,11 +15,11 @@ pub(super) async fn reload_with_retries(
     name: &CertificateName,
     events: &mut Vec<DeploymentEvent>,
     progress: Option<&Progress>,
-    execution: Option<&Execution>,
+    execution: &ExecutionContext,
 ) -> CliResult<()> {
     let attempts_allowed = binding.max_retries.saturating_add(1);
     for attempt in 1..=attempts_allowed {
-        if execution.is_some_and(|execution| execution.check().is_err()) {
+        if execution.check().is_err() {
             if attempt > 1 && session.definition().phase == DeploymentPhase::ReloadFailed {
                 record_reload_failure(session, events, progress).await?;
             }
@@ -107,12 +107,9 @@ pub(super) async fn settle_reload_attempt(
     result: reload::ReloadResult,
     events: &mut Vec<DeploymentEvent>,
     progress: Option<&Progress>,
-    execution: Option<&Execution>,
+    execution: &ExecutionContext,
 ) -> CliResult<bool> {
-    if !result.started
-        && (previous.phase.reload_uncertain()
-            || execution.is_some_and(|execution| execution.check().is_err()))
-    {
+    if !result.started && (previous.phase.reload_uncertain() || execution.check().is_err()) {
         session.restore_checkpoint(previous).await?;
         return Err(
             "reload was not started; previous execution state retained; no process was terminated"
@@ -190,14 +187,10 @@ pub(super) async fn finish_reload_attempt(
 pub(super) async fn reload_interrupted(
     session: &mut aster_acme_cli_storage::issuance::DeploymentSession,
     attempt: u8,
-    execution: Option<&Execution>,
+    execution: &ExecutionContext,
 ) -> CliResult<Box<dyn std::error::Error>> {
-    let overall_deadline = execution.is_some_and(|execution| {
-        !execution.cancellation.is_cancelled()
-            && execution
-                .deadline
-                .is_some_and(|deadline| deadline <= std::time::Instant::now())
-    });
+    let overall_deadline = !execution.cancellation.is_cancelled()
+        && execution.deadline.expired(std::time::Instant::now());
     let detail = if overall_deadline {
         "overall operation deadline expired during reload; process tree was terminated; inspect the service before retry"
     } else {

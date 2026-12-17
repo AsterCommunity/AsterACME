@@ -7,11 +7,14 @@ use crate::{
 };
 
 /// One temporary DNS-01 TXT publication; values at a shared owner must coexist.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Saved journals spell the fields `name` and `value`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Dns01Record {
     /// Owner name, including `_acme-challenge`.
+    #[serde(rename = "name")]
     pub record_name: DnsName,
     /// Unpadded base64url SHA-256 key authorization digest.
+    #[serde(rename = "value")]
     pub txt_value: String,
 }
 

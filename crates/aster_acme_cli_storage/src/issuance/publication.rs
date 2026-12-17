@@ -48,8 +48,8 @@ pub(super) fn recover_selection(slot: &Path) -> Result<(), IssueError> {
             },
         )?
         .into_iter()
-        .find(|record| &record.operation_id == id)
-        .map(|record| record.generation_name())
+        .find(|generation| &generation.record.operation_id == id)
+        .map(|generation| generation.record.generation_name())
         .ok_or_else(|| crate::issuance::generation::missing_in_use(slot, id))
         .map(Some)?,
         None => None,
@@ -359,6 +359,29 @@ impl Publication {
                 "cannot sync the recovered view",
             )
         })
+    }
+
+    /// Whether the view shows `record` once [`Self::recover`] has run for it,
+    /// decided without writing. A crash between publishing a view and
+    /// committing the catalog leaves the view one generation ahead; recovery
+    /// republishes any other link, or restores the retained copy.
+    pub(super) fn matches_after_recovery(
+        &self,
+        slot: &Path,
+        record: &IssueRecord,
+    ) -> Result<bool, IssueError> {
+        let expected = record.generation_name();
+        let active = self.target(&slot.join("in_use"))?;
+        match self.kind {
+            ViewKind::Link => Ok(true),
+            ViewKind::Copy
+                if active.as_deref() != Some(expected.as_str())
+                    && self.target(&slot.join(PREVIOUS))?.as_deref() == Some(expected.as_str()) =>
+            {
+                Ok(true)
+            }
+            ViewKind::Copy => self.matches(slot, record),
+        }
     }
 
     pub(super) fn matches(&self, slot: &Path, record: &IssueRecord) -> Result<bool, IssueError> {

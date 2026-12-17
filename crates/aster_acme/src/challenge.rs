@@ -5,7 +5,7 @@ use aster_acme_protocol::{
     order::{ChallengeObject, WireChallengeKind},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
@@ -59,6 +59,29 @@ impl ChallengeKind {
             crate::identifier::Identifier::Dns(_) => true,
             crate::identifier::Identifier::Ip(_) => self.supports_ip_identifiers(),
         }
+    }
+
+    /// The one compatibility check between a method and identifiers, shared by
+    /// new requests, saved requests before discovery, and CA authorizations.
+    pub(crate) fn check_identifiers(
+        self,
+        identifiers: &[crate::identifier::Identifier],
+    ) -> Result<(), crate::issuance::IssueError> {
+        if !self.supports_wildcards()
+            && identifiers
+                .iter()
+                .any(crate::identifier::Identifier::is_wildcard)
+        {
+            return Err(ChallengeError::WildcardMethod.into());
+        }
+        // RFC 8738 section 7: DNS-based methods never validate IP identifiers.
+        if !identifiers
+            .iter()
+            .all(|identifier| self.validates_identifier(identifier))
+        {
+            return Err(crate::issuance::IssueError::IdentifierKindMismatch { method: self });
+        }
+        Ok(())
     }
 }
 
@@ -144,6 +167,9 @@ pub enum ChallengeError {
     /// [RFC 7638](https://datatracker.ietf.org/doc/html/rfc7638) SHA-256 JWK thumbprints must decode to 32 bytes.
     #[error("invalid SHA-256 JWK thumbprint")]
     InvalidThumbprint,
+    /// A saved HTTP-01 URL does not match its identifier and path.
+    #[error("saved HTTP-01 URL does not match its identifier and path")]
+    InvalidHttp01Url,
     /// Wildcards require a supported DNS validation method.
     #[error("wildcard identifiers require DNS-01 or DNS-PERSIST-01")]
     WildcardMethod,
@@ -215,16 +241,22 @@ impl KeyAuthorization {
     }
 }
 
-/// Method-specific response materials. No account private key is passed to a solver.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Method-specific response material, persisted unchanged in the issuance journal
+/// so publication never changes on recovery. No account private key is passed to a solver.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "method")]
 pub enum ChallengeMaterial {
-    /// Temporary DNS TXT publication.
+    /// Temporary DNS TXT publication; values at a shared owner must coexist.
+    #[serde(rename = "dns-01")]
     Dns01(dns01::Dns01Record),
     /// Long-lived DNS authorization, retained across renewal.
+    #[serde(rename = "dns-persist-01")]
     DnsPersist01(dns_persist::DnsPersistRecord),
-    /// Exact HTTP token response.
+    /// Exact HTTP token response on public port 80.
+    #[serde(rename = "http-01")]
     Http01(http01::Http01Response),
     /// Inputs for a dedicated ALPN validation certificate.
+    #[serde(rename = "tls-alpn-01")]
     TlsAlpn01(tls_alpn01::TlsAlpn01Response),
 }
 
@@ -237,6 +269,27 @@ impl ChallengeMaterial {
             Self::DnsPersist01(_) => ChallengeKind::DnsPersist01,
             Self::Http01(_) => ChallengeKind::Http01,
             Self::TlsAlpn01(_) => ChallengeKind::TlsAlpn01,
+        }
+    }
+
+    /// Where this material is published: the DNS record name, the HTTP-01
+    /// URL or the TLS-ALPN-01 identifier.
+    #[must_use]
+    pub fn target(&self) -> String {
+        match self {
+            Self::Dns01(record) => record.record_name.as_str().to_owned(),
+            Self::DnsPersist01(record) => record.name.as_str().to_owned(),
+            Self::Http01(response) => response.url(),
+            Self::TlsAlpn01(response) => response.identifier.value(),
+        }
+    }
+
+    pub(crate) fn same_publication_scope(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::DnsPersist01(record), Self::DnsPersist01(other)) => record.same_scope(other),
+            (Self::DnsPersist01(_) | Self::Dns01(_) | Self::Http01(_) | Self::TlsAlpn01(_), _) => {
+                false
+            }
         }
     }
 }

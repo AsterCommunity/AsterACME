@@ -1,4 +1,5 @@
 //! Real test processes exercise concurrent output draining and whole-tree cleanup.
+use crate::commands::cert::deployment::tests::unbounded;
 use crate::commands::cert::{
     deployment::reload::*,
     deployment::tests::{assert_descendant_exited, child_command},
@@ -116,7 +117,7 @@ async fn successful_parent_does_not_leave_background_descendants_running() {
         1,
         &mut Vec::new(),
         None,
-        None,
+        &unbounded(),
     )
     .await;
     assert_success_or_darwin_cleanup_uncertainty(result);
@@ -142,7 +143,7 @@ async fn both_streams_exit_status_and_output_limits_are_preserved_without_deadlo
             1,
             &mut events,
             None,
-            None,
+            &unbounded(),
         )
         .await;
         assert_eq!(result.status.unwrap().success(), success);
@@ -176,7 +177,7 @@ async fn timeout_retains_partial_output_and_kills_descendants() {
         1,
         &mut events,
         None,
-        None,
+        &unbounded(),
     )
     .await;
     assert_timeout_or_darwin_cleanup_uncertainty(&result);
@@ -195,7 +196,7 @@ async fn timeout_retains_partial_output_and_kills_descendants() {
         1,
         &mut events,
         None,
-        None,
+        &unbounded(),
     )
     .await;
     assert_descendant_exited(&heartbeat).await;
@@ -211,6 +212,7 @@ async fn dropping_reload_future_terminates_the_owned_process_tree() {
     let command = child_command(&format!("tree:{}", heartbeat.display()));
     let mut events = Vec::new();
     {
+        let context = unbounded();
         let execution = run(
             &command,
             Duration::from_secs(30),
@@ -218,7 +220,7 @@ async fn dropping_reload_future_terminates_the_owned_process_tree() {
             1,
             &mut events,
             None,
-            None,
+            &context,
         );
         tokio::pin!(execution);
         tokio::select! {
@@ -248,7 +250,7 @@ async fn successful_parent_with_inherited_pipes_does_not_turn_into_a_timeout() {
         1,
         &mut Vec::new(),
         None,
-        None,
+        &unbounded(),
     )
     .await;
     assert_success_or_darwin_cleanup_uncertainty(result);
@@ -272,7 +274,7 @@ async fn reload_timeout_terminates_owned_descendants_that_inherit_pipe_handles()
         1,
         &mut events,
         None,
-        None,
+        &unbounded(),
     )
     .await;
     assert_timeout_or_darwin_cleanup_uncertainty(&result);
@@ -288,9 +290,11 @@ async fn overall_deadline_terminates_waiting_parent_and_inherited_pipe_descendan
     let heartbeat = temp.path().join("heartbeat");
     let command = child_command(&format!("tree-wait-inherited:{}", heartbeat.display()));
     let mut events = Vec::new();
-    let execution = crate::commands::cert::deployment::execution::Execution {
+    let execution = aster_acme::solver::ExecutionContext {
         cancellation: tokio_util::sync::CancellationToken::new(),
-        deadline: Some(std::time::Instant::now() + Duration::from_secs(2)),
+        deadline: aster_acme::solver::Deadline::At(
+            std::time::Instant::now() + Duration::from_secs(2),
+        ),
     };
     let result = run(
         &command,
@@ -299,7 +303,7 @@ async fn overall_deadline_terminates_waiting_parent_and_inherited_pipe_descendan
         1,
         &mut events,
         None,
-        Some(&execution),
+        &execution,
     )
     .await;
     assert!(result.status.is_err());

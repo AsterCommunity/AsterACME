@@ -9,7 +9,7 @@ use aster_acme::{
     crypto::{JwsSigner, key::SoftwareSigningKey},
     issuance::{CertificateName, IssueError, IssueRecord, certificate},
     revocation::{RevocationIssuer, RevocationRecord, RevocationTarget},
-    storage::{issuance::IssueSession, revocation::RevocationSession},
+    storage::{issuance::ObservationSession, revocation::RevocationSession},
 };
 use aster_acme_core::{revocation::RevocationState, workflow::IssuancePhase};
 use async_trait::async_trait;
@@ -52,7 +52,10 @@ impl ManagedRevocationSession {
     /// # Errors
     /// Reports journal or immutable identity drift.
     pub async fn certificate_record(&self) -> Result<IssueRecord, IssueError> {
-        self.session.record().await
+        self.session
+            .generation()
+            .await
+            .map(|generation| generation.record)
     }
 
     /// Load the saved certificate key only for explicit certificate-key authorization.
@@ -137,7 +140,7 @@ impl RevocationSession for ManagedRevocationSession {
     }
 
     async fn revocation(&self) -> Result<RevocationRecord, IssueError> {
-        Ok(self.session.record().await?.revocation)
+        Ok(self.session.generation().await?.record.revocation)
     }
 
     async fn save_revocation(&self, checkpoint: &RevocationRecord) -> Result<(), IssueError> {

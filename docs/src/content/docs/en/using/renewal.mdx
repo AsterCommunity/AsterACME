@@ -20,9 +20,9 @@ aster-acme cert renew example-cert --now
 aster-acme cert renew example-cert --json
 ```
 
-- **Due-only by default**: an undue certificate returns `not_due` — no new generation, no CA request. `--now` renews early
+- **Due-only by default**: an undue certificate returns `not_due` — no new generation, no CA request. `--now` renews early. The definition and account are checked first: a certificate whose account was recreated under the same name, or whose definition no longer matches its generations, fails even when undue
 - The renewal definition is fixed: saved domains, account, and validation method; overrides are not accepted
-- `-k/--key-type` changes the managed certificate's key algorithm. An algorithm different from the current in-use certificate's issues a new generation immediately, like `--now`: e.g. `cert renew example-cert -k ecdsa-p384` generates a new fixed key/CSR with the new algorithm and runs the full issuance flow; old generations keep their own recorded algorithm and material. `cert.toml` switches to the new algorithm only when the new certificate is validated and becomes in-use: an interrupted change resumes with its own algorithm even without `-k` (add `--now` during the local backoff after a failed attempt; the daemon resumes it once the certificate is due), and if its order expires first, the change is dropped. If the CA rejects the CSR with `badCSR`, automatic renewals keep the previous algorithm; other explicit finalize refusals retry the same order until it is invalid or expired, then fall back the same way. Requesting the current algorithm is not a change: it follows the saved renewal time (`not_due` when undue) unless `--now` is given. Like `--now`, it never bypasses an unconfirmed revocation, a CA Retry-After or an uncertain earlier attempt. Mutually exclusive with `--all`
+- `-k/--key-type` changes the managed certificate's key algorithm. An algorithm different from the current in-use certificate's issues a new generation immediately, like `--now`: e.g. `cert renew example-cert -k ecdsa-p384` generates a new fixed key/CSR with the new algorithm and runs the full issuance flow; old generations keep their own recorded algorithm and material. `cert.toml` switches to the new algorithm only when the new certificate is validated and becomes in-use: an interrupted change resumes with its own algorithm even without `-k` (add `--now` during the local backoff after a failed attempt; the daemon resumes it once that backoff has passed, for the automatic validation methods listed under daemon admission below), and if its order expires first, the change is dropped. If the CA rejects the CSR with `badCSR`, automatic renewals keep the previous algorithm; other explicit finalize refusals retry the same order until it is invalid or expired, then fall back the same way. Requesting the current algorithm is not a change: it follows the saved renewal time (`not_due` when undue) unless `--now` is given. Like `--now`, it never bypasses an unconfirmed revocation, a CA Retry-After or an uncertain earlier attempt. Mutually exclusive with `--all`
 - Each renewal generation fixes new keys and a CSR; the new certificate switches to in-use only after full validation and persistence, and the old generation is kept
 - When the CA supports ARI, `replaces` is sent; failures schedule retries from the CA's Retry-After and local backoff
 
@@ -34,13 +34,13 @@ aster-acme cert renew example-cert --json
 aster-acme cert renew --all
 ```
 
-Processes managed certificates in name order; one failure does not stop the rest. Undue certificates report not_due, manual-validation certificates are skipped and counted separately, and first-time manual material still comes back as a pending action. Human output is one summary table; JSON emits a single report: `partial_failure` exits 1, full completion exits 0, cancellation exits 130.
+Processes managed certificates in name order; one failure does not stop the rest. The opening line (`Renewing N certificates; M not due.`) runs the same checks as the renewals without changing anything, and counts certificates that will fail as `K cannot be renewed (see results)`; a certificate whose saved state cannot be read is named with its error. Undue certificates report not_due, manual-validation certificates are skipped and counted separately, and first-time manual material still comes back as a pending action. Human output is one summary table; JSON emits a single report: `partial_failure` exits 1, full completion exits 0, cancellation exits 130.
 
 ## Daemon auto-renewal admission
 
 The resident daemon and `daemon run-once` auto-renew only certificates that satisfy every condition:
 
-- Currently in use, completed, not revoked, not expired, and due for renewal
+- Currently in use, completed, not revoked, not expired, and due for renewal: its renewal time has passed, or an unfinished renewal can be resumed after its local backoff; never while a CA Retry-After or an uncertain earlier attempt blocks it
 - Validation implementation in: `webroot`, `standalone`, `tls_alpn`, `dns_provider`; `dns_persist` only when reusing a long-lived TXT identical to the issued predecessor
 - `manual_dns` and `manual_http` are reported as `manual validation` skipped — no renewal generation is created
 

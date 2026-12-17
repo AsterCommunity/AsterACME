@@ -1,6 +1,7 @@
 //! Recovery ambiguity and primary-domain command contracts.
 
 use crate::app::Args;
+use aster_acme::issuance::Selection;
 use clap::Parser;
 
 #[test]
@@ -60,7 +61,16 @@ fn issue_arguments_keep_resume_and_new_requests_separate() {
     }
 }
 
-fn record(id: char, created: &str) -> aster_acme::issuance::IssueRecord {
+/// A historical generation; tests select one explicitly.
+fn record(id: char, created: &str) -> aster_acme::issuance::Generation {
+    aster_acme::issuance::Generation {
+        record: saved(id, created),
+        selection: Selection::Historical,
+        deployments: 0,
+    }
+}
+
+fn saved(id: char, created: &str) -> aster_acme::issuance::IssueRecord {
     serde_json::from_value(serde_json::json!({
         "operation_id":id.to_string().repeat(43),"name":"example.com","created_at":created,
         "account_name":"default","account_id":"account","directory":"https://ca.example/directory",
@@ -89,13 +99,14 @@ fn recovery_uses_exact_request_when_ambiguous_and_does_not_guess_newest() {
         select_projected(
             vec![first.clone(), second.clone()],
             &name,
-            Some(&first.operation_id),
+            Some(&first.record.operation_id),
             TestSelection::Unfinished,
             &crate::common::session::OutputSession::new(true)
         )
         .unwrap()
+        .record
         .operation_id,
-        first.operation_id
+        first.record.operation_id
     );
     assert!(
         select_projected(
@@ -107,7 +118,7 @@ fn recovery_uses_exact_request_when_ambiguous_and_does_not_guess_newest() {
         )
         .is_err()
     );
-    second.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    second.record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
     assert_eq!(
         select_projected(
             vec![first.clone(), second],
@@ -117,8 +128,9 @@ fn recovery_uses_exact_request_when_ambiguous_and_does_not_guess_newest() {
             &crate::common::session::OutputSession::new(true)
         )
         .unwrap()
+        .record
         .operation_id,
-        first.operation_id
+        first.record.operation_id
     );
     assert!(
         select_projected(
@@ -131,7 +143,7 @@ fn recovery_uses_exact_request_when_ambiguous_and_does_not_guess_newest() {
         .is_err()
     );
     let text = crate::commands::cert::render::inspection::show(
-        std::slice::from_ref(&first),
+        &crate::commands::cert::render::tests::inspected(std::slice::from_ref(&first)),
         crate::common::session::Format::plain(false),
         false,
         crate::commands::cert::render::inspection::DetailView::InUse,
@@ -146,7 +158,7 @@ fn recovery_uses_exact_request_when_ambiguous_and_does_not_guess_newest() {
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(
             &crate::commands::cert::render::inspection::show(
-                &[first],
+                &crate::commands::cert::render::tests::inspected(&[first]),
                 crate::common::session::Format::plain(true),
                 false,
                 crate::commands::cert::render::inspection::DetailView::InUse
@@ -210,13 +222,16 @@ fn one_challenge_option_selects_publication_without_exposing_wire_method() {
 
 #[test]
 fn manual_action_is_a_warning_but_json_retains_a_typed_action_result() {
-    let record = record('a', "2026-01-01T00:00:00Z");
+    let record = saved('a', "2026-01-01T00:00:00Z");
     let outcome = aster_acme::issuance::IssueOutcome::ActionRequired {
         record: Box::new(record),
-        records: vec![aster_acme::issuance::ValidationRequirement::Dns01 {
-            name: "_acme-challenge.example.com".into(),
-            value: "opaque-TXT-value".into(),
-        }],
+        records: vec![aster_acme::challenge::ChallengeMaterial::Dns01(
+            aster_acme::challenge::dns01::Dns01Record {
+                record_name: aster_acme::identifier::DnsName::new("_acme-challenge.example.com")
+                    .unwrap(),
+                txt_value: "opaque-TXT-value".into(),
+            },
+        )],
     };
     let root = std::path::Path::new("/private/tmp/fixture");
     let text = crate::commands::cert::render::outcome::outcome(
@@ -243,11 +258,14 @@ fn manual_action_is_a_warning_but_json_retains_a_typed_action_result() {
 #[test]
 fn issued_certificate_has_a_done_summary_and_independent_manual_cleanup() {
     let outcome = aster_acme::issuance::IssueOutcome::Completed {
-        record: Box::new(record('a', "2026-01-01T00:00:00Z")),
-        cleanup: vec![aster_acme::issuance::ValidationRequirement::Dns01 {
-            name: "_acme-challenge.example.com".into(),
-            value: "manual-value".into(),
-        }],
+        record: Box::new(saved('a', "2026-01-01T00:00:00Z")),
+        cleanup: vec![aster_acme::challenge::ChallengeMaterial::Dns01(
+            aster_acme::challenge::dns01::Dns01Record {
+                record_name: aster_acme::identifier::DnsName::new("_acme-challenge.example.com")
+                    .unwrap(),
+                txt_value: "manual-value".into(),
+            },
+        )],
     };
     let text = crate::commands::cert::render::outcome::outcome(
         &outcome,
@@ -276,9 +294,9 @@ fn issued_certificate_has_a_done_summary_and_independent_manual_cleanup() {
 fn order_list_is_a_compact_aligned_table_and_show_keeps_full_details() {
     let mut first = record('a', "2026-01-01T00:00:00Z");
     let second = record('b', "2026-02-01T00:00:00Z");
-    first.name = aster_acme::issuance::CertificateName::new("long.example.com").unwrap();
+    first.record.name = aster_acme::issuance::CertificateName::new("long.example.com").unwrap();
     let text = crate::commands::cert::render::inspection::list(
-        &[first.clone(), second.clone()],
+        &crate::commands::cert::render::tests::listed(&[first.clone(), second.clone()]),
         crate::common::session::Format::plain(false),
     )
     .unwrap();
@@ -286,20 +304,20 @@ fn order_list_is_a_compact_aligned_table_and_show_keeps_full_details() {
     assert!(lines[1].contains("REQUESTED (UTC)"));
     assert_eq!(lines[2].find("2026-01-01"), lines[3].find("2026-02-01"));
     assert!(!text.contains("https://"));
-    assert!(!text.contains(&first.operation_id));
+    assert!(!text.contains(&first.record.operation_id));
     assert!(!text.contains("  Request:"));
     assert!(
         crate::commands::cert::render::inspection::show(
-            std::slice::from_ref(&first),
+            &crate::commands::cert::render::tests::inspected(std::slice::from_ref(&first)),
             crate::common::session::Format::plain(false),
             false,
             crate::commands::cert::render::inspection::DetailView::InUse
         )
         .unwrap()
-        .contains(&first.operation_id)
+        .contains(&first.record.operation_id)
     );
     let json = crate::commands::cert::render::inspection::list(
-        &[first, second],
+        &crate::commands::cert::render::tests::listed(&[first, second]),
         crate::common::session::Format::plain(true),
     )
     .unwrap();
@@ -310,7 +328,7 @@ fn order_list_is_a_compact_aligned_table_and_show_keeps_full_details() {
     );
     assert_eq!(
         crate::commands::cert::render::inspection::list(
-            &[],
+            &crate::commands::cert::render::tests::listed(&[]),
             crate::common::session::Format::plain(false)
         )
         .unwrap(),
@@ -331,7 +349,7 @@ fn selection_labels_only_show_primary_domain_fixed_time_and_status() {
         "example.com | example.com | 2026-01-01 00:00:00 UTC | creating order"
     );
     let mut in_use = first.clone();
-    in_use.is_in_use = true;
+    in_use.selection = Selection::InUse;
     assert!(
         !crate::commands::cert::selection::certificate_label(
             &in_use,
@@ -350,7 +368,7 @@ fn selection_labels_only_show_primary_domain_fixed_time_and_status() {
         crate::commands::cert::selection::choice_label(&second)
     );
     assert!(!label.contains("https://"));
-    assert!(!label.contains(&first.operation_id));
+    assert!(!label.contains(&first.record.operation_id));
 }
 
 #[test]
@@ -360,13 +378,8 @@ fn deployment_labels_show_binding_count_without_changing_standard_labels() {
         &record,
         crate::commands::cert::selection::CertificateLabel::Standard,
     );
-    for (count, expected) in [
-        (None, "unknown"),
-        (Some(0), "none"),
-        (Some(1), "1"),
-        (Some(2), "2"),
-    ] {
-        record.deployment_count = count;
+    for (count, expected) in [(0, "none"), (1, "1"), (2, "2")] {
+        record.deployments = count;
         let label = crate::commands::cert::selection::certificate_label(
             &record,
             crate::commands::cert::selection::CertificateLabel::Deployment,
@@ -380,8 +393,8 @@ fn deployment_labels_show_binding_count_without_changing_standard_labels() {
             standard
         );
     }
-    record.phase = aster_acme_core::workflow::IssuancePhase::Authorizing;
-    record.deployment_count = Some(0);
+    record.record.phase = aster_acme_core::workflow::IssuancePhase::Authorizing;
+    record.deployments = 0;
     let label = crate::commands::cert::selection::certificate_label(
         &record,
         crate::commands::cert::selection::CertificateLabel::Deployment,
@@ -407,12 +420,12 @@ fn cert_show_without_name_defers_to_interaction_but_never_prompts_scripts() {
         crate::commands::cert::selection::certificate_name(
             std::slice::from_ref(&first),
             None,
-            Some(&first.operation_id),
+            Some(&first.record.operation_id),
             crate::commands::cert::selection::CertificateLabel::Standard,
             &crate::common::session::OutputSession::new(true)
         )
         .unwrap(),
-        first.name
+        first.record.name
     );
     assert_eq!(
         crate::commands::cert::selection::certificate_name(
@@ -464,7 +477,7 @@ fn deployment_selection_only_resolves_names_from_storage_candidates() {
             &crate::common::session::OutputSession::new(true),
         )
         .unwrap(),
-        current.name
+        current.record.name
     );
     assert!(
         crate::commands::cert::selection::deployment_certificate_name(
@@ -485,10 +498,10 @@ fn verification_source_is_explicit_in_text_and_json() {
         RevocationState::Pending,
         RevocationState::Confirmed,
     ] {
-        record.revocation = crate::commands::cert::render::tests::revocation_in(state);
+        record.record.revocation = crate::commands::cert::render::tests::revocation_in(state);
         for verified in [false, true] {
             let text = crate::commands::cert::render::inspection::show(
-                std::slice::from_ref(&record),
+                &crate::commands::cert::render::tests::inspected(std::slice::from_ref(&record)),
                 crate::common::session::Format::plain(false),
                 verified,
                 crate::commands::cert::render::inspection::DetailView::InUse,
@@ -511,7 +524,7 @@ fn verification_source_is_explicit_in_text_and_json() {
             assert!(normalized.contains(label));
             assert!(!text.contains("verified with CA"));
             let json = crate::commands::cert::render::inspection::show(
-                std::slice::from_ref(&record),
+                &crate::commands::cert::render::tests::inspected(std::slice::from_ref(&record)),
                 crate::common::session::Format::plain(true),
                 verified,
                 crate::commands::cert::render::inspection::DetailView::InUse,
@@ -556,14 +569,14 @@ fn certificate_yes_has_short_and_long_forms_without_implying_force_or_other_perm
 #[test]
 fn selectors_distinguish_revoked_and_unconfirmed_certificate_generations() {
     let mut request = record('a', "2026-01-01T00:00:00Z");
-    request.phase = aster_acme_core::workflow::IssuancePhase::Completed;
-    request.revocation = crate::commands::cert::render::tests::revocation_in(
+    request.record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    request.record.revocation = crate::commands::cert::render::tests::revocation_in(
         aster_acme_core::revocation::RevocationState::Pending,
     );
     assert!(
         crate::commands::cert::selection::choice_label(&request).contains("revocation pending")
     );
-    request.revocation = crate::commands::cert::render::tests::revocation_in(
+    request.record.revocation = crate::commands::cert::render::tests::revocation_in(
         aster_acme_core::revocation::RevocationState::Confirmed,
     );
     assert!(crate::commands::cert::selection::choice_label(&request).contains("revoked"));
@@ -572,7 +585,7 @@ fn selectors_distinguish_revoked_and_unconfirmed_certificate_generations() {
 #[test]
 fn selectors_and_table_share_san_summary_and_in_use_marker_with_full_details_retained() {
     let mut request = record('a', "2026-01-01T00:00:00Z");
-    request.identifiers = [
+    request.record.identifiers = [
         "example.com",
         "*.example.com",
         "api.example.com",
@@ -585,13 +598,13 @@ fn selectors_and_table_share_san_summary_and_in_use_marker_with_full_details_ret
         )
     })
     .to_vec();
-    request.is_in_use = true;
+    request.selection = Selection::InUse;
     let label = crate::commands::cert::selection::choice_label(&request);
     assert!(label.contains("example.com, *.example.com, api.example.com, +2"));
     assert!(label.ends_with(" | in use"));
     assert!(!label.contains("unrelated.example.net"));
     let table = crate::commands::cert::render::inspection::list(
-        std::slice::from_ref(&request),
+        &crate::commands::cert::render::tests::listed(std::slice::from_ref(&request)),
         crate::common::session::Format::plain(false),
     )
     .unwrap();
@@ -599,7 +612,7 @@ fn selectors_and_table_share_san_summary_and_in_use_marker_with_full_details_ret
     assert!(!table.contains("IN_USE"));
     assert!(table.contains("example.com, *.example.com, api.example.com, +2"));
     let details = crate::commands::cert::render::inspection::show(
-        std::slice::from_ref(&request),
+        &crate::commands::cert::render::tests::inspected(std::slice::from_ref(&request)),
         crate::common::session::Format::plain(false),
         false,
         crate::commands::cert::render::inspection::DetailView::InUse,
@@ -609,7 +622,7 @@ fn selectors_and_table_share_san_summary_and_in_use_marker_with_full_details_ret
     assert!(details.contains("extra.example.org"));
     let machine: serde_json::Value = serde_json::from_str(
         &crate::commands::cert::render::inspection::show(
-            &[request],
+            &crate::commands::cert::render::tests::inspected(&[request]),
             crate::common::session::Format::plain(true),
             false,
             crate::commands::cert::render::inspection::DetailView::InUse,
@@ -624,18 +637,18 @@ fn selectors_and_table_share_san_summary_and_in_use_marker_with_full_details_ret
 #[test]
 fn managed_inventory_and_default_show_prefer_in_use_without_scheduling_history() {
     let mut old = record('a', "2026-01-01T00:00:00Z");
-    old.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    old.record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
     let mut in_use = old.clone();
-    in_use.operation_id = "b".repeat(43);
-    in_use.is_in_use = true;
+    in_use.record.operation_id = "b".repeat(43);
+    in_use.selection = Selection::InUse;
     let pending = record('c', "2026-03-01T00:00:00Z");
     let records = vec![pending.clone(), old.clone(), in_use.clone()];
     let grouped = aster_acme::storage::query::IssueView::Managed
         .project(records.clone())
         .unwrap();
     assert_eq!(grouped.len(), 1);
-    assert_eq!(grouped[0].operation_id, in_use.operation_id);
-    let name = in_use.name.clone();
+    assert_eq!(grouped[0].record.operation_id, in_use.record.operation_id);
+    let name = in_use.record.name.clone();
     assert_eq!(
         select_projected(
             records.clone(),
@@ -645,8 +658,9 @@ fn managed_inventory_and_default_show_prefer_in_use_without_scheduling_history()
             &crate::common::session::OutputSession::new(true)
         )
         .unwrap()
+        .record
         .operation_id,
-        in_use.operation_id
+        in_use.record.operation_id
     );
     assert_eq!(
         select_projected(
@@ -657,8 +671,9 @@ fn managed_inventory_and_default_show_prefer_in_use_without_scheduling_history()
             &crate::common::session::OutputSession::new(true)
         )
         .unwrap()
+        .record
         .operation_id,
-        pending.operation_id
+        pending.record.operation_id
     );
     assert!(
         select_projected(
@@ -674,13 +689,14 @@ fn managed_inventory_and_default_show_prefer_in_use_without_scheduling_history()
         select_projected(
             vec![old.clone()],
             &name,
-            Some(&old.operation_id),
+            Some(&old.record.operation_id),
             TestSelection::InUse,
             &crate::common::session::OutputSession::new(true)
         )
         .unwrap()
+        .record
         .operation_id,
-        old.operation_id
+        old.record.operation_id
     );
     assert_eq!(
         select_projected(
@@ -691,11 +707,12 @@ fn managed_inventory_and_default_show_prefer_in_use_without_scheduling_history()
             &crate::common::session::OutputSession::new(true)
         )
         .unwrap()
+        .record
         .operation_id,
-        pending.operation_id
+        pending.record.operation_id
     );
     let mut duplicate = in_use.clone();
-    duplicate.operation_id = "d".repeat(43);
+    duplicate.record.operation_id = "d".repeat(43);
     assert!(
         aster_acme::storage::query::IssueView::Managed
             .project(vec![in_use, duplicate])
@@ -726,7 +743,7 @@ fn historical_list_and_show_are_explicit_and_do_not_conflict_with_exact_operatio
 fn stored_csr_rejection_stays_visible_even_when_order_observation_later_becomes_valid() {
     use aster_acme_protocol::problem::{Problem, ProblemKind};
     let mut request = record('a', "2026-01-01T00:00:00Z");
-    request.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
+    request.record.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
         status: 400,
         retry_at: None,
         problem: Some(Problem {
@@ -738,7 +755,7 @@ fn stored_csr_rejection_stays_visible_even_when_order_observation_later_becomes_
         }),
     });
     let text = crate::commands::cert::render::inspection::show(
-        std::slice::from_ref(&request),
+        &crate::commands::cert::render::tests::inspected(std::slice::from_ref(&request)),
         crate::common::session::Format::plain(false),
         true,
         crate::commands::cert::render::inspection::DetailView::InUse,
@@ -749,7 +766,7 @@ fn stored_csr_rejection_stays_visible_even_when_order_observation_later_becomes_
     assert!(crate::commands::cert::selection::choice_label(&request).contains("CSR rejected"));
     let json: serde_json::Value = serde_json::from_str(
         &crate::commands::cert::render::inspection::show(
-            &[request],
+            &crate::commands::cert::render::tests::inspected(&[request]),
             crate::common::session::Format::plain(true),
             true,
             crate::commands::cert::render::inspection::DetailView::InUse,
@@ -767,9 +784,13 @@ fn stored_csr_rejection_stays_visible_even_when_order_observation_later_becomes_
 fn selected_version_details_show_in_use_only_when_explicitly_requested() {
     let mut saved = record('a', "2026-01-01T00:00:00Z");
     for selected in [false, true] {
-        saved.is_in_use = selected;
+        saved.selection = if selected {
+            Selection::InUse
+        } else {
+            Selection::Historical
+        };
         let ordinary = crate::commands::cert::render::inspection::show(
-            std::slice::from_ref(&saved),
+            &crate::commands::cert::render::tests::inspected(std::slice::from_ref(&saved)),
             crate::common::session::Format::plain(false),
             false,
             crate::commands::cert::render::inspection::DetailView::InUse,
@@ -777,7 +798,7 @@ fn selected_version_details_show_in_use_only_when_explicitly_requested() {
         .unwrap();
         assert!(!ordinary.contains("In use:"));
         let history = crate::commands::cert::render::inspection::show(
-            std::slice::from_ref(&saved),
+            &crate::commands::cert::render::tests::inspected(std::slice::from_ref(&saved)),
             crate::common::session::Format::plain(false),
             false,
             crate::commands::cert::render::inspection::DetailView::Version,
@@ -793,12 +814,12 @@ fn selected_version_details_show_in_use_only_when_explicitly_requested() {
 }
 
 fn select_projected(
-    records: Vec<aster_acme::issuance::IssueRecord>,
+    records: Vec<aster_acme::issuance::Generation>,
     name: &aster_acme::issuance::CertificateName,
     id: Option<&str>,
     mode: TestSelection,
     output: &crate::common::session::OutputSession,
-) -> crate::common::error::CliResult<aster_acme::issuance::IssueRecord> {
+) -> crate::common::error::CliResult<aster_acme::issuance::Generation> {
     use crate::commands::cert::selection::choose;
     use aster_acme::storage::query::{IssueQuery, IssueView};
     let query = IssueQuery {
@@ -820,7 +841,7 @@ fn select_projected(
         .view
         .project(records)?
         .into_iter()
-        .filter(|r| query.matches(r))
+        .filter(|r| query.matches(r, &[]))
         .collect();
     choose(records, name, id, output)
 }

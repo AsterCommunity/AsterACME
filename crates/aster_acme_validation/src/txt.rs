@@ -1,7 +1,7 @@
 //! Optional TXT precheck adapter with one resolver shared across the stage.
 use crate::resolver::{self, InitializationError};
 use aster_acme::{
-    issuance::ValidationRequirement,
+    challenge::ChallengeMaterial,
     precheck::{Check, Failure},
     solver::ExecutionContext,
 };
@@ -30,15 +30,17 @@ impl Txt {
 }
 #[async_trait]
 impl Check for Txt {
-    type Input = ValidationRequirement;
+    type Input = ChallengeMaterial;
     type Output = bool;
     async fn observe(&self, input: &Self::Input, _: &ExecutionContext) -> Result<bool, Failure> {
         let (name, value) = match input {
-            ValidationRequirement::Dns01 { name, value } => (name.as_str(), value.as_str()),
-            ValidationRequirement::DnsPersist01 { record } => {
+            ChallengeMaterial::Dns01(record) => {
+                (record.record_name.as_str(), record.txt_value.as_str())
+            }
+            ChallengeMaterial::DnsPersist01(record) => {
                 (record.name.as_str(), record.value.as_str())
             }
-            ValidationRequirement::Http01 { .. } | ValidationRequirement::TlsAlpn01 { .. } => {
+            ChallengeMaterial::Http01(_) | ChallengeMaterial::TlsAlpn01(_) => {
                 return Err(Failure::UnsupportedInput);
             }
         };

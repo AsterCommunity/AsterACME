@@ -15,7 +15,7 @@ pub(super) async fn report_issue_failure(
     execution: &ExecutionContext,
     error: Box<dyn std::error::Error>,
 ) -> CliResult<crate::commands::cert::report::CertificateResult> {
-    let saved = session.record().await?;
+    let saved = session.generation().await?.record;
     if !execution.cancellation.is_cancelled()
         && let Some(failure) = saved.renewal_failure(time::OffsetDateTime::now_utc())
     {

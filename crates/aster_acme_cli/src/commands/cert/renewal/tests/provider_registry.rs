@@ -2,7 +2,7 @@
 //! an unsafe registry is still a storage failure that advances backoff.
 
 use crate::commands::cert::renewal::tests::LocalFixture;
-use crate::commands::cert::renewal::{RenewalExecutor, RenewalRun, Transaction, execute_automatic};
+use crate::commands::cert::renewal::{BatchMode, BatchRun, run_batch};
 use crate::commands::cert::report::RenewalResult;
 use crate::commands::cert::validation::ValidationMethod;
 use aster_acme::issuance::{IssueError, IssueRecord, LeaseKind};
@@ -33,45 +33,23 @@ async fn hold_registry(data_dir: &Path) -> std::fs::File {
 async fn saved(fixture: &LocalFixture, record: &IssueRecord) -> IssueRecord {
     fixture
         .store
-        .open_observation(&record.name, &record.operation_id)
+        .observe(&record.name, &record.operation_id)
         .await
         .unwrap()
-        .record()
+        .generation()
         .await
         .unwrap()
-}
-
-async fn make_due(fixture: &LocalFixture, record: &IssueRecord) {
-    let session = fixture
-        .store
-        .open_observation(&record.name, &record.operation_id)
-        .await
-        .unwrap();
-    let mut due = session.record().await.unwrap();
-    due.renewal.as_mut().unwrap().renew_at =
-        time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
-    session.save(&due).await.unwrap();
+        .record
 }
 
 #[tokio::test]
 async fn manual_renew_waiting_on_provider_registry_keeps_failure_count_and_retry_time() {
     let fixture = LocalFixture::create().await;
     let current = fixture.seed("registry-busy", true).await;
-    make_due(&fixture, &current).await;
+    fixture.make_due(&current).await;
     let before = saved(&fixture, &current).await;
     let _registry = hold_registry(&fixture.settings.data_dir).await;
-    // `cert renew <NAME>` runs one transaction without a batch cancellation token.
-    let executor = Transaction {
-        settings: &fixture.settings,
-        store: &fixture.store,
-        run: &fixture.run,
-        renewal: RenewalRun::Single {
-            immediate: false,
-            key_algorithm: None,
-        },
-        cli: &fixture.cli,
-    };
-    let Err(error) = executor.run(&current).await else {
+    let Err(error) = fixture.renew_command(&["registry-busy"]).await else {
         panic!("a busy provider registry must fail this renewal attempt");
     };
     assert!(matches!(
@@ -109,7 +87,7 @@ async fn daemon_renewal_waits_on_provider_registry_without_recording_a_failure()
     let current = fixture
         .seed_with_validation("registry-busy", true, ValidationMethod::Webroot)
         .await;
-    make_due(&fixture, &current).await;
+    fixture.make_due(&current).await;
     let before = saved(&fixture, &current).await;
     let registry = hold_registry(&fixture.settings.data_dir).await;
     let cancellation = CancellationToken::new();
@@ -122,14 +100,12 @@ async fn daemon_renewal_waits_on_provider_registry_without_recording_a_failure()
         })
         .await
         .unwrap();
-    let mut batch = Box::pin(execute_automatic(
-        fixture.settings.clone(),
-        &fixture.store,
-        &fixture.run,
-        &fixture.cli,
-        &cancellation,
-        due,
-    ));
+    let host = fixture.host();
+    let automatic = BatchRun {
+        mode: BatchMode::Automatic,
+        cancellation: &cancellation,
+    };
+    let mut batch = Box::pin(run_batch(&host, automatic, due));
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(500), &mut batch)
             .await
@@ -183,17 +159,7 @@ async fn unsafe_provider_registry_is_a_storage_failure_that_advances_backoff() {
     let registry = fixture.settings.data_dir.join(".locks/providers");
     std::fs::remove_dir_all(&registry).unwrap();
     std::fs::write(&registry, b"not a directory").unwrap();
-    let executor = Transaction {
-        settings: &fixture.settings,
-        store: &fixture.store,
-        run: &fixture.run,
-        renewal: RenewalRun::Single {
-            immediate: true,
-            key_algorithm: None,
-        },
-        cli: &fixture.cli,
-    };
-    let Err(error) = executor.run(&current).await else {
+    let Err(error) = fixture.renew_command(&["registry-unsafe", "--now"]).await else {
         panic!("an unsafe provider registry must fail this renewal attempt");
     };
     assert!(matches!(

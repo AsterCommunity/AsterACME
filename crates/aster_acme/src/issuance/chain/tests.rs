@@ -507,7 +507,7 @@ fn selector_decisions_and_candidates_stay_plain_data() {
                 &candidates,
                 &crate::solver::ExecutionContext {
                     cancellation: tokio_util::sync::CancellationToken::new(),
-                    deadline: std::time::Instant::now()
+                    deadline: crate::solver::Deadline::At(std::time::Instant::now())
                 }
             )
             .unwrap(),

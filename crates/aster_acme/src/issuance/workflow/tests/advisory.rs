@@ -71,13 +71,25 @@ async fn mismatch_lookup_failure_and_local_timeout_continue_and_resume_skips_the
         let stage = Stage::new(&advice).with_observer(&reports);
         assert!(
             f.workflow()
-                .run_with_precheck(f.identity(), &mut f.session, &solver, &execution(), &stage)
+                .run(
+                    f.identity(),
+                    &mut f.session,
+                    &solver,
+                    &execution(),
+                    Some(&stage)
+                )
                 .await
                 .is_ok()
         );
         assert!(
             f.workflow()
-                .run_with_precheck(f.identity(), &mut f.session, &solver, &execution(), &stage)
+                .run(
+                    f.identity(),
+                    &mut f.session,
+                    &solver,
+                    &execution(),
+                    Some(&stage)
+                )
                 .await
                 .is_ok()
         );
@@ -98,17 +110,24 @@ async fn cancellation_in_optional_check_stops_before_order_and_shutdown_is_await
     };
     let result = f
         .workflow()
-        .run_with_precheck(
+        .run(
             f.identity(),
             &mut f.session,
             &solver,
             &execution(),
-            &Stage::new(&advice),
+            Some(&Stage::new(&advice)),
         )
         .await;
     assert!(matches!(result, Err(IssueError::Cancelled)));
     assert_eq!(f.count("/create").await, 0);
-    assert!(!f.session.record().await.unwrap().new_order_intent_saved);
+    assert!(
+        !f.session
+            .generation()
+            .await
+            .unwrap()
+            .record
+            .new_order_intent_saved
+    );
     assert_eq!(solver.0.load(Ordering::SeqCst), 1);
 }
 
@@ -131,12 +150,12 @@ async fn invalid_identity_or_execution_never_runs_advice_or_new_order() {
         }
         assert!(
             f.workflow()
-                .run_with_precheck(
+                .run(
                     identity,
                     &mut f.session,
                     &solver,
                     &execution,
-                    &Stage::new(&advice)
+                    Some(&Stage::new(&advice))
                 )
                 .await
                 .is_err()
@@ -169,13 +188,14 @@ async fn uncooperative_advice_is_bounded_by_cancellation_and_operation_deadline(
         let advice = Uncooperative(tokio::sync::Notify::new());
         let stage = Stage::new(&advice);
         let mut scope = execution();
-        scope.context.deadline =
-            std::time::Instant::now() + Duration::from_secs(if cancel { 30 } else { 2 });
+        scope.context.deadline = crate::solver::Deadline::At(
+            std::time::Instant::now() + Duration::from_secs(if cancel { 30 } else { 2 }),
+        );
         let signal = scope.context.cancellation.clone();
         let workflow = f.workflow();
         let result = tokio::time::timeout(Duration::from_secs(5), async {
             let task =
-                workflow.run_with_precheck(f.identity(), &mut f.session, &solver, &scope, &stage);
+                workflow.run(f.identity(), &mut f.session, &solver, &scope, Some(&stage));
             tokio::pin!(task);
             tokio::select! {
                 result=&mut task => result,
@@ -199,6 +219,13 @@ async fn uncooperative_advice_is_bounded_by_cancellation_and_operation_deadline(
         ));
         assert_eq!(solver.0.load(Ordering::SeqCst), 1);
         assert_eq!(f.count("/create").await, 0);
-        assert!(!f.session.record().await.unwrap().new_order_intent_saved);
+        assert!(
+            !f.session
+                .generation()
+                .await
+                .unwrap()
+                .record
+                .new_order_intent_saved
+        );
     }
 }

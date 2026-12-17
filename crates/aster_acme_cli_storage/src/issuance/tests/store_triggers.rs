@@ -20,10 +20,29 @@ async fn an_in_use_generation_missing_on_disk_is_missing_not_unselected() {
     let slot = fixture.store.slot(&current.name);
     let generation = slot.join(current.generation_name());
     fs::rename(&generation, fixture.temp.path().join("moved-away")).unwrap();
+    // The preview reads without a lease, so no recovery reports the gap before it.
+    let snapshot = fixture.store.renewal_snapshot(&current.name).await.unwrap();
     for error in [
+        snapshot
+            .preview(
+                &renewal(&current.operation_id, true, None),
+                &fixture.account,
+                time::OffsetDateTime::now_utc(),
+            )
+            .err(),
+        snapshot.due(time::OffsetDateTime::now_utc()).err(),
         fixture
             .store
-            .renew(&current.name, &fixture.account)
+            .query(IssueQuery {
+                in_use: Some(true),
+                renewal_due_at: Some(time::OffsetDateTime::now_utc()),
+                ..IssueQuery::default()
+            })
+            .await
+            .err(),
+        fixture
+            .store
+            .renew_now(&current.name, &fixture.account)
             .await
             .err(),
         fixture
@@ -56,7 +75,7 @@ async fn a_manifest_that_disagrees_with_the_key_and_csr_is_corrupt() {
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     drop(session);
     let manifest = fixture
         .store
@@ -90,7 +109,7 @@ async fn a_renewal_under_another_account_url_is_a_corrupt_journal() {
     let current = completed_generation(&fixture).await;
     let mut account = fixture.account.clone();
     account.account_url = Some(AcmeUrl::new("https://ca.example/acct/other").unwrap());
-    let error = store_error(fixture.store.renew(&current.name, &account).await.err());
+    let error = store_error(fixture.store.renew_now(&current.name, &account).await.err());
     let journal = fixture
         .store
         .slot(&current.name)
@@ -180,7 +199,6 @@ async fn retained_generations_are_bounded_per_certificate() {
         let mut copy = current.clone();
         copy.operation_id = new_operation_id().unwrap();
         copy.created_at = current.created_at - time::Duration::seconds(index);
-        copy.is_in_use = false;
         write_journal(
             &slot.join(copy.generation_name()).join("operation.toml"),
             &copy,
@@ -190,7 +208,7 @@ async fn retained_generations_are_bounded_per_certificate() {
     let error = store_error(
         fixture
             .store
-            .renew(&current.name, &fixture.account)
+            .renew_now(&current.name, &fixture.account)
             .await
             .err(),
     );
@@ -282,7 +300,7 @@ async fn unknown_deployments_and_an_absent_in_use_are_not_found_where_they_were_
         .create(&request(), &fixture.account)
         .await
         .unwrap();
-    let record = session.record().await.unwrap();
+    let record = session.generation().await.unwrap().record;
     drop(session);
     let slot = fixture.store.slot(&record.name);
     let error = store_error(
@@ -327,7 +345,7 @@ async fn a_renewal_failure_is_not_recorded_on_a_replaced_predecessor() {
     let current = completed_generation(&fixture).await;
     let session = fixture
         .store
-        .renew(&current.name, &fixture.account)
+        .renew_now(&current.name, &fixture.account)
         .await
         .unwrap();
     let slot = fixture.store.slot(&current.name);

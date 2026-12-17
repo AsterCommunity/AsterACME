@@ -4,13 +4,14 @@ use crate::commands::cert::render::details::{
     authorization_lines, renewal_lines, request_lines, revocation_lines,
 };
 use crate::commands::cert::render::{domain_summary, request_status};
+use crate::commands::cert::report::{Inspected, Listing, Unreadable};
 use crate::common::error::CliResult;
 use crate::common::output;
 use crate::common::output::Style;
 use crate::common::output::field;
 use crate::common::session::Format;
 use crate::common::time::timestamp;
-use aster_acme::issuance::IssueRecord;
+use aster_acme::issuance::{Generation, IssueRecord};
 use aster_acme_core::revocation::RevocationState;
 use serde::Serialize;
 
@@ -57,18 +58,56 @@ impl RevocationSource {
     }
 }
 
-pub(in crate::commands::cert) fn list(
-    records: &[IssueRecord],
-    format: Format,
-) -> CliResult<String> {
+/// A `cert list --json` row: a generation, or a certificate that cannot be
+/// read with its error object.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ListRow<'a> {
+    Generation(OrderView<'a>),
+    Unreadable {
+        name: &'a str,
+        error: &'a Unreadable,
+    },
+}
+
+/// One row per listed generation, and one per certificate whose saved state
+/// cannot be read. JSON shows the latter as an error object.
+pub(in crate::commands::cert) fn list(listing: &Listing, format: Format) -> CliResult<String> {
+    let Listing {
+        generations,
+        unreadable,
+    } = listing;
     if format.json {
-        return show(records, format, false, DetailView::InUse);
+        let rows = generations
+            .iter()
+            .map(|inspected| ListRow::Generation(order_view(inspected, false)))
+            .chain(unreadable.iter().map(|unreadable| ListRow::Unreadable {
+                name: &unreadable.name,
+                error: unreadable,
+            }))
+            .collect::<Vec<_>>();
+        return Ok(serde_json::to_string_pretty(&rows)?);
     }
-    if records.is_empty() {
+    if generations.is_empty() && unreadable.is_empty() {
         return Ok("No saved certificate requests.".into());
     }
+    let mut lines = if generations.is_empty() {
+        Vec::new()
+    } else {
+        table(generations, format.color)
+    };
+    for unreadable in unreadable {
+        lines.push(format!(
+            "{}: cannot be read: {}",
+            output::safe(&unreadable.name),
+            unreadable.message
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+
+fn table(generations: &[Inspected], color: bool) -> Vec<String> {
     let now = time::OffsetDateTime::now_utc();
-    let color = format.color;
     let mut rows = vec![[
         "NAME".into(),
         "IDENTIFIERS".into(),
@@ -80,13 +119,14 @@ pub(in crate::commands::cert) fn list(
         "NEXT RENEWAL (UTC)".into(),
         "ACCOUNT".into(),
     ]];
-    for record in records {
+    for Inspected { generation, .. } in generations {
+        let record = &generation.record;
         rows.push([
             output::safe(record.name.as_str()),
             domain_summary(record),
             record.key_algorithm.as_str().into(),
             timestamp(Some(record.created_at)),
-            request_status(record, now).into(),
+            request_status(record, generation.selection, now).into(),
             record
                 .order
                 .as_ref()
@@ -97,7 +137,7 @@ pub(in crate::commands::cert) fn list(
                     .renewal
                     .as_ref()
                     .filter(|_| {
-                        record.is_in_use
+                        generation.in_use()
                             && matches!(record.revocation.state(), RevocationState::NotRequested)
                     })
                     .map(|plan| plan.renew_at),
@@ -111,8 +151,15 @@ pub(in crate::commands::cert) fn list(
         &rows,
         color,
         |row, column| match column {
-            4 => local_status_style(&records[row], now),
-            5 => order_status_style(records[row].order.as_ref().map(|order| &order.status)),
+            4 => local_status_style(&generations[row].generation.record, now),
+            5 => order_status_style(
+                generations[row]
+                    .generation
+                    .record
+                    .order
+                    .as_ref()
+                    .map(|order| &order.status),
+            ),
             _ => Style::Plain,
         },
     ));
@@ -120,7 +167,7 @@ pub(in crate::commands::cert) fn list(
         "Use cert show <NAME> for request IDs, CA details and saved validation requirements.",
         color,
     ));
-    Ok(lines.join("\n"))
+    lines
 }
 
 pub(in crate::commands::cert::render) fn local_status_style(
@@ -163,48 +210,48 @@ pub(crate) enum DetailView {
     Version,
 }
 
+fn order_view(inspected: &Inspected, verified: bool) -> OrderView<'_> {
+    let operation = &inspected.generation.record;
+    OrderView {
+        operation,
+        expired_locally: operation.expired(time::OffsetDateTime::now_utc()),
+        renewal_due: inspected.renewal_due,
+        in_use: inspected.generation.in_use(),
+        ca_query: CaQuery {
+            order_refreshed: verified,
+            authorizations_refreshed: verified,
+        },
+        revocation_source: operation.revocation.state().into(),
+    }
+}
+
 pub(in crate::commands::cert) fn show(
-    records: &[IssueRecord],
+    generations: &[Inspected],
     format: Format,
     verified: bool,
     view: DetailView,
 ) -> CliResult<String> {
     let now = time::OffsetDateTime::now_utc();
     if format.json {
-        let views = records
+        let views = generations
             .iter()
-            .map(|operation| OrderView {
-                operation,
-                expired_locally: operation.expired(now),
-                renewal_due: operation.is_in_use
-                    && matches!(operation.revocation.state(), RevocationState::NotRequested)
-                    && operation
-                        .renewal
-                        .as_ref()
-                        .is_some_and(|plan| plan.renew_at <= now),
-                in_use: operation.is_in_use,
-                ca_query: CaQuery {
-                    order_refreshed: verified,
-                    authorizations_refreshed: verified,
-                },
-                revocation_source: operation.revocation.state().into(),
-            })
+            .map(|inspected| order_view(inspected, verified))
             .collect::<Vec<_>>();
         return Ok(serde_json::to_string_pretty(&views)?);
     }
-    if records.is_empty() {
+    if generations.is_empty() {
         return Ok("No saved certificate requests.".into());
     }
     let color = format.color;
-    Ok(records
+    Ok(generations
         .iter()
-        .map(|record| {
-            let mut text = show_text(record, now, color, verified);
+        .map(|Inspected { generation, .. }| {
+            let mut text = show_text(generation, now, color, verified);
             if let DetailView::Version = view {
                 text.push('\n');
                 text.push_str(&field(
                     "In use:",
-                    if record.is_in_use { "yes" } else { "no" },
+                    if generation.in_use() { "yes" } else { "no" },
                     color,
                 ));
             }
@@ -215,13 +262,14 @@ pub(in crate::commands::cert) fn show(
 }
 
 pub(in crate::commands::cert::render) fn show_text(
-    record: &IssueRecord,
+    generation: &Generation,
     now: time::OffsetDateTime,
     color: bool,
     verified: bool,
 ) -> String {
+    let record = &generation.record;
     let expired = record.expired(now);
-    let mut lines = request_lines(record, now, color);
+    let mut lines = request_lines(record, generation.selection, now, color);
     let (status, status_style) = record.order.as_ref().map_or_else(
         || ("not observed".into(), Style::Yellow),
         |order| {
@@ -287,7 +335,7 @@ pub(in crate::commands::cert::render) fn show_text(
         ));
     }
     lines.extend(revocation_lines(record, color));
-    lines.extend(renewal_lines(record, now, color));
+    lines.extend(renewal_lines(record, generation.selection, now, color));
     lines.push(field(
         "CA query:",
         &output::styled(

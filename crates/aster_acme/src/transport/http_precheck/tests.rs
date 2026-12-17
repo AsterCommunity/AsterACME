@@ -87,8 +87,40 @@ async fn proxy_child() {
             .check_http_challenge(
                 "http://proxy-only.invalid/start",
                 b"token.thumb",
-                Duration::from_secs(5)
+                crate::solver::Deadline::At(std::time::Instant::now() + Duration::from_secs(5))
             )
+            .await
+            .unwrap()
+    );
+}
+
+// An expired budget makes no request and is reported as a timeout, not as
+// absent content; an unbounded one is limited only by the caller (the
+// precheck runner's stage timeout), not by an invented constant.
+#[tokio::test]
+async fn expired_deadline_sends_nothing_and_unbounded_deadline_still_checks() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("token.thumb"))
+        .mount(&server)
+        .await;
+    let pool = HttpPool::default();
+    let url = format!("{}/token", server.uri());
+    let expired = crate::solver::Deadline::At(std::time::Instant::now());
+    assert!(matches!(
+        pool.check_http_challenge(&url, b"token.thumb", expired)
+            .await,
+        Err(crate::transport::TransportError::Network(
+            crate::transport::NetworkFailure {
+                kind: crate::transport::NetworkFailureKind::Timeout,
+                ..
+            }
+        ))
+    ));
+    assert!(server.received_requests().await.unwrap().is_empty());
+    assert!(
+        pool.check_http_challenge(&url, b"token.thumb", crate::solver::Deadline::Unbounded)
             .await
             .unwrap()
     );

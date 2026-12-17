@@ -10,7 +10,7 @@ async fn lost_present_response_reuses_saved_route_and_id_then_cleans_owned_recor
     let solver = solver(dns.clone());
     assert!(run(&mut fixture, &solver, &controls()).await.is_err());
     assert_eq!(fixture.count("/dns-challenge").await, 0);
-    let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let saved = fixture.saved().await;
     assert!(saved.authorizations[0].publication_plan.is_some());
     assert!(saved.authorizations[0].publication_receipt.is_none());
     let publication_id = saved.authorizations[0].publication_id.clone();
@@ -20,10 +20,7 @@ async fn lost_present_response_reuses_saved_route_and_id_then_cleans_owned_recor
     else {
         panic!("issuance did not complete");
     };
-    assert_eq!(
-        cleanup,
-        [] as [aster_acme::issuance::ValidationRequirement; 0]
-    );
+    assert_eq!(cleanup, [] as [aster_acme::challenge::ChallengeMaterial; 0]);
     assert_eq!(record.authorizations[0].publication_id, publication_id);
     assert_eq!(dns.writes.load(Ordering::SeqCst), 1);
     assert_eq!(dns.route_queries.load(Ordering::SeqCst), 2);
@@ -45,7 +42,7 @@ async fn cancellation_after_provider_success_persists_receipt_before_waiting() {
             .await
             .is_err()
     );
-    let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let saved = fixture.saved().await;
     assert!(saved.authorizations[0].publication_receipt.is_some());
     assert!(saved.authorizations[0].cleanup_pending);
     assert_eq!(fixture.count("/dns-challenge").await, 0);
@@ -98,7 +95,7 @@ async fn explicit_target_skips_cname_lookup_survives_restart_and_cleans_saved_ta
         .dns_targets
         .insert("example.com".into(), "explicit.validation.net.".into());
     assert!(run(&mut fixture, &solver, &controls()).await.is_err());
-    let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+    let saved = fixture.saved().await;
     let plan = saved.authorizations[0].publication_plan.as_ref().unwrap();
     assert_eq!(plan.name, "explicit.validation.net.");
     assert_eq!(plan.cname_chain, [] as [String; 0]);
@@ -136,10 +133,10 @@ async fn multiple_owners_use_explicit_mapping_or_independent_dns_resolution() {
             .unwrap(),
         ),
         publication_id: id.parse().unwrap(),
-        requirement: ValidationRequirement::Dns01 {
-            name: name.into(),
-            value: format!("value-{id}"),
-        },
+        requirement: ChallengeMaterial::Dns01(aster_acme::challenge::dns01::Dns01Record {
+            record_name: aster_acme::identifier::DnsName::new(name).unwrap(),
+            txt_value: format!("value-{id}"),
+        }),
         receipt: None,
         plan: None,
     };

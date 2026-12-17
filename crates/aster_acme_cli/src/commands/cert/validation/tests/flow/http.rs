@@ -1,5 +1,6 @@
 //! HTTP-01 over manual publication and the standalone listener.
 
+use crate::commands::cert::test_support::RenewNow as _;
 use crate::commands::cert::validation::tests::flow::*;
 
 #[tokio::test]
@@ -12,11 +13,14 @@ async fn manual_http_yields_public_file_material_then_resumes_without_another_or
     assert_eq!(fixture.count("/http-challenge").await, 0);
     assert_eq!(
         records,
-        vec![ValidationRequirement::Http01 {
-            url: format!("http://example.com/.well-known/acme-challenge/{TOKEN}"),
-            path: format!("/.well-known/acme-challenge/{TOKEN}"),
-            content: format!("{TOKEN}.{}", fixture.account.key_thumbprint)
-        }]
+        vec![ChallengeMaterial::Http01(
+            aster_acme::challenge::http01::Http01Response::derive(
+                &fixture.identifier,
+                &aster_acme::challenge::ChallengeToken::new(TOKEN).unwrap(),
+                &fixture.account.key_thumbprint,
+            )
+            .unwrap()
+        )]
     );
     fixture.reopen().await;
     let outcome = fixture.run(true).await.unwrap();
@@ -84,7 +88,7 @@ async fn validate_standalone_over_http(
 async fn standalone_serves_real_http_and_resumes_acknowledged_challenges_without_replay() {
     for resume in [false, true] {
         let mut fixture = Fixture::new(ValidationMethod::Standalone).await;
-        let record = fixture.session.as_ref().unwrap().record().await.unwrap();
+        let record = fixture.saved().await;
         let config: StandaloneConfig =
             serde_json::from_value(record.solver_config.clone()).unwrap();
         let address = config.listen_address;
@@ -93,7 +97,9 @@ async fn standalone_serves_real_http_and_resumes_acknowledged_challenges_without
         let controls = IssueExecution {
             max_polls: if resume { 1 } else { 30 },
             context: ExecutionContext {
-                deadline: Instant::now() + Duration::from_secs(60),
+                deadline: aster_acme::solver::Deadline::At(
+                    Instant::now() + Duration::from_secs(60),
+                ),
                 ..execution()
             },
             poll_interval: Duration::from_millis(1),
@@ -116,7 +122,7 @@ async fn standalone_serves_real_http_and_resumes_acknowledged_challenges_without
             drop(rebound);
             fixture.reopen().await;
         }
-        let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+        let saved = fixture.saved().await;
         let solver = adapter(&saved, false, false, progress()).unwrap();
         let controls = IssueExecution {
             max_polls: 30,
@@ -147,7 +153,7 @@ async fn standalone_serves_real_http_and_resumes_acknowledged_challenges_without
         else {
             panic!("expected certificate");
         };
-        assert_eq!(cleanup, Vec::<ValidationRequirement>::new());
+        assert_eq!(cleanup, Vec::<ChallengeMaterial>::new());
         assert_eq!(completed.solver_config, record.solver_config);
         assert_eq!(fixture.count("/orders/create").await, 1);
         assert_eq!(fixture.count("/http-challenge").await, 1);
@@ -158,10 +164,10 @@ async fn standalone_serves_real_http_and_resumes_acknowledged_challenges_without
         drop(fixture.session.take());
         let renewed = fixture
             .store
-            .renew(&completed.name, &fixture.account)
+            .renew_now(&completed.name, &fixture.account)
             .await
             .unwrap();
-        let renewal = renewed.record().await.unwrap();
+        let renewal = renewed.generation().await.unwrap().record;
         assert_eq!(renewal.solver_id, "standalone");
         assert_eq!(renewal.solver_config, completed.solver_config);
     }
@@ -176,7 +182,7 @@ async fn standalone_ip_identifier_completes_loopback_issuance_and_resumes_withou
             None,
         )
         .await;
-        let record = fixture.session.as_ref().unwrap().record().await.unwrap();
+        let record = fixture.saved().await;
         let config: StandaloneConfig =
             serde_json::from_value(record.solver_config.clone()).unwrap();
         let address = config.listen_address;
@@ -185,7 +191,9 @@ async fn standalone_ip_identifier_completes_loopback_issuance_and_resumes_withou
         let controls = IssueExecution {
             max_polls: if resume { 1 } else { 30 },
             context: ExecutionContext {
-                deadline: Instant::now() + Duration::from_secs(60),
+                deadline: aster_acme::solver::Deadline::At(
+                    Instant::now() + Duration::from_secs(60),
+                ),
                 ..execution()
             },
             poll_interval: Duration::from_millis(1),
@@ -208,7 +216,7 @@ async fn standalone_ip_identifier_completes_loopback_issuance_and_resumes_withou
             drop(rebound);
             fixture.reopen().await;
         }
-        let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+        let saved = fixture.saved().await;
         let solver = adapter(&saved, false, false, progress()).unwrap();
         let controls = IssueExecution {
             max_polls: 30,
@@ -239,7 +247,7 @@ async fn standalone_ip_identifier_completes_loopback_issuance_and_resumes_withou
         else {
             panic!("expected certificate");
         };
-        assert_eq!(cleanup, Vec::<ValidationRequirement>::new());
+        assert_eq!(cleanup, Vec::<ChallengeMaterial>::new());
         assert_eq!(fixture.count("/orders/create").await, 1);
         assert_eq!(fixture.count("/http-challenge").await, 1);
         assert_eq!(fixture.count("/finalize").await, 1);
@@ -249,10 +257,10 @@ async fn standalone_ip_identifier_completes_loopback_issuance_and_resumes_withou
         drop(fixture.session.take());
         let renewed = fixture
             .store
-            .renew(&completed.name, &fixture.account)
+            .renew_now(&completed.name, &fixture.account)
             .await
             .unwrap();
-        let renewal = renewed.record().await.unwrap();
+        let renewal = renewed.generation().await.unwrap().record;
         assert_eq!(renewal.solver_id, "standalone");
         assert_eq!(
             renewal
@@ -290,17 +298,7 @@ async fn assert_standalone_released(
     assert_eq!(fixture.count("/orders/create").await, 1);
     assert_eq!(fixture.count("/http-challenge").await, 1);
     assert_eq!(fixture.count("/finalize").await, 0);
-    assert_eq!(
-        fixture
-            .session
-            .as_ref()
-            .unwrap()
-            .record()
-            .await
-            .unwrap()
-            .operation_id,
-        operation_id
-    );
+    assert_eq!(fixture.saved().await.operation_id, operation_id);
     assert!(
         fixture
             .generation
@@ -323,7 +321,7 @@ async fn assert_standalone_released(
 async fn standalone_releases_listener_on_cancellation_timeout_and_invalid_order() {
     for mode in ["cancel", "timeout", "invalid"] {
         let mut fixture = Fixture::new(ValidationMethod::Standalone).await;
-        let record = fixture.session.as_ref().unwrap().record().await.unwrap();
+        let record = fixture.saved().await;
         let config: StandaloneConfig = serde_json::from_value(record.solver_config).unwrap();
         let (_state, acknowledged) = fixture
             .mount_standalone_ca(if mode == "invalid" { 0 } else { 30 })
@@ -333,12 +331,14 @@ async fn standalone_releases_listener_on_cancellation_timeout_and_invalid_order(
                 .invalidate_standalone_after_ack(acknowledged.clone())
                 .await;
         }
-        let saved = fixture.session.as_ref().unwrap().record().await.unwrap();
+        let saved = fixture.saved().await;
         let solver = adapter(&saved, false, false, progress()).unwrap();
         let mut controls = IssueExecution {
             max_polls: 30,
             context: ExecutionContext {
-                deadline: Instant::now() + Duration::from_secs(10),
+                deadline: aster_acme::solver::Deadline::At(
+                    Instant::now() + Duration::from_secs(10),
+                ),
                 ..execution()
             },
             poll_interval: Duration::from_millis(1),
@@ -359,7 +359,8 @@ async fn standalone_releases_listener_on_cancellation_timeout_and_invalid_order(
                 Err(IssueError::PollLimit { .. })
             ));
             controls.max_polls = 30;
-            controls.context.deadline = Instant::now() + Duration::from_secs(2);
+            controls.context.deadline =
+                aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(2));
         }
         let observe = async {
             wait_standalone_publication(config.listen_address, &acknowledged).await;

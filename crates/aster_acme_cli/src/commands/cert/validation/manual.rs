@@ -6,15 +6,15 @@ use crate::commands::cert::validation::{
 use crate::common::output::MessageKind;
 use aster_acme::issuance::PublicationError;
 use aster_acme::{
-    issuance::ValidationRequirement,
-    solver::{ChallengePublication, ExecutionContext, ReadyResult},
+    challenge::ChallengeMaterial,
+    solver::{ChallengePublication, ExecutionContext, PublicationReport, ReadyOutcome},
 };
 use async_trait::async_trait;
 
 mod confirmation;
 
 pub(super) struct Manual {
-    pub(super) reusable: Vec<ValidationRequirement>,
+    pub(super) reusable: Vec<ChallengeMaterial>,
     pub(super) method: ChallengeKind,
     pub(super) saved: bool,
     pub(super) interactive: bool,
@@ -52,7 +52,7 @@ impl ChallengeSolver for Manual {
         &self,
         publications: &[ChallengePublication],
         execution: &ExecutionContext,
-    ) -> Result<ReadyResult, IssueError> {
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
         execution.check().map_err(IssueError::from)?;
         let requirements = publications
             .iter()
@@ -77,7 +77,7 @@ impl ChallengeSolver for Manual {
             });
         match (reused, self.saved, self.interactive, self.yes) {
             (false, false, _, true) | (false, _, false, false) => {
-                return Ok(ReadyResult::default());
+                return Ok(PublicationReport::new(ReadyOutcome::ActionRequired));
             }
             _ => {}
         }
@@ -140,15 +140,12 @@ impl ChallengeSolver for Manual {
                 .map_err(|_| confirmation_failure("reader stopped"))??;
             self.shutdown().await;
             if !confirmed {
-                return Ok(ReadyResult::default());
+                return Ok(PublicationReport::new(ReadyOutcome::ActionRequired));
             }
         }
         match self.method {
             ChallengeKind::Dns01 | ChallengeKind::DnsPersist01 | ChallengeKind::Http01 => {
-                Ok(ReadyResult {
-                    ready: true,
-                    ..ReadyResult::default()
-                })
+                Ok(PublicationReport::new(ReadyOutcome::Ready))
             }
             ChallengeKind::TlsAlpn01 => Err(unpublishable(
                 &requirements,
@@ -182,11 +179,11 @@ fn confirmation_failure(cause: impl std::fmt::Display) -> IssueError {
 }
 
 /// Material this manual method cannot publish, named by where it would be published.
-fn unpublishable(requirements: &[ValidationRequirement], detail: &'static str) -> IssueError {
+fn unpublishable(requirements: &[ChallengeMaterial], detail: &'static str) -> IssueError {
     PublicationError::Material {
         target: requirements
             .iter()
-            .map(ValidationRequirement::target)
+            .map(ChallengeMaterial::target)
             .collect::<Vec<_>>()
             .join(", "),
         detail,
@@ -197,6 +194,7 @@ fn unpublishable(requirements: &[ValidationRequirement], detail: &'static str) -
 #[cfg(test)]
 mod tests {
     use crate::commands::cert::validation::manual::*;
+    use crate::commands::cert::validation::tests::ReadyOutcomeExt as _;
     use crate::commands::cert::validation::tests::publications;
 
     #[tokio::test]
@@ -206,8 +204,14 @@ mod tests {
         let cancellation = tokio_util::sync::CancellationToken::new();
         let execution = ExecutionContext {
             cancellation: cancellation.clone(),
-            deadline: std::time::Instant::now()
-                + std::time::Duration::from_millis(if mode == "timeout" { 600 } else { 10_000 }),
+            deadline: aster_acme::solver::Deadline::At(
+                std::time::Instant::now()
+                    + std::time::Duration::from_millis(if mode == "timeout" {
+                        600
+                    } else {
+                        10_000
+                    }),
+            ),
         };
         let solver = Manual {
             reusable: Vec::new(),
@@ -220,11 +224,10 @@ mod tests {
             ))),
             prompt: std::sync::Mutex::new(None),
         };
-        let requirements = [ValidationRequirement::Http01 {
-            url: "http://example.com/.well-known/acme-challenge/token".into(),
-            path: "/.well-known/acme-challenge/token".into(),
-            content: "token.thumbprint".into(),
-        }];
+        let requirements = [crate::commands::cert::validation::tests::http01(
+            "example.com",
+            crate::commands::cert::validation::tests::HTTP_TOKEN,
+        )];
         let cancel_task = if mode == "cancel" {
             Some(tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(600)).await;
@@ -246,10 +249,10 @@ mod tests {
         match mode.as_str() {
             "yes" | "yes-word" | "replace" | "uppercase" | "insert" | "invalid" | "limit"
             | "paste" => {
-                assert!(result.unwrap().unwrap().ready);
+                assert!(result.unwrap().unwrap().outcome.is_ready());
             }
             "no" | "no-word" | "default" | "erase" | "delete" => {
-                assert!(!result.unwrap().unwrap().ready);
+                assert!(!result.unwrap().unwrap().outcome.is_ready());
             }
             "shutdown" => assert!(result.is_err()),
             "timeout" => assert!(matches!(result.unwrap(), Err(IssueError::TimedOut))),

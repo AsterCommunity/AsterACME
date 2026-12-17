@@ -195,12 +195,12 @@ fn wait_for_prompt(
                 }),
             };
         }
+        let now = std::time::Instant::now();
         std::thread::sleep(
-            Duration::from_millis(25).min(
-                execution
-                    .deadline
-                    .saturating_duration_since(std::time::Instant::now()),
-            ),
+            execution
+                .deadline
+                .at_most(now + Duration::from_millis(25))
+                .saturating_duration_since(now),
         );
     }
 }

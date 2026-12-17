@@ -1,9 +1,9 @@
 //! Durable publication plans, provider receipts, and terminal owned-resource cleanup.
 use crate::{
-    challenge::PublicationLifetime,
-    issuance::{AuthorizationRecord, IssueError, IssueRecord, ValidationRequirement},
-    solver::{ChallengePublication, ChallengeSolver},
-    storage::issuance::IssueSession,
+    challenge::{ChallengeMaterial, PublicationLifetime},
+    issuance::{AuthorizationRecord, IssueError, IssueRecord},
+    solver::{ChallengePublication, ChallengeSolver, ReadyOutcome},
+    storage::issuance::{IssueSession, ObservationSession},
 };
 use aster_acme_core::workflow::SubmissionState;
 
@@ -13,7 +13,12 @@ pub(super) async fn prepare(
     solver: &dyn ChallengeSolver,
     execution: &crate::solver::ExecutionContext,
 ) -> Result<(), IssueError> {
+    // A provider deadline saved from any solver's readiness report applies
+    // before planning, whether or not this solver plans DNS routes.
     check_retry(record)?;
+    let Some(dns) = solver.dns_publication() else {
+        return Ok(());
+    };
     execution.check().map_err(IssueError::from)?;
     let publications = record
         .authorizations
@@ -21,7 +26,7 @@ pub(super) async fn prepare(
         .filter(|auth| auth.validation_requirement.is_some())
         .map(publication)
         .collect::<Result<Vec<_>, _>>()?;
-    let plans = solver.prepare(&publications, execution).await?;
+    let plans = dns.prepare(&publications, execution).await?;
     if plans.is_empty() {
         return Ok(());
     }
@@ -36,13 +41,13 @@ pub(super) async fn prepare(
             .iter_mut()
             .find(|auth| auth.publication_id.as_ref() == Some(&update.publication_id))
             .ok_or(IssueError::InvalidInput("unknown DNS plan identity"))?;
-        let Some(ValidationRequirement::Dns01 { name, value }) = &auth.validation_requirement
-        else {
+        let Some(ChallengeMaterial::Dns01(record)) = &auth.validation_requirement else {
             return Err(IssueError::InvalidInput("DNS route for non-DNS material"));
         };
         if update.plan.publication_id != update.publication_id
-            || update.plan.value != *value
-            || update.plan.challenge_name.trim_end_matches('.') != name.trim_end_matches('.')
+            || update.plan.value != record.txt_value
+            || crate::identifier::DnsName::new(&update.plan.challenge_name).as_ref()
+                != Ok(&record.record_name)
             || (!update.plan.cname_chain.is_empty()
                 && (update.plan.cname_chain.first() != Some(&update.plan.challenge_name)
                     || update.plan.cname_chain.last() != Some(&update.plan.name)))
@@ -84,7 +89,7 @@ pub(super) fn publication(auth: &AuthorizationRecord) -> Result<ChallengePublica
 
 pub(super) fn outstanding_publications(
     record: &IssueRecord,
-    requirements: &[ValidationRequirement],
+    requirements: &[ChallengeMaterial],
 ) -> Result<Vec<ChallengePublication>, IssueError> {
     let mut selected = std::collections::BTreeSet::new();
     requirements
@@ -157,11 +162,11 @@ pub(super) fn apply_receipts(
 /// Rejects nonterminal CA state, invalid receipts, cancellation and provider failures.
 /// Successful per-record cleanup is durably retained even when another record fails.
 pub async fn cleanup(
-    session: &dyn IssueSession,
+    session: &dyn ObservationSession,
     solver: &dyn ChallengeSolver,
     execution: &crate::solver::ExecutionContext,
 ) -> Result<IssueRecord, IssueError> {
-    let mut record = session.record().await?;
+    let mut record = session.generation().await?.record;
     if solver.kind() != record.challenge
         || !record.publication_cleanup_eligible(time::OffsetDateTime::now_utc())
     {
@@ -174,7 +179,7 @@ pub async fn cleanup(
 }
 
 pub(super) async fn cleanup_saved(
-    session: &dyn IssueSession,
+    session: &dyn ObservationSession,
     record: &mut IssueRecord,
     solver: &dyn ChallengeSolver,
     execution: &crate::solver::ExecutionContext,
@@ -197,18 +202,18 @@ pub(super) async fn cleanup_saved(
     if pending.is_empty() {
         return Ok(());
     }
-    if solver.requires_receipt() {
+    if solver.dns_publication().is_some() {
         let recover = pending
             .iter()
             .filter(|publication| publication.receipt.is_none() && publication.plan.is_some())
             .cloned()
             .collect::<Vec<_>>();
         if !recover.is_empty() {
-            let result = solver.ready(&recover, execution).await?;
-            if checkpoint(record, &result.receipts, result.retry_at)? {
+            let report = solver.ready(&recover, execution).await?;
+            if checkpoint(record, solver, &report.receipts, report.retry_at)? {
                 session.save(record).await?;
             }
-            if let Some(error) = result.failure {
+            if let ReadyOutcome::Failed(error) = report.outcome {
                 return Err(error);
             }
             check_retry(record)?;
@@ -228,7 +233,7 @@ pub(super) async fn cleanup_saved(
         .map(publication)
         .collect::<Result<Vec<_>, _>>()?;
     let result = solver.cleanup(&pending, execution).await?;
-    if checkpoint(record, &[], result.retry_at)? {
+    if checkpoint(record, solver, &[], result.retry_at)? {
         session.save(record).await?;
     }
     let expected = pending
@@ -267,9 +272,15 @@ pub(super) async fn cleanup_saved(
 /// Persist receipt and rate-limit observations before any subsequent provider operation.
 pub(super) fn checkpoint(
     record: &mut IssueRecord,
+    solver: &dyn ChallengeSolver,
     updates: &[crate::solver::PublicationReceiptUpdate],
     retry_at: Option<time::OffsetDateTime>,
 ) -> Result<bool, IssueError> {
+    if !updates.is_empty() && solver.dns_publication().is_none() {
+        return Err(IssueError::SolverContract(
+            "only a DNS publication solver may return receipts",
+        ));
+    }
     let mut changed = apply_receipts(record, updates)?;
     if let Some(retry_at) = retry_at {
         for auth in record

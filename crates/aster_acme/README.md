@@ -22,7 +22,7 @@ DNS provider records use the protocol-neutral contracts in `aster_acme_dns`. The
 use aster_acme::issuance::{IssueOutcome, workflow::Workflow};
 
 let workflow = Workflow::new(pool, directory, transport)?;
-match workflow.run(identity, session.as_mut(), &solver, &execution).await? {
+match workflow.run(identity, session.as_mut(), &solver, &execution, None).await? {
     IssueOutcome::Completed { record, cleanup } => { /* read the promoted artifacts */ }
     IssueOutcome::ActionRequired { record, records } => { /* publish the listed material, then run again */ }
 }

@@ -1,9 +1,14 @@
 //! ARI timing, RFC identifier, HTTP retry and durable schedule boundaries.
+use crate::issuance::{Generation, IssueRecord, Selection};
+use crate::renewal::refresh::{next_check, refresh_discovered};
 use crate::renewal::*;
-use crate::transport::TransportOptions;
+use crate::solver::ExecutionContext;
+use crate::storage::issuance::ObservationSession;
+use crate::transport::{AcmeClient, RetryAfter, TransportOptions};
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
+use std::{sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use wiremock::{
@@ -43,11 +48,12 @@ struct Session {
     fail_save_at: AtomicUsize,
 }
 
+// The fixture's generation is the definition's `in_use` certificate.
 #[async_trait]
-impl IssueSession for Session {
-    async fn record(&self) -> Result<IssueRecord, IssueError> {
+impl ObservationSession for Session {
+    async fn generation(&self) -> Result<Generation, IssueError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
-        Ok(self.record.lock().await.clone())
+        Ok(in_use(self.record.lock().await.clone()))
     }
     async fn save(&self, record: &IssueRecord) -> Result<(), IssueError> {
         let attempt = self.saves.fetch_add(1, Ordering::SeqCst) + 1;
@@ -57,27 +63,34 @@ impl IssueSession for Session {
         *self.record.lock().await = record.clone();
         Ok(())
     }
+}
 
-    async fn certificate_key(&self) -> Result<Vec<u8>, IssueError> {
-        unreachable!()
-    }
-    async fn csr(&self) -> Result<Vec<u8>, IssueError> {
-        Err(IssueError::InvalidInput("ARI must not read CSR"))
-    }
-    async fn complete(&self, _: &IssueRecord, _: &[u8]) -> Result<IssueRecord, IssueError> {
-        Err(IssueError::InvalidInput(
-            "ARI must not promote certificates",
-        ))
-    }
-    async fn record_renewal_failure(
-        &self,
-        _: crate::renewal::admission::RenewalFailure,
-    ) -> Result<crate::issuance::RenewalRetryState, IssueError> {
-        Err(IssueError::InvalidInput("ARI must not schedule renewals"))
+fn in_use(record: IssueRecord) -> Generation {
+    Generation {
+        record,
+        selection: Selection::InUse,
+        deployments: 0,
     }
 }
 
-async fn fixture(endpoint: bool, timeout: Duration) -> (MockServer, RenewalService, Session) {
+/// The discovered-CA refresh that issuance uses right after download.
+struct Refresher(Arc<AcmeClient>);
+
+impl Refresher {
+    async fn refresh(
+        &self,
+        session: &mut Session,
+        execution: &ExecutionContext,
+    ) -> Result<IssueRecord, IssueError> {
+        let generation = session.generation().await?;
+        Ok(refresh_discovered(&self.0, session, generation, execution)
+            .await?
+            .generation
+            .record)
+    }
+}
+
+async fn fixture(endpoint: bool, timeout: Duration) -> (MockServer, Refresher, Session) {
     let server = MockServer::start().await;
     let directory =
         aster_acme_protocol::url::AcmeUrl::new(&format!("{}/directory", server.uri())).unwrap();
@@ -110,10 +123,9 @@ async fn fixture(endpoint: bool, timeout: Duration) -> (MockServer, RenewalServi
     current_plan.not_after += shift;
     current_plan.renew_at += shift;
     record.renewal = Some(current_plan);
-    record.is_in_use = true;
     (
         server,
-        RenewalService::new(Arc::new(client)),
+        Refresher(Arc::new(client)),
         Session {
             record: Mutex::new(record),
             saves: AtomicUsize::new(0),
@@ -126,7 +138,7 @@ async fn fixture(endpoint: bool, timeout: Duration) -> (MockServer, RenewalServi
 fn execution(seconds: u64) -> ExecutionContext {
     ExecutionContext {
         cancellation: CancellationToken::new(),
-        deadline: Instant::now() + Duration::from_secs(seconds),
+        deadline: crate::solver::Deadline::At(Instant::now() + Duration::from_secs(seconds)),
     }
 }
 
@@ -242,22 +254,63 @@ async fn unsigned_get_persists_window_and_respects_saved_query_deadline() {
 }
 
 #[tokio::test]
-async fn absent_endpoint_or_identifier_never_queries_or_saves() {
-    for endpoint in [false, true] {
-        let (server, service, mut session) = fixture(endpoint, Duration::from_secs(5)).await;
-        if endpoint {
-            session
-                .record
-                .lock()
+async fn absent_identifier_never_queries_or_saves() {
+    let (server, service, mut session) = fixture(true, Duration::from_secs(5)).await;
+    session
+        .record
+        .lock()
+        .await
+        .renewal
+        .as_mut()
+        .unwrap()
+        .certificate_id = None;
+    service.refresh(&mut session, &execution(2)).await.unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert_eq!(session.saves.load(Ordering::SeqCst), 0);
+}
+
+// A CA without ARI defers the next check the same way after issuance as in a
+// maintenance cycle: six hours, no query recorded.
+#[tokio::test]
+async fn unadvertised_ari_defers_the_next_check_on_both_refresh_paths() {
+    use crate::renewal::refresh::{RefreshCycle, RefreshStatus};
+    let (server, service, mut after_issuance) = fixture(false, Duration::from_secs(5)).await;
+    let before = OffsetDateTime::now_utc();
+    let record = service
+        .refresh(&mut after_issuance, &execution(2))
+        .await
+        .unwrap();
+    let issued_plan = record.renewal.unwrap();
+    let (cycle_server, _, cycle_session) = fixture(false, Duration::from_secs(5)).await;
+    let pool = crate::transport::HttpPool::default();
+    let mut cycle = RefreshCycle::new(
+        &pool,
+        TransportOptions {
+            allow_loopback_http: true,
+            ..TransportOptions::default()
+        },
+    );
+    let result = cycle.refresh(&cycle_session, &execution(2)).await.unwrap();
+    assert_eq!(result.status, RefreshStatus::Unavailable);
+    let cycle_plan = result.generation.record.renewal.unwrap();
+    for plan in [&issued_plan, &cycle_plan] {
+        let next = plan.next_check_at.unwrap();
+        assert!(next >= before + time::Duration::hours(6));
+        assert!(next <= OffsetDateTime::now_utc() + time::Duration::hours(6));
+        assert_eq!(plan.last_checked_at, None);
+        assert!(!plan.last_query_failed);
+    }
+    assert_eq!(after_issuance.saves.load(Ordering::SeqCst), 1);
+    assert_eq!(cycle_session.saves.load(Ordering::SeqCst), 1);
+    for server in [&server, &cycle_server] {
+        assert!(
+            server
+                .received_requests()
                 .await
-                .renewal
-                .as_mut()
                 .unwrap()
-                .certificate_id = None;
-        }
-        service.refresh(&mut session, &execution(2)).await.unwrap();
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
-        assert_eq!(session.saves.load(Ordering::SeqCst), 0);
+                .iter()
+                .all(|request| request.url.path() == "/directory")
+        );
     }
 }
 
@@ -284,7 +337,7 @@ async fn bad_responses_preserve_existing_ari_and_set_six_hour_retry() {
             .unwrap()
             .apply(info(10, 20))
             .unwrap();
-        let before = session.record().await.unwrap().renewal.unwrap();
+        let before = session.record.lock().await.clone().renewal.unwrap();
         let mut response = ResponseTemplate::new(status).set_body_string(body);
         if let Some(retry) = retry {
             response = response.insert_header("Retry-After", retry);
@@ -303,7 +356,7 @@ async fn bad_responses_preserve_existing_ari_and_set_six_hour_retry() {
             .unwrap();
         assert_eq!(session.saves.load(Ordering::SeqCst), 1);
         assert_eq!(
-            session.record().await.unwrap().renewal.as_ref(),
+            session.record.lock().await.clone().renewal.as_ref(),
             Some(&after)
         );
         assert_eq!(before.renew_at, after.renew_at);
@@ -391,7 +444,7 @@ async fn cancellation_and_deadline_keep_persisted_plan_without_requery() {
         service.refresh(&mut session, &execution(1)).await,
         Err(IssueError::TimedOut)
     ));
-    let saved = session.record().await.unwrap().renewal.unwrap();
+    let saved = session.record.lock().await.clone().renewal.unwrap();
     assert!(saved.next_check_at.is_some());
     assert_eq!(saved.source, RenewalSource::Fallback);
     service.refresh(&mut session, &execution(5)).await.unwrap();
@@ -487,9 +540,10 @@ async fn cancellation_during_backoff_prevents_another_attempt() {
     stop.await.unwrap();
     assert!(
         session
-            .record()
+            .record
+            .lock()
             .await
-            .unwrap()
+            .clone()
             .renewal
             .unwrap()
             .last_query_failed
@@ -557,7 +611,7 @@ async fn refresh_cycle_reads_once_and_persists_only_intent_and_changed_advice() 
         (true, false, 1, RefreshStatus::RetryScheduled),
         (false, false, 1, RefreshStatus::Unavailable),
     ] {
-        let (server, _, mut session) = fixture(endpoint, Duration::from_secs(5)).await;
+        let (server, _, session) = fixture(endpoint, Duration::from_secs(5)).await;
         let response = if valid {
             ResponseTemplate::new(200)
                 .insert_header("Retry-After", "60")
@@ -579,15 +633,15 @@ async fn refresh_cycle_reads_once_and_persists_only_intent_and_changed_advice() 
                 ..TransportOptions::default()
             },
         );
-        let refreshed = cycle.refresh(&mut session, &execution(5)).await.unwrap();
+        let refreshed = cycle.refresh(&session, &execution(5)).await.unwrap();
         assert_eq!(refreshed.status, status);
         assert_eq!(session.reads.load(Ordering::SeqCst), 1);
         assert_eq!(session.saves.load(Ordering::SeqCst), expected_writes);
         assert_eq!(
-            refreshed.record.renewal,
+            refreshed.generation.record.renewal,
             session.record.lock().await.renewal
         );
-        let skipped = cycle.refresh(&mut session, &execution(5)).await.unwrap();
+        let skipped = cycle.refresh(&session, &execution(5)).await.unwrap();
         assert_eq!(skipped.status, RefreshStatus::Skipped);
         assert_eq!(session.saves.load(Ordering::SeqCst), expected_writes);
     }
@@ -657,7 +711,7 @@ async fn persistence_failures_never_send_without_intent_or_claim_unsaved_advice(
 #[tokio::test]
 async fn expiry_during_discovery_prevents_ari_query_and_writes() {
     use crate::renewal::refresh::{RefreshCycle, RefreshStatus};
-    let (server, _, mut session) = fixture(true, Duration::from_secs(5)).await;
+    let (server, _, session) = fixture(true, Duration::from_secs(5)).await;
     let now = OffsetDateTime::now_utc();
     session
         .record
@@ -681,7 +735,7 @@ async fn expiry_during_discovery_prevents_ari_query_and_writes() {
             ..TransportOptions::default()
         },
     );
-    let result = cycle.refresh(&mut session, &execution(5)).await.unwrap();
+    let result = cycle.refresh(&session, &execution(5)).await.unwrap();
     assert_eq!(result.status, RefreshStatus::Skipped);
     assert_eq!(session.saves.load(Ordering::SeqCst), 0);
     assert!(
@@ -702,14 +756,17 @@ fn renewal_due_requires_current_complete_unrevoked_and_instant_boundary() {
         "directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],"phase":"completed","new_order_intent_saved":true,"authorizations":[],"finalize_submitted":"submitted"
     })).unwrap();
     let now = OffsetDateTime::now_utc();
-    record.is_in_use = true;
     let mut due = plan();
     due.not_before = now - time::Duration::days(90);
     due.not_after = now + time::Duration::days(1);
     due.renew_at = now;
     record.renewal = Some(due);
-    assert!(renewal_due(&record, now));
-    assert!(!renewal_due(&record, now - time::Duration::nanoseconds(1)));
+    assert!(renewal_due(&in_use(record.clone()), &[], now));
+    assert!(!renewal_due(
+        &in_use(record.clone()),
+        &[],
+        now - time::Duration::nanoseconds(1)
+    ));
     let retry_at = now + time::Duration::seconds(60);
     record.renewal_retry = Some(crate::issuance::RenewalRetryState {
         failures: 1,
@@ -718,43 +775,55 @@ fn renewal_due_requires_current_complete_unrevoked_and_instant_boundary() {
         blocked_reason: None,
     });
     assert!(!renewal_due(
-        &record,
+        &in_use(record.clone()),
+        &[],
         retry_at - time::Duration::nanoseconds(1)
     ));
-    assert!(!renewal_due(&record, retry_at));
-    assert!(renewal_due(&record, retry_at + time::Duration::seconds(60)));
+    assert!(!renewal_due(&in_use(record.clone()), &[], retry_at));
+    assert!(renewal_due(
+        &in_use(record.clone()),
+        &[],
+        retry_at + time::Duration::seconds(60)
+    ));
     record.renewal_retry.as_mut().unwrap().blocked_reason = Some("uncertain order".into());
-    assert!(!renewal_due(&record, retry_at + time::Duration::days(30)));
+    assert!(!renewal_due(
+        &in_use(record.clone()),
+        &[],
+        retry_at + time::Duration::days(30)
+    ));
     record.renewal_retry = None;
-    record.is_in_use = false;
-    assert!(!renewal_due(&record, now));
-    record.is_in_use = true;
+    assert!(!renewal_due(&historical(record.clone()), &[], now));
     record.phase = aster_acme_core::workflow::IssuancePhase::Authorizing;
-    assert!(!renewal_due(&record, now));
+    assert!(!renewal_due(&in_use(record.clone()), &[], now));
     record.phase = aster_acme_core::workflow::IssuancePhase::Downloading;
-    assert!(!renewal_due(&record, now));
+    assert!(!renewal_due(&in_use(record.clone()), &[], now));
     record.selected_chain = Some(crate::issuance::ChainIdentity {
         dn: "CN=Committed CA".into(),
         common_name: Some("Committed CA".into()),
         fingerprint_sha256: "ab".repeat(32),
     });
     assert!(
-        renewal_due(&record, now),
+        renewal_due(&in_use(record.clone()), &[], now),
         "catalog-committed download needs execution recovery"
     );
-    record.is_in_use = false;
-    assert!(!renewal_due(&record, now));
-    record.is_in_use = true;
+    assert!(!renewal_due(&historical(record.clone()), &[], now));
     record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
     for state in [
         aster_acme_core::revocation::RevocationState::Pending,
         aster_acme_core::revocation::RevocationState::Confirmed,
     ] {
         record.revocation = crate::tests::revocation_in(state);
-        assert!(!renewal_due(&record, now));
+        assert!(!renewal_due(&in_use(record.clone()), &[], now));
     }
     record.revocation =
         crate::tests::revocation_in(aster_acme_core::revocation::RevocationState::NotRequested);
     record.renewal = None;
-    assert!(!renewal_due(&record, now));
+    assert!(!renewal_due(&in_use(record.clone()), &[], now));
+}
+
+fn historical(record: IssueRecord) -> Generation {
+    Generation {
+        selection: Selection::Historical,
+        ..in_use(record)
+    }
 }

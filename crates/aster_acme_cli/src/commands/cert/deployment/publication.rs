@@ -1,6 +1,5 @@
 //! Deployment publication stage.
 
-use crate::commands::cert::deployment::execution::Execution;
 use crate::commands::cert::deployment::record_event;
 use crate::commands::cert::deployment::reload_state::reload_with_retries;
 use crate::commands::cert::{
@@ -8,6 +7,7 @@ use crate::commands::cert::{
     report::{DeploymentEvent, DeploymentExecution},
 };
 use crate::common::{error::CliResult, output::MessageKind};
+use aster_acme::solver::ExecutionContext;
 use aster_acme::{
     deployment::{DeploymentIntent, DeploymentPhase},
     issuance::CertificateName,
@@ -20,7 +20,7 @@ pub(super) async fn run_target(
     definition: &DeploymentBinding,
     intent: DeploymentIntent<'_, DeploymentBinding>,
     progress: Option<&Progress>,
-    execution: Option<&Execution>,
+    execution: &ExecutionContext,
     output: Option<&crate::common::session::OutputSession>,
 ) -> DeploymentExecution {
     let id = definition.id.as_str();
@@ -52,7 +52,7 @@ pub(super) async fn run_target(
         }
         Err(error) => {
             let cancelled = error.is::<crate::common::terminal::Canceled>();
-            if cancelled && let Some(execution) = execution {
+            if cancelled {
                 execution.cancellation.cancel();
             }
             let mut events = Vec::new();
@@ -81,12 +81,10 @@ pub(super) async fn run_one(
     id: &str,
     intent: DeploymentIntent<'_, DeploymentBinding>,
     progress: Option<&Progress>,
-    execution: Option<&Execution>,
+    execution: &ExecutionContext,
     output: Option<&crate::common::session::OutputSession>,
 ) -> CliResult<DeploymentExecution> {
-    if execution.is_some_and(|execution| execution.check().is_err())
-        && matches!(intent, DeploymentIntent::Explicit)
-    {
+    if execution.check().is_err() && matches!(intent, DeploymentIntent::Explicit) {
         return Err(
             "deployment was cancelled or its execution deadline expired before startup".into(),
         );
@@ -108,7 +106,7 @@ pub(super) async fn run_one(
     {
         session.save_pending_generation(generation).await?;
     }
-    if execution.is_some_and(|execution| execution.check().is_err()) {
+    if execution.check().is_err() {
         record_event(
             &mut events,
             MessageKind::Warning,
@@ -178,7 +176,7 @@ async fn interactive_pkcs12_password(
 
 pub(super) async fn prepare_publication(
     session: &mut aster_acme_cli_storage::issuance::DeploymentSession,
-    execution: Option<&Execution>,
+    execution: &ExecutionContext,
 ) -> CliResult<()> {
     // An explicit retry does not itself resolve the previous reload. Keep
     // its durable barrier throughout publication, cancellation and crashes.
@@ -188,7 +186,7 @@ pub(super) async fn prepare_publication(
             .save_state(DeploymentPhase::Publishing, 0, None)
             .await?;
     }
-    if execution.is_some_and(|execution| execution.check().is_err()) {
+    if execution.check().is_err() {
         if !session.definition().phase.reload_uncertain() {
             session.restore_checkpoint(&previous).await?;
         }
@@ -204,7 +202,7 @@ pub(super) async fn publish_and_finish(
     name: &CertificateName,
     events: &mut Vec<DeploymentEvent>,
     progress: Option<&Progress>,
-    execution: Option<&Execution>,
+    execution: &ExecutionContext,
     publish: impl AsyncFnOnce(
         &aster_acme_cli_storage::issuance::DeploymentSession,
     ) -> Result<(), aster_acme::issuance::IssueError>,
@@ -255,7 +253,7 @@ pub(super) async fn finish_publication(
     name: &CertificateName,
     events: &mut Vec<DeploymentEvent>,
     progress: Option<&Progress>,
-    execution: Option<&Execution>,
+    execution: &ExecutionContext,
 ) -> CliResult<DeploymentExecution> {
     let id = session.definition().id.clone();
     record_event(
@@ -297,7 +295,7 @@ pub(super) async fn finish_publication(
             .save_state(DeploymentPhase::PublicationComplete, 0, None)
             .await?;
     }
-    if execution.is_some_and(|execution| execution.check().is_err()) {
+    if execution.check().is_err() {
         if session.definition().phase.reload_uncertain() {
             return Err("previous reload outcome remains unconfirmed after cancellation; inspect the service before retry".into());
         }
