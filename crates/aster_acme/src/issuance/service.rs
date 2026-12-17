@@ -3,7 +3,7 @@
 use crate::issuance::ViolationKind;
 use crate::issuance::chain::ChainSelector;
 use crate::issuance::progress::{IssueEvent, IssueObserver};
-use crate::issuance::service::response::{parse_order, require_status, schedule};
+use crate::issuance::service::response::{certificate_url, parse_order, require_status, schedule};
 use crate::issuance::{
     IssueError, IssueExecution, IssueIdentity, IssueOutcome, IssueRecord, ProfileError,
 };
@@ -225,7 +225,7 @@ impl IssueService {
                 OrderAction::Finalize => self.finalize(session, &mut record, execution).await?,
                 OrderAction::PollOrder | OrderAction::RefreshOrder => {}
                 OrderAction::DownloadCertificate => {
-                    let url = order.certificate.as_ref().ok_or(MISSING_CERTIFICATE_URL)?;
+                    let url = certificate_url(&order)?;
                     record = self.download(session, &mut record, url, execution).await?;
                     return self.completed(session, record, solver, execution).await;
                 }
@@ -374,10 +374,6 @@ impl IssueService {
 /// an explicit selection must be advertised before
 /// the first newOrder. Resumed orders keep their saved selection even when
 /// metadata drifts; a CA-side rejection stays the terminal evidence.
-/// RFC 8555 §7.1.3: a valid order carries its certificate URL.
-const MISSING_CERTIFICATE_URL: IssueError =
-    IssueError::ProtocolViolation(ViolationKind::Order, "valid order omitted certificate URL");
-
 pub(crate) fn validate_profile_availability(
     meta: &aster_acme_protocol::directory::DirectoryMeta,
     profile: Option<&str>,

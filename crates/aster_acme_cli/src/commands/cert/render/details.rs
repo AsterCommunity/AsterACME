@@ -24,7 +24,7 @@ pub(in crate::commands::cert::render) fn request_lines(
             &output::safe(&format!(
                 "{} ({})",
                 record.solver_id,
-                record.challenge.as_str().to_ascii_uppercase()
+                crate::common::output::challenge_label(record.challenge)
             )),
             color,
         ),

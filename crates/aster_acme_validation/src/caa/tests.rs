@@ -260,3 +260,40 @@ async fn nonrestricting_child_set_shadows_restricting_parent_and_wildcard_comes_
         Observation::NoMatch
     );
 }
+
+#[tokio::test]
+async fn an_invalid_name_is_a_name_validation_failure_without_a_query() {
+    use aster_acme::precheck::Check as _;
+    let lookup = Fake {
+        values: HashMap::new(),
+        queries: Mutex::new(Vec::new()),
+        fails: false,
+    };
+    let issuers = vec!["ca.example".into()];
+    let checker = Caa::new(
+        &lookup,
+        Request {
+            issuers: &issuers,
+            account_uri: None,
+            method: "dns-01",
+        },
+    );
+    let error = checker
+        .observe(
+            &"bad..name".into(),
+            &aster_acme::solver::ExecutionContext {
+                cancellation: tokio_util::sync::CancellationToken::new(),
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(1),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        aster_acme::precheck::Failure::LookupFailed {
+            cause: aster_acme::precheck::LookupCause::InvalidName,
+            ..
+        }
+    ));
+    assert!(lookup.queries.lock().unwrap().is_empty());
+}

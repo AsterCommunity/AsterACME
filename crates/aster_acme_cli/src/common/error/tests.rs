@@ -268,3 +268,48 @@ fn cancellation_timeout_and_uncertain_mutations_share_recovery_guidance() {
         assert!(hint.contains("Saved validation files"));
     }
 }
+
+#[test]
+fn maintenance_readback_renders_both_causes_with_their_provider_codes_once() {
+    use aster_acme::issuance::IssueError;
+    let provider = || {
+        IssueError::DnsProvider(aster_acme_dns::ProviderFailure::Provider(
+            aster_acme_dns::ProviderError {
+                code: aster_acme_dns::ProviderErrorCode::InvalidRequest,
+                message: "DNS API rejected or did not confirm the request".into(),
+                side_effect: aster_acme_dns::SideEffect::None,
+                retry_after_seconds: None,
+                provider_code: Some("Record.Conflict".into()),
+            },
+        ))
+    };
+    let (message, _) = diagnostic(&provider());
+    assert_eq!(
+        message.matches("(provider code: Record.Conflict)").count(),
+        1
+    );
+    let readback = IssueError::MaintenanceReadback {
+        operation: Box::new(provider()),
+        readback: Box::new(IssueError::Store(
+            aster_acme::storage::issuance::CertStoreError::Worker,
+        )),
+    };
+    let (message, _) = diagnostic(&readback);
+    assert_eq!(
+        message.matches("(provider code: Record.Conflict)").count(),
+        1,
+        "{message}"
+    );
+    assert!(message.contains("latest saved state could not be read"));
+}
+
+#[test]
+fn an_ip_identifier_mismatch_names_the_method_in_its_display_spelling() {
+    let error = aster_acme::issuance::IssueError::IdentifierKindMismatch {
+        method: aster_acme::challenge::ChallengeKind::Dns01,
+    };
+    assert_eq!(error.to_string(), "dns-01 cannot validate IP identifiers");
+    let (message, hint) = diagnostic(&error);
+    assert_eq!(message, "DNS-01 cannot validate IP identifiers.");
+    assert!(hint.unwrap().contains("tls_alpn"));
+}

@@ -139,9 +139,11 @@ impl std::fmt::Display for NetworkFailureKind {
     }
 }
 
-impl NetworkFailure {
-    /// Classify an HTTP client failure at the transport boundary.
-    pub(crate) fn from_client(error: reqwest::Error) -> TransportError {
+impl TransportError {
+    /// Classify an HTTP client failure at the transport boundary. The detail
+    /// keeps the whole cause chain (DNS, TLS, socket) without the request URL.
+    pub(crate) fn network(error: reqwest::Error) -> Self {
+        use std::error::Error as _;
         let kind = if error.is_timeout() {
             NetworkFailureKind::Timeout
         } else if error.is_connect() {
@@ -149,10 +151,15 @@ impl NetworkFailure {
         } else {
             NetworkFailureKind::Other
         };
-        TransportError::Network(Self {
-            kind,
-            detail: error.without_url().to_string(),
-        })
+        let error = error.without_url();
+        let mut detail = error.to_string();
+        let mut source = error.source();
+        while let Some(cause) = source {
+            detail.push_str(": ");
+            detail.push_str(&cause.to_string());
+            source = cause.source();
+        }
+        Self::Network(NetworkFailure { kind, detail })
     }
 }
 
@@ -337,7 +344,7 @@ impl HttpPool {
                 "ACME transport failed"
             );
         }
-        let response = read_response(sent.map_err(NetworkFailure::from_client)?).await?;
+        let response = read_response(sent.map_err(TransportError::network)?).await?;
         tracing::debug!(
             request_kind = "directory",
             status = response.status.as_u16(),
@@ -416,7 +423,7 @@ impl AcmeClient {
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .await
-            .map_err(NetworkFailure::from_client)?,
+            .map_err(TransportError::network)?,
         )
         .await?;
         if response.status != StatusCode::OK {
@@ -446,7 +453,7 @@ impl AcmeClient {
         )
         .send()
         .await
-        .map_err(NetworkFailure::from_client)?;
+        .map_err(TransportError::network)?;
         let status = response.status();
         if status != StatusCode::OK && status != StatusCode::NO_CONTENT {
             return Err(response_error(&read_response(response).await?));
@@ -611,7 +618,7 @@ async fn send(
             "ACME transport failed"
         );
     }
-    let response = read_response(sent.map_err(NetworkFailure::from_client)?).await?;
+    let response = read_response(sent.map_err(TransportError::network)?).await?;
     tracing::debug!(
         request_kind = "signed_post",
         nonce_retry = attempt,
@@ -693,11 +700,7 @@ async fn read_response(mut response: reqwest::Response) -> Result<AcmeResponse, 
     let status = response.status();
     let headers = response.headers().clone();
     let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(NetworkFailure::from_client)?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(TransportError::network)? {
         if chunk.len() > MAX_BODY_BYTES - body.len() {
             return Err(TransportError::BodyTooLarge);
         }

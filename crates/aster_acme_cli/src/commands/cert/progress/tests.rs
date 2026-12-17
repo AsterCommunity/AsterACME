@@ -253,3 +253,31 @@ fn chain_preference_and_selected_chain_are_surfaced_to_the_operator() {
         "{lines:?}"
     );
 }
+
+#[test]
+fn every_challenge_method_is_shown_with_its_uppercase_label() {
+    use aster_acme::challenge::ChallengeKind;
+    for (method, label) in [
+        (ChallengeKind::Http01, "HTTP-01"),
+        (ChallengeKind::Dns01, "DNS-01"),
+        (ChallengeKind::DnsPersist01, "DNS-PERSIST-01"),
+        (ChallengeKind::TlsAlpn01, "TLS-ALPN-01"),
+    ] {
+        let (output, _, stderr) = crate::common::session::tests::session(false);
+        let progress = Progress::new(output);
+        progress.observe(&IssueEvent::CreatingOrder {
+            method,
+            solver_id: "manual_dns".into(),
+        });
+        progress.observe(&IssueEvent::PublicationReady { method });
+        let text = stderr.text();
+        assert!(
+            text.contains(&format!("Creating ACME order using manual_dns ({label})")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("{label} publication ready")),
+            "{text}"
+        );
+    }
+}

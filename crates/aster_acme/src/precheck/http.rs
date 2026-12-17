@@ -67,4 +67,36 @@ mod tests {
             Err(Failure::UnsupportedInput)
         );
     }
+
+    #[tokio::test]
+    async fn an_unreachable_challenge_url_is_an_http_lookup_failure() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let pool = HttpPool::default();
+        let context = ExecutionContext {
+            cancellation: tokio_util::sync::CancellationToken::new(),
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
+        };
+        let result = Http::new(&pool)
+            .observe(
+                &ValidationRequirement::Http01 {
+                    url: format!("http://{address}/.well-known/acme-challenge/token"),
+                    path: "/.well-known/acme-challenge/token".into(),
+                    content: "token.thumbprint".into(),
+                },
+                &context,
+            )
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(Failure::LookupFailed {
+                    cause: crate::precheck::LookupCause::Http,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+    }
 }

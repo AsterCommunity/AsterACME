@@ -572,12 +572,13 @@ impl ChallengeSolver for EmbeddedWebroot {
         for publication in publications {
             execution.check().map_err(IssueError::from)?;
             let Some((target, content)) = self.target(&publication.requirement) else {
-                return Err(IssueError::InvalidInput(
-                    "webroot solver received non-HTTP-01 material",
-                ));
+                return Err(PublicationError::Material {
+                    detail: "webroot solver received non-HTTP-01 material",
+                }
+                .into());
             };
-            let directory = target.parent().ok_or_else(|| {
-                IssueError::InvalidInput("challenge target has no parent directory")
+            let directory = target.parent().ok_or_else(|| PublicationError::Webroot {
+                detail: format!("{} has no parent directory", target.display()),
             })?;
             tokio::fs::create_dir_all(directory)
                 .await
@@ -684,13 +685,14 @@ impl IssueObserver for ProgressPrinter {
                 requested,
                 using,
                 reason,
-            } => {
-                if *reason == aster_acme::issuance::ChainFallbackReason::Ambiguous {
+            } => match reason {
+                aster_acme::issuance::ChainFallbackReason::Ambiguous => {
                     format!("chain {requested} is ambiguous; using CA default {using}")
-                } else {
+                }
+                aster_acme::issuance::ChainFallbackReason::Unavailable => {
                     format!("chain {requested} unavailable; using CA default {using}")
                 }
-            }
+            },
             IssueEvent::ChainSelected { chain } => format!("chain: {chain}"),
             IssueEvent::Downloading => "downloading certificate".to_owned(),
             IssueEvent::CertificateSaved { name } => {
