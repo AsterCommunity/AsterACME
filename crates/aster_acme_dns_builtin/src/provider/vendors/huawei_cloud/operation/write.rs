@@ -2,15 +2,18 @@
 use crate::provider::{
     common::native::{decode, invalid, transport},
     vendors::huawei_cloud::{
-        api::payload,
+        api::{payload, request_ttl},
         operation::{
-            After, MAX_WRITES, Operation, Recordset, checkpoint::Phase, plan::WriteKind, valid_id,
+            After, Operation, Recordset,
+            checkpoint::Phase,
+            plan::{Observation, WriteKind},
+            valid_id,
         },
         txt::{add_marker, remove_marker},
     },
 };
 use aster_acme_dns::{
-    ProviderError, ProviderErrorCode, SideEffect,
+    ProviderError,
     backend::configuration_error,
     operation::{
         HttpFailure, HttpMethod, HttpResponse, OperationError, ProviderAction, ProviderEffect,
@@ -72,15 +75,7 @@ impl Operation {
                 let body = serde_json::to_vec(&RecordsetCreateBody {
                     name: &owner,
                     kind: "TXT",
-                    // CreateRecordSet's `ttl` is optional (default 300, range
-                    // 1~2147483647), so the DNS service's default omits it and requested
-                    // values are capped at the documented maximum.
-                    // <https://support.huaweicloud.com/api-dns/CreateRecordSet.html>
-                    ttl: self
-                        .record()
-                        .ttl_seconds
-                        .seconds()
-                        .map(|ttl| ttl.min(2_147_483_647)),
+                    ttl: request_ttl(self.record().ttl_seconds),
                     records: desired,
                     description: &description,
                 })
@@ -125,59 +120,52 @@ impl Operation {
         self.save(None, phase, After::Write(request, kind))
     }
 
+    /// Reduce the write response to its outcome and let the decision table judge it.
     pub(super) fn finish_write(
         &mut self,
         kind: WriteKind,
         response: Result<HttpResponse, HttpFailure>,
     ) -> Result<ProviderEffect, OperationError> {
-        let response = match response {
-            Ok(response) => response,
-            Err(failure) => return self.write_failure(transport(failure)),
-        };
-        if response.status / 100 != 2 {
-            let failure = payload(&response, WRITE)
-                .err()
-                .ok_or_else(|| invalid(WRITE))?;
-            return self.write_failure(failure);
-        }
-        let saved_id = self.phase().recordset_id().map(str::to_owned);
-        let recordset_id = if kind == WriteKind::Delete {
-            saved_id.ok_or(OperationError::Invariant("Huawei delete without an RRset"))?
-        } else {
-            let observed: Recordset = decode(payload(&response, WRITE)?, WRITE)?;
-            if !valid_id(&observed.id)
-                || observed.zone_id != self.zone()?.id
-                || absolute_name(&observed.name).ok() != absolute_name(&self.record().name).ok()
-                || observed.kind != "TXT"
-                || saved_id.is_some_and(|id| id != observed.id)
-            {
-                return Err(invalid(WRITE).into());
-            }
-            observed.id
-        };
-        // An accepted write is not a receipt: re-read until the RRset is active.
-        let phase = match self.action {
-            ProviderAction::Present(_) => Phase::PresentIntent {
-                recordset_id: Some(recordset_id),
-            },
-            ProviderAction::Cleanup(_) => Phase::CleanupWritten { recordset_id },
-        };
-        self.save(None, phase, After::List)
+        let written = self.written(kind, response)?;
+        let decision = self.decide("", Observation::Written(written));
+        self.apply(decision, None)
     }
 
-    /// A refused publication write is saved; a structured conflict is re-read a few times.
-    fn write_failure(&mut self, failure: ProviderError) -> Result<ProviderEffect, OperationError> {
-        if failure.side_effect != SideEffect::None
-            || !matches!(self.action, ProviderAction::Present(_))
-        {
-            return Err(failure.into());
-        }
-        let after = if failure.code == ProviderErrorCode::RecordConflict && self.writes < MAX_WRITES
-        {
-            After::List
-        } else {
-            After::Finish(Err(failure))
+    /// The `RRset` ID an accepted write acknowledged, or why it was not accepted.
+    fn written(
+        &self,
+        kind: WriteKind,
+        response: Result<HttpResponse, HttpFailure>,
+    ) -> Result<Result<String, ProviderError>, OperationError> {
+        let response = match response {
+            Ok(response) => response,
+            Err(failure) => return Ok(Err(transport(failure))),
         };
-        self.save(None, Phase::Rejected, after)
+        if response.status / 100 != 2 {
+            return Ok(Err(payload(&response, WRITE)
+                .err()
+                .unwrap_or_else(|| invalid(WRITE))));
+        }
+        if kind == WriteKind::Delete {
+            // A delete acknowledges the RRset the intent saved.
+            return self
+                .phase()
+                .recordset_id()
+                .map(|id| Ok(id.to_owned()))
+                .ok_or(OperationError::Invariant("Huawei delete without an RRset"));
+        }
+        let observed: Recordset =
+            match payload(&response, WRITE).and_then(|body| decode(body, WRITE)) {
+                Ok(observed) => observed,
+                Err(failure) => return Ok(Err(failure)),
+            };
+        if !valid_id(&observed.id)
+            || observed.zone_id != self.zone()?.id
+            || absolute_name(&observed.name).ok() != absolute_name(&self.record().name).ok()
+            || observed.kind != "TXT"
+        {
+            return Ok(Err(invalid(WRITE)));
+        }
+        Ok(Ok(observed.id))
     }
 }

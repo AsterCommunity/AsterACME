@@ -6,7 +6,10 @@ use crate::provider::{
     common::{
         individual::{
             decision::Phase,
-            lifecycle::{IndividualFactory, factory::Resume},
+            lifecycle::{
+                IndividualFactory,
+                factory::{LegacyResume, Resume},
+            },
         },
         native::settings,
     },
@@ -156,8 +159,7 @@ impl OperationFactory for Factory {
             None => Resume::Fresh,
             // TODO(v0.1.0-beta.1): drop with the alpha.4 checkpoint shape.
             Some(state) if state.data.get("phase").is_none() => {
-                let (zone_id, phase) = legacy_checkpoint(&state, &action)?;
-                Resume::Unresolved { zone_id, phase }
+                Resume::Legacy(legacy_checkpoint(&state, &action)?)
             }
             Some(state) => Resume::Saved(state),
         };
@@ -221,7 +223,7 @@ impl ProviderOperation for TokenFile {
 fn legacy_checkpoint(
     state: &RecoveryState,
     action: &ProviderAction,
-) -> Result<(Option<String>, Phase), OperationError> {
+) -> Result<LegacyResume, OperationError> {
     const INVALID: OperationError = OperationError::Invariant("invalid Cloudflare checkpoint");
     let object = state.data.as_object().ok_or(INVALID)?;
     if state.version != 1 {
@@ -263,7 +265,7 @@ fn legacy_checkpoint(
         },
         _ => return Err(INVALID),
     };
-    Ok((zone_id, phase))
+    Ok(LegacyResume { zone_id, phase })
 }
 
 fn valid_token(value: &str) -> bool {

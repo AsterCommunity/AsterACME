@@ -32,7 +32,7 @@
 
 ## 单记录与无原子标记的所有权
 
-Cloudflare、DNSPod 与阿里云共用单记录发布生命周期：执行器负责分页、读写和检查点，阶段转换是 `individual/decision.rs` 中的纯函数 `next(context, phase, observation)`，测试遍历全部阶段×观测×上下文组合。厂商模块各自解释错误并签名。逐页读取的结果必须完整且 ID 唯一。找到最终 TXT owner 的最长 zone 后先保存 zone 身份。后续调用沿用已保存的 zone。匹配同值集合为空时，`create_intent` 同时表示空的发布前同值快照。有记录时先保存 `preexisting` 和所有匹配 ID。
+Cloudflare、DNSPod 与阿里云共用单记录发布生命周期：执行器负责分页、读写和检查点，阶段转换是 `individual/decision.rs` 中的纯函数 `next(context, phase, observation)`，测试遍历全部阶段×观测×上下文组合。厂商能力用函数指针声明（`ZoneSource::{Discover, ByName, Pinned}`、`Marking::AfterCreate`、`BeforeCreate::{Ready, ReadZone}`），执行器在等待响应的阶段里带着对应解析函数，不在响应到达后再匹配能力。共享层不认识 TTL：创建前厂商可要求一次 zone 级读取，读到的内容对共享层不透明，TTL 的范围、默认值和截断都在各厂商唯一的 `request_ttl` 中。每个写请求都在保存写入意图前构造。厂商模块各自解释错误并签名。逐页读取的结果必须完整且 ID 唯一。找到最终 TXT owner 的最长 zone 后先保存 zone 身份。后续调用沿用已保存的 zone。匹配同值集合为空时，`create_intent` 同时表示空的发布前同值快照。有记录时先保存 `preexisting` 和所有匹配 ID。
 
 - 阿里云 `AddDomainRecord` 不接受备注，独立的备注更新无法给创建请求提供原子标记。发布前发现的同值记录一律保留并拒绝借用。创建响应的 `RecordId` 保存为 `remark_intent`；首次补写和重启均先按 ID 核验记录，只在备注为空时保存新的写入意图再补写。备注已匹配时直接保存 `marked`，其他备注拒绝覆盖。丢响应后同值出现或消失都不足以接管记录或重放创建。
 - DNSPod 的 `CreateTXTRecord.Remark` 随记录写入。只有已有 `create_intent` 且发现唯一、精确匹配的本次标记时，才可在丢响应后保存 `created`。其他 publication 的值拒绝借用。单条已启用的默认线路用户同值记录可借用并保留。
@@ -41,9 +41,9 @@ Cloudflare、DNSPod 与阿里云共用单记录发布生命周期：执行器负
 
 ## RRset 覆盖
 
-Cloudflare 使用单记录对象及 publication comment（随创建写入），不使用 RRset 全量覆盖。显式 `zone_id` 时读取该 zone 核对；自动模式列出活跃 zone 取最长匹配。`token_file` 在生命周期开始前经宿主读取。0.1.0-alpha.4 写出的 `{"<phase>": true, "zone_id"?}` 检查点只在一个转换函数中读取，恢复时重新解析 zone 并核对已保存 ID。其他 AsterACME publication 的同值记录拒绝借用，以避免创建者清理时破坏借用者的验证。
+Cloudflare 使用单记录对象及 publication comment（随创建写入），不使用 RRset 全量覆盖。显式 `zone_id` 时读取该 zone 核对；自动模式从完整 owner 逐级缩短，逐个按名称精确查询，第一个命中即最长匹配。`token_file` 在生命周期开始前经宿主读取。0.1.0-alpha.4 写出的 `{"<phase>": true, "zone_id"?}` 检查点只在一个转换函数中读取，恢复时重新解析 zone 并核对已保存 ID。其他 AsterACME publication 的同值记录拒绝借用，以避免创建者清理时破坏借用者的验证。
 
-华为云检查点为 `{project_id, zone?, phase}`；发布决策是 `operation/plan.rs` 中的纯函数 `decide(action, observation, phase)`，确认的清理写入保存为 `cleanup_written`。0.1.0-alpha.4 写出的七种变体只在 `operation/checkpoint.rs` 的转换函数中读取。
+华为云检查点为 `{project_id, zone?, phase}`；发布决策是 `operation/plan.rs` 中的纯函数 `decide(context, phase, observation)`，覆盖启动、观测到的 RRset 与写入结果三类观测；确认的清理写入保存为 `cleanup_written`，冲突重试受每次调用的写入预算约束。0.1.0-alpha.4 写出的七种变体只在 `operation/checkpoint.rs` 的转换函数中读取。
 
 ### 华为云：明确不保证原子性的 RRset 后端
 

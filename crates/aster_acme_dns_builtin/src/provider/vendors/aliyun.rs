@@ -6,8 +6,8 @@
 use crate::provider::common::{
     individual::{
         api::{
-            IndividualApi, Marking, MinimumTtl, Page, Record, RemarkApi, Zone, ZoneSource,
-            ZoneTtlApi, decimal_id,
+            BeforeCreate, IndividualApi, Marking, Page, Record, Remark, Zone, ZoneList, ZoneSource,
+            decimal_id,
         },
         lifecycle::IndividualFactory,
     },
@@ -17,12 +17,12 @@ use crate::provider::common::{
     rpc::{canonical_query, hex, hmac256, key_field, sha256, validate_keys},
 };
 use aster_acme_dns::{
-    CleanupStatus, DnsRecord, ProviderError, ProviderErrorCode,
+    CleanupStatus, DnsRecord, ProviderError, ProviderErrorCode, RequestedTtl,
     backend::{
         BackendDescriptor, BackendImplementation, BackendRegistration, BackendSettings, Configured,
         DnsBackend, MutationModel, configuration_error,
     },
-    operation::{HttpMethod, HttpRequest, HttpResponse, RequestKind},
+    operation::{HttpMethod, HttpRequest, HttpResponse, OperationError, RequestKind},
     routing::absolute_name,
 };
 use serde::Deserialize;
@@ -35,11 +35,22 @@ use zeroize::ZeroizeOnDrop;
 pub const BACKEND_ID: &str = "com.astercosm.acme.dns.aliyun";
 const HOST: &str = "alidns.aliyuncs.com";
 const VERSION: &str = "2015-01-09";
-// AddDomainRecord's TTL parameter is optional (default 600 seconds), so the DNS
-// service's default omits it. Requested values up to 86400 seconds are accepted;
-// larger values are clamped to this public maximum.
-// <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-adddomainrecord>
 const MAX_TTL: u32 = 86400;
+
+/// The zone's own lower TTL bound, which depends on its plan.
+pub(super) struct ZoneLimits {
+    pub(super) min_ttl: u32,
+}
+
+/// Alibaba Cloud DNS's TTL rule, and the only place it lives. `AddDomainRecord`'s `TTL` is
+/// optional (default 600 seconds), so the DNS service's default omits it. Requested
+/// values are clamped to the zone's `MinTtl` from `DescribeDomainInfo` and the public
+/// maximum of 86400.
+/// <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-adddomainrecord>
+/// <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-describedomaininfo>
+pub(super) fn request_ttl(ttl: RequestedTtl, zone: &ZoneLimits) -> Option<u32> {
+    ttl.seconds().map(|ttl| ttl.clamp(zone.min_ttl, MAX_TTL))
+}
 
 const PAGE_SIZE: u32 = 100;
 
@@ -289,53 +300,35 @@ impl IndividualApi for Keys {
         decimal_id(id)
     }
 
-    fn marking(&self) -> Marking<'_> {
+    type ZoneFacts = ZoneLimits;
+
+    fn marking(&self) -> Marking<Self> {
         // AddDomainRecord takes no remark parameter, so the marker is set afterwards.
         // <https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-adddomainrecord>
-        Marking::AfterCreate(self)
+        Marking::AfterCreate(Remark {
+            request: Self::set_remark,
+            parse: |_, response| Self::remarked(&response),
+        })
     }
 
-    fn minimum_ttl(&self) -> MinimumTtl<'_> {
-        MinimumTtl::PerZone(self)
+    fn zone_source(&self) -> Result<ZoneSource<Self>, ProviderError> {
+        Ok(ZoneSource::Discover(ZoneList {
+            request: Self::discover,
+            parse: |_, response, page| Self::zones(&response, page),
+        }))
     }
 
-    fn zone_source(&self) -> ZoneSource<'_> {
-        ZoneSource::Discover
-    }
-
-    fn discover(&self, page: u32) -> Result<HttpRequest, ProviderError> {
-        self.request(
-            AliyunAction::DescribeDomains,
-            &[
-                ("PageNumber", &page.to_string()),
-                ("PageSize", &PAGE_SIZE.to_string()),
-            ],
-            RequestKind::Read,
-        )
-    }
-
-    fn zones(&self, response: HttpResponse, page: u32) -> Result<Page<Zone>, ProviderError> {
-        #[derive(Deserialize)]
-        struct Zones {
-            #[serde(rename = "Domain")]
-            entries: Vec<ListedZone>,
-        }
-        #[derive(Deserialize)]
-        struct Listing {
-            #[serde(flatten)]
-            pagination: Pagination,
-            #[serde(rename = "Domains")]
-            domains: Zones,
-        }
-        let body: Listing = decode(payload(&response, RequestKind::Read)?, RequestKind::Read)?;
-        Ok(Page {
-            total: body.pagination.total(page)?,
-            entries: body
-                .domains
-                .entries
-                .into_iter()
-                .map(ListedZone::zone)
-                .collect::<Result<_, _>>()?,
+    fn before_create(&self, zone: &Zone) -> Result<BeforeCreate<Self>, ProviderError> {
+        Ok(BeforeCreate::ReadZone {
+            request: self.request(
+                AliyunAction::DescribeDomainInfo,
+                &[
+                    ("DomainName", zone.name.trim_end_matches('.')),
+                    ("NeedDetailAttributes", "true"),
+                ],
+                RequestKind::Read,
+            )?,
+            parse: |_, response, zone| Self::zone_limits(&response, zone),
         })
     }
 
@@ -413,13 +406,9 @@ impl IndividualApi for Keys {
         relative: &str,
         record: &DnsRecord,
         _: &str,
-        minimum_ttl: Option<u32>,
-    ) -> Result<HttpRequest, ProviderError> {
-        let minimum_ttl = minimum_ttl.ok_or_else(|| invalid(RequestKind::Read))?;
-        let ttl = record
-            .ttl_seconds
-            .seconds()
-            .map(|ttl| ttl.clamp(minimum_ttl, MAX_TTL).to_string());
+        limits: &ZoneLimits,
+    ) -> Result<HttpRequest, OperationError> {
+        let ttl = request_ttl(record.ttl_seconds, limits).map(|ttl| ttl.to_string());
         let mut parameters = vec![
             ("DomainName", zone.name.trim_end_matches('.')),
             ("RR", relative),
@@ -430,23 +419,23 @@ impl IndividualApi for Keys {
         if let Some(ttl) = &ttl {
             parameters.push(("TTL", ttl));
         }
-        self.request(
+        Ok(self.request(
             AliyunAction::AddDomainRecord,
             &parameters,
             RequestKind::Mutation,
-        )
+        )?)
     }
 
     fn created(&self, response: HttpResponse) -> Result<String, ProviderError> {
         record_id(&response)
     }
 
-    fn delete(&self, _: &Zone, id: &str) -> Result<HttpRequest, ProviderError> {
-        self.request(
+    fn delete(&self, _: &Zone, id: &str) -> Result<HttpRequest, OperationError> {
+        Ok(self.request(
             AliyunAction::DeleteDomainRecord,
             &[("RecordId", id)],
             RequestKind::Mutation,
-        )
+        )?)
     }
 
     fn deleted(&self, response: HttpResponse, id: &str) -> Result<CleanupStatus, ProviderError> {
@@ -460,7 +449,43 @@ impl IndividualApi for Keys {
     }
 }
 
-impl RemarkApi for Keys {
+impl Keys {
+    fn discover(&self, page: u32) -> Result<HttpRequest, ProviderError> {
+        self.request(
+            AliyunAction::DescribeDomains,
+            &[
+                ("PageNumber", &page.to_string()),
+                ("PageSize", &PAGE_SIZE.to_string()),
+            ],
+            RequestKind::Read,
+        )
+    }
+
+    fn zones(response: &HttpResponse, page: u32) -> Result<Page<Zone>, ProviderError> {
+        #[derive(Deserialize)]
+        struct Zones {
+            #[serde(rename = "Domain")]
+            entries: Vec<ListedZone>,
+        }
+        #[derive(Deserialize)]
+        struct Listing {
+            #[serde(flatten)]
+            pagination: Pagination,
+            #[serde(rename = "Domains")]
+            domains: Zones,
+        }
+        let body: Listing = decode(payload(response, RequestKind::Read)?, RequestKind::Read)?;
+        Ok(Page {
+            total: body.pagination.total(page)?,
+            entries: body
+                .domains
+                .entries
+                .into_iter()
+                .map(ListedZone::zone)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
     fn set_remark(&self, id: &str, marker: &str) -> Result<HttpRequest, ProviderError> {
         self.request(
             AliyunAction::UpdateDomainRecordRemark,
@@ -469,14 +494,14 @@ impl RemarkApi for Keys {
         )
     }
 
-    fn remarked(&self, response: HttpResponse) -> Result<(), ProviderError> {
+    fn remarked(response: &HttpResponse) -> Result<(), ProviderError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "PascalCase")]
         struct UpdatedRemark {
             request_id: String,
         }
         let result: UpdatedRemark = decode(
-            payload(&response, RequestKind::Mutation)?,
+            payload(response, RequestKind::Mutation)?,
             RequestKind::Mutation,
         )?;
         if result.request_id.is_empty() {
@@ -484,27 +509,16 @@ impl RemarkApi for Keys {
         }
         Ok(())
     }
-}
 
-impl ZoneTtlApi for Keys {
-    fn zone_ttl(&self, zone: &Zone) -> Result<HttpRequest, ProviderError> {
-        self.request(
-            AliyunAction::DescribeDomainInfo,
-            &[
-                ("DomainName", zone.name.trim_end_matches('.')),
-                ("NeedDetailAttributes", "true"),
-            ],
-            RequestKind::Read,
-        )
-    }
-
-    fn minimum_ttl(&self, response: HttpResponse, zone: &Zone) -> Result<u32, ProviderError> {
+    fn zone_limits(response: &HttpResponse, zone: &Zone) -> Result<ZoneLimits, ProviderError> {
         let observed: DomainInfo =
-            decode(payload(&response, RequestKind::Read)?, RequestKind::Read)?;
+            decode(payload(response, RequestKind::Read)?, RequestKind::Read)?;
         if observed.zone.zone()? != *zone || !(1..=MAX_TTL).contains(&observed.min_ttl) {
             return Err(invalid(RequestKind::Read));
         }
-        Ok(observed.min_ttl)
+        Ok(ZoneLimits {
+            min_ttl: observed.min_ttl,
+        })
     }
 }
 

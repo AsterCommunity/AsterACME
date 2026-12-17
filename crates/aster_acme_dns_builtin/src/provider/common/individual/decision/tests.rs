@@ -175,6 +175,14 @@ fn every_transition_keeps_the_lifecycle_invariants() {
                         Then::Create => {
                             assert!(!context.cleanup, "{label}");
                             assert_eq!(saved, &Phase::CreateIntent, "{label}");
+                            // A create only follows a state in which nothing is in flight.
+                            assert!(
+                                matches!(
+                                    phase,
+                                    Phase::Resolved | Phase::Preexisting { .. } | Phase::Rejected
+                                ),
+                                "{label}"
+                            );
                         }
                         Then::Remark => {
                             assert!(

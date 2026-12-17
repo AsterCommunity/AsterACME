@@ -47,6 +47,8 @@ struct Dns {
     timeout_cleanup: AtomicBool,
     per_record_timeout: AtomicBool,
     received_ttls: Mutex<Vec<aster_acme_dns::RequestedTtl>>,
+    /// Owner of every cleanup request, as the host sent it.
+    cleaned_owners: Mutex<Vec<String>>,
 }
 #[async_trait]
 impl DnsLookup for Dns {
@@ -159,6 +161,10 @@ impl DnsProvider for Dns {
             }
         }
         self.cleanups.fetch_add(1, Ordering::SeqCst);
+        self.cleaned_owners
+            .lock()
+            .unwrap()
+            .extend(records.iter().map(|request| request.record.name.clone()));
         let mut remote = self.records.lock().unwrap();
         Ok(records
             .iter()

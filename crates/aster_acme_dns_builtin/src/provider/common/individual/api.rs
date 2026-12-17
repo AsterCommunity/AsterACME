@@ -2,7 +2,7 @@
 use crate::provider::common::native::invalid;
 use aster_acme_dns::{
     CleanupStatus, DnsRecord, ProviderError,
-    operation::{HttpRequest, HttpResponse, RequestKind},
+    operation::{HttpRequest, HttpResponse, OperationError, RequestKind},
     routing::absolute_name,
 };
 use serde::{Deserialize, Serialize};
@@ -53,8 +53,11 @@ pub(in crate::provider) struct Page<T> {
     pub total: u32,
 }
 
+/// Parses a response to a request the lifecycle sent for the vendor.
+pub(in crate::provider) type Parse<A, T> = fn(&A, HttpResponse) -> Result<T, ProviderError>;
+
 /// Where the publication marker lives on a record.
-pub(in crate::provider) enum Marking<'a> {
+pub(in crate::provider) enum Marking<A> {
     /// The create request carries the marker.
     #[cfg_attr(
         not(any(test, feature = "cloudflare", feature = "tencent_cloud")),
@@ -66,66 +69,92 @@ pub(in crate::provider) enum Marking<'a> {
         not(feature = "aliyun"),
         expect(dead_code, reason = "only Alibaba Cloud DNS marks after create")
     )]
-    AfterCreate(&'a dyn RemarkApi),
+    AfterCreate(Remark<A>),
 }
 
-/// Lower TTL bound passed to [`IndividualApi::create`].
-pub(in crate::provider) enum MinimumTtl<'a> {
-    /// The vendor's create request applies its own documented range.
+/// The separate request that sets the marker on an existing record.
+pub(in crate::provider) struct Remark<A> {
+    /// Build the request marking record `id` with `marker`.
+    pub request: fn(&A, &str, &str) -> Result<HttpRequest, ProviderError>,
+    /// Check the vendor acknowledged the marker.
+    pub parse: Parse<A, ()>,
+}
+
+/// What a vendor's create request needs from the zone. The lifecycle only stores it.
+pub(in crate::provider) enum BeforeCreate<A: IndividualApi> {
+    /// Nothing to read; the vendor already has the facts.
     #[cfg_attr(
         not(any(test, feature = "cloudflare", feature = "tencent_cloud")),
-        expect(dead_code, reason = "Alibaba Cloud DNS alone reads a per-zone bound")
+        expect(dead_code, reason = "Alibaba Cloud DNS alone reads the zone first")
     )]
-    Documented,
-    /// The bound depends on the zone's plan; read it once per operation.
+    Ready(A::ZoneFacts),
+    /// One zone-level read; `parse` turns its response into the facts.
     #[cfg_attr(
-        not(feature = "aliyun"),
-        expect(dead_code, reason = "only Alibaba Cloud DNS has per-zone TTL bounds")
+        not(any(test, feature = "aliyun")),
+        expect(dead_code, reason = "only Alibaba Cloud DNS reads the zone first")
     )]
-    PerZone(&'a dyn ZoneTtlApi),
+    ReadZone {
+        request: HttpRequest,
+        parse: fn(&A, HttpResponse, &Zone) -> Result<A::ZoneFacts, ProviderError>,
+    },
 }
 
 /// How the zone containing the publication owner is found.
-pub(in crate::provider) enum ZoneSource<'a> {
+pub(in crate::provider) enum ZoneSource<A> {
     /// List every zone and take the longest containing one.
-    Discover,
+    #[cfg_attr(
+        not(any(test, feature = "aliyun", feature = "tencent_cloud")),
+        expect(dead_code, reason = "only Alibaba Cloud DNS and DNSPod list zones")
+    )]
+    Discover(ZoneList<A>),
+    /// Look each candidate name up exactly, from the full owner down to the second level.
+    #[cfg_attr(
+        not(feature = "cloudflare"),
+        expect(dead_code, reason = "only Cloudflare looks zones up by name")
+    )]
+    ByName(ZoneLookup<A>),
     /// Read the one configured zone and check it contains the owner.
     #[cfg_attr(
         not(feature = "cloudflare"),
         expect(dead_code, reason = "only Cloudflare pins a configured zone")
     )]
-    Pinned(&'a dyn PinnedZoneApi),
+    Pinned {
+        request: HttpRequest,
+        parse: Parse<A, Zone>,
+    },
 }
 
-pub(in crate::provider) trait RemarkApi: Send + Sync {
-    fn set_remark(&self, id: &str, marker: &str) -> Result<HttpRequest, ProviderError>;
-    fn remarked(&self, response: HttpResponse) -> Result<(), ProviderError>;
+/// Paged listing of every zone the credentials can see.
+pub(in crate::provider) struct ZoneList<A> {
+    /// Build the request for one 1-based page.
+    pub request: fn(&A, u32) -> Result<HttpRequest, ProviderError>,
+    /// Decode one page; the argument is the page that was requested.
+    pub parse: fn(&A, HttpResponse, u32) -> Result<Page<Zone>, ProviderError>,
 }
 
-pub(in crate::provider) trait ZoneTtlApi: Send + Sync {
-    fn zone_ttl(&self, zone: &Zone) -> Result<HttpRequest, ProviderError>;
-    fn minimum_ttl(&self, response: HttpResponse, zone: &Zone) -> Result<u32, ProviderError>;
+/// Exact lookup of one candidate zone name.
+pub(in crate::provider) struct ZoneLookup<A> {
+    /// Build the lookup for an absolute candidate name.
+    pub request: fn(&A, &str) -> Result<HttpRequest, ProviderError>,
+    /// Every zone the answer lists; the lifecycle checks count and name.
+    pub parse: Parse<A, Vec<Zone>>,
 }
 
-pub(in crate::provider) trait PinnedZoneApi: Send + Sync {
-    fn pinned(&self) -> Result<HttpRequest, ProviderError>;
-    fn pinned_zone(&self, response: HttpResponse) -> Result<Zone, ProviderError>;
-}
-
-pub(in crate::provider) trait IndividualApi: Send + Sync {
+pub(in crate::provider) trait IndividualApi: Send + Sync + Sized {
     /// Marker prefix; the marker is the prefix followed by the publication ID.
     const MARKER_PREFIX: &'static str;
     /// Longest marker the vendor's note field accepts, in bytes.
     const MARKER_MAX: usize;
     /// Entries requested per zone or record page.
     const PAGE_SIZE: u32;
+    /// What `create` needs from the zone; opaque to the lifecycle.
+    type ZoneFacts: Send + Sync;
     /// Whether `id` has the vendor's record ID shape.
     fn valid_record_id(id: &str) -> bool;
-    fn marking(&self) -> Marking<'_>;
-    fn minimum_ttl(&self) -> MinimumTtl<'_>;
-    fn zone_source(&self) -> ZoneSource<'_>;
-    fn discover(&self, page: u32) -> Result<HttpRequest, ProviderError>;
-    fn zones(&self, response: HttpResponse, page: u32) -> Result<Page<Zone>, ProviderError>;
+    fn marking(&self) -> Marking<Self>;
+    fn zone_source(&self) -> Result<ZoneSource<Self>, ProviderError>;
+    /// Called once per operation, right before the first create request is built.
+    fn before_create(&self, zone: &Zone) -> Result<BeforeCreate<Self>, ProviderError>;
     fn list(&self, zone: &Zone, relative: &str, page: u32) -> Result<HttpRequest, ProviderError>;
     fn records(
         &self,
@@ -139,17 +168,17 @@ pub(in crate::provider) trait IndividualApi: Send + Sync {
         response: HttpResponse,
         zone: &Zone,
     ) -> Result<Option<Record>, ProviderError>;
-    /// `minimum_ttl` is the zone's bound read through [`MinimumTtl::PerZone`].
+    /// Build the create request; local failures are invariants, not vendor answers.
     fn create(
         &self,
         zone: &Zone,
         relative: &str,
         record: &DnsRecord,
         marker: &str,
-        minimum_ttl: Option<u32>,
-    ) -> Result<HttpRequest, ProviderError>;
+        facts: &Self::ZoneFacts,
+    ) -> Result<HttpRequest, OperationError>;
     fn created(&self, response: HttpResponse) -> Result<String, ProviderError>;
-    fn delete(&self, zone: &Zone, id: &str) -> Result<HttpRequest, ProviderError>;
+    fn delete(&self, zone: &Zone, id: &str) -> Result<HttpRequest, OperationError>;
     fn deleted(&self, response: HttpResponse, id: &str) -> Result<CleanupStatus, ProviderError>;
 }
 

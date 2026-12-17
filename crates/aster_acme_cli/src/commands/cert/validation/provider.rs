@@ -132,11 +132,14 @@ pub(in crate::commands::cert) async fn validate_provider_binding(
     .await
     .map_err(|_| IssueError::InvalidInput("cannot load DNS provider profile"))?;
     crate::commands::provider::runtime::registry()
-        .and_then(|registry| {
-            registry.check(&profile.backend_id, &(&profile).into(), &config.binding())
+        .map_err(aster_acme_dns::ProviderFailure::from)?
+        .check(&profile.backend_id, &(&profile).into(), &config.binding())
+        .map_err(|error| {
+            binding_error(
+                error,
+                "DNS provider backend or remote scope changed before request creation",
+            )
         })
-        .map_err(aster_acme_dns::ProviderFailure::from)?;
-    Ok(())
 }
 
 pub(in crate::commands::cert) async fn provider_adapter(
@@ -209,7 +212,12 @@ pub(in crate::commands::cert) async fn provider_adapter(
                     ),
                 },
             )
-            .map_err(aster_acme_dns::ProviderFailure::from)?,
+            .map_err(|error| {
+                binding_error(
+                    error,
+                    "DNS provider backend or remote scope differs from saved certificate definition",
+                )
+            })?,
         lookup: Arc::new(lookup),
         allowed_zones: profile.allowed_zones,
         dns_targets: config.dns_targets,
@@ -245,3 +253,17 @@ pub(crate) async fn cleanup_provider(
 
 #[cfg(test)]
 mod tests;
+
+/// A changed binding is invalid input naming the step; an unusable configuration is a
+/// provider failure.
+fn binding_error(
+    error: aster_acme_dns::backend::BindingError,
+    changed: &'static str,
+) -> IssueError {
+    match error {
+        aster_acme_dns::backend::BindingError::Changed => IssueError::InvalidInput(changed),
+        aster_acme_dns::backend::BindingError::Configuration(error) => {
+            aster_acme_dns::ProviderFailure::from(error).into()
+        }
+    }
+}

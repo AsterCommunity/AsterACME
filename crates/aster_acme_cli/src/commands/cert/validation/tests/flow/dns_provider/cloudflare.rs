@@ -6,7 +6,7 @@ use crate::commands::cert::validation::{
     tests::flow::dns_provider::{controls, run},
     tests::progress,
 };
-use aster_acme::issuance::IssueOutcome;
+use aster_acme::issuance::{IssueError, IssueOutcome};
 use aster_acme_dns::{
     ProviderContext, ProviderExecution,
     backend::{BackendConfig, BackendSettings},
@@ -26,6 +26,9 @@ use std::{
     time::Duration,
 };
 const ZONE: &str = "0123456789abcdef0123456789abcdef";
+const DIFFERS: &str =
+    "DNS provider backend or remote scope differs from saved certificate definition";
+const CHANGED: &str = "DNS provider backend or remote scope changed before request creation";
 const RECORD: &str = "11111111111111111111111111111111";
 #[derive(Default)]
 struct Cloud {
@@ -55,9 +58,14 @@ impl HttpExecutor for Cloud {
             json!({"success":true,"errors":[],"result":result,
                 "result_info":{"page":1,"per_page":50,"total_count":total}})
         };
-        let body = if request.url.contains("/zones?status=active") {
+        let body = if let Some(query) = request.url.split_once("/zones?name=") {
+            // Exact lookups walk from the owner down; only `validation.net` exists.
             self.discovered.fetch_add(1, Ordering::SeqCst);
-            page(json!([{"id":ZONE,"name":"validation.net"}]))
+            if query.1.starts_with("validation.net&") {
+                page(json!([{"id":ZONE,"name":"validation.net"}]))
+            } else {
+                page(json!([]))
+            }
         } else if request.url.ends_with(ZONE) {
             json!({"success":true,"errors":[],"result":{"id":ZONE,"name":"validation.net"}})
         } else if request.method == aster_acme_dns::operation::HttpMethod::Post {
@@ -339,16 +347,16 @@ async fn saved_definition_allows_token_rotation_but_rejects_backend_or_zone_chan
         })
         .await
         .unwrap();
-    assert!(
+    assert!(matches!(
         crate::commands::cert::validation::provider::provider_adapter(
             &record,
             fixture.temp.path(),
             progress(),
             aster_acme_dns_http::ForgeDnsHttp::default()
         )
-        .await
-        .is_err()
-    );
+        .await,
+        Err(IssueError::InvalidInput(DIFFERS))
+    ));
     let executable = std::env::current_exe().unwrap();
     store
         .edit("native".into(), move |profile| {
@@ -358,16 +366,16 @@ async fn saved_definition_allows_token_rotation_but_rejects_backend_or_zone_chan
         })
         .await
         .unwrap();
-    assert!(
+    assert!(matches!(
         crate::commands::cert::validation::provider::provider_adapter(
             &record,
             fixture.temp.path(),
             progress(),
             aster_acme_dns_http::ForgeDnsHttp::default()
         )
-        .await
-        .is_err()
-    );
+        .await,
+        Err(IssueError::InvalidInput(DIFFERS))
+    ));
 }
 
 #[tokio::test]
@@ -405,34 +413,34 @@ async fn provider_binding_validation_preserves_domain_targets_and_rejects_identi
 
     let mut bad_binding = saved.clone();
     bad_binding["backend_binding"] = json!("different-account");
-    assert!(
+    assert!(matches!(
         crate::commands::cert::validation::provider::validate_provider_binding(
             &bad_binding,
             fixture.temp.path()
         )
-        .await
-        .is_err()
-    );
+        .await,
+        Err(IssueError::InvalidInput(CHANGED))
+    ));
     let mut bad_backend = saved.clone();
     bad_backend["backend_id"] = json!("com.astercosm.acme.adpp");
-    assert!(
+    assert!(matches!(
         crate::commands::cert::validation::provider::validate_provider_binding(
             &bad_backend,
             fixture.temp.path()
         )
-        .await
-        .is_err()
-    );
+        .await,
+        Err(IssueError::InvalidInput(CHANGED))
+    ));
     let mut bad_version = saved.clone();
     bad_version["backend_config_version"] = json!(99);
-    assert!(
+    assert!(matches!(
         crate::commands::cert::validation::provider::validate_provider_binding(
             &bad_version,
             fixture.temp.path()
         )
-        .await
-        .is_err()
-    );
+        .await,
+        Err(IssueError::InvalidInput(CHANGED))
+    ));
     let mut changed_targets = saved.clone();
     changed_targets["dns_targets"] = json!({"example.com":"verify.other.net."});
     crate::commands::cert::validation::provider::validate_provider_binding(

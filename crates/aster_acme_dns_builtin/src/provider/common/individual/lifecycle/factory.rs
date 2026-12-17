@@ -24,16 +24,21 @@ pub(in crate::provider) enum Resume {
     Fresh,
     /// A checkpoint written by this lifecycle.
     Saved(RecoveryState),
-    /// A converted legacy checkpoint without the zone name: the zone is resolved again
-    /// and must have this ID when one was saved.
+    // TODO(v0.1.0-beta.1): remove together with `cloudflare::legacy_checkpoint`.
+    /// A converted alpha.4 checkpoint.
     #[cfg_attr(
         not(feature = "cloudflare"),
-        expect(dead_code, reason = "only Cloudflare converts legacy checkpoints")
+        expect(dead_code, reason = "only Cloudflare converts alpha.4 checkpoints")
     )]
-    Unresolved {
-        zone_id: Option<String>,
-        phase: Phase,
-    },
+    Legacy(LegacyResume),
+}
+
+// TODO(v0.1.0-beta.1): remove together with `cloudflare::legacy_checkpoint`.
+/// An alpha.4 checkpoint saved no zone name, so the zone is resolved again and must
+/// have `zone_id` when one was saved.
+pub(in crate::provider) struct LegacyResume {
+    pub zone_id: Option<String>,
+    pub phase: Phase,
 }
 
 const INVALID_CHECKPOINT: &str = "invalid or incompatible DNS record checkpoint";
@@ -70,7 +75,7 @@ impl<A: IndividualApi + 'static> IndividualFactory<A> {
             )
             .into());
         }
-        let (zone, expected_zone, phase) = match resume {
+        let (zone, legacy_zone, phase) = match resume {
             Resume::Fresh => (None, None, Phase::Resolved),
             Resume::Saved(state) => {
                 if state.version != 1 {
@@ -88,9 +93,10 @@ impl<A: IndividualApi + 'static> IndividualFactory<A> {
                 }
                 (Some(checkpoint.zone), None, checkpoint.phase)
             }
-            Resume::Unresolved { zone_id, phase } => (None, zone_id, phase),
+            Resume::Legacy(LegacyResume { zone_id, phase }) => (None, zone_id, phase),
         };
-        if !valid_phase::<A>(mark(&*self.0), &phase) {
+        let marking = self.0.marking();
+        if !valid_phase::<A>(mark(&marking), &phase) {
             return Err(OperationError::Invariant(INVALID_CHECKPOINT));
         }
         match &action {
@@ -118,12 +124,13 @@ impl<A: IndividualApi + 'static> IndividualFactory<A> {
             action,
             owner,
             marker,
+            marking,
             zone,
-            expected_zone,
+            legacy_zone,
             phase,
             stage: Stage::Start,
             scan: Scan::default(),
-            minimum_ttl: None,
+            zone_facts: None,
             read_retry: ReadRetry::new(6, Duration::from_secs(5)),
         }))
     }

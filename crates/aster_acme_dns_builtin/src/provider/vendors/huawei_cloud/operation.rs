@@ -18,12 +18,12 @@ use crate::provider::{
         api::{SignedRequest, hws_date},
         operation::{
             checkpoint::{Checkpoint, Phase},
-            plan::{Action, WriteKind, not_owned},
+            plan::{Action, Context, Decision, Observation, Then, WriteKind, not_owned},
         },
     },
 };
 use aster_acme_dns::{
-    CleanupStatus, DnsRecord, ProviderError, ProviderErrorCode, RecordOwnership, SideEffect,
+    DnsRecord, ProviderError, ProviderErrorCode, RecordOwnership, SideEffect,
     backend::configuration_error,
     operation::{
         HttpMethod, HttpRequest, OperationError, OperationFactory, ProviderAction, ProviderEffect,
@@ -290,20 +290,49 @@ impl Operation {
         Ok(ProviderEffect::WaitUntil(until))
     }
 
-    fn start(&mut self) -> Result<ProviderEffect, OperationError> {
-        if let ProviderAction::Cleanup(request) = &self.action
-            && request.receipt.ownership == RecordOwnership::Preexisting
-        {
-            self.stage = Stage::Done;
-            return Ok(ProviderEffect::Complete(ProviderOutcome::Cleaned(
-                CleanupStatus::Retained,
-            )));
+    fn decide(&self, target: &str, observation: Observation) -> Decision {
+        let context = Context {
+            action: self.plan_action(),
+            receipt: match &self.action {
+                ProviderAction::Present(_) => None,
+                ProviderAction::Cleanup(request) => Some(request.receipt.ownership),
+            },
+            writes_left: self.writes < MAX_WRITES,
+            target,
+        };
+        plan::decide(context, self.phase(), observation)
+    }
+
+    /// Carry out a decision; `recordset` is the `RRset` the decision observed, if any.
+    fn apply(
+        &mut self,
+        decision: Decision,
+        recordset: Option<Recordset>,
+    ) -> Result<ProviderEffect, OperationError> {
+        match decision {
+            Decision::Read => self.read(),
+            Decision::Complete(status) => {
+                self.stage = Stage::Done;
+                Ok(ProviderEffect::Complete(ProviderOutcome::Cleaned(status)))
+            }
+            Decision::Save { phase, then } => self.save(
+                None,
+                phase,
+                match then {
+                    Then::List => After::List,
+                    Then::Fail(failure) => After::Finish(Err(failure)),
+                },
+            ),
+            Decision::Poll => self.poll(),
+            Decision::Reject(error) => Err(error.into()),
+            Decision::Invariant(message) => Err(OperationError::Invariant(message)),
+            Decision::Present { ownership } => self.presented(ownership, recordset),
+            Decision::Cleaned(status) => self.cleaned(status),
+            Decision::Write { kind, desired } => self.save_write(recordset, kind, &desired),
         }
-        if let Phase::Cleaned { status, .. } = self.phase() {
-            let status = *status;
-            self.stage = Stage::Done;
-            return Ok(ProviderEffect::Complete(ProviderOutcome::Cleaned(status)));
-        }
+    }
+
+    fn read(&mut self) -> Result<ProviderEffect, OperationError> {
         if self.zone().is_ok() {
             self.list_recordsets(1)
         } else if self.config.project_id.is_some() {
@@ -317,7 +346,10 @@ impl Operation {
 impl ProviderOperation for Operation {
     fn advance(&mut self, event: ProviderEvent) -> Result<ProviderEffect, OperationError> {
         match (std::mem::replace(&mut self.stage, Stage::Done), event) {
-            (Stage::Start, ProviderEvent::Start) => self.start(),
+            (Stage::Start, ProviderEvent::Start) => {
+                let decision = self.decide("", Observation::Started);
+                self.apply(decision, None)
+            }
             (Stage::Project, ProviderEvent::Http(response)) => {
                 self.project_response(&response.map_err(transport)?)
             }

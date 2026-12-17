@@ -4,7 +4,7 @@ mod discovery;
 pub(in crate::provider) mod factory;
 use crate::provider::common::{
     individual::{
-        api::{IndividualApi, Marking, MinimumTtl, Record, Zone},
+        api::{BeforeCreate, IndividualApi, Marking, Parse, Record, Zone, ZoneList, ZoneLookup},
         decision::{
             Context, Decision, Facts, Listing, Mark, MarkerState, Observation, Outcome, Phase,
             Then, next,
@@ -15,7 +15,7 @@ use crate::provider::common::{
     retry::ReadRetry,
 };
 use aster_acme_dns::{
-    DnsRecord, PublicationReceipt, RecordOwnership,
+    DnsRecord, ProviderError, PublicationReceipt, RecordOwnership,
     operation::{
         HttpRequest, HttpResponse, OperationError, ProviderAction, ProviderEffect, ProviderEvent,
         ProviderOperation, ProviderOutcome, RecoveryState, RequestKind,
@@ -35,20 +35,58 @@ struct Checkpoint {
     phase: Phase,
 }
 
-enum Stage {
+/// What the executor waits for. Stages that wait for a vendor response carry the
+/// vendor's parser, so a response is never matched against a capability again.
+enum Stage<A: IndividualApi> {
     Start,
-    Zones(u32),
-    PinnedZone,
-    ZoneTtl,
+    Zones {
+        page: u32,
+        list: ZoneList<A>,
+    },
+    ZoneByName {
+        candidate: String,
+        lookup: ZoneLookup<A>,
+    },
+    PinnedZone(Parse<A, Zone>),
+    /// The create-time zone read; `phase` is saved once the facts are known.
+    ZoneRead {
+        parse: fn(&A, HttpResponse, &Zone) -> Result<A::ZoneFacts, ProviderError>,
+        phase: Phase,
+    },
     List(u32),
     Inspect,
     Waiting,
     ZoneSaved,
-    Saved(Then),
+    Saved(After<A>),
     Create,
-    Remark,
+    Remark(Parse<A, ()>),
     Delete,
     Done,
+}
+
+/// What follows a durably saved checkpoint.
+enum After<A> {
+    Read,
+    Finish(Result<Outcome, ProviderError>),
+    /// A write built before its intent was saved.
+    Send(HttpRequest, Sent<A>),
+}
+
+/// The write in flight.
+enum Sent<A> {
+    Create,
+    Remark(Parse<A, ()>),
+    Delete,
+}
+
+impl<A: IndividualApi> Sent<A> {
+    fn stage(self) -> Stage<A> {
+        match self {
+            Self::Create => Stage::Create,
+            Self::Remark(parse) => Stage::Remark(parse),
+            Self::Delete => Stage::Delete,
+        }
+    }
 }
 
 /// Paged reads accumulate here until the listing is complete.
@@ -60,19 +98,22 @@ struct Scan {
     listing: Listing,
 }
 
-struct Operation<A> {
+struct Operation<A: IndividualApi> {
     api: Arc<A>,
     action: ProviderAction,
     owner: String,
     marker: String,
+    marking: Marking<A>,
     /// Known once resolved or loaded from a checkpoint.
     zone: Option<Zone>,
-    /// Zone ID a converted legacy checkpoint expects discovery to find again.
-    expected_zone: Option<String>,
+    // TODO(v0.1.0-beta.1): remove with `factory::LegacyResume`.
+    /// Zone ID a converted alpha.4 checkpoint expects zone resolution to find again.
+    legacy_zone: Option<String>,
     phase: Phase,
-    stage: Stage,
+    stage: Stage<A>,
     scan: Scan,
-    minimum_ttl: Option<u32>,
+    /// Read before the first create of this operation; never saved.
+    zone_facts: Option<A::ZoneFacts>,
     read_retry: ReadRetry,
 }
 
@@ -105,18 +146,18 @@ impl<A: IndividualApi> Operation<A> {
         };
         Context {
             cleanup,
-            mark: mark(&*self.api),
+            mark: mark(&self.marking),
             receipt,
             retry: self.read_retry.available(),
         }
     }
 
-    fn http(&mut self, request: HttpRequest, next: Stage) -> ProviderEffect {
+    fn http(&mut self, request: HttpRequest, next: Stage<A>) -> ProviderEffect {
         self.stage = next;
         ProviderEffect::Http(request)
     }
 
-    fn checkpoint(&mut self, next: Stage) -> Result<ProviderEffect, OperationError> {
+    fn checkpoint(&mut self, next: Stage<A>) -> Result<ProviderEffect, OperationError> {
         let checkpoint = Checkpoint {
             zone: self.zone()?.clone(),
             phase: self.phase.clone(),
@@ -130,17 +171,6 @@ impl<A: IndividualApi> Operation<A> {
         }))
     }
 
-    /// The zone is known: read the zone's TTL bound when publishing, then decide.
-    fn resumed(&mut self) -> Result<ProviderEffect, OperationError> {
-        if let (ProviderAction::Present(_), MinimumTtl::PerZone(api), None) =
-            (&self.action, self.api.minimum_ttl(), self.minimum_ttl)
-        {
-            let request = api.zone_ttl(self.zone()?)?;
-            return Ok(self.http(request, Stage::ZoneTtl));
-        }
-        self.decide(Observation::Resumed)
-    }
-
     fn decide(&mut self, observation: Observation) -> Result<ProviderEffect, OperationError> {
         match next(self.context(), &self.phase, observation) {
             Decision::Read => self.read(),
@@ -152,54 +182,72 @@ impl<A: IndividualApi> Operation<A> {
                 self.stage = Stage::Waiting;
                 Ok(ProviderEffect::WaitUntil(until))
             }
-            Decision::Save { phase, then } => {
-                self.phase = phase;
-                self.checkpoint(Stage::Saved(then))
-            }
+            Decision::Save { phase, then } => self.save(phase, then),
             Decision::Finish(result) => self.finish(result),
             Decision::Invariant(message) => Err(OperationError::Invariant(message)),
         }
     }
 
-    fn then(&mut self, then: Then) -> Result<ProviderEffect, OperationError> {
-        match then {
-            Then::Read => self.read(),
-            Then::Finish(result) => self.finish(result),
+    /// Persist `phase`, then do `then`. A write is built first, so a request that cannot
+    /// be built leaves no saved intent behind.
+    fn save(&mut self, phase: Phase, then: Then) -> Result<ProviderEffect, OperationError> {
+        let after = match then {
+            Then::Read => After::Read,
+            Then::Finish(result) => After::Finish(result),
             Then::Create => {
+                let Some(facts) = &self.zone_facts else {
+                    return self.before_create(phase);
+                };
                 let request = self.api.create(
                     self.zone()?,
                     self.relative()?,
                     self.record(),
                     &self.marker,
-                    self.minimum_ttl,
+                    facts,
                 )?;
-                Ok(self.http(request, Stage::Create))
+                After::Send(request, Sent::Create)
             }
             Then::Remark => {
-                let Marking::AfterCreate(api) = self.api.marking() else {
-                    return Err(OperationError::Invariant("remark without a remark API"));
-                };
-                let id = self
-                    .phase
+                let id = phase
                     .record_id()
                     .ok_or(OperationError::Invariant("remark without a record"))?;
-                let request = api.set_remark(id, &self.marker)?;
-                Ok(self.http(request, Stage::Remark))
+                // The decision table only asks to remark when the vendor marks after create.
+                let Marking::AfterCreate(remark) = &self.marking else {
+                    return Err(OperationError::Invariant(
+                        "remark requested for an inline-marked record",
+                    ));
+                };
+                let request = (remark.request)(&self.api, id, &self.marker)?;
+                After::Send(request, Sent::Remark(remark.parse))
             }
             Then::Delete => {
-                let id = self
-                    .phase
+                let id = phase
                     .record_id()
                     .ok_or(OperationError::Invariant("delete without a record"))?;
-                let request = self.api.delete(self.zone()?, id)?;
-                Ok(self.http(request, Stage::Delete))
+                After::Send(self.api.delete(self.zone()?, id)?, Sent::Delete)
+            }
+        };
+        self.phase = phase;
+        self.checkpoint(Stage::Saved(after))
+    }
+
+    /// The first create of this operation, including one resumed from any saved phase:
+    /// get the vendor's zone facts, then save `phase` with the create.
+    fn before_create(&mut self, phase: Phase) -> Result<ProviderEffect, OperationError> {
+        match self.api.before_create(self.zone()?)? {
+            BeforeCreate::Ready(facts) => {
+                self.zone_facts = Some(facts);
+                self.save(phase, Then::Create)
+            }
+            BeforeCreate::ReadZone { request, parse } => {
+                Ok(self.http(request, Stage::ZoneRead { parse, phase }))
             }
         }
     }
 
     fn finish(
         &mut self,
-        result: Result<Outcome, aster_acme_dns::ProviderError>,
+        result: Result<Outcome, ProviderError>,
     ) -> Result<ProviderEffect, OperationError> {
         self.stage = Stage::Done;
         Ok(ProviderEffect::Complete(match result? {
@@ -252,7 +300,7 @@ impl<A: IndividualApi> Operation<A> {
     ) -> Result<ProviderEffect, OperationError> {
         let page_records = self.api.records(response, self.zone()?, page)?;
         let more = self.has_more(page, page_records.entries.len(), page_records.total)?;
-        let mark = mark(&*self.api);
+        let mark = mark(&self.marking);
         for record in page_records.entries {
             if !A::valid_record_id(&record.id) || !self.scan.seen.insert(record.id.clone()) {
                 return Err(invalid(RequestKind::Read).into());
@@ -294,8 +342,8 @@ impl<A: IndividualApi> Operation<A> {
     }
 }
 
-fn mark<A: IndividualApi>(api: &A) -> Mark {
-    match api.marking() {
+const fn mark<A>(marking: &Marking<A>) -> Mark {
+    match marking {
         Marking::Inline => Mark::Inline,
         Marking::AfterCreate(_) => Mark::AfterCreate,
     }
@@ -309,22 +357,23 @@ impl<A: IndividualApi> ProviderOperation for Operation<A> {
                 if self.zone.is_some()
                     || self.context().receipt == Some(RecordOwnership::Preexisting) =>
             {
-                self.resumed()
+                self.decide(Observation::Resumed)
             }
             (Stage::Start, ProviderEvent::Start) => self.resolve_zone(),
-            (Stage::Zones(page), ProviderEvent::Http(response)) => {
-                self.discovered(response.map_err(transport)?, page)
+            (Stage::Zones { page, list }, ProviderEvent::Http(response)) => {
+                self.discovered(response.map_err(transport)?, page, list)
             }
-            (Stage::PinnedZone, ProviderEvent::Http(response)) => {
-                self.pinned(response.map_err(transport)?)
+            (Stage::ZoneByName { candidate, lookup }, ProviderEvent::Http(response)) => {
+                self.looked_up(response.map_err(transport)?, &candidate, lookup)
             }
-            (Stage::ZoneTtl, ProviderEvent::Http(response)) => {
-                let MinimumTtl::PerZone(api) = self.api.minimum_ttl() else {
-                    return Err(OperationError::Invariant("zone TTL without a zone TTL API"));
-                };
-                self.minimum_ttl =
-                    Some(api.minimum_ttl(response.map_err(transport)?, self.zone()?)?);
-                self.decide(Observation::Resumed)
+            (Stage::PinnedZone(parse), ProviderEvent::Http(response)) => {
+                let zone = parse(&self.api, response.map_err(transport)?)?;
+                self.pinned(zone)
+            }
+            (Stage::ZoneRead { parse, phase }, ProviderEvent::Http(response)) => {
+                let facts = parse(&self.api, response.map_err(transport)?, self.zone()?)?;
+                self.zone_facts = Some(facts);
+                self.save(phase, Then::Create)
             }
             (Stage::List(page), ProviderEvent::Http(response)) => {
                 self.listed(response.map_err(transport)?, page)
@@ -333,8 +382,12 @@ impl<A: IndividualApi> ProviderOperation for Operation<A> {
                 self.inspected(response.map_err(transport)?)
             }
             (Stage::Waiting, ProviderEvent::Timer) => self.read(),
-            (Stage::ZoneSaved, ProviderEvent::CheckpointSaved) => self.resumed(),
-            (Stage::Saved(then), ProviderEvent::CheckpointSaved) => self.then(then),
+            (Stage::ZoneSaved, ProviderEvent::CheckpointSaved) => self.decide(Observation::Resumed),
+            (Stage::Saved(after), ProviderEvent::CheckpointSaved) => match after {
+                After::Read => self.read(),
+                After::Finish(result) => self.finish(result),
+                After::Send(request, sent) => Ok(self.http(request, sent.stage())),
+            },
             (Stage::Create, ProviderEvent::Http(response)) => {
                 let created = response
                     .map_err(transport)
@@ -348,11 +401,8 @@ impl<A: IndividualApi> ProviderOperation for Operation<A> {
                     });
                 self.decide(Observation::Created(created))
             }
-            (Stage::Remark, ProviderEvent::Http(response)) => {
-                let Marking::AfterCreate(api) = self.api.marking() else {
-                    return Err(OperationError::Invariant("remark without a remark API"));
-                };
-                api.remarked(response.map_err(transport)?)?;
+            (Stage::Remark(parse), ProviderEvent::Http(response)) => {
+                parse(&self.api, response.map_err(transport)?)?;
                 self.decide(Observation::Remarked)
             }
             (Stage::Delete, ProviderEvent::Http(response)) => {

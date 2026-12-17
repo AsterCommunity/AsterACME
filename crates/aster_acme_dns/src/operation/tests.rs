@@ -37,8 +37,14 @@ fn request_diagnostics_keep_safe_actions_and_status_but_never_url_queries() {
         ..request
     };
     let action = request_diagnostic(&request);
-    assert!(action.contains("/v2/zones"));
-    assert!(!action.contains("secret"));
+    assert_eq!(action, "POST /v2/zones");
+
+    // A path that cannot be rendered safely leaves the method, which Display still shows.
+    let request = HttpRequest {
+        url: "https://api.example.test/v2/zones/a b".into(),
+        ..request
+    };
+    assert_eq!(request_diagnostic(&request), "POST");
 }
 
 fn native_config() -> BackendConfig {
@@ -194,7 +200,14 @@ impl CredentialReader for SecretReader {
 }
 
 fn special_provider(mode: SpecialMode, credentials: bool) -> Arc<dyn crate::DnsProvider> {
-    let host = Arc::new(Host::default());
+    special_provider_on(mode, credentials, Arc::new(Host::default()))
+}
+
+fn special_provider_on(
+    mode: SpecialMode,
+    credentials: bool,
+    host: Arc<Host>,
+) -> Arc<dyn crate::DnsProvider> {
     let registry = ProviderRegistry::new(vec![Arc::new(SpecialBackend(mode))]).unwrap();
     let binding = registry
         .bind("com.example.dns.special", &native_config())
@@ -607,6 +620,7 @@ async fn special_operations_cover_secret_wait_checkpoint_and_outcome_boundaries(
         .unwrap();
     assert!(waited[0].result.is_ok());
 
+    // Protocol breaks the runner itself detects are internal errors, never configuration.
     for mode in [
         SpecialMode::InvalidCheckpoint,
         SpecialMode::MutationWithoutCheckpoint,
@@ -615,7 +629,11 @@ async fn special_operations_cover_secret_wait_checkpoint_and_outcome_boundaries(
             .present(&context(), &[record("invalid")], &scope())
             .await
             .unwrap();
-        assert!(failed[0].result.is_err());
+        assert!(matches!(
+            failed[0].result,
+            Err(ref error) if error.code == ProviderErrorCode::InternalError
+                && error.side_effect == SideEffect::None
+        ));
     }
 
     let wrong = special_provider(SpecialMode::WrongOutcome, false)
@@ -644,6 +662,86 @@ async fn special_operations_cover_secret_wait_checkpoint_and_outcome_boundaries(
     }
 }
 
+/// A host whose publication already holds a checkpoint from an earlier invocation.
+fn resumed_host(id: &str) -> Arc<Host> {
+    let host = Host::default();
+    host.states.lock().unwrap().insert(
+        record(id).publication_id.to_string(),
+        RecoveryState {
+            version: 1,
+            data: serde_json::json!({"intent": "write"}),
+        },
+    );
+    Arc::new(host)
+}
+
+#[tokio::test]
+async fn failures_after_an_earlier_checkpoint_cannot_claim_nothing_was_written() {
+    // Fresh: the missing credential reader proves nothing was written.
+    let fresh = special_provider(SpecialMode::Secret, false)
+        .present(&context(), &[record("secret")], &scope())
+        .await
+        .unwrap();
+    assert!(matches!(
+        fresh[0].result,
+        Err(ref error) if error.code == ProviderErrorCode::CredentialsUnavailable
+            && error.side_effect == SideEffect::None
+    ));
+    // Resumed: an earlier invocation may have written DNS before this one failed.
+    let resumed = special_provider_on(SpecialMode::Secret, false, resumed_host("secret"))
+        .present(&context(), &[record("secret")], &scope())
+        .await
+        .unwrap();
+    assert!(matches!(
+        resumed[0].result,
+        Err(ref error) if error.code == ProviderErrorCode::CredentialsUnavailable
+            && error.side_effect == SideEffect::Unknown
+    ));
+    for mode in [
+        SpecialMode::InvariantBeforeWrite,
+        SpecialMode::MutationWithoutCheckpoint,
+    ] {
+        let resumed = special_provider_on(mode, false, resumed_host("invariant"))
+            .present(&context(), &[record("invariant")], &scope())
+            .await
+            .unwrap();
+        assert!(matches!(
+            resumed[0].result,
+            Err(ref error) if error.code == ProviderErrorCode::InternalError
+                && error.side_effect == SideEffect::Unknown
+        ));
+    }
+}
+
+struct ExternalBackend;
+impl DnsBackend for ExternalBackend {
+    fn descriptor(&self) -> BackendDescriptor {
+        BackendDescriptor {
+            id: "com.example.dns.external",
+            label: "External",
+            config_version: 1,
+            mutation_model: crate::backend::MutationModel::ExternalProtocol,
+            fields: &[],
+        }
+    }
+    fn configure(&self, _: &BackendSettings) -> Result<Configured, ProviderError> {
+        Err(configuration_error("not constructed in this test"))
+    }
+}
+
+#[test]
+fn an_external_backend_refuses_native_settings() {
+    let registry = ProviderRegistry::new(vec![Arc::new(ExternalBackend)]).unwrap();
+    let refused = registry
+        .bind("com.example.dns.external", &native_config())
+        .unwrap_err();
+    assert_eq!(refused.code, ProviderErrorCode::InvalidRequest);
+    assert_eq!(
+        refused.message,
+        "external DNS backend requires an executable"
+    );
+}
+
 #[test]
 fn registry_binds_once_and_refuses_a_changed_binding_or_settings_kind() {
     let registry = ProviderRegistry::new(vec![Arc::new(Backend {
@@ -668,16 +766,28 @@ fn registry_binds_once_and_refuses_a_changed_binding_or_settings_kind() {
         binding: "other".into(),
         ..binding.clone()
     };
-    assert!(
-        registry
-            .provider(
-                "com.example.dns.test",
-                &native_config(),
-                &changed,
-                host.clone()
-            )
-            .is_err()
-    );
+    assert!(matches!(
+        registry.provider(
+            "com.example.dns.test",
+            &native_config(),
+            &changed,
+            host.clone()
+        ),
+        Err(crate::backend::BindingError::Changed)
+    ));
+    assert!(matches!(
+        registry.check("com.example.dns.test", &native_config(), &changed),
+        Err(crate::backend::BindingError::Changed)
+    ));
+    let unsupported = BackendConfig {
+        version: 2,
+        ..native_config()
+    };
+    assert!(matches!(
+        registry.check("com.example.dns.test", &unsupported, &binding),
+        Err(crate::backend::BindingError::Configuration(ref error))
+            if error.code == ProviderErrorCode::InvalidRequest
+    ));
     let external = BackendConfig {
         version: 1,
         settings: BackendSettings::External {

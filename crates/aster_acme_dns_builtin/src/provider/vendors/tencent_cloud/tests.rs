@@ -479,7 +479,13 @@ fn vendor_error_fields_are_parsed_and_redacted_at_the_tencent_boundary() {
 
 #[test]
 fn service_default_ttl_sends_the_all_plan_minimum_and_requested_seconds_are_clamped() {
-    for (requested, ttl) in [(0, 600), (1, 600), (3600, 3600), (700_000, 604_800)] {
+    for (requested, ttl) in [
+        (0, 600),
+        (1, 600),
+        (60, 600),
+        (3600, 3600),
+        (700_000, 604_800),
+    ] {
         let mut record = record();
         record.ttl_seconds = requested.into();
         let mut op = factory()
@@ -487,4 +493,19 @@ fn service_default_ttl_sends_the_all_plan_minimum_and_requested_seconds_are_clam
             .unwrap();
         create_intent(op.as_mut(), ttl);
     }
+}
+
+#[test]
+fn the_longest_publication_marker_fits_the_remark_limit() {
+    use crate::provider::common::individual::api::IndividualApi;
+    let mut longest = record();
+    longest.publication_id = "a".repeat(128).parse().unwrap();
+    let marker =
+        crate::provider::common::marker::marker(Keys::MARKER_PREFIX, &longest.publication_id);
+    assert!(marker.len() <= Keys::MARKER_MAX);
+    assert!(
+        factory()
+            .start(ProviderAction::Present(longest), None)
+            .is_ok()
+    );
 }

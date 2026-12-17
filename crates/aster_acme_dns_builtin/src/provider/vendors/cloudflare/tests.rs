@@ -236,33 +236,24 @@ fn creates_after_intent_reads_back_the_marker_and_deletes_only_that_record() {
 }
 
 #[test]
-fn automatic_discovery_pages_active_zones_and_picks_the_longest_match() {
+fn automatic_discovery_looks_up_each_candidate_from_the_full_owner_down() {
     let factory = factory(None);
     let mut op = factory
         .start(ProviderAction::Present(record()), None)
         .unwrap();
+    // `_acme-challenge.example.com` misses, `example.com` hits: two requests, never `com`.
     http(
         step(op.as_mut(), ProviderEvent::Start),
         "GET",
-        "/zones?status=active&per_page=50&page=1",
+        "/zones?name=_acme-challenge.example.com&status=active&per_page=50&page=1",
     );
-    let filler = (0..50)
-        .map(|index| json!({"id": format!("{index:032x}"), "name": format!("z{index}.test")}))
-        .collect::<Vec<_>>();
     http(
-        step(op.as_mut(), page(Value::Array(filler), 1, 52)),
+        step(op.as_mut(), page(json!([]), 1, 0)),
         "GET",
-        "/zones?status=active&per_page=50&page=2",
+        "/zones?name=example.com&status=active&per_page=50&page=1",
     );
     let saved = checkpoint(
-        step(
-            op.as_mut(),
-            page(
-                json!([{"id": "f".repeat(32), "name": "com"}, zone_body()]),
-                2,
-                52,
-            ),
-        ),
+        step(op.as_mut(), page(json!([zone_body()]), 1, 1)),
         "resolved",
     );
     assert_eq!(
@@ -270,34 +261,65 @@ fn automatic_discovery_pages_active_zones_and_picks_the_longest_match() {
         json!({"id": ZONE, "name": "example.com."})
     );
 
-    for (zones, code) in [
+    let mut missing = factory
+        .start(ProviderAction::Present(record()), None)
+        .unwrap();
+    step(missing.as_mut(), ProviderEvent::Start);
+    step(missing.as_mut(), page(json!([]), 1, 0));
+    assert_eq!(
+        fail(missing.advance(page(json!([]), 1, 0))).code,
+        ProviderErrorCode::ZoneNotFound
+    );
+
+    // Two answers for one exact name, a different name, or inconsistent paging never
+    // resolve a zone.
+    for (answer, code) in [
         (
-            json!([{"id": "f".repeat(32), "name": "example.net"}]),
-            ProviderErrorCode::ZoneNotFound,
-        ),
-        (
-            json!([zone_body(), {"id": "e".repeat(32), "name": "EXAMPLE.com"}]),
+            page(
+                json!([zone_body(), {"id": "e".repeat(32), "name": "EXAMPLE.com"}]),
+                1,
+                2,
+            ),
             ProviderErrorCode::ZoneAmbiguous,
         ),
+        (
+            page(json!([{"id": ZONE, "name": "other.example.com"}]), 1, 1),
+            ProviderErrorCode::InternalError,
+        ),
+        (
+            page(json!([zone_body()]), 1, 2),
+            ProviderErrorCode::InternalError,
+        ),
+        (
+            page(json!([zone_body()]), 2, 1),
+            ProviderErrorCode::InternalError,
+        ),
     ] {
         let mut op = factory
             .start(ProviderAction::Present(record()), None)
             .unwrap();
         step(op.as_mut(), ProviderEvent::Start);
-        let total = u32::try_from(zones.as_array().unwrap().len()).unwrap();
-        assert_eq!(fail(op.advance(page(zones, 1, total))).code, code);
+        step(op.as_mut(), page(json!([]), 1, 0));
+        assert_eq!(fail(op.advance(answer)).code, code);
     }
-    // Incomplete or inconsistent pages never resolve a zone.
-    for bad in [
-        page(json!([zone_body()]), 2, 1),
-        page(json!([zone_body()]), 1, 2),
-    ] {
-        let mut op = factory
-            .start(ProviderAction::Present(record()), None)
-            .unwrap();
-        step(op.as_mut(), ProviderEvent::Start);
-        assert_eq!(fail(op.advance(bad)).code, ProviderErrorCode::InternalError);
-    }
+}
+
+#[test]
+fn a_pinned_zone_must_contain_the_owner_and_answer_with_its_own_id() {
+    let factory = factory(Some(ZONE));
+    let mut elsewhere = factory
+        .start(ProviderAction::Present(record()), None)
+        .unwrap();
+    step(elsewhere.as_mut(), ProviderEvent::Start);
+    let error = fail(elsewhere.advance(ok(json!({"id": ZONE, "name": "example.net"}))));
+    assert_eq!(error.code, ProviderErrorCode::ZoneNotFound);
+
+    let mut other = factory
+        .start(ProviderAction::Present(record()), None)
+        .unwrap();
+    step(other.as_mut(), ProviderEvent::Start);
+    let error = fail(other.advance(ok(json!({"id": "e".repeat(32), "name": "example.com"}))));
+    assert_eq!(error.code, ProviderErrorCode::InternalError);
 }
 
 #[test]
@@ -615,6 +637,7 @@ fn configuration_is_decoded_once_into_binding_and_factory() {
 fn requested_ttls_follow_the_documented_range_and_automatic_reads_as_300() {
     for (requested, sent) in [
         (30, Some(60_u64)),
+        (60, Some(60)),
         (120, Some(120)),
         (100_000, Some(86400)),
         (0, None),

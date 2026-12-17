@@ -1,7 +1,7 @@
 //! Cloudflare API v4 requests and responses for the individual-record lifecycle.
 use crate::provider::common::{
     individual::api::{
-        IndividualApi, Marking, MinimumTtl, Page, PinnedZoneApi, Record, Zone, ZoneSource,
+        BeforeCreate, IndividualApi, Marking, Page, Record, Zone, ZoneLookup, ZoneSource,
     },
     marker::ASTERACME,
     native::{
@@ -10,9 +10,8 @@ use crate::provider::common::{
     },
 };
 use aster_acme_dns::{
-    CleanupStatus, DnsRecord, ProviderError,
-    backend::configuration_error,
-    operation::{HttpMethod, HttpRequest, HttpResponse, RequestKind},
+    CleanupStatus, DnsRecord, ProviderError, RequestedTtl,
+    operation::{HttpMethod, HttpRequest, HttpResponse, OperationError, RequestKind},
     routing::absolute_name,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -23,6 +22,15 @@ const API: &str = "https://api.cloudflare.com/client/v4";
 // `ttl` 1 means "automatic", which is 300 seconds for DNS-only records.
 // <https://developers.cloudflare.com/dns/manage-dns-records/reference/ttl/>
 const AUTOMATIC_TTL: u32 = 300;
+
+/// Cloudflare's TTL rule, and the only place it lives. `ttl` is optional on create and
+/// defaults to 1 ("automatic"), so the DNS service's default omits it; requested values
+/// are clamped to the accepted 60..=86400, and this backend never sends 1 itself.
+/// <https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/>
+/// <https://developers.cloudflare.com/dns/manage-dns-records/reference/ttl/>
+pub(super) fn request_ttl(ttl: RequestedTtl) -> Option<u32> {
+    ttl.seconds().map(|ttl| ttl.clamp(60, 86400))
+}
 
 pub(super) struct Cloudflare {
     pub(super) token: Zeroizing<String>,
@@ -135,51 +143,35 @@ impl IndividualApi for Cloudflare {
         valid_hex_id(id)
     }
 
-    fn marking(&self) -> Marking<'_> {
+    type ZoneFacts = ();
+
+    fn marking(&self) -> Marking<Self> {
         Marking::Inline
     }
 
-    fn minimum_ttl(&self) -> MinimumTtl<'_> {
-        MinimumTtl::Documented
-    }
-
-    fn zone_source(&self) -> ZoneSource<'_> {
-        if self.zone.is_some() {
-            ZoneSource::Pinned(self)
-        } else {
-            ZoneSource::Discover
-        }
-    }
-
-    fn discover(&self, page: u32) -> Result<HttpRequest, ProviderError> {
-        Ok(self.request(
-            HttpMethod::Get,
-            &format!(
-                "/zones?status=active&per_page={}&page={page}",
-                Self::PAGE_SIZE
-            ),
-            Vec::new(),
-            RequestKind::Read,
-        ))
-    }
-
-    fn zones(&self, response: HttpResponse, page: u32) -> Result<Page<Zone>, ProviderError> {
-        let envelope: Envelope<Vec<ListedZone>> = payload(&response, RequestKind::Read)?;
-        let total = page_total(envelope.result_info, page)?;
-        Ok(Page {
-            total,
-            entries: envelope
-                .result
-                .ok_or_else(|| invalid(RequestKind::Read))?
-                .into_iter()
-                .map(|zone| {
-                    if !valid_hex_id(&zone.id) {
-                        return Err(invalid(RequestKind::Read));
-                    }
-                    Zone::new(zone.id.to_ascii_lowercase(), &zone.name)
-                })
-                .collect::<Result<_, _>>()?,
+    fn zone_source(&self) -> Result<ZoneSource<Self>, ProviderError> {
+        Ok(match &self.zone {
+            Some(id) => ZoneSource::Pinned {
+                request: self.request(
+                    HttpMethod::Get,
+                    &format!("/zones/{id}"),
+                    Vec::new(),
+                    RequestKind::Read,
+                ),
+                parse: |api, response| api.pinned_zone(&response),
+            },
+            // Exact lookups ask for at most one name per owner label, never the whole
+            // account; `name` matches the zone's domain name exactly.
+            // <https://developers.cloudflare.com/api/resources/zones/methods/list/>
+            None => ZoneSource::ByName(ZoneLookup {
+                request: |api, candidate| Ok(api.zone_by_name(candidate)),
+                parse: |_, response| Self::zones_named(&response),
+            }),
         })
+    }
+
+    fn before_create(&self, _: &Zone) -> Result<BeforeCreate<Self>, ProviderError> {
+        Ok(BeforeCreate::Ready(()))
     }
 
     fn list(&self, zone: &Zone, relative: &str, page: u32) -> Result<HttpRequest, ProviderError> {
@@ -249,23 +241,18 @@ impl IndividualApi for Cloudflare {
         _: &str,
         record: &DnsRecord,
         marker: &str,
-        _: Option<u32>,
-    ) -> Result<HttpRequest, ProviderError> {
+        (): &(),
+    ) -> Result<HttpRequest, OperationError> {
         let owner = absolute_name(&record.name)
-            .map_err(|_| configuration_error("invalid Cloudflare DNS name"))?;
+            .map_err(|_| OperationError::Invariant("invalid Cloudflare DNS name"))?;
         let body = serde_json::to_vec(&CreateTxtBody {
             kind: "TXT",
             name: owner.trim_end_matches('.'),
             content: &record.value,
-            // `ttl` is optional and defaults to 1 ("automatic"), so the DNS service's
-            // default omits it. Requested values are clamped to the accepted
-            // 60..=86400; this backend never sends 1 itself.
-            // <https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/>
-            // <https://developers.cloudflare.com/dns/manage-dns-records/reference/ttl/>
-            ttl: record.ttl_seconds.seconds().map(|ttl| ttl.clamp(60, 86400)),
+            ttl: request_ttl(record.ttl_seconds),
             comment: marker,
         })
-        .map_err(|_| configuration_error("cannot encode Cloudflare request"))?;
+        .map_err(|_| OperationError::Invariant("cannot encode Cloudflare request"))?;
         Ok(self.request(
             HttpMethod::Post,
             &format!("/zones/{}/dns_records", zone.id),
@@ -285,7 +272,7 @@ impl IndividualApi for Cloudflare {
             .ok_or_else(|| invalid(RequestKind::Mutation))
     }
 
-    fn delete(&self, zone: &Zone, id: &str) -> Result<HttpRequest, ProviderError> {
+    fn delete(&self, zone: &Zone, id: &str) -> Result<HttpRequest, OperationError> {
         Ok(self.request(
             HttpMethod::Delete,
             &format!("/zones/{}/dns_records/{id}", zone.id),
@@ -312,22 +299,41 @@ impl IndividualApi for Cloudflare {
     }
 }
 
-impl PinnedZoneApi for Cloudflare {
-    fn pinned(&self) -> Result<HttpRequest, ProviderError> {
-        let id = self
-            .zone
-            .as_deref()
-            .ok_or_else(|| configuration_error("Cloudflare zone is not configured"))?;
-        Ok(self.request(
+impl Cloudflare {
+    fn zone_by_name(&self, candidate: &str) -> HttpRequest {
+        // Candidates are validated absolute DNS names, so they carry no query delimiters.
+        self.request(
             HttpMethod::Get,
-            &format!("/zones/{id}"),
+            &format!(
+                "/zones?name={}&status=active&per_page={}&page=1",
+                candidate.trim_end_matches('.'),
+                Self::PAGE_SIZE
+            ),
             Vec::new(),
             RequestKind::Read,
-        ))
+        )
     }
 
-    fn pinned_zone(&self, response: HttpResponse) -> Result<Zone, ProviderError> {
-        let envelope: Envelope<ListedZone> = payload(&response, RequestKind::Read)?;
+    fn zones_named(response: &HttpResponse) -> Result<Vec<Zone>, ProviderError> {
+        let envelope: Envelope<Vec<ListedZone>> = payload(response, RequestKind::Read)?;
+        let total = page_total(envelope.result_info, 1)?;
+        let zones = envelope.result.ok_or_else(|| invalid(RequestKind::Read))?;
+        if usize::try_from(total).ok() != Some(zones.len()) {
+            return Err(invalid(RequestKind::Read));
+        }
+        zones
+            .into_iter()
+            .map(|zone| {
+                if !valid_hex_id(&zone.id) {
+                    return Err(invalid(RequestKind::Read));
+                }
+                Zone::new(zone.id.to_ascii_lowercase(), &zone.name)
+            })
+            .collect()
+    }
+
+    fn pinned_zone(&self, response: &HttpResponse) -> Result<Zone, ProviderError> {
+        let envelope: Envelope<ListedZone> = payload(response, RequestKind::Read)?;
         let zone = envelope.result.ok_or_else(|| invalid(RequestKind::Read))?;
         if self.zone.as_deref() != Some(zone.id.to_ascii_lowercase().as_str()) {
             return Err(invalid(RequestKind::Read));

@@ -35,7 +35,8 @@ fn cleanup() -> ProviderAction {
     })
 }
 
-/// Resolve the zone again (pinned read or discovery) and return the rewritten checkpoint.
+/// Resolve the zone again (pinned read or lookup by name) and return the rewritten
+/// checkpoint.
 fn resume(
     action: ProviderAction,
     phase: &str,
@@ -47,7 +48,9 @@ fn resume(
         .unwrap();
     let request = step(op.as_mut(), ProviderEvent::Start);
     let zone = if discovered {
-        http(request, "GET", "/zones?status=active");
+        http(request, "GET", "/zones?name=_acme-challenge.example.com&");
+        let parent = step(op.as_mut(), page(json!([]), 1, 0));
+        http(parent, "GET", "/zones?name=example.com&");
         page(json!([zone_body()]), 1, 1)
     } else {
         http(request, "GET", &format!("/zones/{ZONE}"));
@@ -179,6 +182,7 @@ fn alpha4_checkpoints_that_cannot_be_trusted_are_refused() {
         )
         .unwrap();
     step(moved.as_mut(), ProviderEvent::Start);
+    step(moved.as_mut(), page(json!([]), 1, 0));
     let error = fail(moved.advance(page(
         json!([{"id": "e".repeat(32), "name": "example.com"}]),
         1,

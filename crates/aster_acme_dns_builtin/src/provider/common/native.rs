@@ -90,7 +90,8 @@ pub(in crate::provider) fn api_error(
 }
 
 /// Seconds to wait from `Retry-After` (delta-seconds or HTTP-date, RFC 9110 §10.2.3),
-/// 60 when absent or unparsable, bounded to the ADPP range 1..=86400.
+/// 60 when absent or unparsable, 1 for a date already past, bounded to the ADPP range
+/// 1..=86400.
 /// <https://www.rfc-editor.org/rfc/rfc9110#section-10.2.3>
 fn retry_after(response: &HttpResponse) -> u64 {
     response
@@ -102,7 +103,8 @@ fn retry_after(response: &HttpResponse) -> u64 {
             value.parse::<u64>().ok().or_else(|| {
                 let date = httpdate::parse_http_date(value).ok()?;
                 let now = std::time::SystemTime::from(time::OffsetDateTime::now_utc());
-                let delta = date.duration_since(now).ok()?;
+                // A date in the past means "retry now", which the floor below turns into 1.
+                let delta = date.duration_since(now).unwrap_or_default();
                 Some(
                     delta
                         .as_secs()
@@ -130,7 +132,6 @@ pub(in crate::provider) const fn status_code(status: u16) -> ProviderErrorCode {
 /// A vendor error code safe to display: 16..=128 identifier bytes, or one of the vendor's
 /// documented `known_short` codes. Short arbitrary strings are dropped because they could
 /// echo input.
-#[cfg(feature = "_individual-records")]
 pub(in crate::provider) fn safe_provider_code(code: &str, known_short: &[&str]) -> Option<String> {
     (((16..=128).contains(&code.len()) || known_short.contains(&code))
         && code

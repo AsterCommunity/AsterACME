@@ -1,7 +1,7 @@
 use crate::provider::{
     common::{
         individual::{
-            api::{IndividualApi, Zone, ZoneTtlApi},
+            api::{IndividualApi, Zone},
             lifecycle::IndividualFactory,
         },
         marker::marker,
@@ -52,9 +52,6 @@ fn aliyun_marker_override_stays_within_the_fifty_character_limit() {
 #[test]
 fn individual_checkpoint_and_response_boundaries_fail_closed() {
     let factory = factory();
-    let mut bad = record();
-    bad.publication_id = "bad id".parse().unwrap();
-    assert!(factory.start(ProviderAction::Present(bad), None).is_err());
     let invalid = RecoveryState {
         version: 2,
         data: json!({}),
@@ -66,7 +63,7 @@ fn individual_checkpoint_and_response_boundaries_fail_closed() {
     );
     let api = keys();
     let zone = Zone::new("child-id".into(), "child.validation.net").unwrap();
-    assert!(api.zones(response(200, &json!({})), 1).is_err());
+    assert!(Keys::zones(&response(200, &json!({})), 1).is_err());
     assert!(api.records(response(200, &json!({})), &zone, 1).is_err());
     assert!(api.inspected(response(200, &json!({})), &zone).is_err());
     assert!(api.created(response(200, &json!({}))).is_err());
@@ -140,9 +137,15 @@ fn initial(machine: &mut dyn ProviderOperation) -> RecoveryState {
     cp
 }
 
-fn read_zone(machine: &mut dyn ProviderOperation, event: ProviderEvent, next: &str) {
+/// The zone's TTL bound is read once per operation, right before the first create is built,
+/// and before its intent is saved.
+fn zone_then_intent(
+    machine: &mut dyn ProviderOperation,
+    listing: &Value,
+    min_ttl: u32,
+) -> RecoveryState {
     let request = http(
-        machine.advance(event).unwrap(),
+        reply(machine, listing).unwrap(),
         "x-acs-action",
         "DescribeDomainInfo",
         false,
@@ -152,15 +155,11 @@ fn read_zone(machine: &mut dyn ProviderOperation, event: ProviderEvent, next: &s
             .url
             .ends_with("?DomainName=child.validation.net&NeedDetailAttributes=true")
     );
-    http(
-        reply(machine, &zone("child-id", "child.validation.net")).unwrap(),
-        "x-acs-action",
-        next,
-        false,
-    );
+    let mut zone = zone("child-id", "child.validation.net");
+    zone["MinTtl"] = json!(min_ttl);
+    saved(reply(machine, &zone).unwrap(), "create_intent")
 }
 
-/// The zone's TTL bound is read once per publication, and never for cleanup.
 fn read_next(machine: &mut dyn ProviderOperation, event: ProviderEvent, next: &str) {
     http(machine.advance(event).unwrap(), "x-acs-action", next, false);
 }
@@ -170,16 +169,21 @@ fn intent(machine: &mut dyn ProviderOperation) -> RecoveryState {
 }
 
 fn create_intent(machine: &mut dyn ProviderOperation, ttl_query: &str) -> RecoveryState {
+    create_intent_in(machine, ttl_query, 300)
+}
+
+fn create_intent_in(
+    machine: &mut dyn ProviderOperation,
+    ttl_query: &str,
+    min_ttl: u32,
+) -> RecoveryState {
     initial(machine);
-    read_zone(
+    read_next(
         machine,
         ProviderEvent::CheckpointSaved,
         "DescribeDomainRecords",
     );
-    let cp = saved(
-        reply(machine, &list(vec![row("51", "operator-value")])).unwrap(),
-        "create_intent",
-    );
+    let cp = zone_then_intent(machine, &list(vec![row("51", "operator-value")]), min_ttl);
     let request = http(
         machine.advance(ProviderEvent::CheckpointSaved).unwrap(),
         "x-acs-action",
@@ -263,7 +267,7 @@ fn returned_id_survives_restart_and_requires_exact_remote_identity_before_delete
     let mut resumed = factory
         .start(ProviderAction::Present(record()), Some(marked.clone()))
         .unwrap();
-    read_zone(
+    read_next(
         resumed.as_mut(),
         ProviderEvent::Start,
         "DescribeDomainRecordInfo",
@@ -382,7 +386,7 @@ fn remark_failure_retries_the_update_without_repeating_record_creation() {
     let mut resumed = factory
         .start(ProviderAction::Present(record()), Some(remark_ready))
         .unwrap();
-    read_zone(
+    read_next(
         resumed.as_mut(),
         ProviderEvent::Start,
         "DescribeDomainRecordInfo",
@@ -405,7 +409,7 @@ fn remark_failure_retries_the_update_without_repeating_record_creation() {
     let mut resumed = factory
         .start(ProviderAction::Present(record()), Some(marked.clone()))
         .unwrap();
-    read_zone(
+    read_next(
         resumed.as_mut(),
         ProviderEvent::Start,
         "DescribeDomainRecordInfo",
@@ -500,7 +504,7 @@ fn aliyun_remark_recovery_never_overwrites_an_existing_operator_remark() {
     let mut resumed = factory
         .start(ProviderAction::Present(record()), Some(saved))
         .unwrap();
-    read_zone(
+    read_next(
         resumed.as_mut(),
         ProviderEvent::Start,
         "DescribeDomainRecordInfo",
@@ -516,7 +520,7 @@ fn preexisting_snapshot_refuses_borrowing_and_lost_response_never_adopts_a_new_i
         .start(ProviderAction::Present(record()), None)
         .unwrap();
     initial(preexisting.as_mut());
-    read_zone(
+    read_next(
         preexisting.as_mut(),
         ProviderEvent::CheckpointSaved,
         "DescribeDomainRecords",
@@ -551,7 +555,7 @@ fn preexisting_snapshot_refuses_borrowing_and_lost_response_never_adopts_a_new_i
         let mut restarted = factory
             .start(ProviderAction::Present(record()), Some(cp.clone()))
             .unwrap();
-        read_zone(
+        read_next(
             restarted.as_mut(),
             ProviderEvent::Start,
             "DescribeDomainRecords",
@@ -586,15 +590,12 @@ fn structured_throttle_saves_rejection_before_retry_and_never_echoes_raw_data() 
     let mut restart = factory
         .start(ProviderAction::Present(record()), Some(rejected))
         .unwrap();
-    read_zone(
+    read_next(
         restart.as_mut(),
         ProviderEvent::Start,
         "DescribeDomainRecords",
     );
-    saved(
-        reply(restart.as_mut(), &list(vec![])).unwrap(),
-        "create_intent",
-    );
+    zone_then_intent(restart.as_mut(), &list(vec![]), 300);
 
     for (status, body) in [
         (502, json!({"Code":"Throttling"})),
@@ -673,8 +674,13 @@ fn rejects_wrong_zone_before_using_a_saved_ali_dns_name() {
     let mut reopened = factory
         .start(ProviderAction::Present(record()), Some(resolved))
         .unwrap();
+    read_next(
+        reopened.as_mut(),
+        ProviderEvent::Start,
+        "DescribeDomainRecords",
+    );
     http(
-        reopened.advance(ProviderEvent::Start).unwrap(),
+        reply(reopened.as_mut(), &list(vec![])).unwrap(),
         "x-acs-action",
         "DescribeDomainInfo",
         false,
@@ -691,14 +697,14 @@ fn rejects_wrong_zone_before_using_a_saved_ali_dns_name() {
 
 #[test]
 fn detailed_domain_info_requires_a_valid_ttl_before_any_write() {
-    use crate::provider::common::individual::api::Zone;
-    let api = keys();
     let expected = Zone::new("child-id".into(), "child.validation.net").unwrap();
     for ttl in [1, 300, 86400] {
         let mut body = zone("child-id", "child.validation.net");
         body["MinTtl"] = json!(ttl);
         assert_eq!(
-            ZoneTtlApi::minimum_ttl(&api, response(200, &body), &expected).unwrap(),
+            Keys::zone_limits(&response(200, &body), &expected)
+                .unwrap()
+                .min_ttl,
             ttl
         );
     }
@@ -712,11 +718,11 @@ fn detailed_domain_info_requires_a_valid_ttl_before_any_write() {
     ] {
         let mut body = zone("child-id", "child.validation.net");
         body["MinTtl"] = ttl;
-        assert!(ZoneTtlApi::minimum_ttl(&api, response(200, &body), &expected).is_err());
+        assert!(Keys::zone_limits(&response(200, &body), &expected).is_err());
     }
     let mut body = zone("child-id", "child.validation.net");
     body.as_object_mut().unwrap().remove("MinTtl");
-    assert!(ZoneTtlApi::minimum_ttl(&api, response(200, &body), &expected).is_err());
+    assert!(Keys::zone_limits(&response(200, &body), &expected).is_err());
 }
 
 #[test]
@@ -779,7 +785,7 @@ fn saved_record_id_retries_only_readback_and_recovers_after_visibility_delay() {
     let mut op = factory
         .start(ProviderAction::Present(record()), Some(created))
         .unwrap();
-    read_zone(
+    read_next(
         op.as_mut(),
         ProviderEvent::Start,
         "DescribeDomainRecordInfo",
@@ -813,7 +819,7 @@ fn missing_saved_record_exhausts_read_budget_without_creating_again() {
     let mut op = factory
         .start(ProviderAction::Present(record()), Some(created))
         .unwrap();
-    read_zone(
+    read_next(
         op.as_mut(),
         ProviderEvent::Start,
         "DescribeDomainRecordInfo",
@@ -851,5 +857,17 @@ fn service_default_ttl_omits_the_parameter_and_requested_seconds_are_clamped() {
             .start(ProviderAction::Present(record), None)
             .unwrap();
         create_intent(present.as_mut(), ttl_query);
+    }
+}
+
+#[test]
+fn requested_ttls_are_clamped_to_the_zone_minimum_read_before_create() {
+    for (min_ttl, requested, ttl_query) in [(1, 60, "&TTL=60"), (600, 60, "&TTL=600"), (1, 0, "")] {
+        let mut record = record();
+        record.ttl_seconds = requested.into();
+        let mut present = factory()
+            .start(ProviderAction::Present(record), None)
+            .unwrap();
+        create_intent_in(present.as_mut(), ttl_query, min_ttl);
     }
 }

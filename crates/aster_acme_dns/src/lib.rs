@@ -338,7 +338,8 @@ impl std::fmt::Display for ProviderErrorCode {
 /// Structured provider failure. Messages are diagnostic and must be sanitized.
 ///
 /// The diagnostic context (API operation, HTTP status, provider code, request ID) lives in
-/// typed fields and is rendered once by `Display`; nothing parses the message.
+/// typed fields and is rendered once by `Display`; nothing parses the message. `Display`
+/// renders only identifier-shaped context; the message is the provider's own sanitized text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderError {
@@ -390,7 +391,7 @@ impl std::fmt::Display for ProviderError {
     fn fmt<'a>(&'a self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.code, self.message)?;
         // Context fields come from providers, including external ones: render only
-        // identifier-shaped values so a field can never carry free text or secrets.
+        // identifier-shaped values, so a context field never adds free text.
         let text = |value: Option<&'a str>| value.filter(|value| safe_context(value));
         let context = [
             text(self.api_operation.as_deref())

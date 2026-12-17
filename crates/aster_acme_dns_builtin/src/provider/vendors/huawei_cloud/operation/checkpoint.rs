@@ -24,7 +24,8 @@ pub(super) struct Zone {
 pub(super) struct Checkpoint {
     /// IAM project the DNS requests are scoped to; known before anything is saved.
     pub(super) project_id: String,
-    /// Zone containing the owner; absent only before zone discovery or once cleaned.
+    /// Zone containing the owner; absent before zone discovery, and in alpha.4 `cleaned`
+    /// checkpoints, which carried none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) zone: Option<Zone>,
     pub(super) phase: Phase,

@@ -184,3 +184,91 @@ async fn explicit_cleanup_rejects_nonterminal_orders_without_side_effects() {
     );
     assert_eq!(dns.cleanups.load(Ordering::SeqCst), 0);
 }
+
+/// Rewrite the journal's publication receipts as v0.1.0-alpha.4 wrote them: the receipt
+/// repeated the plan's route. `chain` false leaves out `cname_chain` (a half receipt).
+fn rewrite_as_alpha4(fixture: &Fixture, chain: bool) {
+    let path = fixture.generation.lock().unwrap().join("operation.toml");
+    let mut journal: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+    let mut authorizations: serde_json::Value =
+        serde_json::from_str(journal["authorizations_json"].as_str().unwrap()).unwrap();
+    for authorization in authorizations.as_array_mut().unwrap() {
+        let plan = authorization["publication_plan"].clone();
+        let receipt = authorization["publication_receipt"]
+            .as_object_mut()
+            .unwrap();
+        receipt.insert("record_name".into(), plan["name"].clone());
+        if chain {
+            receipt.insert("cname_chain".into(), plan["cname_chain"].clone());
+        }
+    }
+    journal.insert(
+        "authorizations_json".into(),
+        toml::Value::String(authorizations.to_string()),
+    );
+    std::fs::write(&path, toml::to_string(&journal).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn an_alpha4_journal_cleans_up_the_planned_owner() {
+    let mut fixture = Fixture::new(ValidationMethod::DnsProvider).await;
+    let dns = Arc::new(Dns::default());
+    dns.fail_cleanup.store(true, Ordering::SeqCst);
+    let solver = solver(dns.clone());
+    let IssueOutcome::Completed { record, .. } =
+        run(&mut fixture, &solver, &controls()).await.unwrap()
+    else {
+        panic!("missing completed certificate");
+    };
+    assert!(record.authorizations[0].cleanup_pending);
+    let planned = record.authorizations[0]
+        .publication_plan
+        .as_ref()
+        .unwrap()
+        .name
+        .clone();
+    assert_eq!(planned, "delegated.validation.net.");
+    rewrite_as_alpha4(&fixture, true);
+    fixture.reopen().await;
+    dns.fail_cleanup.store(false, Ordering::SeqCst);
+    dns.cleaned_owners.lock().unwrap().clear();
+    let cleaned = aster_acme::issuance::publication::cleanup(
+        fixture.session.as_ref().unwrap().as_ref(),
+        &solver,
+        &execution(),
+    )
+    .await
+    .unwrap();
+    assert!(!cleaned.authorizations[0].cleanup_pending);
+    assert_eq!(*dns.cleaned_owners.lock().unwrap(), [planned]);
+    assert!(dns.records.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_half_alpha4_receipt_is_refused_before_any_cleanup() {
+    let mut fixture = Fixture::new(ValidationMethod::DnsProvider).await;
+    let dns = Arc::new(Dns::default());
+    dns.fail_cleanup.store(true, Ordering::SeqCst);
+    let IssueOutcome::Completed { record, .. } =
+        run(&mut fixture, &solver(dns.clone()), &controls())
+            .await
+            .unwrap()
+    else {
+        panic!("missing completed certificate");
+    };
+    rewrite_as_alpha4(&fixture, false);
+    drop(fixture.session.take());
+    let error = aster_acme::storage::issuance::IssueStore::open(
+        &fixture.store,
+        &record.name,
+        &record.operation_id,
+    )
+    .await
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(
+        error.contains("publication_receipt record_name and cname_chain do not match"),
+        "{error}"
+    );
+}

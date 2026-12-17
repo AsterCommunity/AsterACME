@@ -689,6 +689,31 @@ fn provider_error_renders_its_context_once_in_a_fixed_order() {
     );
 }
 
+#[test]
+fn provider_error_drops_context_that_is_not_identifier_shaped() {
+    use crate::{ProviderError, ProviderErrorCode, SideEffect};
+    let rendered = |request_id: &str| {
+        let mut error = ProviderError::new(ProviderErrorCode::InternalError, "x", SideEffect::None);
+        error.request_id = Some(request_id.into());
+        error.to_string()
+    };
+    let kept = "a".repeat(160);
+    assert_eq!(
+        rendered(&kept),
+        format!("internal_error: x (request ID: {kept})")
+    );
+    for dropped in [
+        String::new(),
+        "a".repeat(161),
+        " leading".into(),
+        "trailing ".into(),
+        "line\nbreak".into(),
+        "token=secret".into(),
+    ] {
+        assert_eq!(rendered(&dropped), "internal_error: x", "{dropped:?}");
+    }
+}
+
 fn name<'a>(zone: &'a (&'static str, &'static str)) -> &'a str {
     zone.1
 }

@@ -43,7 +43,7 @@ fn cleanup_last_value_deletes_only_after_checkpoint_then_confirms_absence_and_is
             .url
             .ends_with("/zones/zone-child/recordsets/recordset-1")
     );
-    // The acknowledged delete is saved, so a restart reports it as removed.
+    // The acknowledged delete is saved as `cleanup_written` before the confirming read.
     checkpoint(
         reply(op.as_mut(), 202, json!({})).unwrap(),
         "cleanup_written",

@@ -2,11 +2,11 @@
 use crate::provider::{
     common::native::{decode, invalid},
     vendors::huawei_cloud::{
-        api::{IAM_ENDPOINT, SignedRequest, hws_date, marker_from_next, payload},
+        api::{IAM_ENDPOINT, MAX_TTL, SignedRequest, hws_date, marker_from_next, payload},
         operation::{
             After, MAX_PAGES, Operation, Recordset, Stage,
             checkpoint::{Phase, Zone},
-            plan::{Decision, Observation, Observed, conflict, decide},
+            plan::{Observation, Observed, Rrset, conflict},
             valid_id,
         },
         txt::{has_foreign_marker, has_marker, txt_decode, txt_encode},
@@ -14,7 +14,8 @@ use crate::provider::{
     },
 };
 use aster_acme_dns::{
-    ProviderError, ProviderErrorCode, PublicationReceipt, SideEffect,
+    CleanupStatus, ProviderError, ProviderErrorCode, PublicationReceipt, RecordOwnership,
+    SideEffect,
     operation::{
         HttpMethod, HttpResponse, OperationError, ProviderAction, ProviderEffect, ProviderOutcome,
         RequestKind,
@@ -200,12 +201,11 @@ impl Operation {
             decode(body.get("recordsets").cloned().unwrap_or_default(), READ)?;
         let zone_id = self.zone()?.id.clone();
         for entry in &entries {
-            // The documented TTL range is 1..=2147483647.
-            // <https://support.huaweicloud.com/api-dns/CreateRecordSet.html>
+            // The documented TTL range is 1..=MAX_TTL; see `request_ttl`.
             if !valid_id(&entry.id)
                 || entry.zone_id != zone_id
                 || entry.ttl == 0
-                || entry.ttl > 2_147_483_647
+                || entry.ttl > MAX_TTL
                 || absolute_name(&entry.name).is_err()
                 || self.recordsets.iter().any(|prior| prior.id == entry.id)
                 || entry.records.len() > 1000
@@ -241,60 +241,66 @@ impl Operation {
         let recordset = found.pop();
         let observation = self.observe(recordset.as_ref())?;
         let target = txt_encode(&self.record().value);
-        match decide(self.plan_action(), observation, self.phase(), &target) {
-            Decision::Poll => self.poll(),
-            Decision::Reject(error) => Err(error.into()),
-            Decision::Present { ownership } => {
-                let recordset = recordset.ok_or(OperationError::Invariant(
-                    "Huawei presence decided without an RRset",
-                ))?;
-                let outcome = ProviderOutcome::Presented(PublicationReceipt {
-                    record_id: recordset.id.clone(),
-                    ownership,
-                    effective_ttl_seconds: Some(recordset.ttl),
-                });
-                self.save(
-                    None,
-                    Phase::Presented {
-                        recordset_id: recordset.id,
-                        ownership,
-                    },
-                    After::Finish(Ok(outcome)),
-                )
-            }
-            Decision::Cleaned(status) => {
-                let ProviderAction::Cleanup(request) = &self.action else {
-                    return Err(OperationError::Invariant(
-                        "cleanup decided for a publication",
-                    ));
-                };
-                let recordset_id = request.receipt.record_id.clone();
-                self.save(
-                    None,
-                    Phase::Cleaned {
-                        recordset_id,
-                        status,
-                    },
-                    After::Finish(Ok(ProviderOutcome::Cleaned(status))),
-                )
-            }
-            Decision::Write { kind, desired } => self.save_write(recordset, kind, &desired),
-        }
+        let decision = self.decide(&target, Observation::Listed(observation));
+        self.apply(decision, recordset)
+    }
+
+    pub(super) fn presented(
+        &mut self,
+        ownership: RecordOwnership,
+        recordset: Option<Recordset>,
+    ) -> Result<ProviderEffect, OperationError> {
+        let recordset = recordset.ok_or(OperationError::Invariant(
+            "Huawei presence decided without an RRset",
+        ))?;
+        let outcome = ProviderOutcome::Presented(PublicationReceipt {
+            record_id: recordset.id.clone(),
+            ownership,
+            effective_ttl_seconds: Some(recordset.ttl),
+        });
+        self.save(
+            None,
+            Phase::Presented {
+                recordset_id: recordset.id,
+                ownership,
+            },
+            After::Finish(Ok(outcome)),
+        )
+    }
+
+    pub(super) fn cleaned(
+        &mut self,
+        status: CleanupStatus,
+    ) -> Result<ProviderEffect, OperationError> {
+        let ProviderAction::Cleanup(request) = &self.action else {
+            return Err(OperationError::Invariant(
+                "cleanup decided for a publication",
+            ));
+        };
+        let recordset_id = request.receipt.record_id.clone();
+        self.save(
+            None,
+            Phase::Cleaned {
+                recordset_id,
+                status,
+            },
+            After::Finish(Ok(ProviderOutcome::Cleaned(status))),
+        )
     }
 
     /// Reduce the owner's TXT `RRset` to the facts the decision table reads.
-    fn observe(&self, recordset: Option<&Recordset>) -> Result<Observation, OperationError> {
+    fn observe(&self, recordset: Option<&Recordset>) -> Result<Rrset, OperationError> {
         let Some(recordset) = recordset else {
-            return Ok(Observation::Missing);
+            return Ok(Rrset::Missing);
         };
         // Status values: ACTIVE, PENDING_CREATE/UPDATE/DELETE/FREEZE/DISABLE, FREEZE,
         // ILLEGAL, POLICE, DISABLE, ERROR.
         // <https://support.huaweicloud.com/api-dns/ListRecordSetsByZone.html>
         if recordset.status.starts_with("PENDING_") {
-            return Ok(Observation::Pending);
+            return Ok(Rrset::Pending);
         }
         if recordset.status != "ACTIVE" {
-            return Ok(Observation::Inactive);
+            return Ok(Rrset::Inactive);
         }
         let values = recordset.records.iter().cloned().collect::<BTreeSet<_>>();
         let mut matching = Vec::new();
@@ -309,7 +315,7 @@ impl Operation {
             return Err(invalid(READ).into());
         }
         let marker = self.marker();
-        Ok(Observation::Found(Observed {
+        Ok(Rrset::Found(Observed {
             id: recordset.id.clone(),
             values,
             matching: matching.pop(),

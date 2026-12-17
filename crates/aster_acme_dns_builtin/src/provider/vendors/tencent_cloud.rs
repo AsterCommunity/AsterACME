@@ -4,7 +4,10 @@
 //! TC3-HMAC-SHA256 signing: <https://cloud.tencent.com/document/product/213/30654>
 use crate::provider::common::{
     individual::{
-        api::{IndividualApi, Marking, MinimumTtl, Page, Record, Zone, ZoneSource, decimal_id},
+        api::{
+            BeforeCreate, IndividualApi, Marking, Page, Record, Zone, ZoneList, ZoneSource,
+            decimal_id,
+        },
         lifecycle::IndividualFactory,
     },
     marker::ASTERACME,
@@ -14,12 +17,12 @@ use crate::provider::common::{
     rpc::{hex, hmac256, key_field, sha256, validate_keys},
 };
 use aster_acme_dns::{
-    CleanupStatus, DnsRecord, ProviderError, ProviderErrorCode,
+    CleanupStatus, DnsRecord, ProviderError, ProviderErrorCode, RequestedTtl,
     backend::{
         BackendDescriptor, BackendImplementation, BackendRegistration, BackendSettings, Configured,
         DnsBackend, MutationModel, configuration_error,
     },
-    operation::{HttpMethod, HttpRequest, HttpResponse, RequestKind},
+    operation::{HttpMethod, HttpRequest, HttpResponse, OperationError, RequestKind},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -99,20 +102,25 @@ struct CreateTxtRecordRequest<'a> {
     remark: &'a str,
 }
 
-// CreateTXTRecord accepts TTL 1..=604800 with a plan-dependent minimum, and the
-// official page does not state a default for an omitted TTL:
-// <https://cloud.tencent.com/document/api/1427/112178>
-// For the DNS service's default this provider therefore sends 600, a documented
-// value that every plan accepts: 600 is the free plan's
-// minimum and every other plan's minimum is lower, so every plan accepts it; the
-// 604800 maximum is the same for all plans. Requested values are clamped to
-// 600..=604800 so that they are accepted on every plan.
-// <https://docs.dnspod.com/dns/help-ttl-zh/> (free 600, professional 120,
-// enterprise 60, flagship 1)
-// <https://www.dnspod.cn/Products/DNS> (free 600, professional 60)
-// <https://docs.dnspod.cn/dns/old_package/> (legacy plans: free 600, others lower)
 const PLAN_SAFE_TTL: u32 = 600;
 const MAX_TTL: u32 = 604_800;
+
+/// `DNSPod`'s TTL rule, and the only place it lives. `CreateTXTRecord` accepts TTL
+/// 1..=604800 with a plan-dependent minimum, and the official page does not state a
+/// default for an omitted TTL, so a TTL is always sent:
+/// <https://cloud.tencent.com/document/api/1427/112178>
+/// For the DNS service's default this sends 600, a documented value every plan accepts:
+/// 600 is the free plan's minimum and every other plan's minimum is lower; the 604800
+/// maximum is the same for all plans. Requested values are clamped to 600..=604800 so
+/// that they are accepted on every plan.
+/// <https://docs.dnspod.com/dns/help-ttl-zh/> (free 600, professional 120, enterprise 60,
+/// flagship 1)
+/// <https://www.dnspod.cn/Products/DNS> (free 600, professional 60)
+/// <https://docs.dnspod.cn/dns/old_package/> (legacy plans: free 600, others lower)
+pub(super) fn request_ttl(ttl: RequestedTtl) -> u32 {
+    ttl.seconds()
+        .map_or(PLAN_SAFE_TTL, |ttl| ttl.clamp(PLAN_SAFE_TTL, MAX_TTL))
+}
 
 const FIELDS: &[aster_acme_dns::backend::ConfigField] = &[
     key_field("secret_id", "Tencent Cloud SecretID"),
@@ -279,7 +287,8 @@ struct InspectedRecord {
 impl IndividualApi for Keys {
     const MARKER_PREFIX: &'static str = ASTERACME;
     // Remarks hold at most 200 characters ("备注过长（不能超过200个字）"); the
-    // CreateTXTRecord page documents no limit of its own.
+    // CreateTXTRecord page documents no limit of its own. The longest marker
+    // ("asteracme-" plus a 128-byte publication ID) is 138 bytes, so this never binds.
     // <https://github.com/TencentCloud/tencentcloud-sdk-go/blob/55961e807203dd21d5f76bf6fb88b4404288daff/tencentcloud/dnspod/v20210323/errors.go#L569-L570>
     const MARKER_MAX: usize = 200;
     const PAGE_SIZE: u32 = PAGE_SIZE;
@@ -288,61 +297,21 @@ impl IndividualApi for Keys {
         decimal_id(id)
     }
 
-    fn marking(&self) -> Marking<'_> {
+    type ZoneFacts = ();
+
+    fn marking(&self) -> Marking<Self> {
         Marking::Inline
     }
 
-    fn minimum_ttl(&self) -> MinimumTtl<'_> {
-        MinimumTtl::Documented
+    fn zone_source(&self) -> Result<ZoneSource<Self>, ProviderError> {
+        Ok(ZoneSource::Discover(ZoneList {
+            request: Self::discover,
+            parse: |_, response, _| Self::zones(&response),
+        }))
     }
 
-    fn zone_source(&self) -> ZoneSource<'_> {
-        ZoneSource::Discover
-    }
-
-    fn discover(&self, page: u32) -> Result<HttpRequest, ProviderError> {
-        self.request(
-            DnsPodAction::DescribeDomainList,
-            &DescribeDomainListRequest {
-                offset: (page - 1) * PAGE_SIZE,
-                limit: PAGE_SIZE,
-            },
-            RequestKind::Read,
-        )
-    }
-
-    fn zones(&self, response: HttpResponse, _: u32) -> Result<Page<Zone>, ProviderError> {
-        #[derive(Deserialize)]
-        struct Count {
-            #[serde(rename = "DomainTotal")]
-            total: u32,
-        }
-        #[derive(Deserialize)]
-        struct Listing {
-            #[serde(rename = "DomainCountInfo")]
-            count: Count,
-            #[serde(rename = "DomainList")]
-            domains: Vec<ListedZone>,
-        }
-        let body: Listing = decode(payload(&response, RequestKind::Read)?, RequestKind::Read)?;
-        Ok(Page {
-            total: body.count.total,
-            entries: body
-                .domains
-                .into_iter()
-                .map(|domain| {
-                    if domain.domain_id == 0 {
-                        return Err(invalid(RequestKind::Read));
-                    }
-                    let name = if domain.punycode.is_empty() {
-                        &domain.name
-                    } else {
-                        &domain.punycode
-                    };
-                    Zone::new(domain.domain_id.to_string(), name)
-                })
-                .collect::<Result<_, _>>()?,
-        })
+    fn before_create(&self, _: &Zone) -> Result<BeforeCreate<Self>, ProviderError> {
+        Ok(BeforeCreate::Ready(()))
     }
 
     fn list(&self, zone: &Zone, relative: &str, page: u32) -> Result<HttpRequest, ProviderError> {
@@ -449,27 +418,23 @@ impl IndividualApi for Keys {
         relative: &str,
         record: &DnsRecord,
         marker: &str,
-        _: Option<u32>,
-    ) -> Result<HttpRequest, ProviderError> {
-        self.request(
+        (): &(),
+    ) -> Result<HttpRequest, OperationError> {
+        Ok(self.request(
             DnsPodAction::CreateTxtRecord,
             &CreateTxtRecordRequest {
                 domain: zone.name.strip_suffix('.').unwrap_or(&zone.name),
-                domain_id: number(&zone.id)?,
+                domain_id: saved_number(&zone.id)?,
                 sub_domain: relative,
                 record_line: "默认",
                 record_line_id: DEFAULT_LINE,
                 value: &record.value,
-                ttl: record
-                    .ttl_seconds
-                    .seconds()
-                    // Every plan accepts 600..=604800; see PLAN_SAFE_TTL for the sources.
-                    .map_or(PLAN_SAFE_TTL, |ttl| ttl.clamp(PLAN_SAFE_TTL, MAX_TTL)),
+                ttl: request_ttl(record.ttl_seconds),
                 status: "ENABLE",
                 remark: marker,
             },
             RequestKind::Mutation,
-        )
+        )?)
     }
 
     fn created(&self, response: HttpResponse) -> Result<String, ProviderError> {
@@ -481,16 +446,16 @@ impl IndividualApi for Keys {
             .ok_or_else(|| invalid(RequestKind::Mutation))
     }
 
-    fn delete(&self, zone: &Zone, id: &str) -> Result<HttpRequest, ProviderError> {
-        self.request(
+    fn delete(&self, zone: &Zone, id: &str) -> Result<HttpRequest, OperationError> {
+        Ok(self.request(
             DnsPodAction::DeleteRecord,
             &DeleteRecordRequest {
                 domain: zone.name.strip_suffix('.').unwrap_or(&zone.name),
-                domain_id: number(&zone.id)?,
-                record_id: number(id)?,
+                domain_id: saved_number(&zone.id)?,
+                record_id: saved_number(id)?,
             },
             RequestKind::Mutation,
-        )
+        )?)
     }
 
     fn deleted(&self, response: HttpResponse, _: &str) -> Result<CleanupStatus, ProviderError> {
@@ -500,6 +465,59 @@ impl IndividualApi for Keys {
         payload(&response, RequestKind::Mutation)?;
         Ok(CleanupStatus::Removed)
     }
+}
+
+impl Keys {
+    fn discover(&self, page: u32) -> Result<HttpRequest, ProviderError> {
+        self.request(
+            DnsPodAction::DescribeDomainList,
+            &DescribeDomainListRequest {
+                offset: (page - 1) * PAGE_SIZE,
+                limit: PAGE_SIZE,
+            },
+            RequestKind::Read,
+        )
+    }
+
+    fn zones(response: &HttpResponse) -> Result<Page<Zone>, ProviderError> {
+        #[derive(Deserialize)]
+        struct Count {
+            #[serde(rename = "DomainTotal")]
+            total: u32,
+        }
+        #[derive(Deserialize)]
+        struct Listing {
+            #[serde(rename = "DomainCountInfo")]
+            count: Count,
+            #[serde(rename = "DomainList")]
+            domains: Vec<ListedZone>,
+        }
+        let body: Listing = decode(payload(response, RequestKind::Read)?, RequestKind::Read)?;
+        Ok(Page {
+            total: body.count.total,
+            entries: body
+                .domains
+                .into_iter()
+                .map(|domain| {
+                    if domain.domain_id == 0 {
+                        return Err(invalid(RequestKind::Read));
+                    }
+                    let name = if domain.punycode.is_empty() {
+                        &domain.name
+                    } else {
+                        &domain.punycode
+                    };
+                    Zone::new(domain.domain_id.to_string(), name)
+                })
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+/// A zone or record ID this operation already validated, rebuilt into a write request;
+/// a failure here is a broken invariant, not something the DNS service said.
+fn saved_number(id: &str) -> Result<u64, OperationError> {
+    number(id).map_err(|_| OperationError::Invariant("saved DNSPod ID is not a decimal ID"))
 }
 
 fn number(id: &str) -> Result<u64, ProviderError> {

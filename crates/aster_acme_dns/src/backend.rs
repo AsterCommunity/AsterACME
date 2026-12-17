@@ -49,7 +49,7 @@ pub enum MutationModel {
 }
 
 /// Transport-independent metadata; describes precisely the implementation built here.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct BackendDescriptor {
     /// Stable backend identifier matching `valid_backend_id`.
     pub id: &'static str,
@@ -136,6 +136,16 @@ pub struct Binding {
     pub binding: String,
 }
 
+/// Why a configuration cannot be used under a saved [`Binding`].
+#[derive(Debug)]
+pub enum BindingError {
+    /// The backend is unavailable or the configuration is invalid.
+    Configuration(ProviderError),
+    /// The configuration is valid but bound to a different backend, schema version or
+    /// remote scope than the saved one.
+    Changed,
+}
+
 /// Statically collected factories. Runtime registry instances remain caller-owned.
 pub struct BackendRegistration {
     /// Constructs the backend instance linked into this binary.
@@ -213,19 +223,20 @@ impl ProviderRegistry {
 
     /// Construct a provider whose configuration is still bound to `expected`.
     /// # Errors
-    /// Rejects unavailable implementations, invalid configuration, a changed binding and
-    /// an invalid host timeout.
+    /// [`BindingError::Changed`] when the configuration is valid but bound elsewhere;
+    /// [`BindingError::Configuration`] for unavailable implementations, invalid
+    /// configuration and an invalid host timeout.
     pub fn provider(
         &self,
         id: &str,
         config: &BackendConfig,
         expected: &Binding,
         host: ProviderHost,
-    ) -> Result<Arc<dyn DnsProvider>, ProviderError> {
+    ) -> Result<Arc<dyn DnsProvider>, BindingError> {
         if host.timeout.is_zero() || host.timeout > std::time::Duration::from_secs(300) {
-            return Err(configuration_error(
+            return Err(BindingError::Configuration(configuration_error(
                 "DNS provider timeout must be within 1..=300 seconds",
-            ));
+            )));
         }
         let (binding, implementation) = self.configure_bound(id, config, expected)?;
         Ok(Arc::new(RegisteredProvider::new(
@@ -238,13 +249,14 @@ impl ProviderRegistry {
 
     /// Check that a configuration is still bound to `expected` without building a provider.
     /// # Errors
-    /// Rejects what [`Self::bind`] rejects, and a binding that differs from `expected`.
+    /// [`BindingError::Changed`] when the configuration is valid but bound elsewhere;
+    /// [`BindingError::Configuration`] for what [`Self::bind`] rejects.
     pub fn check(
         &self,
         id: &str,
         config: &BackendConfig,
         expected: &Binding,
-    ) -> Result<(), ProviderError> {
+    ) -> Result<(), BindingError> {
         self.configure_bound(id, config, expected).map(|_| ())
     }
 
@@ -253,12 +265,12 @@ impl ProviderRegistry {
         id: &str,
         config: &BackendConfig,
         expected: &Binding,
-    ) -> Result<(Binding, BackendImplementation), ProviderError> {
-        let configured = self.configure(id, config)?;
+    ) -> Result<(Binding, BackendImplementation), BindingError> {
+        let configured = self
+            .configure(id, config)
+            .map_err(BindingError::Configuration)?;
         if &configured.0 != expected {
-            return Err(configuration_error(
-                "DNS provider backend or remote scope differs from the saved certificate definition",
-            ));
+            return Err(BindingError::Changed);
         }
         Ok(configured)
     }
@@ -327,11 +339,4 @@ pub fn valid_backend_id(id: &str) -> bool {
 #[must_use]
 pub fn configuration_error(message: &'static str) -> ProviderError {
     ProviderError::new(ProviderErrorCode::InvalidRequest, message, SideEffect::None)
-}
-
-/// An implementation broke its own invariant (an impossible event or an inconsistent
-/// state after a write). `side_effect` must say whether a write may already have happened.
-#[must_use]
-pub fn invariant(message: &'static str, side_effect: SideEffect) -> ProviderError {
-    ProviderError::new(ProviderErrorCode::InternalError, message, side_effect)
 }

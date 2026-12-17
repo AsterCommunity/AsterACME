@@ -3,7 +3,7 @@ use crate::{
     CleanupRequest, CleanupResult, CleanupStatus, DnsProvider, DnsRecord, PresentResult,
     ProviderContext, ProviderError, ProviderErrorCode, ProviderExecution, ProviderFailure,
     PublicationReceipt, SideEffect,
-    backend::{BackendImplementation, configuration_error, invariant},
+    backend::{BackendImplementation, configuration_error},
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -301,6 +301,7 @@ impl RegisteredProvider {
         execution: &ProviderExecution,
         outcome: fn(ProviderOutcome) -> Option<T>,
     ) -> Result<T, ProviderError> {
+        // Runs before the session opens: nothing can have been written by this invocation.
         check(execution, false)?;
         let record = match &action {
             ProviderAction::Present(record) => record,
@@ -311,10 +312,11 @@ impl RegisteredProvider {
             .publications
             .open(&self.backend, &self.binding, record, execution)
             .await?;
+        let saved = session.state();
         // A saved checkpoint means an earlier invocation may already have written DNS.
-        let mut mutated = session.state().is_some();
+        let mut mutated = saved.is_some();
         let mut operation = factory
-            .start(action, session.state())
+            .start(action, saved)
             .map_err(|error| step_error(error, mutated))?;
         let mut event = ProviderEvent::Start;
         let mut write_permitted = false;
@@ -358,12 +360,10 @@ impl RegisteredProvider {
                             side_effect(mutated),
                         ));
                     }
-                    session.save(state).await.map_err(|mut error| {
-                        if mutated {
-                            error.side_effect = SideEffect::Unknown;
-                        }
-                        error
-                    })?;
+                    session
+                        .save(state)
+                        .await
+                        .map_err(|error| with_mutation(error, mutated))?;
                     write_permitted = true;
                     event = ProviderEvent::CheckpointSaved;
                 }
@@ -373,8 +373,13 @@ impl RegisteredProvider {
                         .host
                         .credentials
                         .as_ref()
-                        .ok_or_else(missing_credentials)?;
-                    event = ProviderEvent::Secret(reader.read(&path, execution).await?);
+                        .ok_or_else(|| with_mutation(missing_credentials(), mutated))?;
+                    event = ProviderEvent::Secret(
+                        reader
+                            .read(&path, execution)
+                            .await
+                            .map_err(|error| with_mutation(error, mutated))?,
+                    );
                 }
                 ProviderEffect::WaitUntil(until) => {
                     check(execution, mutated)?;
@@ -472,6 +477,20 @@ fn step_error(error: OperationError, mutated: bool) -> ProviderError {
     }
 }
 
+/// An implementation broke its own invariant (an impossible event or an inconsistent
+/// state after a write); `side_effect` says whether a write may already have happened.
+fn invariant(message: &'static str, side_effect: SideEffect) -> ProviderError {
+    ProviderError::new(ProviderErrorCode::InternalError, message, side_effect)
+}
+
+/// A host failure after DNS may have been written cannot claim that nothing changed.
+fn with_mutation(mut error: ProviderError, mutated: bool) -> ProviderError {
+    if mutated {
+        error.side_effect = SideEffect::Unknown;
+    }
+    error
+}
+
 const fn side_effect(mutated: bool) -> SideEffect {
     if mutated {
         SideEffect::Unknown
@@ -498,9 +517,12 @@ fn request_diagnostic(request: &HttpRequest) -> String {
                 && path
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"/-_.{}".contains(&byte))
-        })
-        .map_or_else(|| "<path unavailable>".into(), str::to_owned);
-    format!("{} {path}", request.method.as_str())
+        });
+    // Without a renderable path the method alone still passes the Display filter.
+    path.map_or_else(
+        || request.method.as_str().to_owned(),
+        |path| format!("{} {path}", request.method.as_str()),
+    )
 }
 
 fn safe_action(action: &str) -> bool {

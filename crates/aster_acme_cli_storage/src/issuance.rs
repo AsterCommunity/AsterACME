@@ -274,8 +274,6 @@ fn read_journal(path: &Path) -> Result<IssueRecord, IssueError> {
     Ok(stored.operation)
 }
 
-// A requested TTL is an integer where 0 is the DNS service default; a null plan TTL was
-// never written by a release, so name the field instead of reporting generic corruption.
 /// Receipts written by v0.1.0-alpha.4 repeated the plan's route (`record_name`,
 /// `cname_chain`). The plan is frozen before any write, so check the copy still matches it
 /// and drop it.
@@ -299,7 +297,7 @@ fn upgrade_alpha4_receipts(authorizations: &mut serde_json::Value) -> Result<(),
                     && plan.as_ref().and_then(|plan| plan.get("cname_chain")) == Some(&chain) => {}
             _ => {
                 return Err(failure(
-                    "issuance journal publication receipt does not match its saved DNS plan",
+                    "certs/<name>/<generation>/operation.toml: authorizations_json[].publication_receipt record_name and cname_chain do not match publication_plan",
                 ));
             }
         }
@@ -307,6 +305,8 @@ fn upgrade_alpha4_receipts(authorizations: &mut serde_json::Value) -> Result<(),
     Ok(())
 }
 
+// A requested TTL is an integer where 0 is the DNS service default; a null plan TTL was
+// never written by a release, so name the field instead of reporting generic corruption.
 fn has_null_plan_ttl(authorizations: &serde_json::Value) -> bool {
     authorizations.as_array().is_some_and(|authorizations| {
         authorizations.iter().any(|authorization| {

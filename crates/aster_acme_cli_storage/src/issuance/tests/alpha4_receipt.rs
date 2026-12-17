@@ -71,7 +71,9 @@ async fn alpha4_receipt_route_that_differs_from_the_plan_is_refused() {
         let (_f, path) = alpha4_journal(name, chain).await;
         let error = read_journal(&path).unwrap_err().to_string();
         assert!(
-            error.contains("does not match its saved DNS plan"),
+            error.contains(
+                "publication_receipt record_name and cname_chain do not match publication_plan"
+            ),
             "{error}"
         );
     }

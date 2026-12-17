@@ -1,6 +1,9 @@
 use crate::provider::common::{
     individual::{
-        api::{IndividualApi, Marking, MinimumTtl, Page, Record, Zone, ZoneSource, decimal_id},
+        api::{
+            BeforeCreate, IndividualApi, Marking, Page, Record, Zone, ZoneList, ZoneSource,
+            decimal_id,
+        },
         lifecycle::IndividualFactory,
     },
     marker::ASTERACME,
@@ -9,29 +12,58 @@ use crate::provider::common::{
 use aster_acme_dns::{
     CleanupRequest, DnsRecord, ProviderError, PublicationReceipt, RecordOwnership, SideEffect,
     operation::{
-        HttpRequest, HttpResponse, OperationFactory, ProviderAction, ProviderEffect, ProviderEvent,
-        ProviderOperation, ProviderOutcome, RecoveryState, RequestKind,
+        HttpRequest, HttpResponse, OperationError, OperationFactory, ProviderAction,
+        ProviderEffect, ProviderEvent, ProviderOperation, ProviderOutcome, RecoveryState,
+        RequestKind,
     },
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
-const ZONE: &str = "child.example.test.";
-struct FakeApi {
-    remote: Mutex<Option<Value>>,
-    pending_create: Mutex<Option<Value>>,
+mod writes;
+
+pub(super) const ZONE: &str = "child.example.test.";
+pub(super) struct FakeApi {
+    pub(super) remote: Mutex<Option<Value>>,
+    pub(super) pending_create: Mutex<Option<Value>>,
     zones: Mutex<Vec<Zone>>,
-    delete_ids: Mutex<Vec<String>>,
+    pub(super) delete_ids: Mutex<Vec<String>>,
+    /// Whether create needs a zone read first; its facts are the response's `facts`.
+    read_zone: bool,
+    /// Whether building a write request fails locally.
+    pub(super) unbuildable_writes: Mutex<bool>,
 }
 
 impl FakeApi {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             remote: Mutex::new(None),
             pending_create: Mutex::new(None),
             zones: Mutex::new(vec![Zone::new("zone-1".into(), ZONE).unwrap()]),
             delete_ids: Mutex::new(Vec::new()),
+            read_zone: false,
+            unbuildable_writes: Mutex::new(false),
         }
+    }
+
+    pub(super) fn reading_zone() -> Self {
+        Self {
+            read_zone: true,
+            ..Self::new()
+        }
+    }
+
+    fn build_write(&self, action: &str) -> Result<HttpRequest, OperationError> {
+        if *self.unbuildable_writes.lock().unwrap() {
+            return Err(OperationError::Invariant("fake write cannot be built"));
+        }
+        Ok(Self::request(action, RequestKind::Mutation))
+    }
+
+    fn zones_page(&self) -> Page<Zone> {
+        let entries = self.zones.lock().unwrap().clone();
+        let total = u32::try_from(entries.len()).unwrap();
+        Page { entries, total }
     }
 
     fn request(action: &str, kind: RequestKind) -> HttpRequest {
@@ -58,7 +90,7 @@ impl FakeApi {
         }
     }
 
-    fn response(body: &Value) -> HttpResponse {
+    pub(super) fn response(body: &Value) -> HttpResponse {
         HttpResponse {
             status: 200,
             headers: Vec::new(),
@@ -76,26 +108,30 @@ impl IndividualApi for FakeApi {
         decimal_id(id)
     }
 
-    fn marking(&self) -> Marking<'_> {
+    type ZoneFacts = u64;
+
+    fn marking(&self) -> Marking<Self> {
         Marking::Inline
     }
 
-    fn minimum_ttl(&self) -> MinimumTtl<'_> {
-        MinimumTtl::Documented
+    fn zone_source(&self) -> Result<ZoneSource<Self>, ProviderError> {
+        Ok(ZoneSource::Discover(ZoneList {
+            request: |_, _| Ok(Self::request("discover", RequestKind::Read)),
+            parse: |api, _, _| Ok(api.zones_page()),
+        }))
     }
 
-    fn zone_source(&self) -> ZoneSource<'_> {
-        ZoneSource::Discover
-    }
-
-    fn discover(&self, _: u32) -> Result<HttpRequest, ProviderError> {
-        Ok(Self::request("discover", RequestKind::Read))
-    }
-
-    fn zones(&self, _: HttpResponse, _: u32) -> Result<Page<Zone>, ProviderError> {
-        let entries = self.zones.lock().unwrap().clone();
-        let total = u32::try_from(entries.len()).unwrap();
-        Ok(Page { entries, total })
+    fn before_create(&self, _: &Zone) -> Result<BeforeCreate<Self>, ProviderError> {
+        if !self.read_zone {
+            return Ok(BeforeCreate::Ready(0));
+        }
+        Ok(BeforeCreate::ReadZone {
+            request: Self::request("zone", RequestKind::Read),
+            parse: |_, response, _| {
+                let body: Value = serde_json::from_slice(&response.body).unwrap();
+                Ok(body["facts"].as_u64().unwrap())
+            },
+        })
     }
 
     fn list(&self, _: &Zone, _: &str, _: u32) -> Result<HttpRequest, ProviderError> {
@@ -131,13 +167,14 @@ impl IndividualApi for FakeApi {
         relative: &str,
         record: &DnsRecord,
         marker: &str,
-        _: Option<u32>,
-    ) -> Result<HttpRequest, ProviderError> {
+        facts: &u64,
+    ) -> Result<HttpRequest, OperationError> {
+        let request = self.build_write("create")?;
         *self.pending_create.lock().unwrap() = Some(json!({
             "id":"123", "relative":relative, "kind":"TXT", "value":record.value,
-            "marker":marker, "ttl":300, "enabled":true, "default_line":true
+            "marker":marker, "ttl":300, "enabled":true, "default_line":true, "facts":facts
         }));
-        Ok(Self::request("create", RequestKind::Mutation))
+        Ok(request)
     }
 
     fn created(&self, _: HttpResponse) -> Result<String, ProviderError> {
@@ -145,9 +182,10 @@ impl IndividualApi for FakeApi {
         Ok("123".into())
     }
 
-    fn delete(&self, _: &Zone, id: &str) -> Result<HttpRequest, ProviderError> {
+    fn delete(&self, _: &Zone, id: &str) -> Result<HttpRequest, OperationError> {
+        let request = self.build_write("delete")?;
         self.delete_ids.lock().unwrap().push(id.to_owned());
-        Ok(Self::request("delete", RequestKind::Mutation))
+        Ok(request)
     }
 
     fn deleted(
@@ -171,7 +209,7 @@ impl IndividualApi for FakeApi {
     }
 }
 
-fn record() -> DnsRecord {
+pub(super) fn record() -> DnsRecord {
     DnsRecord {
         publication_id: "publication-test".parse().unwrap(),
         challenge_name: "_acme-challenge.example.test.".into(),
@@ -182,7 +220,7 @@ fn record() -> DnsRecord {
     }
 }
 
-fn advance_http(
+pub(super) fn advance_http(
     operation: &mut dyn ProviderOperation,
     event: ProviderEvent,
     action: &str,
@@ -199,7 +237,7 @@ fn advance_http(
     request
 }
 
-fn checkpoint(effect: ProviderEffect, state: &str) -> RecoveryState {
+pub(super) fn checkpoint(effect: ProviderEffect, state: &str) -> RecoveryState {
     let ProviderEffect::Checkpoint(saved) = effect else {
         panic!("expected {state} checkpoint")
     };
@@ -207,7 +245,10 @@ fn checkpoint(effect: ProviderEffect, state: &str) -> RecoveryState {
     saved
 }
 
-fn respond(operation: &mut dyn ProviderOperation, body: impl Into<Value>) -> ProviderEffect {
+pub(super) fn respond(
+    operation: &mut dyn ProviderOperation,
+    body: impl Into<Value>,
+) -> ProviderEffect {
     let body = body.into();
     operation
         .advance(ProviderEvent::Http(Ok(FakeApi::response(&body))))
@@ -376,7 +417,7 @@ fn rejected_checkpoint_resumes_by_listing_before_any_second_create() {
     assert_eq!(intent.data["phase"]["state"], "create_intent");
 }
 
-fn saved_phase(phase: impl Into<Value>) -> RecoveryState {
+pub(super) fn saved_phase(phase: impl Into<Value>) -> RecoveryState {
     let phase = phase.into();
     RecoveryState {
         version: 1,

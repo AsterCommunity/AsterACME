@@ -154,6 +154,11 @@ fn retry_after_accepts_seconds_and_dates_and_defaults_to_sixty() {
     let soon = time::OffsetDateTime::now_utc() + time::Duration::seconds(120);
     let date = httpdate::fmt_http_date(std::time::SystemTime::from(soon));
     assert!((110..=121).contains(&retry(&[("Retry-After", &date)])));
+    // RFC 9110 §10.2.3: a date already past means the client may retry now.
+    assert_eq!(
+        retry(&[("Retry-After", "Sun, 06 Nov 1994 08:49:37 GMT")]),
+        1
+    );
     // Only rate limits carry a retry hint.
     assert_eq!(
         api_error(
@@ -187,7 +192,6 @@ fn diagnostics_are_typed_fields_and_never_echo_the_raw_body() {
     assert!(error.to_string().contains("HTTP 400"));
 }
 
-#[cfg(feature = "_individual-records")]
 #[test]
 fn safe_filters_keep_identifiers_and_drop_free_text() {
     use crate::provider::common::native::{safe_provider_code, safe_request_id};

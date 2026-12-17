@@ -5,11 +5,11 @@
 //! `vendors/huawei_cloud.rs`:
 //! <https://github.com/huaweicloud/huaweicloud-sdk-go-v3/blob/3da3be180a23bcbf8f6e668606c6ef26e76e95af/core/auth/signer/signer_test.go>
 use crate::provider::common::{
-    native::{ApiErrorDetails, api_error, invalid, safe_request_id},
+    native::{ApiErrorDetails, api_error, invalid, safe_provider_code, safe_request_id},
     rpc::{canonical_query, hex, hmac256, percent, sha256},
 };
 use aster_acme_dns::{
-    ProviderError, ProviderErrorCode,
+    ProviderError, ProviderErrorCode, RequestedTtl,
     backend::configuration_error,
     operation::{HttpMethod, HttpRequest, HttpResponse, RequestKind},
 };
@@ -17,6 +17,17 @@ use serde::Deserialize;
 use serde_json::Value;
 use time::OffsetDateTime;
 use url::Url;
+
+/// Largest TTL Huawei Cloud DNS accepts.
+pub(super) const MAX_TTL: u32 = 2_147_483_647;
+
+/// Huawei Cloud DNS's TTL rule, and the only place it lives. `CreateRecordSet`'s `ttl` is
+/// optional (default 300, range 1~2147483647), so the DNS service's default omits it and
+/// requested values are capped at the documented maximum.
+/// <https://support.huaweicloud.com/api-dns/CreateRecordSet.html>
+pub(super) fn request_ttl(ttl: RequestedTtl) -> Option<u32> {
+    ttl.seconds().map(|ttl| ttl.min(MAX_TTL))
+}
 
 /// IAM's global endpoint serves every IAM API, so project lookup needs no region table.
 /// <https://support.huaweicloud.com/api-iam/iam_01_0001.html>
@@ -190,12 +201,11 @@ pub(super) fn safe_huawei_error_code(code: &str) -> Option<String> {
             suffix.len() == 4 && suffix.bytes().all(|byte| byte.is_ascii_digit())
         })
     });
-    (recognized_namespace
-        || ((16..=128).contains(&code.len())
-            && code
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))))
-    .then(|| code.to_owned())
+    if recognized_namespace {
+        Some(code.to_owned())
+    } else {
+        safe_provider_code(code, &[])
+    }
 }
 
 pub(super) fn hws_date() -> String {
