@@ -2,7 +2,9 @@
 //! each case is triggered through the store and asserts the variant and its
 //! location. `detail` only tells apart checks that share both.
 use crate::issuance::tests::*;
-use aster_acme::storage::issuance::{CertStoreError, DeploymentStage, StoreFile};
+#[cfg(unix)]
+use aster_acme::storage::issuance::DeploymentStage;
+use aster_acme::storage::issuance::{CertStoreError, StoreFile};
 
 fn store_error<T>(result: Result<T, IssueError>) -> CertStoreError {
     match result.err() {
