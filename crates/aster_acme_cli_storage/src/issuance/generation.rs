@@ -69,8 +69,6 @@ impl CliIssueStore {
         let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
             let _provider_registry = provider_registry;
-            // Recovery is an execution-side write, never part of the inventory query.
-            crate::issuance::session::recover_catalog_download(&slot)?;
             crate::state_file::prepare_directory(&slot).map_err(file_error(
                 data_dir(&slot),
                 &slot,

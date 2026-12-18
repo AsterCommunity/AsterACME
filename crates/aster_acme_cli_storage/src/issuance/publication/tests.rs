@@ -35,7 +35,7 @@ fn empty_unmarked_copy_staging_and_backup_are_recoverable_but_user_content_is_re
     fs::create_dir(&backup).unwrap();
     prepare_directory(&backup).unwrap();
     publication
-        .recover(temp.path(), Some(&record.generation_name()))
+        .restore(temp.path(), Some(&record.generation_name()))
         .unwrap();
     assert!(!backup.exists());
     fs::create_dir(&backup).unwrap();
@@ -43,7 +43,7 @@ fn empty_unmarked_copy_staging_and_backup_are_recoverable_but_user_content_is_re
     fs::write(backup.join("user"), b"retain").unwrap();
     assert!(
         publication
-            .recover(temp.path(), Some(&record.generation_name()))
+            .restore(temp.path(), Some(&record.generation_name()))
             .is_err()
     );
     assert_eq!(fs::read(backup.join("user")).unwrap(), b"retain");
@@ -61,10 +61,14 @@ fn link_recovery_restores_actual_catalog_selection_after_uncommitted_promotion()
     publication.publish(temp.path(), &first).unwrap();
     publication.publish(temp.path(), &second).unwrap();
     publication
-        .recover(temp.path(), Some(&first.generation_name()))
+        .restore(temp.path(), Some(&first.generation_name()))
         .unwrap();
-    assert!(publication.matches(temp.path(), &first).unwrap());
-    publication.recover(temp.path(), None).unwrap();
+    assert!(
+        publication
+            .matches(temp.path(), &first, &temp.path().join("in_use"))
+            .unwrap()
+    );
+    publication.restore(temp.path(), None).unwrap();
     assert!(!temp.path().join("in_use").exists());
     assert!(temp.path().join(second.generation_name()).is_dir());
 }
@@ -78,15 +82,23 @@ fn copy_publication_switches_complete_sets_and_retains_backup_until_catalog_comm
     let first = generation(temp.path(), 'a');
     let second = generation(temp.path(), 'b');
     publication.publish(temp.path(), &first).unwrap();
-    assert!(publication.matches(temp.path(), &first).unwrap());
+    assert!(
+        publication
+            .matches(temp.path(), &first, &temp.path().join("in_use"))
+            .unwrap()
+    );
     publication
-        .recover(temp.path(), Some(&first.generation_name()))
+        .restore(temp.path(), Some(&first.generation_name()))
         .unwrap();
     publication.publish(temp.path(), &second).unwrap();
-    assert!(publication.matches(temp.path(), &second).unwrap());
+    assert!(
+        publication
+            .matches(temp.path(), &second, &temp.path().join("in_use"))
+            .unwrap()
+    );
     assert!(temp.path().join(PREVIOUS).is_dir());
     publication
-        .recover(temp.path(), Some(&second.generation_name()))
+        .restore(temp.path(), Some(&second.generation_name()))
         .unwrap();
     assert!(!temp.path().join(PREVIOUS).exists());
     for name in FILES {
@@ -116,17 +128,19 @@ fn interrupted_copy_swaps_roll_back_to_catalog_selection_at_each_directory_bound
         } else {
             publication.publish(temp.path(), &second).unwrap();
         }
-        // The read-only prediction agrees with the recovery that follows.
-        assert!(!publication.matches(temp.path(), &first).unwrap());
         assert!(
-            publication
-                .matches_after_recovery(temp.path(), &first)
+            !publication
+                .matches(temp.path(), &first, &temp.path().join("in_use"))
                 .unwrap()
         );
         publication
-            .recover(temp.path(), Some(&first.generation_name()))
+            .restore(temp.path(), Some(&first.generation_name()))
             .unwrap();
-        assert!(publication.matches(temp.path(), &first).unwrap());
+        assert!(
+            publication
+                .matches(temp.path(), &first, &temp.path().join("in_use"))
+                .unwrap()
+        );
         assert!(!temp.path().join(PREVIOUS).exists());
     }
     let temp = tempfile::tempdir().unwrap();
@@ -135,14 +149,9 @@ fn interrupted_copy_swaps_roll_back_to_catalog_selection_at_each_directory_bound
     };
     let first = generation(temp.path(), 'a');
     publication.publish(temp.path(), &first).unwrap();
-    // Without a retained copy, recovery does not repair changed contents.
+    // Without a catalog selection, restoring removes the changed active view.
     atomic_write(&temp.path().join("in_use").join(FILES[0]), b"changed").unwrap();
-    assert!(
-        !publication
-            .matches_after_recovery(temp.path(), &first)
-            .unwrap()
-    );
-    publication.recover(temp.path(), None).unwrap();
+    publication.restore(temp.path(), None).unwrap();
     assert!(!temp.path().join("in_use").exists());
 }
 
@@ -161,7 +170,11 @@ fn incomplete_source_or_user_content_never_replaces_the_existing_copy() {
         .join("private-key.pem");
     fs::remove_file(&key).unwrap();
     assert!(publication.publish(temp.path(), &second).is_err());
-    assert!(publication.matches(temp.path(), &first).unwrap());
+    assert!(
+        publication
+            .matches(temp.path(), &first, &temp.path().join("in_use"))
+            .unwrap()
+    );
     atomic_write(&key, b"b:private-key.pem").unwrap();
     fs::write(temp.path().join("in_use/user.txt"), b"keep").unwrap();
     assert!(publication.publish(temp.path(), &second).is_err());
@@ -170,7 +183,11 @@ fn incomplete_source_or_user_content_never_replaces_the_existing_copy() {
         b"keep"
     );
     assert!(publication.remove(&temp.path().join("in_use")).is_err());
-    assert!(publication.matches(temp.path(), &first).unwrap());
+    assert!(
+        publication
+            .matches(temp.path(), &first, &temp.path().join("in_use"))
+            .unwrap()
+    );
 }
 
 #[test]
@@ -182,7 +199,11 @@ fn copy_markers_and_actual_artifacts_are_checked_before_trusting_or_removing_vie
     let record = generation(temp.path(), 'a');
     publication.publish(temp.path(), &record).unwrap();
     atomic_write(&temp.path().join("in_use/cert.pem"), b"tampered").unwrap();
-    assert!(!publication.matches(temp.path(), &record).unwrap());
+    assert!(
+        !publication
+            .matches(temp.path(), &record, &temp.path().join("in_use"))
+            .unwrap()
+    );
     atomic_write(&temp.path().join("in_use/.generation"), b"../outside").unwrap();
     assert!(publication.target(&temp.path().join("in_use")).is_err());
     assert!(publication.remove(&temp.path().join("in_use")).is_err());
@@ -212,7 +233,11 @@ fn copy_stage_partial_fixed_files_recover_without_accepting_unknown_entries() {
             kind: ViewKind::Copy,
         };
         publication.publish(temp.path(), &record).unwrap();
-        assert!(publication.matches(temp.path(), &record).unwrap());
+        assert!(
+            publication
+                .matches(temp.path(), &record, &temp.path().join("in_use"))
+                .unwrap()
+        );
         assert!(!stage.exists());
     }
 }
@@ -277,11 +302,11 @@ fn copy_views_name_the_marker_or_swap_that_disagrees() {
             }
             "backup" => {
                 fs::rename(slot.join("in_use"), slot.join(PREVIOUS)).unwrap();
-                publication.recover(&slot, Some(&third.generation_name()))
+                publication.restore(&slot, Some(&third.generation_name()))
             }
             _ => {
                 publication.publish(&slot, &second).unwrap();
-                publication.recover(&slot, Some(&third.generation_name()))
+                publication.restore(&slot, Some(&third.generation_name()))
             }
         };
         let error = result.unwrap_err();
@@ -323,5 +348,9 @@ fn a_copy_is_not_published_over_an_unfinished_swap() {
         ),
         "{error:?}"
     );
-    assert!(publication.matches(&slot, &second).unwrap());
+    assert!(
+        publication
+            .matches(&slot, &second, &slot.join("in_use"))
+            .unwrap()
+    );
 }

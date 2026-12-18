@@ -72,7 +72,7 @@ pub(super) fn select(
     // does for renewals. Finishing it belongs to a resumed issuance, which also
     // deploys the new version and cleans up its validation records.
     let current = committed(slot, config, in_use.clone())?.record;
-    if current.unfinished() || !publication::NATIVE.matches(slot, &current)? {
+    if current.unfinished() || !publication::NATIVE.matches(slot, &current, &slot.join("in_use"))? {
         return Err(corrupt(
             data_dir(slot),
             slot.join("cert.toml"),
@@ -116,9 +116,12 @@ fn retained_reason(
     if record.revocation.state() == RevocationState::Pending {
         Some(RetainedReason::RevocationUnconfirmed)
     } else if definition.deployments.iter().any(|binding| {
-        [&binding.generation, &binding.pending_generation]
-            .into_iter()
-            .any(|used| used.as_deref() == Some(generation.as_str()))
+        [
+            &binding.checkpoint.generation,
+            &binding.checkpoint.pending_generation,
+        ]
+        .into_iter()
+        .any(|used| used.as_deref() == Some(generation.as_str()))
     }) {
         Some(RetainedReason::Deployment)
     } else if records.iter().any(|other| {

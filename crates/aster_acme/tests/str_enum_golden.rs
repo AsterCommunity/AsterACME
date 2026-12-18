@@ -77,6 +77,34 @@ fn closed_enum_spellings_match_the_recorded_fixture() {
 }
 
 #[test]
+fn deployment_phase_json_and_toml_match_the_premacro_spellings() {
+    use aster_acme::deployment::DeploymentPhase as P;
+    for (phase, name) in [
+        (P::Configured, "configured"),
+        (P::Publishing, "publishing"),
+        (P::PublishFailed, "publish_failed"),
+        (P::PublicationComplete, "publication_complete"),
+        (P::Reloading, "reloading"),
+        (P::ReloadFailed, "reload_failed"),
+        (P::ReloadUncertain, "reload_uncertain"),
+        (P::Deployed, "deployed"),
+    ] {
+        assert_eq!(
+            serde_json::to_string(&phase).unwrap(),
+            format!("\"{name}\"")
+        );
+        assert_eq!(
+            toml::to_string(&Field { value: phase }).unwrap(),
+            format!("value = \"{name}\"\n")
+        );
+        assert_eq!(
+            serde_json::from_str::<P>(&format!("\"{name}\"")).unwrap(),
+            phase
+        );
+    }
+}
+
+#[test]
 fn revocation_signer_tags_use_the_signing_method_values() {
     use aster_acme::revocation::RevocationSigner;
     use aster_acme_protocol::url::AcmeUrl;

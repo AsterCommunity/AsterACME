@@ -8,7 +8,11 @@ use crate::issuance::{data_dir, entry_data_dir, shown};
 use crate::issuance::{file_error, io_error, read_private};
 use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile};
 
-use aster_acme::{deployment::DeploymentIntent, issuance::certificate, storage::query::IssueQuery};
+use aster_acme::{
+    deployment::{DeploymentIntent, DeploymentMachine, SnapshotMatch},
+    issuance::certificate,
+    storage::query::IssueQuery,
+};
 use std::{path::Path, sync::Arc};
 use zeroize::Zeroizing;
 
@@ -88,10 +92,12 @@ impl CliIssueStore {
                 &record.name.to_string(),
                 pkcs12_password_override.as_ref(),
             )?;
+            let machine = DeploymentMachine::Idle(definition.checkpoint.clone());
             Ok(DeploymentSession {
                 slot,
                 name,
                 definition,
+                machine,
                 record,
                 artifacts: Arc::new(DeploymentArtifacts {
                     generation,
@@ -163,16 +169,18 @@ impl DeploymentSession {
     #[must_use]
     pub fn admits(
         &self,
-        intent: DeploymentIntent<'_, DeploymentBinding>,
+        intent: DeploymentIntent<'_>,
+        observed: &DeploymentBinding,
         now: time::OffsetDateTime,
     ) -> bool {
-        let matches = match intent {
-            DeploymentIntent::Retry { snapshot, .. } => &self.definition == snapshot,
-            DeploymentIntent::Explicit | DeploymentIntent::AfterIssuance { .. } => true,
+        let snapshot = if &self.definition == observed {
+            SnapshotMatch::Same
+        } else {
+            SnapshotMatch::Changed
         };
         self.definition
-            .checkpoint()
-            .admits(&self.artifacts.generation, intent, matches, now)
+            .checkpoint
+            .admits(&self.artifacts.generation, intent, snapshot, now)
     }
 
     /// Binding snapshot this session was opened with, including its execution state.

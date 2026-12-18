@@ -1,4 +1,5 @@
 use crate::issuance::tests::*;
+use aster_acme::deployment::{DeploymentEvent, ReloadPlan};
 
 #[tokio::test]
 async fn renewal_fallback_and_ari_selection_survive_reopen_without_new_get_or_key_changes() {
@@ -395,8 +396,13 @@ async fn scheduled_renewal_keeps_name_definition_and_promotes_new_key_with_and_w
             PathBuf::from(in_use.generation_name())
         );
         let service = renewal_client(&fixture, ari).await;
+        // Crypto and durable copy publication can be slow on a contended native
+        // Windows runner. This is an end-to-end test, not a timeout boundary test.
+        let mut execution = execution();
+        execution.context.deadline =
+            aster_acme::solver::Deadline::At(Instant::now() + Duration::from_secs(60));
         let result = service
-            .run(resumed.as_mut(), &Dns(true), &execution())
+            .run(resumed.as_mut(), &Dns(true), &execution)
             .await
             .unwrap();
         let IssueOutcome::Completed {
@@ -503,6 +509,10 @@ async fn scheduled_renewal_checks_due_time_stale_in_use_and_revocation_before_cr
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the full retry and barrier sequence is easier to follow in one place"
+)]
 async fn deployment_retry_is_durable_bounded_and_uncertain_reload_is_never_scheduled() {
     let fixture = fixture().await;
     let current = completed_generation(&fixture).await;
@@ -530,39 +540,53 @@ async fn deployment_retry_is_durable_bounded_and_uncertain_reload_is_never_sched
         .unwrap();
     let now = time::OffsetDateTime::now_utc();
     session
-        .save_state(DeploymentPhase::Publishing, 0, None)
+        .apply(DeploymentEvent::PublishStarted {
+            generation: current.generation_name(),
+        })
         .await
         .unwrap();
     session
-        .record_failure(
-            DeploymentPhase::PublishFailed,
-            0,
-            "injected publication failure".into(),
-            now,
-        )
+        .apply(DeploymentEvent::PublishFailed {
+            error: "injected publication failure".into(),
+            at: now,
+        })
         .await
         .unwrap();
     let scheduled = session.definition().clone();
-    assert_eq!(scheduled.retry_failures, 1);
-    assert_eq!(scheduled.retry_at, Some(now + time::Duration::minutes(1)));
-    let second = session
-        .record_failure(
-            DeploymentPhase::PublishFailed,
-            0,
-            "second injected failure".into(),
-            now + time::Duration::minutes(2),
-        )
+    assert_eq!(scheduled.checkpoint.backoff.failures, 1);
+    assert_eq!(
+        scheduled.checkpoint.backoff.retry_at,
+        Some(now + time::Duration::minutes(1))
+    );
+    session
+        .apply(DeploymentEvent::PublishStarted {
+            generation: current.generation_name(),
+        })
         .await
         .unwrap();
-    assert_eq!(second.retry_failures, 2);
-    assert_eq!(second.retry_at, Some(now + time::Duration::minutes(12)));
+    session
+        .apply(DeploymentEvent::PublishFailed {
+            error: "second injected failure".into(),
+            at: now + time::Duration::minutes(2),
+        })
+        .await
+        .unwrap();
+    let second = session.definition().clone();
+    assert_eq!(second.checkpoint.backoff.failures, 2);
+    assert_eq!(
+        second.checkpoint.backoff.retry_at,
+        Some(now + time::Duration::minutes(12))
+    );
     drop(session);
     let saved = fixture
         .store
         .deployment(&current.name, &binding.id)
         .await
         .unwrap();
-    assert_eq!(saved.retry_at, second.retry_at);
+    assert_eq!(
+        saved.checkpoint.backoff.retry_at,
+        second.checkpoint.backoff.retry_at
+    );
 
     let mut session = fixture
         .store
@@ -570,14 +594,66 @@ async fn deployment_retry_is_durable_bounded_and_uncertain_reload_is_never_sched
         .await
         .unwrap();
     session
-        .save_state(
-            DeploymentPhase::ReloadUncertain,
-            1,
-            Some("reload result unknown".into()),
-        )
+        .apply(DeploymentEvent::PublishStarted {
+            generation: current.generation_name(),
+        })
         .await
         .unwrap();
-    assert!(session.schedule_retry(now).await.is_err());
+    session
+        .apply(DeploymentEvent::Published {
+            reload: ReloadPlan::Configured,
+        })
+        .await
+        .unwrap();
+    session
+        .apply(DeploymentEvent::ReloadStarted { attempt: 1 })
+        .await
+        .unwrap();
+    session
+        .apply(DeploymentEvent::ReloadUnobservable {
+            error: "reload result unknown".into(),
+        })
+        .await
+        .unwrap();
+    let blocked = session.definition().clone();
+    assert_eq!(blocked.checkpoint.phase, DeploymentPhase::ReloadUncertain);
+    assert_eq!(blocked.checkpoint.attempts, 1);
+    assert_eq!(
+        blocked.checkpoint.last_error.as_deref(),
+        Some("reload result unknown")
+    );
+    assert!(
+        !blocked
+            .checkpoint
+            .due(&current.generation_name(), time::OffsetDateTime::now_utc())
+    );
+    assert!(matches!(
+        session
+            .apply(DeploymentEvent::Queued {
+                generation: current.generation_name(),
+            })
+            .await,
+        Err(IssueError::Deployment(
+            aster_acme::deployment::DeploymentRefusal::UncertainReload
+        ))
+    ));
+    drop(session);
+    assert!(matches!(
+        fixture
+            .store
+            .queue_deployment(&current.name, &binding.id, &current.generation_name())
+            .await,
+        Err(IssueError::Deployment(
+            aster_acme::deployment::DeploymentRefusal::UncertainReload
+        ))
+    ));
+    let saved = fixture
+        .store
+        .deployment(&current.name, &binding.id)
+        .await
+        .unwrap();
+    assert_eq!(saved.checkpoint.phase, DeploymentPhase::ReloadUncertain);
+    assert_eq!(saved.checkpoint.attempts, 1);
 }
 
 #[tokio::test]

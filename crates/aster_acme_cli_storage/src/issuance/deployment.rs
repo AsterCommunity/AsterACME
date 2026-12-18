@@ -98,11 +98,11 @@ pub struct DeploymentDefinition {
 }
 
 /// Per-certificate target. Reload is an executable plus argv; no shell is invoked.
+/// Serialized as the flat alpha.4 record so cert.toml bytes stay unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "BindingRecord", into = "BindingRecord")]
 pub struct DeploymentBinding {
     /// Artifact file permission policy.
-    #[serde(default)]
     pub permissions: DeploymentPermissions,
     /// Operator-chosen unique ID within this certificate.
     pub id: String,
@@ -114,52 +114,78 @@ pub struct DeploymentBinding {
     pub timeout_seconds: u64,
     /// Additional attempts after a nonzero exit status.
     pub max_retries: u8,
-    /// Last operation generation this target attempted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub generation: Option<String>,
-    /// A completed issuance generation awaiting automatic publication.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_generation: Option<String>,
-    /// Last durable deployment phase.
-    #[serde(default = "configured")]
-    pub phase: DeploymentPhase,
-    /// Process invocations for the last operation generation.
-    #[serde(default)]
-    pub attempts: u8,
-    /// Consecutive failed deployment invocations for this generation.
-    #[serde(default)]
-    pub retry_failures: u32,
-    /// Earliest automatic retry for this binding and generation.
-    #[serde(default, with = "time::serde::rfc3339::option")]
-    pub retry_at: Option<time::OffsetDateTime>,
-    /// Failure context (including paths/OS or exit status); never contains process output.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<String>,
+    /// Saved deployment checkpoint: generation, phase, attempts, backoff and last error.
+    pub checkpoint: aster_acme::deployment::DeploymentCheckpoint,
 }
 
-impl DeploymentBinding {
-    /// Snapshot adapter for the library-owned execution state and admission policy.
-    #[must_use]
-    pub fn checkpoint(&self) -> aster_acme::deployment::DeploymentCheckpoint {
-        aster_acme::deployment::DeploymentCheckpoint {
-            generation: self.generation.clone(),
-            pending_generation: self.pending_generation.clone(),
-            phase: self.phase,
-            attempts: self.attempts,
-            retry_failures: self.retry_failures,
-            retry_at: self.retry_at,
-            last_error: self.last_error.clone(),
+/// Flat on-disk deployment record matching v0.1.0-alpha.4 field order and attributes.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BindingRecord {
+    #[serde(default)]
+    permissions: DeploymentPermissions,
+    id: String,
+    target: DeploymentTarget,
+    reload_command: Vec<String>,
+    timeout_seconds: u64,
+    max_retries: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_generation: Option<String>,
+    #[serde(default = "configured")]
+    phase: DeploymentPhase,
+    #[serde(default)]
+    attempts: u8,
+    #[serde(default)]
+    retry_failures: u32,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    retry_at: Option<time::OffsetDateTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_error: Option<String>,
+}
+
+impl From<BindingRecord> for DeploymentBinding {
+    fn from(record: BindingRecord) -> Self {
+        Self {
+            permissions: record.permissions,
+            id: record.id,
+            target: record.target,
+            reload_command: record.reload_command,
+            timeout_seconds: record.timeout_seconds,
+            max_retries: record.max_retries,
+            checkpoint: aster_acme::deployment::DeploymentCheckpoint {
+                generation: record.generation,
+                pending_generation: record.pending_generation,
+                phase: record.phase,
+                attempts: record.attempts,
+                backoff: aster_acme_core::retry::Backoff {
+                    failures: record.retry_failures,
+                    retry_at: record.retry_at,
+                },
+                last_error: record.last_error,
+            },
         }
     }
+}
 
-    fn apply_checkpoint(&mut self, state: aster_acme::deployment::DeploymentCheckpoint) {
-        self.generation = state.generation;
-        self.pending_generation = state.pending_generation;
-        self.phase = state.phase;
-        self.attempts = state.attempts;
-        self.retry_failures = state.retry_failures;
-        self.retry_at = state.retry_at;
-        self.last_error = state.last_error;
+impl From<DeploymentBinding> for BindingRecord {
+    fn from(binding: DeploymentBinding) -> Self {
+        Self {
+            permissions: binding.permissions,
+            id: binding.id,
+            target: binding.target,
+            reload_command: binding.reload_command,
+            timeout_seconds: binding.timeout_seconds,
+            max_retries: binding.max_retries,
+            generation: binding.checkpoint.generation,
+            pending_generation: binding.checkpoint.pending_generation,
+            phase: binding.checkpoint.phase,
+            attempts: binding.checkpoint.attempts,
+            retry_failures: binding.checkpoint.backoff.failures,
+            retry_at: binding.checkpoint.backoff.retry_at,
+            last_error: binding.checkpoint.last_error,
+        }
     }
 }
 
@@ -189,6 +215,7 @@ pub struct DeploymentSession {
     slot: PathBuf,
     name: CertificateName,
     definition: DeploymentBinding,
+    machine: aster_acme::deployment::DeploymentMachine,
     record: IssueRecord,
     artifacts: Arc<DeploymentArtifacts>,
     lease: Arc<FileLease>,
@@ -215,4 +242,4 @@ fn invalid(deployment: &str, detail: impl Into<String>) -> IssueError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

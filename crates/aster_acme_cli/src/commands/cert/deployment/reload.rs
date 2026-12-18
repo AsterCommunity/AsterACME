@@ -1,6 +1,6 @@
 //! Bounded concurrent output capture and process-tree ownership for reload commands.
 use crate::commands::cert::{
-    deployment::record_event, progress::Progress, report::DeploymentEvent,
+    deployment::record_event, progress::Progress, report::DeploymentLogEvent,
 };
 use crate::common::output::MessageKind;
 use std::fmt::Write as _;
@@ -24,7 +24,7 @@ pub(super) async fn run(
     timeout: Duration,
     id: &str,
     attempt: u8,
-    events: &mut Vec<DeploymentEvent>,
+    events: &mut Vec<DeploymentLogEvent>,
     progress: Option<&Progress>,
     execution: &aster_acme::solver::ExecutionContext,
 ) -> ReloadResult {

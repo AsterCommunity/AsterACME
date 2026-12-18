@@ -3,32 +3,44 @@
 
 use crate::commands::cert::deployment::publication::run_target;
 use crate::commands::cert::deployment::tests::*;
+use crate::commands::cert::deployment::tests::{apply, publish_failed, publishing};
 use aster_acme::deployment::{DeploymentIntent, DeploymentPhase};
 use aster_acme_cli_storage::issuance::{CliIssueStore, DeploymentBinding, DeploymentPatch};
 use std::{fs, path::Path, time::Duration};
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one test covers stale snapshots, all barrier phases and the generation guard"
+)]
 async fn stale_daemon_snapshot_cannot_bypass_changed_retry_uncertainty_or_generation() {
     let fixture = Fixture::new().await;
     let target = fixture.add("retry", Vec::new(), 0).await;
     let generation = fixture.generation().await;
+    fixture
+        .store
+        .update_deployment(
+            &fixture.name,
+            "retry",
+            DeploymentPatch {
+                reload_command: Some(vec!["unused-reload".into()]),
+                ..DeploymentPatch::default()
+            },
+        )
+        .await
+        .unwrap();
     let mut session = fixture
         .store
         .open_deployment(&fixture.name, "retry", None)
         .await
         .unwrap();
-    session
-        .save_state(DeploymentPhase::PublishFailed, 0, Some("original".into()))
+    apply(&mut session, publishing(&generation)).await.unwrap();
+    apply(&mut session, publish_failed("original"))
         .await
         .unwrap();
     let snapshot = session.definition().clone();
-    session
-        .record_failure(
-            DeploymentPhase::PublishFailed,
-            0,
-            "new failure".into(),
-            time::OffsetDateTime::now_utc(),
-        )
+    apply(&mut session, publishing(&generation)).await.unwrap();
+    apply(&mut session, publish_failed("new failure"))
         .await
         .unwrap();
     let future = session.definition().clone();
@@ -47,7 +59,39 @@ async fn stale_daemon_snapshot_cannot_bypass_changed_retry_uncertainty_or_genera
             .open_deployment(&fixture.name, "retry", None)
             .await
             .unwrap();
-        session.save_state(phase, 1, None).await.unwrap();
+        apply(&mut session, publishing(&generation)).await.unwrap();
+        apply(
+            &mut session,
+            aster_acme::deployment::DeploymentEvent::Published {
+                reload: aster_acme::deployment::ReloadPlan::Configured,
+            },
+        )
+        .await
+        .unwrap();
+        apply(
+            &mut session,
+            aster_acme::deployment::DeploymentEvent::ReloadStarted { attempt: 1 },
+        )
+        .await
+        .unwrap();
+        match phase {
+            DeploymentPhase::ReloadUncertain => apply(
+                &mut session,
+                aster_acme::deployment::DeploymentEvent::ReloadUnobservable {
+                    error: "injected reload uncertainty".into(),
+                },
+            )
+            .await
+            .unwrap(),
+            DeploymentPhase::Deployed => apply(
+                &mut session,
+                aster_acme::deployment::DeploymentEvent::ReloadSucceeded,
+            )
+            .await
+            .unwrap(),
+            _ => {}
+        }
+        assert_eq!(session.definition().checkpoint.phase, phase);
         drop(session);
         assert_skipped(&fixture, &generation, &snapshot).await;
     }
@@ -90,10 +134,7 @@ async fn assert_skipped(fixture: &Fixture, generation: &str, snapshot: &Deployme
         &fixture.store,
         &fixture.name,
         snapshot,
-        DeploymentIntent::Retry {
-            generation,
-            snapshot,
-        },
+        DeploymentIntent::Retry { generation },
         None,
         &unbounded(),
         Some(&crate::common::session::OutputSession::new(true)),
@@ -134,7 +175,7 @@ async fn deployment_retry_child() {
     let root = std::path::PathBuf::from(root);
     let snapshot: DeploymentBinding =
         serde_json::from_slice(&fs::read(root.join("snapshot.json")).unwrap()).unwrap();
-    let generation = snapshot.generation.clone().unwrap();
+    let generation = snapshot.checkpoint.generation.clone().unwrap();
     let store = CliIssueStore::new(root.clone());
     let name = aster_acme::issuance::CertificateName::new("web").unwrap();
     let role = std::env::var("ASTER_DEPLOY_RETRY_ROLE").unwrap();
@@ -145,7 +186,6 @@ async fn deployment_retry_child() {
     } else {
         DeploymentIntent::Retry {
             generation: &generation,
-            snapshot: &snapshot,
         }
     };
     let execution = run_target(
@@ -221,14 +261,22 @@ async fn prepare_retry(fixture: &Fixture) {
         .open_deployment(&fixture.name, "retry", None)
         .await
         .unwrap();
-    session
-        .save_state(
-            DeploymentPhase::ReloadFailed,
-            0,
-            Some("previous failure".into()),
-        )
-        .await
-        .unwrap();
+    reload_failed(
+        &mut session,
+        &fixture.generation().await,
+        1,
+        "previous failure",
+    )
+    .await;
+    apply(
+        &mut session,
+        aster_acme::deployment::DeploymentEvent::GaveUp {
+            at: time::OffsetDateTime::now_utc() - time::Duration::minutes(30),
+            error: "failed".into(),
+        },
+    )
+    .await
+    .unwrap();
     fs::write(
         root.join("snapshot.json"),
         serde_json::to_vec(session.definition()).unwrap(),
@@ -266,7 +314,7 @@ async fn daemon_waiting_on_manual_deploy_observes_failure_or_uncertainty_without
             "false"
         );
         assert_eq!(
-            fixture.status("retry").await.phase,
+            fixture.status("retry").await.checkpoint.phase,
             if timeout {
                 DeploymentPhase::ReloadUncertain
             } else {
@@ -301,9 +349,11 @@ async fn two_daemons_only_reload_once_and_the_waiter_observes_the_new_backoff() 
         "reload\n"
     );
     let saved = fixture.status("retry").await;
-    assert_eq!(saved.retry_failures, 1);
+    assert_eq!(saved.checkpoint.backoff.failures, 2);
     assert!(
         saved
+            .checkpoint
+            .backoff
             .retry_at
             .is_some_and(|at| at > time::OffsetDateTime::now_utc())
     );
@@ -311,35 +361,7 @@ async fn two_daemons_only_reload_once_and_the_waiter_observes_the_new_backoff() 
 
 #[tokio::test]
 async fn daemon_retries_only_due_known_deployment_failures_and_reschedules_them() {
-    let fixture = Fixture::new().await;
-    fixture
-        .add("scheduled-failure", child_command("failure"), 0)
-        .await;
-    let binding = fixture.status("scheduled-failure").await;
-    let mut session = fixture
-        .store
-        .open_deployment(&fixture.name, &binding.id, None)
-        .await
-        .unwrap();
-    session
-        .save_state(
-            DeploymentPhase::ReloadFailed,
-            1,
-            Some("injected reload failure".into()),
-        )
-        .await
-        .unwrap();
-    let now = time::OffsetDateTime::now_utc();
-    let first = session
-        .record_failure(
-            DeploymentPhase::ReloadFailed,
-            1,
-            "injected reload failure".into(),
-            now,
-        )
-        .await
-        .unwrap();
-    drop(session);
+    let (fixture, now, generation, binding, first) = scheduled_failure().await;
 
     let cancellation = tokio_util::sync::CancellationToken::new();
     let idle = retry_due(
@@ -358,23 +380,16 @@ async fn daemon_retries_only_due_known_deployment_failures_and_reschedules_them(
         .open_deployment(&fixture.name, &binding.id, None)
         .await
         .unwrap();
-    session
-        .save_state(
-            DeploymentPhase::ReloadFailed,
-            1,
-            Some("injected reload failure".into()),
-        )
-        .await
-        .unwrap();
-    session
-        .record_failure(
-            DeploymentPhase::ReloadFailed,
-            1,
-            "injected reload failure".into(),
-            now - time::Duration::minutes(30),
-        )
-        .await
-        .unwrap();
+    reload_failed(&mut session, &generation, 1, "injected reload failure").await;
+    apply(
+        &mut session,
+        aster_acme::deployment::DeploymentEvent::GaveUp {
+            at: now - time::Duration::minutes(30),
+            error: "failed".into(),
+        },
+    )
+    .await
+    .unwrap();
     drop(session);
 
     let attempted = retry_due(
@@ -389,10 +404,78 @@ async fn daemon_retries_only_due_known_deployment_failures_and_reschedules_them(
     assert_eq!(attempted.len(), 1);
     assert!(attempted[0].has_failures());
     let saved = fixture.status("scheduled-failure").await;
-    assert_eq!(saved.phase, DeploymentPhase::ReloadFailed);
-    assert_eq!(saved.retry_failures, 3);
-    assert!(saved.retry_at.is_some_and(|retry_at| retry_at > now));
-    assert!(first.retry_at.is_some_and(|retry_at| retry_at > now));
+    assert_eq!(saved.checkpoint.phase, DeploymentPhase::ReloadFailed);
+    assert_eq!(saved.checkpoint.backoff.failures, 3);
+    assert!(
+        saved
+            .checkpoint
+            .backoff
+            .retry_at
+            .is_some_and(|retry_at| retry_at > now)
+    );
+    assert!(
+        first
+            .checkpoint
+            .backoff
+            .retry_at
+            .is_some_and(|retry_at| retry_at > now)
+    );
+}
+
+async fn scheduled_failure() -> (
+    Fixture,
+    time::OffsetDateTime,
+    String,
+    DeploymentBinding,
+    DeploymentBinding,
+) {
+    let fixture = Fixture::new().await;
+    fixture
+        .add("scheduled-failure", child_command("failure"), 0)
+        .await;
+    let binding = fixture.status("scheduled-failure").await;
+    let mut session = fixture
+        .store
+        .open_deployment(&fixture.name, &binding.id, None)
+        .await
+        .unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    let generation = fixture.generation().await;
+    apply(&mut session, publishing(&generation)).await.unwrap();
+    apply(
+        &mut session,
+        aster_acme::deployment::DeploymentEvent::Published {
+            reload: aster_acme::deployment::ReloadPlan::Configured,
+        },
+    )
+    .await
+    .unwrap();
+    apply(
+        &mut session,
+        aster_acme::deployment::DeploymentEvent::ReloadStarted { attempt: 1 },
+    )
+    .await
+    .unwrap();
+    apply(
+        &mut session,
+        aster_acme::deployment::DeploymentEvent::ReloadFailed {
+            error: "injected reload failure".into(),
+        },
+    )
+    .await
+    .unwrap();
+    apply(
+        &mut session,
+        aster_acme::deployment::DeploymentEvent::GaveUp {
+            at: now,
+            error: "failed".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let first = session.definition().clone();
+    drop(session);
+    (fixture, now, generation, binding, first)
 }
 
 #[tokio::test]
@@ -405,18 +488,31 @@ async fn daemon_never_replays_uncertain_reload_and_recovers_interrupted_publicat
         .open_deployment(&fixture.name, &binding.id, None)
         .await
         .unwrap();
-    session
-        .save_state(DeploymentPhase::Publishing, 0, None)
+    apply(&mut session, publishing(&fixture.generation().await))
         .await
         .unwrap();
-    session
-        .save_state(
-            DeploymentPhase::ReloadUncertain,
-            1,
-            Some("reload result unknown".into()),
-        )
-        .await
-        .unwrap();
+    apply(
+        &mut session,
+        aster_acme::deployment::DeploymentEvent::Published {
+            reload: aster_acme::deployment::ReloadPlan::Configured,
+        },
+    )
+    .await
+    .unwrap();
+    apply(
+        &mut session,
+        aster_acme::deployment::DeploymentEvent::ReloadStarted { attempt: 1 },
+    )
+    .await
+    .unwrap();
+    apply(
+        &mut session,
+        aster_acme::deployment::DeploymentEvent::ReloadUnobservable {
+            error: "reload result unknown".into(),
+        },
+    )
+    .await
+    .unwrap();
     drop(session);
 
     fixture
@@ -428,8 +524,7 @@ async fn daemon_never_replays_uncertain_reload_and_recovers_interrupted_publicat
         .open_deployment(&fixture.name, &binding.id, None)
         .await
         .unwrap();
-    session
-        .save_state(DeploymentPhase::Publishing, 0, None)
+    apply(&mut session, publishing(&fixture.generation().await))
         .await
         .unwrap();
     drop(session);
@@ -445,11 +540,11 @@ async fn daemon_never_replays_uncertain_reload_and_recovers_interrupted_publicat
     .await;
     assert_eq!(recovered.len(), 1);
     assert_eq!(
-        fixture.status("publication-crash").await.phase,
+        fixture.status("publication-crash").await.checkpoint.phase,
         DeploymentPhase::Deployed
     );
     assert_eq!(
-        fixture.status("uncertain").await.phase,
+        fixture.status("uncertain").await.checkpoint.phase,
         DeploymentPhase::ReloadUncertain
     );
 }
@@ -483,6 +578,7 @@ async fn explicit_retry_recovers_failed_publication_and_binding_validation_is_du
         .await
         .unwrap()
         .binding
+        .checkpoint
         .phase,
         DeploymentPhase::PublishFailed
     );
@@ -498,9 +594,12 @@ async fn explicit_retry_recovers_failed_publication_and_binding_validation_is_du
     )
     .await
     .unwrap();
-    assert_eq!(recovered.binding.phase, DeploymentPhase::Deployed);
-    assert_eq!(recovered.binding.attempts, 1);
-    assert_eq!(recovered.binding.last_error, None);
+    assert_eq!(
+        recovered.binding.checkpoint.phase,
+        DeploymentPhase::Deployed
+    );
+    assert_eq!(recovered.binding.checkpoint.attempts, 1);
+    assert_eq!(recovered.binding.checkpoint.last_error, None);
     fixture
         .store
         .remove_deployment(&fixture.name, "nginx")

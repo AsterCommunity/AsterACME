@@ -59,10 +59,20 @@ impl CliIssueStore {
             }
             validate_binding(binding)?;
             targets::check_conflicts(&root, &name, binding)?;
-            if *binding != old {
-                binding.apply_checkpoint(old.checkpoint().reconfigured());
-            }
-            let updated = binding.clone();
+            let reconfigured = *binding != old;
+            let updated = if reconfigured {
+                let (machine, _) = aster_acme::deployment::next(
+                    aster_acme::deployment::DeploymentMachine::Idle(binding.checkpoint.clone()),
+                    aster_acme::deployment::DeploymentEvent::Reconfigured,
+                )
+                .map_err(IssueError::from)?;
+                let mut updated = binding.clone();
+                updated.checkpoint = machine.persisted().clone();
+                updated
+            } else {
+                binding.clone()
+            };
+            *binding = updated.clone();
             write_selection(&slot, &config)?;
             Ok(updated)
         })

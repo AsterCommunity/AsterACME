@@ -28,6 +28,7 @@ use std::{
 
 mod deployment;
 mod generation;
+pub mod promotion;
 mod publication;
 mod query;
 mod retry;
@@ -123,17 +124,24 @@ impl CliIssueStore {
 
     async fn lease(&self, name: &CertificateName) -> Result<Arc<FileLease>, IssueError> {
         let lease = self.lock(name).await?;
+        self.reconcile_lease(name, Arc::clone(&lease)).await?;
+        Ok(lease)
+    }
+
+    async fn reconcile_lease(
+        &self,
+        name: &CertificateName,
+        lease: Arc<FileLease>,
+    ) -> Result<(), IssueError> {
         let slot = self.slot(name);
         tokio::task::spawn_blocking(move || {
+            let _lease = lease;
             removal::ensure_idle(&slot)?;
-            if slot.join("cert.toml").is_file() {
-                publication::recover_selection(&slot)?;
-            }
+            promotion::reconcile(&slot, &publication::NATIVE)?;
             Ok::<_, IssueError>(())
         })
         .await
-        .map_err(|_| worker(&self.root, self.slot(name)))??;
-        Ok(lease)
+        .map_err(|_| worker(&self.root, self.slot(name)))?
     }
 }
 
@@ -616,6 +624,28 @@ fn selection(slot: &Path) -> Result<CertificateConfig, IssueError> {
             "the in_use operation ID is invalid",
         ));
     }
+    if config.cert.deployments.iter().any(|binding| {
+        binding.checkpoint.phase != aster_acme::deployment::DeploymentPhase::Configured
+            && binding.checkpoint.generation.is_none()
+    }) {
+        return Err(corrupt(
+            data_dir(slot),
+            slot.join("cert.toml"),
+            StoreFile::Configuration,
+            "deployment checkpoint has a phase without generation",
+        ));
+    }
+    if config.cert.deployments.iter().any(|binding| {
+        binding.checkpoint.generation.as_deref() == Some("")
+            || binding.checkpoint.pending_generation.as_deref() == Some("")
+    }) {
+        return Err(corrupt(
+            data_dir(slot),
+            slot.join("cert.toml"),
+            StoreFile::Configuration,
+            "deployment checkpoint has an empty generation",
+        ));
+    }
     Ok(config)
 }
 
@@ -836,13 +866,7 @@ impl CliIssueStore {
         let operation_id = operation_id.to_owned();
         let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
-            if matches!(mode, OpenMode::Execution) {
-                // A crash after changing the visible view but before committing
-                // cert.toml must restore the last catalog-selected generation
-                // before any operation can rewrite artifacts.
-                publication::recover_selection(&slot)?;
-            }
-            let mut record = query::read(
+            let record = query::read(
                 slot.parent().ok_or_else(|| {
                     io_error(
                         crate::issuance::data_dir(&slot),
@@ -885,14 +909,18 @@ impl CliIssueStore {
             }
             if matches!(mode, OpenMode::Execution) {
                 check_material(&generation, &record)?;
-                if matches!(record.phase, IssuancePhase::Downloading) {
-                    session::recover_committed_download(&slot, &generation, &mut record)?;
+                let selected =
+                    selection(&slot)?.cert.in_use.as_deref() == Some(record.operation_id.as_str());
+                if selected {
+                    promotion::verify_committed(
+                        &slot,
+                        &record.generation_name(),
+                        &publication::NATIVE,
+                    )?;
                 }
-            }
-            if matches!(mode, OpenMode::Execution)
-                && matches!(record.phase, IssuancePhase::Completed)
-            {
-                session::validate_generation_artifacts(&generation, &record)?;
+                if matches!(record.phase, IssuancePhase::Completed) {
+                    promotion::validate_generation_artifacts(&generation, &record)?;
+                }
             }
             Ok(Session::new(slot, generation, lease, record))
         })

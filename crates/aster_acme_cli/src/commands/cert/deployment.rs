@@ -1,6 +1,6 @@
 //! CLI-managed file deployment and bounded service reload execution.
 
-use crate::commands::cert::{progress::Progress, report::DeploymentEvent};
+use crate::commands::cert::{progress::Progress, report::DeploymentLogEvent};
 use crate::common::output::MessageKind;
 use std::time::Duration;
 
@@ -16,8 +16,8 @@ pub(crate) mod command;
 pub(crate) mod configuration;
 pub(crate) mod publication;
 pub(crate) mod reload_state;
-fn event(kind: MessageKind, message: impl Into<String>) -> DeploymentEvent {
-    DeploymentEvent {
+fn event(kind: MessageKind, message: impl Into<String>) -> DeploymentLogEvent {
+    DeploymentLogEvent {
         pkcs12_path: None,
         cancelled: false,
         deployment: None,
@@ -28,7 +28,7 @@ fn event(kind: MessageKind, message: impl Into<String>) -> DeploymentEvent {
 }
 
 fn record_event(
-    events: &mut Vec<DeploymentEvent>,
+    events: &mut Vec<DeploymentLogEvent>,
     kind: MessageKind,
     message: &str,
     progress: Option<&Progress>,

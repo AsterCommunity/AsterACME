@@ -254,14 +254,13 @@ async fn an_unfinished_in_use_generation_is_not_treated_as_issued() {
         ),
         inconsistent
     );
-    let session = fixture
-        .store
-        .open(&current.name, &current.operation_id)
-        .await
-        .unwrap();
-    let chain = leaf_for(&generation, &current.identifiers);
     assert_eq!(
-        corruption(session.complete(&current, chain.as_bytes()).await),
+        corruption(
+            fixture
+                .store
+                .open(&current.name, &current.operation_id)
+                .await
+        ),
         (
             StoreFile::Journal,
             shown(&fixture, &journal),

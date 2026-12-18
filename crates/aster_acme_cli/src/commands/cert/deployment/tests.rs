@@ -4,7 +4,6 @@ use crate::commands::cert::deployment::command::execute;
 use crate::commands::cert::deployment::configuration::{
     canonical_file_path, parse_command, select_targets,
 };
-use crate::commands::cert::deployment::publication::run_one;
 use crate::commands::cert::deployment::*;
 use crate::commands::cert::progress::Progress;
 use crate::commands::cert::test_support::RenewNow as _;
@@ -23,6 +22,7 @@ use std::{
     time::Duration,
 };
 
+mod backoff;
 mod binding;
 mod hardening;
 mod lifecycle;
@@ -252,6 +252,79 @@ pub(in crate::commands::cert::deployment) fn unbounded() -> aster_acme::solver::
         cancellation: tokio_util::sync::CancellationToken::new(),
         deadline: aster_acme::solver::Deadline::Unbounded,
     }
+}
+
+/// Test-only event application on a storage session.
+pub(in crate::commands::cert::deployment) async fn apply(
+    session: &mut aster_acme_cli_storage::issuance::DeploymentSession,
+    event: aster_acme::deployment::DeploymentEvent,
+) -> Result<(), aster_acme::issuance::IssueError> {
+    session.apply(event).await.map(drop)
+}
+
+pub(in crate::commands::cert::deployment) fn publishing(
+    generation: &str,
+) -> aster_acme::deployment::DeploymentEvent {
+    aster_acme::deployment::DeploymentEvent::PublishStarted {
+        generation: generation.to_owned(),
+    }
+}
+
+pub(in crate::commands::cert::deployment) fn publish_failed(
+    error: &str,
+) -> aster_acme::deployment::DeploymentEvent {
+    aster_acme::deployment::DeploymentEvent::PublishFailed {
+        error: error.to_owned(),
+        at: time::OffsetDateTime::now_utc(),
+    }
+}
+
+pub(in crate::commands::cert::deployment) async fn reload_failed(
+    session: &mut aster_acme_cli_storage::issuance::DeploymentSession,
+    generation: &str,
+    attempt: u8,
+    error: &str,
+) {
+    use aster_acme::deployment::{DeploymentEvent, ReloadPlan};
+    session
+        .apply(DeploymentEvent::PublishStarted {
+            generation: generation.to_owned(),
+        })
+        .await
+        .unwrap();
+    session
+        .apply(DeploymentEvent::Published {
+            reload: ReloadPlan::Configured,
+        })
+        .await
+        .unwrap();
+    session
+        .apply(DeploymentEvent::ReloadStarted { attempt })
+        .await
+        .unwrap();
+    session
+        .apply(DeploymentEvent::ReloadFailed {
+            error: error.to_owned(),
+        })
+        .await
+        .unwrap();
+}
+
+/// Test helper: read the live binding then run one target exactly like the executor.
+pub(in crate::commands::cert::deployment) async fn run_one(
+    store: &CliIssueStore,
+    name: &CertificateName,
+    id: &str,
+    intent: DeploymentIntent<'_>,
+    progress: Option<&Progress>,
+    execution: &aster_acme::solver::ExecutionContext,
+    output: Option<&crate::common::session::OutputSession>,
+) -> CliResult<crate::commands::cert::report::DeploymentExecution> {
+    let observed = store.deployment(name, id).await?;
+    crate::commands::cert::deployment::publication::run_one_observed(
+        store, name, id, &observed, intent, progress, execution, output,
+    )
+    .await
 }
 
 pub(crate) fn child_command(mode: &str) -> Vec<String> {

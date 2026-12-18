@@ -8,6 +8,8 @@
 
 state_file 集中必要平台差异。Unix 复用 Forge 的目录描述符 IO 并保留 owner、单链接和 0700/0600 检查；Windows 使用标准库读写/替换及最小 winapi-util 句柄信息查询，拒绝 reparse point/托管文件硬链接，不管理 ACL。Windows 原子文件替换前同步文件；目录仅验证可访问，不把缺少目录 flush 的实现冒充 Unix 的目录持久化保证。普通 IO 和锁不要求依赖 AsterFs。平台检查 future API 真正交付后再替换临时适配。
 
+世代晋升与恢复由 `issuance::promotion` 的显式状态机（`Promotion`、`PromotionEvent`、`PromotionEffect`、`next()`）承担：`observe()` 只读采集 catalog 选中世代、视图与 journal phase，`classify()` 映射到状态或拒绝行，`reconcile()` 在每个证书租约获取时执行视图还原/副本清理/校验并补写已提交代的 `Completed` journal（先校验源产物与恢复后实际保留的副本，再修改视图或删除 previous；校验失败为不写盘且不阻断租约的 `Unverified`）。`complete()` 按同一转换表执行 W1 写产物→W2 写 Downloading journal→W3 发布视图→W4 提交 catalog→W5 清理 previous 副本→W6 写 Completed journal；W4 返回错误时按磁盘上的实际 catalog 还原视图后返回原错误。阻塞恢复任务持有证书租约，等待方取消也不会提前释放；完整且匹配的暂存副本能继续两次 rename 之间中断的修复。视图机制仍归 `issuance/publication`（`publish`/`restore`/`remove_previous`/`target`/`matches`），不再各自判断恢复分支。
+
 Windows in_use 是完整副本目录，含 fullchain.pem/cert.pem/ca.pem/private-key.pem 与 .generation 所有权标记；Unix 保持相对符号链接。先在同级 .in_use-<operation> 准备全部文件，再把旧目录保留到 .in_use.previous，最后把完整新目录改名为 in_use。catalog 提交前保留旧副本；持证书锁重启后按已保存选择回滚或清理。它有两次 rename 间的可见空隙，属于可恢复切换，不保证外部读取者跨平台无间隙或原子交换。私有stage直接写确定名称并同步，部分marker仅接受当前generation前缀，部分产物可在重启时重建；不产生随机atomic_write临时文件。未知用户内容不删除，失败不逐个覆写正在使用的四个文件。
 
 本地托管名称使用跨平台纯校验，拒绝路径转义、Windows 设备名和尾点；DNS 通配符仍在 identifiers 中，自动托管名使用 wildcard- 前缀，不能把 * 放进 Windows 路径。平台原生 CI 矩阵覆盖 Linux/macOS/Windows；交叉编译只证明构建与类型，运行结果需另行确认。
@@ -41,7 +43,7 @@ ARI维护使用`IssueQuery::ari_due_at`和`IssueStore::observe`（返回`Observa
 
 `aster_acme::renewal::admission` 拥有续期时间、失败退避资格和历史子请求的提交证据判断；generation 适配器仅在租约内加载 catalog／journal、核验 `in_use` 与材料后调用它。准备失败的写入先比较原 operation 和 retry 快照，避免同一失败重复计数或覆盖并发成功；准入不读取私钥。CA Retry-After 与未知结果屏障由库统一解释。
 
-部署检查点 schema 保持原字段；`DeploymentBinding::checkpoint` 显式转换为库的 `DeploymentCheckpoint`，库负责 pending-generation、重试和阶段转换。配置、材料会话和条件写入分别归 `deployment/{configuration,session,checkpoint}`，实际逐文件发布仍归 `deployment/publication`。所有检查点写入共用完整绑定快照及实际所选 operation 的比较，重试记账还要求 attempted generation 匹配会话材料；不把旧世代的失败归到新证书。阻塞写任务持续持有租约，取消等待不提前解锁。
+部署检查点 cert.toml schema 保持原平铺字段；`DeploymentBinding` 在内存中持有 `checkpoint: DeploymentCheckpoint`，serde 经私有 `BindingRecord` 双向转换，写回逐字节不变。库的 `aster_acme::deployment::next()` 是唯一阶段转换表（`Idle`/`Publishing`/`Published`/`Reloading`，事件 `DeploymentEvent`，结果状态与 `Persist`/`Nothing`）；存储的 `DeploymentSession::apply()` 是唯一持久化入口，`Persist` 时以完整绑定快照 CAS 写入，失败不改内存状态。读取 cert.toml 时拒绝无 `generation` 的非 `configured` 阶段并指出文件与字段。配置、材料会话和条件写入分别归 `deployment/{configuration,session,checkpoint}`，实际逐文件发布仍归 `deployment/publication`。阻塞写任务持续持有租约，取消等待不提前解锁。
 
 ## PKCS#12 部署材料
 

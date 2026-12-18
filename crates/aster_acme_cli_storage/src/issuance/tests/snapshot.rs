@@ -233,7 +233,11 @@ async fn the_preview_of_a_view_ahead_of_the_catalog_matches_renew() {
         atomic_write(&slot.join(child.generation_name()).join(file), &bytes).unwrap();
     }
     publication::NATIVE.publish(&slot, &child).unwrap();
-    assert!(!publication::NATIVE.matches(&slot, &current).unwrap());
+    assert!(
+        !publication::NATIVE
+            .matches(&slot, &current, &slot.join("in_use"))
+            .unwrap()
+    );
 
     let now = time::OffsetDateTime::now_utc();
     let request = renewal(&current.operation_id, false, None);
@@ -255,5 +259,9 @@ async fn the_preview_of_a_view_ahead_of_the_catalog_matches_renew() {
         session.generation().await.unwrap().record.operation_id,
         child.operation_id
     );
-    assert!(publication::NATIVE.matches(&slot, &current).unwrap());
+    assert!(
+        publication::NATIVE
+            .matches(&slot, &current, &slot.join("in_use"))
+            .unwrap()
+    );
 }

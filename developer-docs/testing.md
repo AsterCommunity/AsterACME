@@ -37,6 +37,12 @@ python3 scripts/check-precheck-features.py
 
 覆盖率由 CI 的 Linux `coverage` 任务收集：先用 `cargo llvm-cov --workspace --all-features --locked --no-fail-fast --no-report` 运行普通测试，再在相同 `CARGO_TARGET_DIR` / `CARGO_LLVM_COV_TARGET_DIR` 中追加账户、PKCS#12 与证书链 PTY 数据，最后以独立步骤运行 `cargo llvm-cov report --lcov --output-path coverage/rust/lcov.info` 导出合并报告，发布摘要并上传 Codecov（flag `rust`）。本地复现需先`rustup component add llvm-tools-preview`并安装`cargo-llvm-cov`；`coverage/`输出不入库。
 
+## S1 部署与晋升回归
+
+`cargo test -p aster_acme --locked deployment` 覆盖部署状态与事件矩阵；`cargo test -p aster_acme_cli_storage --locked promotion` 覆盖晋升表、W1–W6 崩溃窗口、copy 视图切换、取消后的租约和只读预览。`alpha4_promotions` 用真正的 alpha.4 存储序列化器输出验证 `cert.toml` 字节不变，以及 catalog 提交两侧的 Downloading journal 和 previous 副本恢复。这里只兼容 alpha.4，不对 alpha.2/alpha.3 放宽完整性验证。
+
+`python3 scripts/generate-promotion-fixtures.py --target-dir <独立构建目录>` 在临时 git archive 中编译 alpha.4 的导出测试，重新生成这些夹具；不会修改发布 tag 或当前源码。夹具中的密钥都是本地测试临时生成的，未连接公网 CA。重新生成会改变随机密钥、时间戳与 loopback 端口，须审查对应差异。
+
 ## 证据记录
 
 | 范围 | 记录 |
