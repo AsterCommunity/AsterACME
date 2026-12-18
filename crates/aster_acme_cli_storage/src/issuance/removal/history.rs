@@ -116,9 +116,12 @@ fn retained_reason(
     if record.revocation.state() == RevocationState::Pending {
         Some(RetainedReason::RevocationUnconfirmed)
     } else if definition.deployments.iter().any(|binding| {
-        [&binding.generation, &binding.pending_generation]
-            .into_iter()
-            .any(|used| used.as_deref() == Some(generation.as_str()))
+        [
+            &binding.checkpoint.generation,
+            &binding.checkpoint.pending_generation,
+        ]
+        .into_iter()
+        .any(|used| used.as_deref() == Some(generation.as_str()))
     }) {
         Some(RetainedReason::Deployment)
     } else if records.iter().any(|other| {

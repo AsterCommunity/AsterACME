@@ -3,7 +3,7 @@
 use crate::commands::cert::render::tests::detailed_record;
 use crate::commands::cert::render::{self, inspection::DetailView};
 use crate::commands::cert::report::{
-    CertificateReport, CertificateResult, DeploymentEvent, DeploymentReport, RenewalBatch,
+    CertificateReport, CertificateResult, DeploymentLogEvent, DeploymentReport, RenewalBatch,
     RenewalEntry, RenewalResult, SkipReason,
 };
 use crate::common::{output::MessageKind, session::Format};
@@ -30,15 +30,16 @@ fn certificate_reports_match_pre_split_bytes_and_exit_statuses() {
         reload_command: vec!["reload-service".into()],
         timeout_seconds: 30,
         max_retries: 3,
-        generation: Some(record.generation_name()),
-        pending_generation: None,
-        phase: aster_acme::deployment::DeploymentPhase::Deployed,
-        attempts: 1,
-        retry_failures: 0,
-        retry_at: None,
-        last_error: None,
+        checkpoint: aster_acme::deployment::DeploymentCheckpoint {
+            generation: Some(record.generation_name()),
+            pending_generation: None,
+            phase: aster_acme::deployment::DeploymentPhase::Deployed,
+            attempts: 1,
+            backoff: aster_acme_core::retry::Backoff::default(),
+            last_error: None,
+        },
     };
-    let event = DeploymentEvent {
+    let event = DeploymentLogEvent {
         pkcs12_path: None,
         cancelled: false,
         deployment: Some("nginx".into()),

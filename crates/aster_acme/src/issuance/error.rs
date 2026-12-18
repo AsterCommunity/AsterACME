@@ -365,6 +365,9 @@ pub enum IssueError {
     /// State-machine refusal.
     #[error(transparent)]
     State(#[from] aster_acme_core::machine::StateError),
+    /// Deployment transition refusal, typed where the state machine rejected the event.
+    #[error(transparent)]
+    Deployment(#[from] crate::deployment::DeploymentRefusal),
     /// Material derivation failure.
     #[error(transparent)]
     Challenge(#[from] crate::challenge::ChallengeError),

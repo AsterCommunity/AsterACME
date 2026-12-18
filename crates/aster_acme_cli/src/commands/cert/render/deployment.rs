@@ -10,7 +10,10 @@ use aster_acme_cli_storage::issuance::{DeploymentBinding, DeploymentTarget};
 use serde::Serialize;
 use std::path::Path;
 
-pub(crate) fn event(event: &crate::commands::cert::report::DeploymentEvent, color: bool) -> String {
+pub(crate) fn event(
+    event: &crate::commands::cert::report::DeploymentLogEvent,
+    color: bool,
+) -> String {
     let mut lines = event.message.lines();
     let title = lines.next().unwrap_or("");
     let details = lines.map(str::to_owned).collect::<Vec<_>>();
@@ -54,7 +57,7 @@ pub(super) fn details(
     } else {
         shlex::try_join(binding.reload_command.iter().map(String::as_str))?
     };
-    let (phase, style) = deployment_phase(binding.phase);
+    let (phase, style) = deployment_phase(binding.checkpoint.phase);
     for (label, value) in [
         ("Reload command:", output::safe(&reload)),
         (
@@ -70,6 +73,7 @@ pub(super) fn details(
         (
             "Last generation:",
             binding
+                .checkpoint
                 .generation
                 .as_deref()
                 .map_or_else(|| "—".into(), output::safe),
@@ -77,15 +81,17 @@ pub(super) fn details(
         (
             "Pending generation:",
             binding
+                .checkpoint
                 .pending_generation
                 .as_deref()
                 .map_or_else(|| "—".into(), output::safe),
         ),
         ("Saved status:", output::styled(phase, style, format.color)),
-        ("Reload attempts:", binding.attempts.to_string()),
+        ("Reload attempts:", binding.checkpoint.attempts.to_string()),
         (
             "Last error:",
             binding
+                .checkpoint
                 .last_error
                 .as_deref()
                 .map_or_else(|| "—".into(), output::safe),
@@ -199,13 +205,13 @@ impl<'a> From<&'a aster_acme_cli_storage::issuance::DeploymentBinding>
     fn from(binding: &'a aster_acme_cli_storage::issuance::DeploymentBinding) -> Self {
         Self {
             id: &binding.id,
-            generation: binding.generation.as_deref(),
-            pending_generation: binding.pending_generation.as_deref(),
-            phase: binding.phase,
-            attempts: binding.attempts,
-            retry_failures: binding.retry_failures,
-            retry_at: binding.retry_at,
-            last_error: binding.last_error.as_deref(),
+            generation: binding.checkpoint.generation.as_deref(),
+            pending_generation: binding.checkpoint.pending_generation.as_deref(),
+            phase: binding.checkpoint.phase,
+            attempts: binding.checkpoint.attempts,
+            retry_failures: binding.checkpoint.backoff.failures,
+            retry_at: binding.checkpoint.backoff.retry_at,
+            last_error: binding.checkpoint.last_error.as_deref(),
             execution_error: None,
         }
     }
@@ -240,7 +246,7 @@ pub(in crate::commands::cert::render) fn deployment_removed(
 pub(in crate::commands) struct DeploymentReportOutput<'a> {
     certificate: &'a str,
     deployments: Vec<DeploymentStatusView<'a>>,
-    events: &'a [crate::commands::cert::report::DeploymentEvent],
+    events: &'a [crate::commands::cert::report::DeploymentLogEvent],
 }
 
 pub(in crate::commands) fn deployment_output(
@@ -305,7 +311,7 @@ pub(in crate::commands::cert::render) fn deployment_table(
     name: &str,
     entries: &[aster_acme_cli_storage::issuance::DeploymentBinding],
     attempted: bool,
-    events: &[crate::commands::cert::report::DeploymentEvent],
+    events: &[crate::commands::cert::report::DeploymentLogEvent],
     format: Format,
 ) -> String {
     let mut rows = vec![[
@@ -321,22 +327,23 @@ pub(in crate::commands::cert::render) fn deployment_table(
         rows.push([
             entry.id.clone(),
             entry
+                .checkpoint
                 .pending_generation
                 .clone()
-                .or_else(|| entry.generation.clone())
+                .or_else(|| entry.checkpoint.generation.clone())
                 .unwrap_or_else(|| "—".into()),
             if error.is_some() {
                 "execution failed".into()
-            } else if entry.pending_generation.is_some() {
+            } else if entry.checkpoint.pending_generation.is_some() {
                 "pending deployment".into()
             } else {
-                deployment_phase(entry.phase).0.into()
+                deployment_phase(entry.checkpoint.phase).0.into()
             },
-            entry.attempts.to_string(),
-            timestamp(entry.retry_at),
+            entry.checkpoint.attempts.to_string(),
+            timestamp(entry.checkpoint.backoff.retry_at),
             error
                 .map(str::to_owned)
-                .or_else(|| entry.last_error.clone())
+                .or_else(|| entry.checkpoint.last_error.clone())
                 .unwrap_or_else(|| "—".into()),
         ]);
     }
@@ -349,8 +356,8 @@ pub(in crate::commands::cert::render) fn deployment_table(
         format.color,
         |row, column| match column {
             2 if current_error(events, &entries[row].id).is_some() => Style::Red,
-            2 if entries[row].pending_generation.is_some() => Style::Yellow,
-            2 => deployment_phase(entries[row].phase).1,
+            2 if entries[row].checkpoint.pending_generation.is_some() => Style::Yellow,
+            2 => deployment_phase(entries[row].checkpoint.phase).1,
             _ => Style::Plain,
         },
     ));
@@ -368,7 +375,7 @@ pub(in crate::commands::cert::render) fn deployment_table(
 }
 
 pub(in crate::commands::cert::render) fn current_error<'a>(
-    events: &'a [crate::commands::cert::report::DeploymentEvent],
+    events: &'a [crate::commands::cert::report::DeploymentLogEvent],
     id: &str,
 ) -> Option<&'a str> {
     events

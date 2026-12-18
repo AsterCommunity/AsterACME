@@ -11,13 +11,14 @@ fn binding(target: DeploymentTarget) -> DeploymentBinding {
         reload_command: vec!["systemctl".into(), "restart".into(), "nginx".into()],
         timeout_seconds: 30,
         max_retries: 3,
-        generation: None,
-        pending_generation: None,
-        phase: DeploymentPhase::Configured,
-        attempts: 0,
-        retry_failures: 0,
-        retry_at: None,
-        last_error: None,
+        checkpoint: aster_acme::deployment::DeploymentCheckpoint {
+            generation: None,
+            pending_generation: None,
+            phase: DeploymentPhase::Configured,
+            attempts: 0,
+            backoff: aster_acme_core::retry::Backoff::default(),
+            last_error: None,
+        },
     }
 }
 
@@ -27,7 +28,7 @@ fn retry_due_has_exact_time_generation_and_phase_boundaries() {
     let mut value = binding(DeploymentTarget::Directory {
         path: std::env::temp_dir(),
     });
-    value.generation = Some("current".into());
+    value.checkpoint.generation = Some("current".into());
     for phase in [
         DeploymentPhase::Configured,
         DeploymentPhase::Publishing,
@@ -38,8 +39,8 @@ fn retry_due_has_exact_time_generation_and_phase_boundaries() {
         DeploymentPhase::ReloadUncertain,
         DeploymentPhase::Deployed,
     ] {
-        value.phase = phase;
-        value.retry_at = Some(now);
+        value.checkpoint.phase = phase;
+        value.checkpoint.backoff.retry_at = Some(now);
         let retryable = matches!(
             phase,
             DeploymentPhase::Publishing
@@ -47,19 +48,15 @@ fn retry_due_has_exact_time_generation_and_phase_boundaries() {
                 | DeploymentPhase::PublicationComplete
                 | DeploymentPhase::ReloadFailed
         );
-        assert_eq!(
-            value.checkpoint().due("current", now),
-            retryable,
-            "{phase:?}"
-        );
+        assert_eq!(value.checkpoint.due("current", now), retryable, "{phase:?}");
         assert!(
             !value
-                .checkpoint()
+                .checkpoint
                 .due("current", now - time::Duration::nanoseconds(1))
         );
-        assert!(!value.checkpoint().due("previous", now));
-        value.retry_at = None;
-        assert_eq!(value.checkpoint().due("current", now), retryable);
+        assert!(!value.checkpoint.due("previous", now));
+        value.checkpoint.backoff.retry_at = None;
+        assert_eq!(value.checkpoint.due("current", now), retryable);
     }
 }
 
@@ -69,16 +66,16 @@ fn pending_generation_is_retryable_without_claiming_the_previous_generation_was_
     let mut value = binding(DeploymentTarget::Directory {
         path: std::env::temp_dir(),
     });
-    value.generation = Some("generation-a".into());
-    value.pending_generation = Some("generation-b".into());
-    value.phase = DeploymentPhase::Deployed;
-    assert!(value.checkpoint().due("generation-b", now));
-    assert!(!value.checkpoint().due("generation-a", now));
-    value.phase = DeploymentPhase::ReloadUncertain;
-    assert!(!value.checkpoint().due("generation-b", now));
-    value.phase = DeploymentPhase::Deployed;
-    value.retry_at = Some(now + time::Duration::seconds(1));
-    assert!(!value.checkpoint().due("generation-b", now));
+    value.checkpoint.generation = Some("generation-a".into());
+    value.checkpoint.pending_generation = Some("generation-b".into());
+    value.checkpoint.phase = DeploymentPhase::Deployed;
+    assert!(value.checkpoint.due("generation-b", now));
+    assert!(!value.checkpoint.due("generation-a", now));
+    value.checkpoint.phase = DeploymentPhase::ReloadUncertain;
+    assert!(!value.checkpoint.due("generation-b", now));
+    value.checkpoint.phase = DeploymentPhase::Deployed;
+    value.checkpoint.backoff.retry_at = Some(now + time::Duration::seconds(1));
+    assert!(!value.checkpoint.due("generation-b", now));
 }
 
 /// Definition checks reject before any write, typed as an invalid deployment
@@ -385,6 +382,11 @@ fn exact_paths_allow_every_artifact_alone_but_reject_empty_relative_and_duplicat
 }
 
 use crate::issuance::deployment::configuration::{allocate_name, validate_binding};
+
+/// Validation entry used by sibling test modules.
+pub(crate) fn validate(value: &DeploymentBinding) -> bool {
+    validate_binding(value).is_ok()
+}
 
 #[test]
 fn pkcs12_binding_sources_and_serialization_preserve_reference_only_contract() {

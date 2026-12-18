@@ -4,7 +4,7 @@ use crate::issuance::{
     DeploymentDefinition, DeploymentPatch, DeploymentPermissions, DeploymentTarget, selection,
     write_selection,
 };
-use aster_acme::deployment::DeploymentPhase;
+use aster_acme::deployment::{DeploymentEvent, DeploymentPhase, ReloadPlan};
 use aster_acme::issuance::IssueError;
 use aster_acme::storage::issuance::{CertStoreError, DeploymentStage, StaleState};
 use std::path::Path;
@@ -26,8 +26,8 @@ fn stale<T: std::fmt::Debug>(
 }
 
 #[tokio::test]
-async fn retry_updates_reject_changed_binding_and_selection_without_overwriting_disk() {
-    for scheduling in [false, true] {
+async fn apply_updates_reject_changed_binding_and_selection_without_overwriting_disk() {
+    for retry_event in [false, true] {
         for changed_selection in [false, true] {
             let f = fixture().await;
             let current = completed_generation(&f).await;
@@ -54,7 +54,15 @@ async fn retry_updates_reject_changed_binding_and_selection_without_overwriting_
                 .await
                 .unwrap();
             session
-                .save_state(DeploymentPhase::PublicationComplete, 0, None)
+                .apply(DeploymentEvent::PublishStarted {
+                    generation: current.generation_name(),
+                })
+                .await
+                .unwrap();
+            session
+                .apply(DeploymentEvent::Published {
+                    reload: ReloadPlan::Configured,
+                })
                 .await
                 .unwrap();
             let slot = f.store.slot(&current.name);
@@ -63,21 +71,23 @@ async fn retry_updates_reject_changed_binding_and_selection_without_overwriting_
                 config.cert.in_use = None;
                 StaleState::InUse
             } else {
-                config.cert.deployments[0].last_error = Some("new observation".into());
+                config.cert.deployments[0].checkpoint.last_error = Some("new observation".into());
                 StaleState::DeploymentCheckpoint
             };
             write_selection(&slot, &config).unwrap();
             let before = std::fs::read(slot.join("cert.toml")).unwrap();
-            let result = if scheduling {
-                session.schedule_retry(OffsetDateTime::now_utc()).await
-            } else {
+            let result = if retry_event {
                 session
-                    .record_failure(
-                        DeploymentPhase::ReloadFailed,
-                        1,
-                        "old failure".into(),
-                        OffsetDateTime::now_utc(),
-                    )
+                    .apply(DeploymentEvent::ReloadDeferred {
+                        error: "deferred".into(),
+                        at: OffsetDateTime::now_utc(),
+                    })
+                    .await
+            } else {
+                // Session is Published, so a PublishStarted is an illegal
+                // transition before persistence; use a legal Published-phase event.
+                session
+                    .apply(DeploymentEvent::ReloadStarted { attempt: 1 })
                     .await
             };
             assert!(stale(result, expected, &slot), "{expected:?}");
@@ -117,14 +127,16 @@ async fn a_binding_removed_during_execution_is_stale_and_not_recreated() {
     config.cert.deployments.clear();
     write_selection(&slot, &config).unwrap();
     let result = session
-        .save_state(DeploymentPhase::PublicationComplete, 0, None)
+        .apply(DeploymentEvent::PublishStarted {
+            generation: current.generation_name(),
+        })
         .await;
     assert!(stale(result, StaleState::DeploymentBinding, &slot));
     assert_eq!(selection(&slot).unwrap().cert.deployments, Vec::new());
 }
 
 #[tokio::test]
-async fn retry_checkpoint_cannot_attribute_an_old_attempt_to_the_current_generation() {
+async fn session_attempts_always_name_the_session_generation_not_a_stale_one() {
     let f = fixture().await;
     let current = completed_generation(&f).await;
     let target = f.temp.path().join("deployment");
@@ -146,8 +158,8 @@ async fn retry_checkpoint_cannot_attribute_an_old_attempt_to_the_current_generat
         .unwrap();
     let slot = f.store.slot(&current.name);
     let mut config = selection(&slot).unwrap();
-    config.cert.deployments[0].generation = Some("previous-generation".into());
-    config.cert.deployments[0].phase = DeploymentPhase::PublicationComplete;
+    config.cert.deployments[0].checkpoint.generation = Some("previous-generation".into());
+    config.cert.deployments[0].checkpoint.phase = DeploymentPhase::ReloadFailed;
     write_selection(&slot, &config).unwrap();
     let mut session = f
         .store
@@ -155,24 +167,23 @@ async fn retry_checkpoint_cannot_attribute_an_old_attempt_to_the_current_generat
         .await
         .unwrap();
     let before = std::fs::read(slot.join("cert.toml")).unwrap();
-    assert!(stale(
-        session.schedule_retry(OffsetDateTime::now_utc()).await,
-        StaleState::DeploymentCheckpoint,
-        &slot
-    ));
-    assert!(stale(
-        session
-            .record_failure(
-                DeploymentPhase::ReloadFailed,
-                1,
-                "old attempt".into(),
-                OffsetDateTime::now_utc()
-            )
-            .await,
-        StaleState::DeploymentCheckpoint,
-        &slot
-    ));
-    assert_eq!(std::fs::read(slot.join("cert.toml")).unwrap(), before);
+    // The session's own generation is used for the new attempt; the old
+    // generation is not left in place to receive current-generation failures.
+    session
+        .apply(DeploymentEvent::PublishStarted {
+            generation: current.generation_name(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        session.definition().checkpoint.generation.as_deref(),
+        Some(current.generation_name().as_str())
+    );
+    assert_eq!(
+        session.definition().checkpoint.phase,
+        DeploymentPhase::Publishing
+    );
+    assert_ne!(std::fs::read(slot.join("cert.toml")).unwrap(), before);
 }
 
 #[tokio::test]
@@ -198,22 +209,22 @@ async fn queueing_an_already_deployed_generation_is_idempotent() {
         .unwrap();
     let slot = f.store.slot(&current.name);
     let mut config = selection(&slot).unwrap();
-    config.cert.deployments[0].generation = Some(current.generation_name());
-    config.cert.deployments[0].phase = DeploymentPhase::Deployed;
+    config.cert.deployments[0].checkpoint.generation = Some(current.generation_name());
+    config.cert.deployments[0].checkpoint.phase = DeploymentPhase::Deployed;
     write_selection(&slot, &config).unwrap();
     let before = std::fs::read(slot.join("cert.toml")).unwrap();
-
     let mut session = f
         .store
         .open_deployment(&current.name, &binding.id, None)
         .await
         .unwrap();
     session
-        .save_pending_generation(&current.generation_name())
+        .apply(DeploymentEvent::Queued {
+            generation: current.generation_name(),
+        })
         .await
         .unwrap();
-
-    assert!(session.definition().checkpoint().is_deployed());
+    assert!(session.definition().checkpoint.is_deployed());
     assert_eq!(std::fs::read(slot.join("cert.toml")).unwrap(), before);
     drop(session);
     let queued = f
@@ -221,7 +232,7 @@ async fn queueing_an_already_deployed_generation_is_idempotent() {
         .queue_deployment(&current.name, &binding.id, &current.generation_name())
         .await
         .unwrap();
-    assert!(queued.checkpoint().is_deployed());
+    assert!(queued.checkpoint.is_deployed());
     assert_eq!(std::fs::read(slot.join("cert.toml")).unwrap(), before);
 }
 
@@ -260,15 +271,18 @@ async fn queueing_rejects_stale_generation_missing_binding_and_uncertain_reload_
         assert_eq!(std::fs::read(slot.join("cert.toml")).unwrap(), before);
     }
     let mut config = selection(&slot).unwrap();
-    config.cert.deployments[0].phase = DeploymentPhase::ReloadUncertain;
+    config.cert.deployments[0].checkpoint.phase = DeploymentPhase::ReloadUncertain;
+    config.cert.deployments[0].checkpoint.generation = Some(current.generation_name());
     write_selection(&slot, &config).unwrap();
     let before = std::fs::read(slot.join("cert.toml")).unwrap();
-    assert!(
+    assert!(matches!(
         f.store
             .queue_deployment(&current.name, "service", &current.generation_name())
-            .await
-            .is_err()
-    );
+            .await,
+        Err(IssueError::Deployment(
+            aster_acme::deployment::DeploymentRefusal::UncertainReload
+        ))
+    ));
     assert_eq!(std::fs::read(slot.join("cert.toml")).unwrap(), before);
 }
 

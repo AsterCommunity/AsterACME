@@ -41,7 +41,7 @@ ARI维护使用`IssueQuery::ari_due_at`和`IssueStore::observe`（返回`Observa
 
 `aster_acme::renewal::admission` 拥有续期时间、失败退避资格和历史子请求的提交证据判断；generation 适配器仅在租约内加载 catalog／journal、核验 `in_use` 与材料后调用它。准备失败的写入先比较原 operation 和 retry 快照，避免同一失败重复计数或覆盖并发成功；准入不读取私钥。CA Retry-After 与未知结果屏障由库统一解释。
 
-部署检查点 schema 保持原字段；`DeploymentBinding::checkpoint` 显式转换为库的 `DeploymentCheckpoint`，库负责 pending-generation、重试和阶段转换。配置、材料会话和条件写入分别归 `deployment/{configuration,session,checkpoint}`，实际逐文件发布仍归 `deployment/publication`。所有检查点写入共用完整绑定快照及实际所选 operation 的比较，重试记账还要求 attempted generation 匹配会话材料；不把旧世代的失败归到新证书。阻塞写任务持续持有租约，取消等待不提前解锁。
+部署检查点 cert.toml schema 保持原平铺字段；`DeploymentBinding` 在内存中持有 `checkpoint: DeploymentCheckpoint`，serde 经私有 `BindingRecord` 双向转换，写回逐字节不变。库的 `aster_acme::deployment::next()` 是唯一阶段转换表（`Idle`/`Publishing`/`Published`/`Reloading`，事件 `DeploymentEvent`，结果状态与 `Persist`/`Nothing`）；存储的 `DeploymentSession::apply()` 是唯一持久化入口，`Persist` 时以完整绑定快照 CAS 写入，失败不改内存状态。读取 cert.toml 时拒绝无 `generation` 的非 `configured` 阶段并指出文件与字段。配置、材料会话和条件写入分别归 `deployment/{configuration,session,checkpoint}`，实际逐文件发布仍归 `deployment/publication`。阻塞写任务持续持有租约，取消等待不提前解锁。
 
 ## PKCS#12 部署材料
 

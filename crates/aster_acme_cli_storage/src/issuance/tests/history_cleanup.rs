@@ -196,6 +196,10 @@ async fn in_use_stays_even_when_other_issued_versions_are_newer() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one matrix walks each retained reason through the same assertion"
+)]
 async fn versions_something_still_needs_outlive_every_retention_count() {
     for reason in [
         RetainedReason::RevocationUnconfirmed,
@@ -226,7 +230,11 @@ async fn versions_something_still_needs_outlive_every_retention_count() {
                 let mut config = selection(&slot).unwrap();
                 for (id, generation, pending_generation) in [
                     ("published", Some(versions[0].generation_name()), None),
-                    ("waiting", None, Some(versions[1].generation_name())),
+                    (
+                        "waiting",
+                        Some(versions[3].generation_name()),
+                        Some(versions[1].generation_name()),
+                    ),
                 ] {
                     config.cert.deployments.push(DeploymentBinding {
                         permissions: DeploymentPermissions::default(),
@@ -237,13 +245,17 @@ async fn versions_something_still_needs_outlive_every_retention_count() {
                         reload_command: Vec::new(),
                         timeout_seconds: 30,
                         max_retries: 0,
-                        generation,
-                        pending_generation,
-                        phase: DeploymentPhase::PublishFailed,
-                        attempts: 1,
-                        retry_failures: 1,
-                        retry_at: None,
-                        last_error: None,
+                        checkpoint: aster_acme::deployment::DeploymentCheckpoint {
+                            generation,
+                            pending_generation,
+                            phase: DeploymentPhase::PublishFailed,
+                            attempts: 1,
+                            backoff: aster_acme_core::retry::Backoff {
+                                failures: 1,
+                                retry_at: None,
+                            },
+                            last_error: None,
+                        },
                     });
                 }
                 write_selection(&slot, &config).unwrap();

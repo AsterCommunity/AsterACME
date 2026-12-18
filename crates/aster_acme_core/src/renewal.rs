@@ -77,18 +77,6 @@ pub enum RenewalTiming {
     Now,
 }
 
-/// Delay after a failed issuance attempt, capped at one retry per day.
-/// `failure_count` is one-based: the first failure schedules the first retry.
-#[must_use]
-pub const fn renewal_retry_delay_seconds(failure_count: u32) -> i64 {
-    match failure_count {
-        0 | 1 => 60,
-        2 => 10 * 60,
-        3 => 100 * 60,
-        _ => 24 * 60 * 60,
-    }
-}
-
 /// Resume a durable renewal before considering a new one; `Now` never bypasses an
 /// uncertain revocation. Confirmed revoked certificates require an explicit early request.
 #[must_use]

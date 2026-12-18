@@ -171,10 +171,14 @@ impl RenewalRetryState {
         ca_retry_at: Option<time::OffsetDateTime>,
         blocked_reason: Option<String>,
     ) -> Self {
-        let failures = previous.map_or(1, |state| state.failures.saturating_add(1));
-        let retry_at = now.checked_add(time::Duration::seconds(
-            aster_acme_core::renewal::renewal_retry_delay_seconds(failures),
-        ));
+        let base = aster_acme_core::retry::Backoff {
+            failures: previous.map_or(0, |state| state.failures),
+            retry_at: None,
+        };
+        let (failures, retry_at) = match base.after_failure(now) {
+            Ok(next) => (next.failures, next.retry_at),
+            Err(_) => (base.failures.saturating_add(1), None),
+        };
         let blocked_reason = previous
             .and_then(|state| state.blocked_reason.clone())
             .or(blocked_reason)

@@ -45,7 +45,7 @@ pub(crate) enum CertificateReport {
 pub(crate) struct DeploymentReport {
     pub(crate) name: String,
     pub(crate) entries: Vec<aster_acme_cli_storage::issuance::DeploymentBinding>,
-    pub(crate) events: Vec<DeploymentEvent>,
+    pub(crate) events: Vec<DeploymentLogEvent>,
     pub(crate) attempted: bool,
 }
 
@@ -53,7 +53,7 @@ impl DeploymentReport {
     pub(crate) fn has_failures(&self) -> bool {
         self.entries
             .iter()
-            .any(|entry| !entry.checkpoint().is_deployed())
+            .any(|entry| !entry.checkpoint.is_deployed())
             || self
                 .events
                 .iter()
@@ -62,7 +62,7 @@ impl DeploymentReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct DeploymentEvent {
+pub(crate) struct DeploymentLogEvent {
     /// Present only after the PKCS#12 destination was published successfully.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) pkcs12_path: Option<std::path::PathBuf>,
@@ -83,7 +83,7 @@ pub(super) struct DeploymentExecution {
     /// False when live state changed and automatic admission skipped execution.
     pub(super) attempted: bool,
     pub(super) binding: aster_acme_cli_storage::issuance::DeploymentBinding,
-    pub(super) events: Vec<DeploymentEvent>,
+    pub(super) events: Vec<DeploymentLogEvent>,
 }
 
 impl CertificateReport {
@@ -109,7 +109,7 @@ impl CertificateReport {
                         || report
                             .entries
                             .iter()
-                            .any(|entry| !entry.checkpoint().is_deployed())) =>
+                            .any(|entry| !entry.checkpoint.is_deployed())) =>
             {
                 ExitStatus::Failed
             }
@@ -126,7 +126,7 @@ impl CertificateReport {
                 .any(|event| event.kind == crate::common::output::MessageKind::Error)
                 || deployments
                     .iter()
-                    .any(|entry| !entry.checkpoint().is_deployed()) =>
+                    .any(|entry| !entry.checkpoint.is_deployed()) =>
             {
                 ExitStatus::Failed
             }
@@ -149,7 +149,7 @@ pub(crate) enum CertificateResult {
     Issued {
         outcome: IssueOutcome,
         deployments: Vec<aster_acme_cli_storage::issuance::DeploymentBinding>,
-        deployment_events: Vec<DeploymentEvent>,
+        deployment_events: Vec<DeploymentLogEvent>,
     },
     NotDue(Box<IssueRecord>),
 }
@@ -389,7 +389,7 @@ impl RenewalBatch {
                     .any(|event| event.kind == crate::common::output::MessageKind::Error)
                     || deployments
                         .iter()
-                        .any(|entry| !entry.checkpoint().is_deployed()) =>
+                        .any(|entry| !entry.checkpoint.is_deployed()) =>
                 {
                     summary.failed += 1;
                 }

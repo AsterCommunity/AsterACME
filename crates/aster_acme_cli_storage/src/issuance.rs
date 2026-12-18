@@ -616,6 +616,19 @@ fn selection(slot: &Path) -> Result<CertificateConfig, IssueError> {
             "the in_use operation ID is invalid",
         ));
     }
+    // alpha.4 could write a non-configured phase without a generation; the
+    // state machine cannot represent it, so reading fails naming the field.
+    if config.cert.deployments.iter().any(|deployment| {
+        deployment.checkpoint.phase != aster_acme::deployment::DeploymentPhase::Configured
+            && deployment.checkpoint.generation.is_none()
+    }) {
+        return Err(corrupt(
+            crate::issuance::data_dir(slot),
+            slot.join("cert.toml"),
+            StoreFile::Configuration,
+            "deployment checkpoint has a phase without generation",
+        ));
+    }
     Ok(config)
 }
 

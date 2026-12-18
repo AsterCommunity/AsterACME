@@ -114,7 +114,7 @@ async fn external_dns_renewal_uses_the_shared_automatic_deployment_path() {
             };
             assert_eq!(deployments.len(), 1);
             assert_eq!(
-                deployments[0].phase,
+                deployments[0].checkpoint.phase,
                 aster_acme::deployment::DeploymentPhase::Deployed
             );
             assert_eq!(

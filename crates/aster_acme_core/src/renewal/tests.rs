@@ -102,16 +102,6 @@ fn renewal_boundaries_keep_now_dns_and_uncertain_revocation_independent() {
 }
 
 #[test]
-fn renewal_retry_schedule_grows_then_caps_at_one_day() {
-    assert_eq!(renewal_retry_delay_seconds(0), 60);
-    assert_eq!(renewal_retry_delay_seconds(1), 60);
-    assert_eq!(renewal_retry_delay_seconds(2), 600);
-    assert_eq!(renewal_retry_delay_seconds(3), 6000);
-    assert_eq!(renewal_retry_delay_seconds(4), 86400);
-    assert_eq!(renewal_retry_delay_seconds(u32::MAX), 86400);
-}
-
-#[test]
 fn uncertain_evidence_and_ca_deadlines_outrank_an_early_request() {
     use RetryEvidence::{Clear, Uncertain};
     for now in [RenewalTiming::Scheduled, RenewalTiming::Now] {

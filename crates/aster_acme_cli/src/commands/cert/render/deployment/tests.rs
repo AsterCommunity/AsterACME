@@ -14,13 +14,14 @@ fn binding(target: DeploymentTarget) -> DeploymentBinding {
         ],
         timeout_seconds: 42,
         max_retries: 4,
-        generation: Some("generation-one".into()),
-        pending_generation: None,
-        phase: DeploymentPhase::ReloadFailed,
-        attempts: 5,
-        retry_failures: 0,
-        retry_at: None,
-        last_error: Some("reload failed\ncheck service".into()),
+        checkpoint: aster_acme::deployment::DeploymentCheckpoint {
+            generation: Some("generation-one".into()),
+            pending_generation: None,
+            phase: DeploymentPhase::ReloadFailed,
+            attempts: 5,
+            backoff: aster_acme_core::retry::Backoff::default(),
+            last_error: Some("reload failed\ncheck service".into()),
+        },
     }
 }
 
@@ -89,10 +90,10 @@ fn exact_files_report_only_configured_destinations_and_optional_reload() {
             fullchain: (mask & 8 != 0).then(|| paths[3].clone()),
         });
         entry.reload_command.clear();
-        entry.generation = None;
-        entry.last_error = None;
-        entry.phase = DeploymentPhase::Configured;
-        entry.attempts = 0;
+        entry.checkpoint.generation = None;
+        entry.checkpoint.last_error = None;
+        entry.checkpoint.phase = DeploymentPhase::Configured;
+        entry.checkpoint.attempts = 0;
         let plain = details("web\n", &entry, Format::plain(false)).unwrap();
         assert!(plain.contains("not configured (file publication only)"));
         assert!(plain.contains("exact files"));

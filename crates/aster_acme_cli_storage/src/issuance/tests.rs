@@ -1,4 +1,5 @@
 //! Loopback CA exercises real journals, fixed CSR and restartable foreground execution.
+mod alpha4_deployment_goldens;
 mod alpha4_receipt;
 mod artifacts;
 mod chain;

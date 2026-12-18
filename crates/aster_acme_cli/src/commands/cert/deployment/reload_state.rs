@@ -2,10 +2,13 @@
 
 use crate::commands::cert::deployment::reload;
 use crate::commands::cert::deployment::{MAX_BACKOFF, record_event};
-use crate::commands::cert::{progress::Progress, report::DeploymentEvent};
+use crate::commands::cert::{progress::Progress, report::DeploymentLogEvent};
 use crate::common::{error::CliResult, output::MessageKind};
 use aster_acme::solver::ExecutionContext;
-use aster_acme::{deployment::DeploymentPhase, issuance::CertificateName};
+use aster_acme::{
+    deployment::{DeploymentEvent, DeploymentPhase},
+    issuance::CertificateName,
+};
 use aster_acme_cli_storage::issuance::DeploymentBinding;
 use std::time::Duration;
 
@@ -13,23 +16,23 @@ pub(super) async fn reload_with_retries(
     session: &mut aster_acme_cli_storage::issuance::DeploymentSession,
     binding: &DeploymentBinding,
     name: &CertificateName,
-    events: &mut Vec<DeploymentEvent>,
+    events: &mut Vec<DeploymentLogEvent>,
     progress: Option<&Progress>,
     execution: &ExecutionContext,
 ) -> CliResult<()> {
     let attempts_allowed = binding.max_retries.saturating_add(1);
     for attempt in 1..=attempts_allowed {
         if execution.check().is_err() {
-            if attempt > 1 && session.definition().phase == DeploymentPhase::ReloadFailed {
+            if attempt > 1 && session.definition().checkpoint.phase == DeploymentPhase::ReloadFailed
+            {
                 record_reload_failure(session, events, progress).await?;
             }
             return Err(
                 "issuance was cancelled or its execution deadline expired before reload".into(),
             );
         }
-        let previous = session.definition().clone();
         session
-            .save_state(DeploymentPhase::Reloading, attempt, None)
+            .apply(DeploymentEvent::ReloadStarted { attempt })
             .await?;
         let result = Box::pin(reload::run(
             &binding.reload_command,
@@ -42,11 +45,7 @@ pub(super) async fn reload_with_retries(
         ))
         .await;
         let failed_to_start = !result.started;
-        if settle_reload_attempt(
-            session, &previous, attempt, result, events, progress, execution,
-        )
-        .await?
-        {
+        if settle_reload_attempt(session, attempt, result, events, progress, execution).await? {
             return Ok(());
         }
         if attempt < attempts_allowed {
@@ -70,51 +69,66 @@ pub(super) async fn reload_with_retries(
 
 pub(super) async fn record_reload_failure(
     session: &mut aster_acme_cli_storage::issuance::DeploymentSession,
-    events: &mut Vec<DeploymentEvent>,
+    events: &mut Vec<DeploymentLogEvent>,
     progress: Option<&Progress>,
 ) -> CliResult<()> {
-    if session.definition().phase == DeploymentPhase::ReloadFailed {
-        let previous = session.definition().clone();
-        let retry = session
-            .record_failure(
-                DeploymentPhase::ReloadFailed,
-                previous.attempts,
-                previous
-                    .last_error
-                    .unwrap_or_else(|| "reload command exited unsuccessfully".into()),
-                time::OffsetDateTime::now_utc(),
-            )
-            .await?;
-        record_event(
-            events,
-            MessageKind::Info,
-            &format!(
-                "Automatic deployment retry scheduled at {}",
-                crate::common::time::timestamp(retry.retry_at)
-            ),
-            progress,
-        );
-    }
+    let checkpoint = session
+        .apply(DeploymentEvent::GaveUp {
+            at: time::OffsetDateTime::now_utc(),
+        })
+        .await?
+        .clone();
+    record_event(
+        events,
+        MessageKind::Info,
+        &format!(
+            "Automatic deployment retry scheduled at {}",
+            crate::common::time::timestamp(checkpoint.backoff.retry_at)
+        ),
+        progress,
+    );
     Ok(())
 }
 
-// A checkpoint records intent, not proof of spawn. Restore the pre-attempt
-// state if cancellation wins before the process owner starts the executable.
+// A checkpoint records intent, not proof of spawn. The state machine keeps the
+// pre-attempt state when the process never started.
 pub(super) async fn settle_reload_attempt(
     session: &mut aster_acme_cli_storage::issuance::DeploymentSession,
-    previous: &DeploymentBinding,
     attempt: u8,
     result: reload::ReloadResult,
-    events: &mut Vec<DeploymentEvent>,
+    events: &mut Vec<DeploymentLogEvent>,
     progress: Option<&Progress>,
     execution: &ExecutionContext,
 ) -> CliResult<bool> {
-    if !result.started && (previous.phase.reload_uncertain() || execution.check().is_err()) {
-        session.restore_checkpoint(previous).await?;
-        return Err(
-            "reload was not started; previous execution state retained; no process was terminated"
-                .into(),
-        );
+    if !result.started {
+        if execution.check().is_err() {
+            session.apply(DeploymentEvent::NotStarted).await?;
+            return Err(
+                "reload was not started; previous execution state retained; no process was terminated"
+                    .into(),
+            );
+        }
+        if result.timed_out {
+            return Err(reload_interrupted(session, attempt, execution).await?);
+        }
+        let detail = result
+            .status
+            .as_ref()
+            .err()
+            .map_or_else(String::new, ToString::to_string);
+        let checkpoint = session
+            .apply(DeploymentEvent::ReloadSpawnFailed {
+                error: format!("reload command could not start: {detail}"),
+            })
+            .await?
+            .clone();
+        if checkpoint.phase.reload_uncertain() {
+            return Err(
+                "reload was not started; previous execution state retained; no process was terminated"
+                    .into(),
+            );
+        }
+        return Ok(false);
     }
     if result.timed_out {
         return Err(reload_interrupted(session, attempt, execution).await?);
@@ -128,16 +142,14 @@ pub(super) async fn settle_reload_attempt(
 pub(super) async fn finish_reload_attempt(
     session: &mut aster_acme_cli_storage::issuance::DeploymentSession,
     binding: &DeploymentBinding,
-    attempt: u8,
+    _attempt: u8,
     result: reload::ReloadResult,
-    events: &mut Vec<DeploymentEvent>,
+    events: &mut Vec<DeploymentLogEvent>,
     progress: Option<&Progress>,
 ) -> CliResult<bool> {
     match result.status {
         Ok(status) if status.success() => {
-            session
-                .save_state(DeploymentPhase::Deployed, attempt, None)
-                .await?;
+            session.apply(DeploymentEvent::ReloadSucceeded).await?;
             record_event(
                 events,
                 MessageKind::Success,
@@ -148,11 +160,9 @@ pub(super) async fn finish_reload_attempt(
         }
         Ok(status) => {
             session
-                .save_state(
-                    DeploymentPhase::ReloadFailed,
-                    attempt,
-                    Some(format!("reload command exited unsuccessfully: {status}")),
-                )
+                .apply(DeploymentEvent::ReloadFailed {
+                    error: format!("reload command exited unsuccessfully: {status}"),
+                })
                 .await?;
             Ok(false)
         }
@@ -161,21 +171,17 @@ pub(super) async fn finish_reload_attempt(
                 "reload started but its result could not be observed: {error}; inspect the service before an explicit retry"
             );
             session
-                .save_state(
-                    DeploymentPhase::ReloadUncertain,
-                    attempt,
-                    Some(detail.clone()),
-                )
+                .apply(DeploymentEvent::ReloadUnobservable {
+                    error: detail.clone(),
+                })
                 .await?;
             Err(detail.into())
         }
         Err(error) => {
             session
-                .save_state(
-                    DeploymentPhase::ReloadFailed,
-                    attempt,
-                    Some(format!("reload command could not start: {error}")),
-                )
+                .apply(DeploymentEvent::ReloadSpawnFailed {
+                    error: format!("reload command could not start: {error}"),
+                })
                 .await?;
             Ok(false)
         }
@@ -186,7 +192,7 @@ pub(super) async fn finish_reload_attempt(
 // durable and require an explicit retry instead of replaying it automatically.
 pub(super) async fn reload_interrupted(
     session: &mut aster_acme_cli_storage::issuance::DeploymentSession,
-    attempt: u8,
+    _attempt: u8,
     execution: &ExecutionContext,
 ) -> CliResult<Box<dyn std::error::Error>> {
     let overall_deadline = !execution.cancellation.is_cancelled()
@@ -197,11 +203,9 @@ pub(super) async fn reload_interrupted(
         "reload timed out or was cancelled; process tree was terminated; inspect the service before retry"
     };
     session
-        .save_state(
-            DeploymentPhase::ReloadUncertain,
-            attempt,
-            Some(detail.into()),
-        )
+        .apply(DeploymentEvent::ReloadUnobservable {
+            error: detail.into(),
+        })
         .await?;
     Ok(if overall_deadline {
         "overall operation deadline expired during reload; inspect the service, then use cert deploy run CERT_NAME -n DEPLOY_NAME"
