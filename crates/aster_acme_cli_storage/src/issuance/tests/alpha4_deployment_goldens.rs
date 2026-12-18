@@ -11,6 +11,20 @@ const GOLDENS: [&str; 4] = [
     "pending_generation.cert.toml",
 ];
 
+fn normalize_lf(bytes: &[u8]) -> Vec<u8> {
+    let mut normalized = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+            index += 1;
+            continue;
+        }
+        normalized.push(bytes[index]);
+        index += 1;
+    }
+    normalized
+}
+
 fn fixture(name: &str) -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
     let slot = temp.path().join("certs/example.com");
@@ -27,8 +41,11 @@ fn fixture(name: &str) -> (tempfile::TempDir, PathBuf) {
         }
         _ => include_bytes!("fixtures/alpha4_deployment_checkpoints/pending_generation.cert.toml"),
     };
+    // Checkout on Windows can rewrite fixtures with CRLF; the golden format is
+    // LF, so normalize before writing and comparing the rewrite.
+    let bytes = normalize_lf(bytes);
     let dir = crate::state_file::StateDirectory::open(&slot).unwrap();
-    dir.atomic_write("cert.toml", bytes).unwrap();
+    dir.atomic_write("cert.toml", &bytes).unwrap();
     (temp, slot)
 }
 
@@ -77,9 +94,14 @@ fn alpha4_phase_without_generation_is_refused_naming_file_and_field() {
 
 #[test]
 fn alpha4_validation_and_phase_generation_limits_are_enforced_at_their_boundaries() {
-    let (_temp, slot) = fixture("deployed.cert.toml");
+    let (temp, slot) = fixture("deployed.cert.toml");
     let config = selection(&slot).unwrap();
-    let binding = config.cert.deployments[0].clone();
+    let mut binding = config.cert.deployments[0].clone();
+    // The fixture was written on Unix with a Unix absolute target path; validate
+    // against a host-absolute path here without changing the fixture bytes.
+    binding.target = crate::issuance::DeploymentTarget::Directory {
+        path: temp.path().join("deployment"),
+    };
     let validate = |value: &crate::issuance::DeploymentBinding| {
         crate::issuance::deployment::tests::validate(value)
     };
