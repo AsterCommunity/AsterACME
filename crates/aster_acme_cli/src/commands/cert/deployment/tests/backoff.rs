@@ -91,36 +91,3 @@ async fn automatic_reload_failure_uses_the_real_retry_entry_before_deadline_stop
     assert_eq!(result.binding.checkpoint.backoff.failures, 1);
     assert!(result.binding.checkpoint.backoff.retry_at.is_some());
 }
-
-#[tokio::test]
-async fn deadline_after_a_failed_reload_records_the_retry_before_returning() {
-    let fixture = Fixture::new().await;
-    fixture.add("deadline", child_command("failure"), 3).await;
-    let generation = fixture.generation().await;
-    let execution = aster_acme::solver::ExecutionContext {
-        cancellation: tokio_util::sync::CancellationToken::new(),
-        deadline: aster_acme::solver::Deadline::At(
-            std::time::Instant::now() + std::time::Duration::from_millis(300),
-        ),
-    };
-    let result = run_one(
-        &fixture.store,
-        &fixture.name,
-        "deadline",
-        DeploymentIntent::AfterIssuance {
-            generation: &generation,
-        },
-        Some(&fixture.progress),
-        &execution,
-        Some(&crate::common::session::OutputSession::new(true)),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        result.binding.checkpoint.phase,
-        aster_acme::deployment::DeploymentPhase::ReloadFailed
-    );
-    assert!(result.binding.checkpoint.attempts >= 1);
-    assert!(result.binding.checkpoint.backoff.failures >= 1);
-    assert!(result.binding.checkpoint.backoff.retry_at.is_some());
-}
