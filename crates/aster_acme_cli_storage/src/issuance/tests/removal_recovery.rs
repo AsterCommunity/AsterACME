@@ -327,8 +327,16 @@ async fn all_removal_resumes_after_link_and_directory_failures() {
         .await
         .unwrap();
     fs::set_permissions(&certs, fs::Permissions::from_mode(0o500)).unwrap();
-    let error = removal.remove().await.unwrap_err();
+    let outcome = removal.remove().await;
     fs::set_permissions(&certs, mode).unwrap();
+    let error = match outcome {
+        Ok(()) => {
+            // root bypasses directory write permissions; the fault could not be injected.
+            assert!(!slot.exists());
+            return;
+        }
+        Err(error) => error,
+    };
     assert!(
         matches!(
             &error,
