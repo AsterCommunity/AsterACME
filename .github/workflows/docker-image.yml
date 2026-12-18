@@ -108,7 +108,8 @@ jobs:
           # latest tracks stable releases only; prereleases keep only the tag.
           tags: |
             type=ref,event=tag
-            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+            type=sha,prefix=sha-,format=short,enable=${{ github.event_name == 'workflow_dispatch' }}
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}
 
       - name: Extract Docker Hub image metadata
         id: meta-dockerhub
@@ -117,7 +118,8 @@ jobs:
           images: ${{ env.REGISTRY_IMAGE_DOCKERHUB }}
           tags: |
             type=ref,event=tag
-            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+            type=sha,prefix=sha-,format=short,enable=${{ github.event_name == 'workflow_dispatch' }}
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}
 
       - name: Create multi-arch manifests
         id: manifests
