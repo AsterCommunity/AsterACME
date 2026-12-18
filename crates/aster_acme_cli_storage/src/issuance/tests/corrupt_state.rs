@@ -265,7 +265,7 @@ async fn an_unfinished_in_use_generation_is_not_treated_as_issued() {
         (
             StoreFile::Journal,
             shown(&fixture, &journal),
-            "in_use names a generation outside publication"
+            "catalog selects an incomplete certificate generation"
         )
     );
 }

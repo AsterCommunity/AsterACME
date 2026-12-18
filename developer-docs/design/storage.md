@@ -8,6 +8,8 @@
 
 state_file 集中必要平台差异。Unix 复用 Forge 的目录描述符 IO 并保留 owner、单链接和 0700/0600 检查；Windows 使用标准库读写/替换及最小 winapi-util 句柄信息查询，拒绝 reparse point/托管文件硬链接，不管理 ACL。Windows 原子文件替换前同步文件；目录仅验证可访问，不把缺少目录 flush 的实现冒充 Unix 的目录持久化保证。普通 IO 和锁不要求依赖 AsterFs。平台检查 future API 真正交付后再替换临时适配。
 
+世代晋升与恢复由 `issuance::promotion` 的显式状态机（`Promotion`、`PromotionEvent`、`PromotionEffect`、`next()`）承担：`observe()` 只读采集 catalog 选中世代、视图与 journal phase，`classify()` 映射到状态或拒绝行，`reconcile()` 在每个证书租约获取时执行视图还原/副本清理/校验并补写已提交代的 `Completed` journal（校验失败为不阻断租约的 `Unverified`）。`complete()` 按同一转换表执行 W1 写产物→W2 写 Downloading journal→W3 发布视图→W4 提交 catalog→W5 清理 previous 副本→W6 写 Completed journal；W4 返回错误时按磁盘上的实际 catalog 还原视图后返回原错误。视图机制仍归 `issuance/publication`（`publish`/`restore`/`remove_previous`/`target`/`matches`），不再各自判断恢复分支。
+
 Windows in_use 是完整副本目录，含 fullchain.pem/cert.pem/ca.pem/private-key.pem 与 .generation 所有权标记；Unix 保持相对符号链接。先在同级 .in_use-<operation> 准备全部文件，再把旧目录保留到 .in_use.previous，最后把完整新目录改名为 in_use。catalog 提交前保留旧副本；持证书锁重启后按已保存选择回滚或清理。它有两次 rename 间的可见空隙，属于可恢复切换，不保证外部读取者跨平台无间隙或原子交换。私有stage直接写确定名称并同步，部分marker仅接受当前generation前缀，部分产物可在重启时重建；不产生随机atomic_write临时文件。未知用户内容不删除，失败不逐个覆写正在使用的四个文件。
 
 本地托管名称使用跨平台纯校验，拒绝路径转义、Windows 设备名和尾点；DNS 通配符仍在 identifiers 中，自动托管名使用 wildcard- 前缀，不能把 * 放进 Windows 路径。平台原生 CI 矩阵覆盖 Linux/macOS/Windows；交叉编译只证明构建与类型，运行结果需另行确认。

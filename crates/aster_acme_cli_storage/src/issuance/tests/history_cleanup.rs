@@ -597,23 +597,34 @@ async fn temporary_files_of_an_interrupted_write_are_deleted_with_their_version(
 }
 
 #[tokio::test]
-async fn a_promotion_interrupted_before_its_last_write_is_current_and_stays_resumable() {
+async fn a_promotion_interrupted_before_its_last_write_is_completed_by_the_next_lease() {
     let fixture = fixture().await;
     let mut versions = issued(&fixture, 3).await;
     versions[2].phase = IssuancePhase::Downloading;
     rewrite(&fixture, &versions[2]);
+    // Every command taking the certificate lease finishes the committed journal
+    // before it decides anything, so the finished generation no longer protects
+    // the version it replaced.
     let removal = cleanup(&fixture, 1).await;
-    assert_eq!(ids(removal.records()), [&versions[0].operation_id]);
-    // Still unfinished, so it protects the version it replaced.
-    assert_eq!(removal.retained()[0].operation_id, versions[1].operation_id);
+    let mut removed = ids(removal.records());
+    removed.sort_unstable();
+    let mut expected = vec![
+        versions[0].operation_id.as_str(),
+        versions[1].operation_id.as_str(),
+    ];
+    expected.sort_unstable();
+    assert_eq!(removed, expected);
+    assert_eq!(removal.retained(), []);
     removal.remove().await.unwrap();
     let journal = fixture
         .store
         .slot(&versions[2].name)
         .join(versions[2].generation_name())
         .join("operation.toml");
-    // Resuming it deploys it and cleans up its validation records.
-    assert!(read_journal(&journal).unwrap().unfinished());
+    assert_eq!(
+        read_journal(&journal).unwrap().phase,
+        IssuancePhase::Completed
+    );
 }
 
 #[cfg(unix)]

@@ -117,3 +117,33 @@ fn alpha4_validation_and_phase_generation_limits_are_enforced_at_their_boundarie
         assert_eq!(count > 0, valid);
     }
 }
+
+#[test]
+fn remaining_backoff_boundaries_are_covered() {
+    use aster_acme_core::retry::{Backoff, RetryOverflow};
+    let now = time::OffsetDateTime::UNIX_EPOCH + time::Duration::nanoseconds(7);
+    let early = Backoff {
+        failures: 2,
+        retry_at: Some(now - time::Duration::nanoseconds(1)),
+    };
+    assert!(early.ready(now));
+    let exact = Backoff {
+        failures: 2,
+        retry_at: Some(now),
+    };
+    assert!(exact.ready(now));
+    let late = Backoff {
+        failures: 2,
+        retry_at: Some(now + time::Duration::nanoseconds(1)),
+    };
+    assert!(!late.ready(now));
+    let max = time::PrimitiveDateTime::MAX.assume_utc();
+    assert_eq!(exact.after_failure(max), Err(RetryOverflow));
+    let bound = Backoff {
+        failures: u32::MAX,
+        retry_at: None,
+    }
+    .after_failure(now)
+    .unwrap();
+    assert_eq!(bound.failures, u32::MAX);
+}

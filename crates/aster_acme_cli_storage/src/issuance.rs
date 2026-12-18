@@ -28,6 +28,7 @@ use std::{
 
 mod deployment;
 mod generation;
+pub mod promotion;
 mod publication;
 mod query;
 mod retry;
@@ -126,9 +127,7 @@ impl CliIssueStore {
         let slot = self.slot(name);
         tokio::task::spawn_blocking(move || {
             removal::ensure_idle(&slot)?;
-            if slot.join("cert.toml").is_file() {
-                publication::recover_selection(&slot)?;
-            }
+            promotion::reconcile(&slot)?;
             Ok::<_, IssueError>(())
         })
         .await
@@ -849,13 +848,7 @@ impl CliIssueStore {
         let operation_id = operation_id.to_owned();
         let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
-            if matches!(mode, OpenMode::Execution) {
-                // A crash after changing the visible view but before committing
-                // cert.toml must restore the last catalog-selected generation
-                // before any operation can rewrite artifacts.
-                publication::recover_selection(&slot)?;
-            }
-            let mut record = query::read(
+            let record = query::read(
                 slot.parent().ok_or_else(|| {
                     io_error(
                         crate::issuance::data_dir(&slot),
@@ -898,14 +891,14 @@ impl CliIssueStore {
             }
             if matches!(mode, OpenMode::Execution) {
                 check_material(&generation, &record)?;
-                if matches!(record.phase, IssuancePhase::Downloading) {
-                    session::recover_committed_download(&slot, &generation, &mut record)?;
+                let selected =
+                    selection(&slot)?.cert.in_use.as_deref() == Some(record.operation_id.as_str());
+                if selected && matches!(record.phase, IssuancePhase::Downloading) {
+                    promotion::require_completed(&slot, &record.generation_name())?;
                 }
-            }
-            if matches!(mode, OpenMode::Execution)
-                && matches!(record.phase, IssuancePhase::Completed)
-            {
-                session::validate_generation_artifacts(&generation, &record)?;
+                if matches!(record.phase, IssuancePhase::Completed) {
+                    promotion::validate_generation_artifacts(&generation, &record)?;
+                }
             }
             Ok(Session::new(slot, generation, lease, record))
         })
