@@ -39,7 +39,7 @@ impl Publication {
         self.remove_empty_copy(&active)?;
         self.remove_empty_copy(&slot.join(PREVIOUS))?;
         if let Some(target) = self.target(&active)? {
-            validate_generation(slot, &target, record)?;
+            validate_generation(slot, &target, &record.name)?;
         }
         let stage = slot.join(format!(".in_use-{}", record.operation_id));
         self.remove_empty_copy(&stage)?;
@@ -238,9 +238,13 @@ fn write_stage(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
-fn validate_generation(slot: &Path, target: &str, record: &IssueRecord) -> Result<(), IssueError> {
-    let previous = read_journal(&slot.join(target).join("operation.toml"))?;
-    if previous.name != record.name || previous.generation_name() != target {
+pub(super) fn validate_generation(
+    slot: &Path,
+    target: &str,
+    name: &aster_acme::issuance::CertificateName,
+) -> Result<IssueRecord, IssueError> {
+    let record = read_journal(&slot.join(target).join("operation.toml"))?;
+    if record.name != *name || record.generation_name() != target {
         return Err(corrupt(
             data_dir(slot),
             slot.join(target),
@@ -248,7 +252,7 @@ fn validate_generation(slot: &Path, target: &str, record: &IssueRecord) -> Resul
             "the view does not match its generation",
         ));
     }
-    Ok(())
+    Ok(record)
 }
 
 impl Publication {
@@ -292,6 +296,7 @@ impl Publication {
                         "the staged repair does not match the selection",
                     ));
                 }
+                validate_entries(&stage)?;
                 fs::rename(&stage, &active).map_err(|_| {
                     io_error(
                         data,
@@ -495,7 +500,7 @@ impl Publication {
     }
 }
 
-fn validate_entries(path: &Path) -> Result<(), IssueError> {
+pub(super) fn validate_entries(path: &Path) -> Result<(), IssueError> {
     for entry in fs::read_dir(path).map_err(|_| {
         io_error(
             entry_data_dir(path),
@@ -595,48 +600,15 @@ impl Publication {
     // Only an empty, real reserved directory is safe without a generation marker.
     // Nonempty unmarked paths remain an error and are never recursively deleted.
     fn remove_empty_copy(&self, path: &Path) -> Result<(), IssueError> {
-        if self.kind != ViewKind::Copy {
-            return Ok(());
-        }
-        match fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
-                crate::state_file::ensure_directory(path).map_err(file_error(
-                    entry_data_dir(path),
-                    &path,
-                    StoreFile::View,
-                ))?;
-                if fs::read_dir(path)
-                    .map_err(|_| {
-                        io_error(
-                            entry_data_dir(path),
-                            path,
-                            StoreFile::View,
-                            "cannot inspect an incomplete copy",
-                        )
-                    })?
-                    .next()
-                    .is_none()
-                {
-                    fs::remove_dir(path).map_err(|_| {
-                        io_error(
-                            entry_data_dir(path),
-                            path,
-                            StoreFile::View,
-                            "cannot remove an empty incomplete copy",
-                        )
-                    })?;
-                }
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => {
-                return Err(io_error(
+        if self.empty_copy(path)? {
+            fs::remove_dir(path).map_err(|_| {
+                io_error(
                     entry_data_dir(path),
                     path,
                     StoreFile::View,
-                    "cannot inspect an incomplete copy",
-                ));
-            }
+                    "cannot remove an empty incomplete copy",
+                )
+            })?;
         }
         Ok(())
     }

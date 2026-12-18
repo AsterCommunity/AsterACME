@@ -98,6 +98,61 @@ async fn incomplete_selection_never_rebuilds_a_missing_view() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn unselected_links_are_removed_only_for_valid_interrupted_promotions() {
+    let f = fixture().await;
+    let completed = completed_generation(&f).await;
+    let slot = f.store.slot(&completed.name);
+    let active = slot.join("in_use");
+    let mut config = selection(&slot).unwrap();
+    config.cert.in_use = None;
+    write_selection(&slot, &config).unwrap();
+    fs::remove_file(&active).unwrap();
+    std::os::unix::fs::symlink("notes", &active).unwrap();
+    for has_catalog in [true, false] {
+        if !has_catalog {
+            fs::remove_file(slot.join("cert.toml")).unwrap();
+        }
+        assert!(matches!(
+            promotion::reconcile(&slot, &publication::NATIVE).unwrap(),
+            promotion::Reconciled::Unverified { .. }
+        ));
+        assert_eq!(fs::read_link(&active).unwrap(), Path::new("notes"));
+        assert!(f.store.lease(&completed.name).await.is_ok());
+    }
+    write_selection(&slot, &config).unwrap();
+    fs::remove_file(&active).unwrap();
+    std::os::unix::fs::symlink(completed.generation_name(), &active).unwrap();
+    assert!(matches!(
+        promotion::reconcile(&slot, &publication::NATIVE).unwrap(),
+        promotion::Reconciled::Unverified { .. }
+    ));
+    let mut pending = completed;
+    pending.phase = IssuancePhase::Downloading;
+    write_journal(
+        &slot.join(pending.generation_name()).join("operation.toml"),
+        &pending,
+    )
+    .unwrap();
+    assert!(matches!(
+        promotion::reconcile(&slot, &publication::NATIVE).unwrap(),
+        promotion::Reconciled::Settled
+    ));
+    assert!(!active.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn renewal_preview_matches_the_generation_observed_with_its_link_view() {
+    let f = fixture().await;
+    let first = completed_generation(&f).await;
+    let second = completed_generation(&f).await;
+    let slot = f.store.slot(&first.name);
+    assert!(!promotion::view_matches_after_reconcile(&slot, &first, &publication::NATIVE).unwrap());
+    assert!(promotion::view_matches_after_reconcile(&slot, &second, &publication::NATIVE).unwrap());
+}
+
 #[tokio::test]
 async fn corrupt_source_keeps_previous_copy_and_the_downloading_journal() {
     let f = fixture().await;
@@ -134,6 +189,42 @@ async fn corrupt_source_keeps_previous_copy_and_the_downloading_journal() {
 }
 
 #[tokio::test]
+async fn failed_catalog_commit_preserves_the_current_view_if_rollback_cannot_be_verified() {
+    let f = fixture().await;
+    let first = completed_generation(&f).await;
+    let second = completed_generation(&f).await;
+    let slot = f.store.slot(&first.name);
+    let current = slot.join("in_use");
+    let mut config = selection(&slot).unwrap();
+    config.cert.in_use = Some(first.operation_id.clone());
+    write_selection(&slot, &config).unwrap();
+    let visible = &publication::NATIVE;
+    if visible.kind == ViewKind::Copy {
+        visible.remove(&current).unwrap();
+        visible.publish(&slot, &first).unwrap();
+        visible.publish(&slot, &second).unwrap();
+    }
+    let generation = slot.join(first.generation_name());
+    let corrupt_artifact = if visible.kind == ViewKind::Copy {
+        slot.join(".in_use.previous/cert.pem")
+    } else {
+        generation.join("cert.pem")
+    };
+    atomic_write(&corrupt_artifact, b"corrupt").unwrap();
+    let mut record = first.clone();
+    let mut run = promotion::PromotionRun::new(&slot, &generation, &mut record, b"", b"");
+    assert!(matches!(
+        run.apply_effect(promotion::PromotionEffect::RestoreView),
+        Err(IssueError::Store(CertStoreError::Corrupt {
+            path,
+            ..
+        })) if path.ends_with("cert.pem") || path.ends_with(".in_use.previous")
+    ));
+    assert!(visible.matches(&slot, &second, &current).unwrap());
+    assert_eq!(fs::read(corrupt_artifact).unwrap(), b"corrupt");
+}
+
+#[tokio::test]
 async fn staged_copy_repair_finishes_after_the_old_active_was_moved_away() {
     let f = fixture().await;
     let first = completed_generation(&f).await;
@@ -162,6 +253,17 @@ async fn staged_copy_repair_finishes_after_the_old_active_was_moved_away() {
         .unwrap();
     }
     fs::rename(slot.join("in_use"), slot.join(".in_use.previous")).unwrap();
+    let extra = stage.join("user.txt");
+    fs::write(&extra, b"keep").unwrap();
+    assert!(promotion::view_matches_after_reconcile(&slot, &second, &visible).is_err());
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Unverified { .. }
+    ));
+    assert_eq!(fs::read(&extra).unwrap(), b"keep");
+    assert!(slot.join(".in_use.previous").is_dir());
+    assert!(!slot.join("in_use").exists());
+    fs::remove_file(extra).unwrap();
     assert!(promotion::view_matches_after_reconcile(&slot, &second, &visible).unwrap());
     assert!(matches!(
         promotion::reconcile(&slot, &visible).unwrap(),
@@ -174,6 +276,43 @@ async fn staged_copy_repair_finishes_after_the_old_active_was_moved_away() {
     );
     assert!(!slot.join(".in_use.previous").exists());
     assert!(!stage.exists());
+}
+
+#[tokio::test]
+async fn copy_preview_requires_the_journal_for_the_view_it_would_replace() {
+    let f = fixture().await;
+    let previous = completed_generation(&f).await;
+    let current = completed_generation(&f).await;
+    let slot = f.store.slot(&current.name);
+    let visible = Publication {
+        kind: ViewKind::Copy,
+    };
+    publication::NATIVE.remove(&slot.join("in_use")).unwrap();
+    visible.publish(&slot, &previous).unwrap();
+    let journal = slot.join(previous.generation_name()).join("operation.toml");
+    fs::remove_file(&journal).unwrap();
+    assert!(promotion::view_matches_after_reconcile(&slot, &current, &visible).is_err());
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Unverified { .. }
+    ));
+    assert!(
+        visible
+            .matches(&slot, &previous, &slot.join("in_use"))
+            .unwrap()
+    );
+    write_journal(&journal, &previous).unwrap();
+    assert!(promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Settled
+    ));
+    assert!(
+        visible
+            .matches(&slot, &current, &slot.join("in_use"))
+            .unwrap()
+    );
+    assert!(promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
 }
 
 #[tokio::test]

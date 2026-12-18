@@ -128,12 +128,10 @@ fn released_downloading_journals_and_previous_copy_views_reconcile_at_both_commi
                 config.cert.in_use = Some(previous.operation_id.clone());
                 write_selection(&slot, &config).unwrap();
             }
+            let reconciled = promotion::reconcile(&slot, &visible).unwrap();
             assert!(
-                matches!(
-                    promotion::reconcile(&slot, &visible).unwrap(),
-                    promotion::Reconciled::Settled
-                ),
-                "{kind:?} {committed}"
+                matches!(reconciled, promotion::Reconciled::Settled),
+                "{kind:?} committed={committed}: {reconciled:?}"
             );
             let selected = if committed { &current } else { &previous };
             assert!(
@@ -155,4 +153,30 @@ fn released_downloading_journals_and_previous_copy_views_reconcile_at_both_commi
             assert_eq!(journal.key_algorithm, current.key_algorithm);
         }
     }
+}
+
+#[test]
+fn released_private_key_accepts_both_line_endings_and_rejects_changed_content() {
+    let (_temp, slot, _, current) = fixture();
+    let generation = slot.join(current.generation_name());
+    let path = generation.join("private-key.pem");
+    let saved = String::from_utf8(lf(&fs::read(&path).unwrap())).unwrap();
+    for newline in ["\n", "\r\n"] {
+        let pem = saved.replace('\n', newline);
+        atomic_write(&path, pem.as_bytes()).unwrap();
+        promotion::validate_generation_artifacts(&generation, &current).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), pem.as_bytes());
+    }
+    let changed = saved.replacen("PRIVATE KEY", "PUBLIC KEY", 1);
+    atomic_write(&path, changed.as_bytes()).unwrap();
+    assert!(matches!(
+        promotion::validate_generation_artifacts(&generation, &current),
+        Err(aster_acme::issuance::IssueError::Store(
+            aster_acme::storage::issuance::CertStoreError::Corrupt {
+                file: aster_acme::storage::issuance::StoreFile::Artifacts,
+                path,
+                ..
+            }
+        )) if path.ends_with("private-key.pem")
+    ));
 }

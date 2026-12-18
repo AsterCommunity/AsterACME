@@ -917,8 +917,7 @@ impl CliIssueStore {
                         &record.generation_name(),
                         &publication::NATIVE,
                     )?;
-                }
-                if matches!(record.phase, IssuancePhase::Completed) {
+                } else if matches!(record.phase, IssuancePhase::Completed) {
                     promotion::validate_generation_artifacts(&generation, &record)?;
                 }
             }

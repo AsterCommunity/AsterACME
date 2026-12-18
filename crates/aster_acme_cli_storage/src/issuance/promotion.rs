@@ -11,6 +11,7 @@ use crate::issuance::{
     write_journal, write_selection,
 };
 use crate::state_file::ViewKind;
+use aster_acme::issuance::CertificateName;
 use aster_acme::issuance::{ChainSelection, chain::chain_identity};
 use aster_acme::storage::issuance::StoreFile;
 use aster_acme::storage::query::IssueQuery;
@@ -414,9 +415,7 @@ pub(super) fn reconcile(
         }
         // Validate the source and the actual copy we would retain BEFORE
         // restoring a view or removing a backup. Unverified is read-only.
-        if observation.catalog.is_some()
-            && let Err(cause) = verify_recovery(slot, &observation, visible)
-        {
+        if let Err(cause) = verify_recovery(slot, &observation, visible) {
             return Ok(Reconciled::Unverified { cause });
         }
         visible.clean_empty_views(slot)?;
@@ -479,13 +478,21 @@ pub(super) fn verify_committed(
     let config = selection(slot)?;
     let path = slot.join(generation);
     let committed = read_journal(&path.join("operation.toml"))?;
-    if config.cert.identity() != committed.definition_identity()
+    if config.cert.name != committed.name
+        || config.cert.identity() != committed.definition_identity()
         || config.cert.in_use.as_deref() != Some(committed.operation_id.as_str())
         || committed.generation_name() != generation
     {
         return Err(committed_mismatch(&path));
     }
     validate_generation_artifacts(&path, &committed)?;
+    if let ViewObservation::Link {
+        target: Some(target),
+    } = observe(slot, visible)?.view
+        && target != generation
+    {
+        publication::validate_generation(slot, &target, &committed.name)?;
+    }
     if !visible.matches(slot, &committed, &slot.join("in_use"))? {
         return Err(corrupt(
             data_dir(slot),
@@ -503,6 +510,32 @@ fn verify_recovery(
     visible: &publication::Publication,
 ) -> Result<(), IssueError> {
     let Some(selected) = &observation.catalog else {
+        if let ViewObservation::Link {
+            target: Some(target),
+        } = &observation.view
+        {
+            let name =
+                CertificateName::new(slot.file_name().and_then(|name| name.to_str()).ok_or_else(
+                    || {
+                        corrupt(
+                            data_dir(slot),
+                            slot,
+                            StoreFile::Catalog,
+                            "a certificate directory name is invalid",
+                        )
+                    },
+                )?)?;
+            let record = publication::validate_generation(slot, target, &name)?;
+            if record.phase != IssuancePhase::Downloading {
+                return Err(corrupt(
+                    data_dir(slot),
+                    slot.join("in_use"),
+                    StoreFile::View,
+                    "the unselected link does not name an interrupted promotion",
+                ));
+            }
+            validate_generation_artifacts(&slot.join(target), &record)?;
+        }
         return Ok(());
     };
     let config = selection(slot)?;
@@ -515,30 +548,54 @@ fn verify_recovery(
         return Err(committed_mismatch(&path));
     }
     validate_generation_artifacts(&path, &record)?;
-    if let ViewObservation::Copy {
-        active,
-        previous,
-        staged,
-    } = &observation.view
-    {
-        let candidate = if active.as_deref() == Some(selected.generation.as_str()) {
-            Some(slot.join("in_use"))
-        } else if previous.as_deref() == Some(selected.generation.as_str()) {
-            Some(slot.join(".in_use.previous"))
-        } else if staged.as_deref() == Some(selected.generation.as_str()) {
-            Some(slot.join(format!(".in_use-{}", record.operation_id)))
-        } else {
-            None
-        };
-        if let Some(candidate) = candidate
-            && !visible.matches(slot, &record, &candidate)?
-        {
-            return Err(corrupt(
-                data_dir(slot),
-                candidate,
-                StoreFile::View,
-                "the in_use view does not match its generation",
-            ));
+    match &observation.view {
+        ViewObservation::Link { target } => {
+            if let Some(target) = target
+                && target != &selected.generation
+            {
+                publication::validate_generation(slot, target, &record.name)?;
+            }
+        }
+        ViewObservation::Copy {
+            active,
+            previous,
+            staged,
+        } => {
+            let generation = Some(selected.generation.as_str());
+            let active_view = slot.join("in_use");
+            let previous_view = slot.join(".in_use.previous");
+            if let Some(target) = active
+                && Some(target.as_str()) != generation
+            {
+                if previous.is_none() {
+                    publication::validate_generation(slot, target, &record.name)?;
+                }
+                publication::validate_entries(&active_view)?;
+            }
+            if previous.is_some() {
+                publication::validate_entries(&previous_view)?;
+            }
+            let candidate = if active.as_deref() == generation {
+                Some(active_view)
+            } else if previous.as_deref() == generation {
+                Some(previous_view)
+            } else if staged.as_deref() == generation {
+                let stage = slot.join(format!(".in_use-{}", record.operation_id));
+                publication::validate_entries(&stage)?;
+                Some(stage)
+            } else {
+                None
+            };
+            if let Some(candidate) = candidate
+                && !visible.matches(slot, &record, &candidate)?
+            {
+                return Err(corrupt(
+                    data_dir(slot),
+                    candidate,
+                    StoreFile::View,
+                    "the in_use view does not match its generation",
+                ));
+            }
         }
     }
     Ok(())
@@ -554,6 +611,13 @@ pub(super) fn view_matches_after_reconcile(
     visible: &publication::Publication,
 ) -> Result<bool, IssueError> {
     let observation = observe(slot, visible)?;
+    if observation
+        .catalog
+        .as_ref()
+        .is_none_or(|selected| selected.generation != record.generation_name())
+    {
+        return Ok(false);
+    }
     match classify(&observation) {
         Ok((_, Promotion::ViewPublished | Promotion::CatalogCommitted)) => {
             verify_recovery(slot, &observation, visible).map(|()| true)
@@ -675,7 +739,14 @@ pub(super) fn validate_generation_artifacts(
                 StoreFile::Artifacts,
             ))?,
         );
-        if actual.as_slice() != expected {
+        // rcgen uses the host's line ending for PKCS#8 PEM. The fixed DER
+        // also authenticates the same key when the store came from another OS.
+        let matches = if name == "private-key.pem" {
+            pem_bytes(&actual).eq(pem_bytes(expected))
+        } else {
+            actual.as_slice() == expected
+        };
+        if !matches {
             return Err(corrupt(
                 entry_data_dir(generation),
                 generation.join(name),
@@ -685,6 +756,16 @@ pub(super) fn validate_generation_artifacts(
         }
     }
     Ok(())
+}
+
+fn pem_bytes(bytes: &[u8]) -> impl Iterator<Item = u8> + '_ {
+    bytes
+        .iter()
+        .copied()
+        .enumerate()
+        .filter_map(|(index, byte)| {
+            (byte != b'\r' || bytes.get(index + 1) != Some(&b'\n')).then_some(byte)
+        })
 }
 
 /// Executes forward promotion effects for one generation and records their checkpoint.
@@ -731,6 +812,7 @@ impl<'a> PromotionRun<'a> {
             }
             PromotionEffect::RestoreView => {
                 let observation = observe(self.slot, &publication::NATIVE)?;
+                verify_recovery(self.slot, &observation, &publication::NATIVE)?;
                 let expected = observation
                     .catalog
                     .as_ref()

@@ -90,19 +90,31 @@ fn states() -> Vec<DeploymentMachine> {
             states.push(DeploymentMachine::Idle(value));
         }
     }
-    for phase in [DeploymentPhase::Reloading, DeploymentPhase::ReloadUncertain] {
+    for phase in [
+        DeploymentPhase::ReloadFailed,
+        DeploymentPhase::Reloading,
+        DeploymentPhase::ReloadUncertain,
+    ] {
         let mut before = checkpoint();
         before.phase = phase;
         before.generation = Some("other".into());
         before.backoff = Backoff::default();
         before.pending_generation = Some("queued".into());
-        let mut publishing = before.clone();
-        publishing.phase = DeploymentPhase::Publishing;
-        states.push(DeploymentMachine::Publishing {
-            generation: "next".into(),
-            before,
-            checkpoint: publishing,
-        });
+        let (publishing, effect) = next(
+            DeploymentMachine::Idle(before.clone()),
+            DeploymentEvent::PublishStarted {
+                generation: "next".into(),
+            },
+        )
+        .unwrap();
+        if phase.reload_uncertain() {
+            assert_eq!(publishing.persisted(), &before);
+            assert_eq!(effect, DeploymentEffect::Nothing);
+        } else {
+            assert_eq!(publishing.persisted().phase, DeploymentPhase::Publishing);
+            assert_eq!(effect, DeploymentEffect::Persist);
+        }
+        states.push(publishing);
     }
     for phase in phases() {
         let mut value = checkpoint();
@@ -143,6 +155,14 @@ fn every_state_event_pair_is_accepted_or_refused_without_mutation() {
             );
             match result {
                 Ok((next_state, effect)) => {
+                    if matches!(event, DeploymentEvent::PublishFailed { .. }) {
+                        let expected = if barrier(&before) {
+                            DeploymentEffect::Nothing
+                        } else {
+                            DeploymentEffect::Persist
+                        };
+                        assert_eq!(effect, expected, "{state:?} {event:?}");
+                    }
                     if effect == DeploymentEffect::Nothing {
                         assert_eq!(
                             next_state.persisted(),
@@ -246,6 +266,7 @@ fn invariants(before: &DeploymentMachine, after: &DeploymentMachine, event: &Dep
         DeploymentEvent::ReloadUnobservable { .. } => {
             assert_eq!(next.phase, DeploymentPhase::ReloadUncertain);
         }
+        DeploymentEvent::PublishFailed { .. } if barrier(before) => assert_eq!(next, old),
         DeploymentEvent::GaveUp { .. } | DeploymentEvent::PublishFailed { .. } => {
             assert!(!old.phase.reload_uncertain());
             assert_eq!(
