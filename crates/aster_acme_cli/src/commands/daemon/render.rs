@@ -206,6 +206,7 @@ pub(crate) fn status(outcome: &Outcome) -> &'static str {
         Outcome::Refresh(RefreshStatus::Unavailable) => "ARI unavailable",
         Outcome::Refresh(RefreshStatus::Skipped) => "no longer due",
         Outcome::Failed(_) => "failed",
+        Outcome::Unreadable { .. } => "unreadable",
         Outcome::Cancelled => "cancelled",
         Outcome::NotStarted => "not started",
     }
@@ -288,7 +289,7 @@ fn render_ari(report: &aster_acme::maintenance::Report, format: Format) -> CliRe
     ]];
     for entry in &report.entries {
         let error = match &entry.outcome {
-            Outcome::Failed(error) => diagnostic(error).0,
+            Outcome::Failed(error) | Outcome::Unreadable { error, .. } => diagnostic(error).0,
             _ => "—".into(),
         };
         rows.push([
@@ -301,11 +302,12 @@ fn render_ari(report: &aster_acme::maintenance::Report, format: Format) -> CliRe
     }
     let kind = if report.cancelled {
         MessageKind::Warning
-    } else if report
-        .entries
-        .iter()
-        .any(|entry| matches!(entry.outcome, Outcome::Failed(_)))
-    {
+    } else if report.entries.iter().any(|entry| {
+        matches!(
+            entry.outcome,
+            Outcome::Failed(_) | Outcome::Unreadable { .. }
+        )
+    }) {
         MessageKind::Error
     } else if report.entries.iter().any(|entry| {
         matches!(
@@ -327,7 +329,7 @@ fn render_ari(report: &aster_acme::maintenance::Report, format: Format) -> CliRe
         |row, column| match column {
             1 => match report.entries[row].outcome {
                 Outcome::Refresh(RefreshStatus::Refreshed) => Style::Green,
-                Outcome::Failed(_) => Style::Red,
+                Outcome::Failed(_) | Outcome::Unreadable { .. } => Style::Red,
                 Outcome::Refresh(RefreshStatus::RetryScheduled | RefreshStatus::Unavailable)
                 | Outcome::Cancelled
                 | Outcome::NotStarted => Style::Yellow,
@@ -406,7 +408,7 @@ fn report_output(
 #[derive(serde::Serialize)]
 struct AriEntryOutput<'a> {
     name: &'a str,
-    operation_id: &'a str,
+    operation_id: Option<&'a str>,
     status: &'static str,
     error: Option<AriErrorOutput>,
     renew_at: Option<String>,
@@ -425,12 +427,14 @@ fn ari_output(report: &aster_acme::maintenance::Report) -> CliResult<AriOutput<'
         .map(|entry| {
             Ok(AriEntryOutput {
                 name: entry.name.as_str(),
-                operation_id: &entry.operation_id,
+                operation_id: entry.operation_id.as_deref(),
                 status: status(&entry.outcome),
                 error: match &entry.outcome {
-                    Outcome::Failed(error) => Some(AriErrorOutput {
-                        message: error.to_string(),
-                    }),
+                    Outcome::Failed(error) | Outcome::Unreadable { error, .. } => {
+                        Some(AriErrorOutput {
+                            message: error.to_string(),
+                        })
+                    }
                     _ => None,
                 },
                 renew_at: entry.renew_at.map(rfc3339).transpose()?,

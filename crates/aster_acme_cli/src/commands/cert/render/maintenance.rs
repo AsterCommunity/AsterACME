@@ -66,7 +66,7 @@ pub(in crate::commands::cert::render) fn ari_log_events(
                     output::MessageKind::Info,
                     "ARI refresh no longer due".to_owned(),
                 ),
-                Outcome::Failed(error) => (
+                Outcome::Failed(error) | Outcome::Unreadable { error, .. } => (
                     output::MessageKind::Error,
                     crate::common::error::diagnostic(error).0,
                 ),

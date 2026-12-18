@@ -264,8 +264,10 @@ async fn removal_rejects_unsafe_managed_files_links_and_interrupted_markers_befo
             ),
             _ => matches!(
                 &error,
-                IssueError::Store(CertStoreError::RemovalIncomplete { path })
-                    if *path == shown(&fixture, slot.join(".removing"))
+                IssueError::Store(CertStoreError::RemovalIncomplete {
+                    path,
+                    marker: aster_acme::storage::issuance::RemovalMarker::Other,
+                }) if *path == shown(&fixture, slot.join(".removing"))
             ),
         };
         assert!(expected, "case {case}: {error:?}");
@@ -336,7 +338,7 @@ async fn removal_cleanup_failure_retains_marker_and_blocks_reusing_leftover_gene
     fs::create_dir(&key).unwrap();
     fs::write(key.join("user.txt"), "retain").unwrap();
     assert!(removal.remove().await.is_err());
-    assert!(slot.join(".removing").is_dir());
+    assert!(slot.join(".removing").is_file());
     assert_eq!(fs::read_to_string(key.join("user.txt")).unwrap(), "retain");
     assert!(
         fixture

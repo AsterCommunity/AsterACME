@@ -4,12 +4,12 @@
 //! their own.
 use crate::issuance::{
     CertificateConfig, CliIssueStore, IssueError, IssueRecord, corrupt, data_dir, generation,
-    generation_of, publication, query, read_generations, removal, selection, session, shown,
+    generation_of, publication, read_generations, removal, selection, session, shown,
 };
 use aster_acme::account::AccountRecord;
 use aster_acme::issuance::{CertificateName, Generation, Selection};
 use aster_acme::renewal::admission::{RenewalAdmission, RenewalRequest, evaluate};
-use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreFile};
+use aster_acme::storage::issuance::{CertStoreError, RemovalMarker, StaleState, StoreFile};
 use aster_acme_core::renewal::RenewalTiming;
 use aster_acme_core::workflow::IssuancePhase;
 use std::path::{Path, PathBuf};
@@ -41,8 +41,8 @@ pub struct RenewalSnapshot {
     /// Whether the visible `in_use` view shows `current` once the recovery
     /// every lease runs has finished.
     view_matches: bool,
-    /// An unfinished removal holds the certificate.
-    removing: bool,
+    /// An unfinished removal holds the certificate, with what its marker records.
+    removing: Option<RemovalMarker>,
 }
 
 impl std::fmt::Debug for RenewalSnapshot {
@@ -64,8 +64,10 @@ impl RenewalSnapshot {
     /// the snapshot decides what `renew` decides under its lease.
     pub(super) fn read(slot: &Path, name: &CertificateName) -> Result<Self, IssueError> {
         let removing = match removal::ensure_idle(slot) {
-            Ok(()) => false,
-            Err(IssueError::Store(CertStoreError::RemovalIncomplete { .. })) => true,
+            Ok(()) => None,
+            Err(IssueError::Store(CertStoreError::RemovalIncomplete { marker, .. })) => {
+                Some(marker)
+            }
             Err(error) => return Err(error),
         };
         let config = selection(slot)?;
@@ -199,9 +201,10 @@ impl RenewalSnapshot {
         request: &RenewalRequest,
         account: &AccountRecord,
     ) -> Result<&Generation, IssueError> {
-        if self.removing {
+        if let Some(marker) = self.removing {
             return Err(IssueError::from(CertStoreError::RemovalIncomplete {
                 path: shown(data_dir(&self.slot), self.slot.join(".removing")),
+                marker,
             }));
         }
         let cert = &self.config.cert;
@@ -283,18 +286,6 @@ pub(super) fn committed(
 }
 
 impl CliIssueStore {
-    /// Names of every managed certificate, sorted. Callers that must not let
-    /// one unreadable certificate hide the others read each by name.
-    ///
-    /// # Errors
-    /// Returns an error if the catalog cannot be enumerated.
-    pub async fn certificate_names(&self) -> Result<Vec<CertificateName>, IssueError> {
-        let root = self.root.join("certs");
-        tokio::task::spawn_blocking(move || query::names(&root))
-            .await
-            .map_err(|_| crate::issuance::worker(&self.root, self.root.join("certs")))?
-    }
-
     /// Read one certificate's renewal snapshot: its definition and every
     /// generation, without a lease or any write.
     ///

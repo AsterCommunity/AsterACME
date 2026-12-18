@@ -54,6 +54,8 @@ aster-acme cert remove example-cert --operation ID --yes
 - Removing the current generation clears the in-use selection without falling back to an older certificate
 - The confirmation dialog states clearly that keys have no backup and removal is unrecoverable
 - Failed-application cleanup uses `--failed` (see [Issuance and Recovery](/en/using/issuance/)) and is a separate scope from issued generations
+- An interrupted `--all` removal records its scope in the `.removing` marker and keeps `cert.toml` until last; rerunning the same command finishes it without requiring `cert.toml` or an existing `in_use` generation. Empty markers from older releases and markers from other scopes are still refused
+- Every removal scope also deletes interrupted atomic-write temporary files inside generation directories, while user files that do not match the temporary-file pattern stay
 
 The daemon cleans up by the same rules; see [Automatic cleanup](/en/admin/daemon/#automatic-cleanup-of-old-generations).
 

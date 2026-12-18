@@ -93,7 +93,7 @@
 | cert list | -n 筛选；默认每个托管证书一行，--history 展开版本；读不出的证书单独成一行错误（JSON 为 name 与 error），命令仍返回 0；不访问 CA |
 | cert show | [NAME] / -n、--operation 或 --history、--verify；默认 in_use，HTTP 参数要求 verify |
 | cert revoke | [NAME] / -n、--operation、--sign-with account/certificate-key、可选 --reason、-y、HTTP、--operation-timeout；不删除本地文件 |
-| cert remove | [NAME] / -n、--operation 或 --history/--revoked/--failed/--all、-y；--keep N（N ≥ 1，默认 1）只与 --history 同用；纯本地，无 HTTP 参数 |
+| cert remove | [NAME] / -n、--operation 或 --history/--revoked/--failed/--all、-y；--keep N（N ≥ 1，默认 1）只与 --history 同用；--all 中断后可重跑同一条命令完成；纯本地，无 HTTP 参数 |
 | version | 仅 --json，不读取配置或初始化状态 |
 
 已有账户的显式 CA 选择只用于匹配其绑定，不能修改绑定。--name 表示当前子命令的目标；--account 专门表示证书申请使用的账户，避免两个名字含混。

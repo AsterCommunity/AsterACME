@@ -14,6 +14,7 @@ mod maintenance;
 mod promotion;
 mod query;
 mod query_view;
+mod removal_recovery;
 mod renew;
 mod requested_ttl;
 mod resume;
@@ -193,8 +194,20 @@ async fn run_maintenance(
     impl aster_acme::maintenance::AutomaticTasks for NoTasks {
         type Renewals = ();
         type Deployments = ();
-        async fn renew(&self, _: Vec<aster_acme::issuance::Generation>, _: &CancellationToken) {}
-        async fn deploy(&self, _: Vec<aster_acme::issuance::Generation>, _: &CancellationToken) {}
+        async fn renew(
+            &self,
+            _: Vec<aster_acme::issuance::Generation>,
+            _: Vec<aster_acme::maintenance::Unreadable>,
+            _: &CancellationToken,
+        ) {
+        }
+        async fn deploy(
+            &self,
+            _: Vec<aster_acme::issuance::Generation>,
+            _: Vec<aster_acme::maintenance::Unreadable>,
+            _: &CancellationToken,
+        ) {
+        }
     }
     Ok(
         aster_acme::maintenance::run_cycle(store, pool, options, cancellation, observer, &NoTasks)

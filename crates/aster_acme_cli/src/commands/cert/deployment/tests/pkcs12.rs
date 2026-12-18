@@ -402,6 +402,7 @@ async fn ephemeral_override_does_not_persist_values_or_schedule_automatic_retry(
         &tokio_util::sync::CancellationToken::new(),
         &crate::common::context::CommandContext::new(true),
         managed_candidates(&fixture.store).await,
+        Vec::new(),
     )
     .await;
     assert!(reports.is_empty());
@@ -544,6 +545,7 @@ async fn missing_password_keeps_renewed_generation_pending_until_source_is_resto
         &tokio_util::sync::CancellationToken::new(),
         &crate::common::context::CommandContext::new(true),
         managed_candidates(&fixture.store).await,
+        Vec::new(),
     )
     .await;
     assert_eq!(reports.len(), 1);

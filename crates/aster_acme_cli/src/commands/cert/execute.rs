@@ -8,6 +8,7 @@ use crate::common::args::HttpArgs;
 use crate::common::{context::CliSettings, error::CliResult};
 use crate::config::LimitOverrides;
 use aster_acme::issuance::{CertificateName, IssueRecord, IssueRequest};
+use aster_acme::storage::issuance::IssueStore as _;
 use aster_acme::storage::query::IssueView;
 use aster_acme_cli_storage::issuance::CliIssueStore;
 use tokio_util::sync::CancellationToken;

@@ -35,7 +35,7 @@ Windows状态写入只保证替换完成和进程重启恢复；临时文件先s
 
 新建账户/证书/锁目录及issuance generation在允许远端副作用前同步父目录项（Windows仍仅有进程恢复保证）。协议metadata保存必须匹配仍存在的初始化账户，不能重建已删除身份。Managed/当前查询若catalog所选generation缺失则报告不一致，不静默隐藏证书。
 
-ARI维护使用`IssueQuery::ari_due_at`和`IssueStore::observe`（返回`ObservationSession`）：先裁剪到当前世代并筛选期限，再获取证书锁重验。观察会话复用身份、catalog和journal校验，但不要求加载固定key/CSR；原`open`继续严格验证执行材料。计划写入仍由Session保留IO许可与租约，详情见[生命周期契约](../certificate-lifecycle.md)。
+ARI维护使用`IssueQuery::ari_due_at`和`IssueStore::observe`（返回`ObservationSession`）：先裁剪到当前世代并筛选期限，再获取证书锁重验。维护周期通过`IssueStore::certificate_names`按名称逐份查询，使单张证书的读取错误成为带名称、阶段与类型化错误的独立结果，不掩盖其他证书；`query` 本身仍对匹配的错误返回失败，持租约操作维持原有语义。观察会话复用身份、catalog和journal校验，但不要求加载固定key/CSR；原`open`继续严格验证执行材料。计划写入仍由Session保留IO许可与租约，详情见[生命周期契约](../certificate-lifecycle.md)。
 
 ## 续期与部署检查点的条件写入
 

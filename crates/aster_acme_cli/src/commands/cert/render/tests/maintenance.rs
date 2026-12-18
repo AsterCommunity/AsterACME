@@ -25,7 +25,7 @@ fn maintenance_events_preserve_stage_order_severity_and_saved_deployment_times()
         .into_iter()
         .map(|outcome| Entry {
             name: record.name.clone(),
-            operation_id: record.operation_id.clone(),
+            operation_id: Some(record.operation_id.clone()),
             outcome,
             renew_at: None,
             next_check_at: None,

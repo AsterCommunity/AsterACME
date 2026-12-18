@@ -654,5 +654,6 @@ impl LocalFixture {
 mod batch;
 pub(crate) mod cleanup;
 mod inspection;
+mod isolation;
 mod key_change;
 mod provider_registry;

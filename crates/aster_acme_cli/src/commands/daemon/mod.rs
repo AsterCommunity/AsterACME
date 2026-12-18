@@ -162,14 +162,14 @@ async fn execute_cycle(
         timeout: options.certificate_timeout,
         cli,
     };
-    let cycle = maintenance::run_cycle(
+    let cycle = Box::pin(maintenance::run_cycle(
         store,
         &cli.http,
         &options,
         cancellation,
         Some(&AriProgress(cli.output.clone())),
         &tasks,
-    )
+    ))
     .await?;
     let renewals = match cycle.renewals {
         maintenance::Stage::Completed(report) => report,
@@ -214,11 +214,12 @@ impl maintenance::AutomaticTasks for CliAutomaticTasks<'_> {
     async fn renew(
         &self,
         candidates: Vec<aster_acme::issuance::Generation>,
+        unreadable: Vec<aster_acme::maintenance::Unreadable>,
         cancellation: &CancellationToken,
     ) -> Self::Renewals {
         // Method eligibility is checked before the transaction, which still
         // revalidates under the certificate lease.
-        run_batch(
+        let mut report = run_batch(
             &Host {
                 settings: &self.settings,
                 store: self.store,
@@ -231,12 +232,15 @@ impl maintenance::AutomaticTasks for CliAutomaticTasks<'_> {
             },
             candidates,
         )
-        .await
+        .await;
+        report.extend_unreadable(unreadable);
+        report
     }
 
     async fn deploy(
         &self,
         candidates: Vec<aster_acme::issuance::Generation>,
+        unreadable: Vec<aster_acme::maintenance::Unreadable>,
         cancellation: &CancellationToken,
     ) -> Self::Deployments {
         crate::commands::cert::deployment::automatic::retry_due(
@@ -245,6 +249,7 @@ impl maintenance::AutomaticTasks for CliAutomaticTasks<'_> {
             cancellation,
             self.cli,
             candidates,
+            unreadable,
         )
         .await
     }
@@ -256,7 +261,9 @@ pub(crate) fn exit_status(report: &DaemonReport) -> ExitStatus {
     } else if report.ari.entries.iter().any(|entry| {
         matches!(
             entry.outcome,
-            Outcome::Failed(_) | Outcome::Refresh(RefreshStatus::RetryScheduled)
+            Outcome::Failed(_)
+                | Outcome::Unreadable { .. }
+                | Outcome::Refresh(RefreshStatus::RetryScheduled)
         )
     }) || report.renewals.has_failures()
         || report

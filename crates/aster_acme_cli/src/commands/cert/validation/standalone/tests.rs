@@ -219,14 +219,25 @@ async fn occupied_port_fails_without_displacing_existing_server() {
     assert!(tokio::net::TcpStream::connect(address).await.is_ok());
 }
 
+async fn wait_finished(solver: &Standalone) {
+    // A real-time bound: the deadline case pauses Tokio's clock, so a Tokio
+    // timeout could wait on that paused clock instead of failing the test.
+    let until = std::time::Instant::now() + Duration::from_secs(1);
+    while !solver.listener.lock().await.as_ref().unwrap().is_finished() {
+        assert!(std::time::Instant::now() < until, "listener did not stop");
+        tokio::task::yield_now().await;
+    }
+}
+
 #[tokio::test]
 async fn cancelled_expired_contexts_do_not_bind_and_active_services_stop() {
+    use aster_acme::solver::Deadline;
     for expired in [false, true] {
         let context = ExecutionContext {
             deadline: if expired {
-                aster_acme::solver::Deadline::At(Instant::now())
+                Deadline::At(Instant::now())
             } else {
-                execution().deadline
+                Deadline::Unbounded
             },
             ..execution()
         };
@@ -243,34 +254,42 @@ async fn cancelled_expired_contexts_do_not_bind_and_active_services_stop() {
         ));
         assert!(solver.listener.lock().await.is_none());
     }
-    for expired in [false, true] {
-        let context = ExecutionContext {
-            deadline: aster_acme::solver::Deadline::At(Instant::now() + Duration::from_millis(50)),
-            ..execution()
-        };
-        let solver = Standalone::new(([127, 0, 0, 1], 0).into(), progress());
-        solver
-            .ready(&publications(&[material("example.com", TOKEN)]), &context)
-            .await
-            .unwrap();
-        let address = solver.listener.lock().await.as_ref().unwrap().address;
-        let _idle = tokio::net::TcpStream::connect(address).await.unwrap();
-        if !expired {
-            context.cancellation.cancel();
-        }
-        tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                if solver.listener.lock().await.as_ref().unwrap().is_finished() {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
+    // With no deadline, only cancellation can stop the active listener.
+    let context = ExecutionContext {
+        deadline: Deadline::Unbounded,
+        ..execution()
+    };
+    let solver = Standalone::new(([127, 0, 0, 1], 0).into(), progress());
+    solver
+        .ready(&publications(&[material("example.com", TOKEN)]), &context)
         .await
         .unwrap();
-        solver.shutdown().await;
-        assert_released(address).await;
-    }
+    let address = solver.listener.lock().await.as_ref().unwrap().address;
+    let _idle = tokio::net::TcpStream::connect(address).await.unwrap();
+    context.cancellation.cancel();
+    wait_finished(&solver).await;
+    solver.shutdown().await;
+    assert_released(address).await;
+
+    // A paused clock advances only after the idle client is connected; pausing
+    // earlier would let socket waits move the deadline past the listener.
+    let budget = Duration::from_secs(60);
+    let context = ExecutionContext {
+        deadline: Deadline::At(Instant::now() + budget),
+        ..execution()
+    };
+    let solver = Standalone::new(([127, 0, 0, 1], 0).into(), progress());
+    solver
+        .ready(&publications(&[material("example.com", TOKEN)]), &context)
+        .await
+        .unwrap();
+    let address = solver.listener.lock().await.as_ref().unwrap().address;
+    let _idle = tokio::net::TcpStream::connect(address).await.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(budget + Duration::from_secs(1)).await;
+    wait_finished(&solver).await;
+    solver.shutdown().await;
+    assert_released(address).await;
 }
 
 #[tokio::test]

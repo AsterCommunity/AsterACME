@@ -4,7 +4,7 @@ use crate::common::error::diagnostic;
 use aster_acme::issuance::IssueError;
 use aster_acme::storage::account::{AccountKeyStore as _, KeyAccess};
 use aster_acme::storage::issuance::{
-    CertStoreError, DeploymentStage, StaleState, StoreEntry, StoreFile, StoreLimit,
+    CertStoreError, DeploymentStage, RemovalMarker, StaleState, StoreEntry, StoreFile, StoreLimit,
 };
 use aster_acme_cli_storage::account::CliAccountStore;
 use aster_acme_protocol::url::AcmeUrl;
@@ -174,6 +174,7 @@ store_rows! {
     CertStoreError::RemovalIncomplete { .. } => (
         CertStoreError::RemovalIncomplete {
             path: "certs/web/.removing".into(),
+            marker: aster_acme::storage::issuance::RemovalMarker::Other,
         },
         "certs/web/.removing",
         "delete the .removing marker after checking them, then rerun cert remove",
@@ -255,4 +256,20 @@ fn every_store_failure_names_its_location_and_the_next_step() {
         let operational = step == "Check --data-dir";
         assert_eq!(hint.starts_with("Check --data-dir"), operational, "{hint}");
     }
+}
+
+#[test]
+fn unfinished_all_removal_hint_reruns_the_same_command() {
+    let error = CertStoreError::RemovalIncomplete {
+        path: "certs/web/.removing".into(),
+        marker: RemovalMarker::All,
+    };
+    let (message, hint) = diagnostic(&IssueError::Store(error));
+    assert!(message.contains("certs/web/.removing"), "{message}");
+    let hint = hint.unwrap();
+    assert!(
+        hint.contains("Rerun the same cert remove <CERTIFICATE> --all"),
+        "{hint}"
+    );
+    assert!(hint.contains("certs/web/.removing"), "{hint}");
 }

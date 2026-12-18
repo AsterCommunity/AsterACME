@@ -7,7 +7,7 @@
 //! that way, so each version first leaves the certificate in one rename, into
 //! [`REMOVED`]. Nothing looks for generations there: every scan reads only the
 //! direct children of the certificate directory that hold an `operation.toml`.
-use crate::issuance::removal::{GENERATION_FILES, Selected, has_pending_dns_cleanup};
+use crate::issuance::removal::{Selected, has_pending_dns_cleanup, managed};
 use crate::issuance::snapshot::committed;
 use crate::issuance::{
     CertificateConfig, CertificateSelection, IssueError, IssueRecord, publication,
@@ -247,19 +247,6 @@ fn delete(slot: &Path, version: &Path, original: &Path) -> Result<(), IssueError
     } else {
         fs::rename(version, original).map_err(|_| incomplete(version))
     }
-}
-
-/// Whether the store wrote this file: a generation file, or the temporary copy
-/// `.<file>.<nonce>.tmp` that a crash during an atomic write leaves behind. The
-/// nonce is a UUID on Unix and 16 random bytes in base64url elsewhere.
-fn managed(name: &str) -> bool {
-    let written = name
-        .strip_prefix('.')
-        .and_then(|name| name.strip_suffix(".tmp"))
-        .and_then(|name| name.rsplit_once('.'))
-        .filter(|(_, nonce)| matches!(nonce.len(), 22 | 36))
-        .map_or(name, |(file, _)| file);
-    GENERATION_FILES.contains(&written)
 }
 
 /// Whether the directory was empty and is gone.

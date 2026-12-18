@@ -48,6 +48,7 @@ Every renewal creates a generation. The daemon keeps the newest 5 issued generat
 - Old generations that are still needed are kept, by the same rules as [`cert remove --history`](/en/using/revocation/#local-removal)
 - A failed cleanup, or a certificate another command is using, is only mentioned in the cycle report; renewal results, retry times and the exit code do not change
 - An interrupted cleanup does not affect renewals; the next cleanup, automatic or manual, deletes the remaining files
+- A certificate whose saved state cannot be read is reported in each stage with its name and typed reason (ARI entries, renewal failures and deployment retries); other certificates still complete the cycle
 
 ## systemd example
 

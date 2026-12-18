@@ -476,6 +476,20 @@ impl IssueStore for EmbeddedIssueStore {
         Ok(self.session(name, operation_id)?)
     }
 
+    async fn certificate_names(&self) -> Result<Vec<CertificateName>, IssueError> {
+        let generations = self
+            .generations
+            .lock()
+            .map_err(|_| IssueError::InvalidInput("example issuance state unavailable"))?;
+        let mut names = generations
+            .iter()
+            .map(|generation| generation.record.name.clone())
+            .collect::<Vec<_>>();
+        names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        names.dedup();
+        Ok(names)
+    }
+
     async fn query(&self, query: IssueQuery) -> Result<Vec<Generation>, IssueError> {
         let generations = self
             .generations

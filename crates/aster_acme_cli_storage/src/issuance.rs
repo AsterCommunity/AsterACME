@@ -99,7 +99,7 @@ impl CliIssueStore {
         self.root.join("certs").join(name.as_str())
     }
 
-    async fn lease(&self, name: &CertificateName) -> Result<Arc<FileLease>, IssueError> {
+    async fn lock(&self, name: &CertificateName) -> Result<Arc<FileLease>, IssueError> {
         let path = toml_file::object_lock(
             &self.root,
             toml_file::ObjectKind::Certificate,
@@ -112,18 +112,28 @@ impl CliIssueStore {
         ))?;
         let slot = self.slot(name);
         let lease = tokio::task::spawn_blocking(move || {
-            let lease = toml_file::lock(&path, LockMode::Exclusive).map_err(|error| {
+            toml_file::lock(&path, LockMode::Exclusive).map_err(|error| {
                 toml_file::lease_error(error, data_dir(&slot), &path, LeaseKind::Certificate)
-            })?;
-            if slot.join("cert.toml").is_file() {
-                removal::ensure_idle(&slot)?;
-                publication::recover_selection(&slot)?;
-            }
-            Ok::<_, IssueError>(lease)
+            })
         })
         .await
         .map_err(|_| worker(&self.root, self.slot(name)))??;
         Ok(Arc::new(lease))
+    }
+
+    async fn lease(&self, name: &CertificateName) -> Result<Arc<FileLease>, IssueError> {
+        let lease = self.lock(name).await?;
+        let slot = self.slot(name);
+        tokio::task::spawn_blocking(move || {
+            removal::ensure_idle(&slot)?;
+            if slot.join("cert.toml").is_file() {
+                publication::recover_selection(&slot)?;
+            }
+            Ok::<_, IssueError>(())
+        })
+        .await
+        .map_err(|_| worker(&self.root, self.slot(name)))??;
+        Ok(lease)
     }
 }
 
@@ -785,6 +795,13 @@ impl IssueStore for CliIssueStore {
             self.open_session(name, operation_id, OpenMode::Observation)
                 .await?,
         ))
+    }
+
+    async fn certificate_names(&self) -> Result<Vec<CertificateName>, IssueError> {
+        let root = self.root.join("certs");
+        tokio::task::spawn_blocking(move || query::names(&root))
+            .await
+            .map_err(|_| worker(&self.root, self.root.join("certs")))?
     }
 
     async fn query(&self, query: IssueQuery) -> Result<Vec<Generation>, IssueError> {

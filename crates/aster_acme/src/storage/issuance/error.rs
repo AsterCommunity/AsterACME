@@ -96,11 +96,14 @@ pub enum CertStoreError {
         path: PathBuf,
     },
     /// A previous removal of this certificate stopped before finishing; its
-    /// marker and remaining files are retained for inspection.
+    /// marker and remaining files are retained.
     #[error("a previous removal did not finish; its marker {} is retained", path.display())]
     RemovalIncomplete {
         /// The retained `.removing` marker.
         path: PathBuf,
+        /// Whether the marker belongs to an unfinished `--all` removal that the
+        /// same scope can finish, or to another removal that needs inspection.
+        marker: RemovalMarker,
     },
     /// Filesystem or database failure; operating-system detail is dropped.
     #[error("{file} {} I/O failed: {detail}", path.display())]
@@ -171,6 +174,15 @@ pub enum CertStoreError {
         /// Directory the task worked on.
         path: PathBuf,
     },
+}
+
+/// What a retained removal marker records about the unfinished removal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemovalMarker {
+    /// Left by an unfinished `--all` removal; running the same scope again finishes it.
+    All,
+    /// Left by another scope, an older release, or an unreadable marker; inspect it first.
+    Other,
 }
 
 /// Saved state that changed underneath an operation.
