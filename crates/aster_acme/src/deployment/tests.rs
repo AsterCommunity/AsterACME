@@ -59,7 +59,7 @@ fn events() -> [DeploymentEvent; 15] {
         },
         DeploymentEvent::ReloadDeferred {
             error: "deferred".into(),
-            at: NOW,
+            at: NOW + Duration::seconds(1),
         },
         DeploymentEvent::ReloadStarted {
             attempt: NonZeroU8::new(1).unwrap(),
@@ -305,7 +305,9 @@ fn invariants(before: &DeploymentMachine, after: &DeploymentMachine, event: &Dep
             }
         }
         DeploymentEvent::ReloadDeferred { at, .. } => {
-            if !barrier(before) {
+            if barrier(before) {
+                assert_eq!(next, old);
+            } else {
                 assert_eq!(next.backoff.failures, old.backoff.failures);
                 assert_eq!(next.backoff.retry_at, Some(*at));
             }
