@@ -29,6 +29,8 @@ pub enum RetainedReason {
     RevocationUnconfirmed,
     /// A deployment last published it, or is waiting to.
     Deployment,
+    /// The retained previous copy view still holds it.
+    PreviousView,
     /// An unfinished request renews it, and nothing proves that request failed.
     UnfinishedRenewal,
     /// Its DNS provider records are not cleaned up, and its journal is the only
@@ -90,12 +92,15 @@ pub(super) fn select(
             .then(a.operation_id.cmp(&b.operation_id))
     });
     let now = time::OffsetDateTime::now_utc();
+    // A previous copy view is only settled when reconciliation completes; the
+    // generation it names must survive until then or the view cannot be verified.
+    let previous = publication::NATIVE.view_target(&slot.join(".in_use.previous"))?;
     let mut selected = Selected {
         records: Vec::new(),
         retained: Vec::new(),
     };
     for record in old.into_iter().skip(keep.get() - 1) {
-        match retained_reason(record, records, definition, now) {
+        match retained_reason(record, records, definition, previous.as_deref(), now) {
             Some(reason) => selected.retained.push(RetainedGeneration {
                 operation_id: record.operation_id.clone(),
                 reason,
@@ -110,6 +115,7 @@ fn retained_reason(
     record: &IssueRecord,
     records: &[IssueRecord],
     definition: &CertificateSelection,
+    previous: Option<&str>,
     now: time::OffsetDateTime,
 ) -> Option<RetainedReason> {
     let generation = record.generation_name();
@@ -124,6 +130,8 @@ fn retained_reason(
         .any(|used| used.as_deref() == Some(generation.as_str()))
     }) {
         Some(RetainedReason::Deployment)
+    } else if previous == Some(generation.as_str()) {
+        Some(RetainedReason::PreviousView)
     } else if records.iter().any(|other| {
         // A request with terminal failure evidence needs no predecessor: it is
         // never resumed, and its promotion would be refused as `Stale` because

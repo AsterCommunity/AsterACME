@@ -90,7 +90,7 @@ aster-acme cert revoke --operation <FULL-ID> --yes --json
 ## 本地删除
 
 - cert remove [NAME]：选择一个申请及其产物；多候选时交互选择，脚本显式 --operation ID，--yes 不猜目标。
-- cert remove NAME --history [--keep N]：保留最近 N 个已签发版本（按创建时间，in_use 始终计入，缺省 N=1），删除更旧的；未完成申请不占名额也不删除；没有一致的 in_use 时拒绝，不猜应保留哪个。以下旧版本始终保留，预览和结果逐个说明原因（JSON 的 `retained`）：吊销 pending（`revocation_unconfirmed`）、部署检查点的 generation/pending_generation 引用（`deployment`）、未完成申请的 renewal_of 引用（`unfinished_renewal`；有终态失败证据的申请，即 --failed 会删除的那类，既不能恢复也不能晋升，不再保护前任；可恢复与结果未知的仍保护）、DNS provider 记录未清理（`dns_cleanup`，journal 是唯一的清理依据）。已确认吊销的旧版本按普通版本处理。
+- cert remove NAME --history [--keep N]：保留最近 N 个已签发版本（按创建时间，in_use 始终计入，缺省 N=1），删除更旧的；未完成申请不占名额也不删除；没有一致的 in_use 时拒绝，不猜应保留哪个。以下旧版本始终保留，预览和结果逐个说明原因（JSON 的 `retained`）：吊销 pending（`revocation_unconfirmed`）、部署检查点的 generation/pending_generation 引用（`deployment`）、尚未结算的 `.in_use.previous` 副本视图（`previous_view`）、未完成申请的 renewal_of 引用（`unfinished_renewal`；有终态失败证据的申请，即 --failed 会删除的那类，既不能恢复也不能晋升，不再保护前任；可恢复与结果未知的仍保护）、DNS provider 记录未清理（`dns_cleanup`，journal 是唯一的清理依据）。已确认吊销的旧版本按普通版本处理。
 - cert remove NAME --revoked：只删除保存了 CA 吊销确认的版本；pending 不是 revoked。若匹配 in_use，会在确认中说明清空 in_use。
 - cert remove NAME --all：明确删除该名称下全部申请、版本和密钥。
 

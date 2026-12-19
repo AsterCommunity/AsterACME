@@ -238,8 +238,16 @@ fn copy_markers_and_actual_artifacts_are_checked_before_trusting_or_removing_vie
 }
 
 #[test]
-fn copy_stage_partial_fixed_files_recover_without_accepting_unknown_entries() {
-    for partial in [false, true] {
+fn copy_stage_only_accepts_artifacts_a_complete_marker_owns() {
+    let publication = Publication {
+        kind: ViewKind::Copy,
+    };
+    for (partial_marker, artifact, recovers) in [
+        (false, Some(true), true),
+        (false, Some(false), false),
+        (true, Some(true), false),
+        (true, None, true),
+    ] {
         let temp = tempfile::tempdir().unwrap();
         let slot = temp.path().join("certs/example.com");
         fs::create_dir_all(&slot).unwrap();
@@ -250,24 +258,36 @@ fn copy_stage_partial_fixed_files_recover_without_accepting_unknown_entries() {
         let name = record.generation_name();
         atomic_write(
             &stage.join(MARKER),
-            if partial {
+            if partial_marker {
                 &name.as_bytes()[..3]
             } else {
                 name.as_bytes()
             },
         )
         .unwrap();
-        atomic_write(&stage.join("cert.pem"), b"partial").unwrap();
-        let publication = Publication {
-            kind: ViewKind::Copy,
-        };
-        publication.publish(&slot, &record).unwrap();
-        assert!(
-            publication
-                .matches(&slot, &record, &slot.join("in_use"))
-                .unwrap()
-        );
-        assert!(!stage.exists());
+        if let Some(prefix) = artifact {
+            let source = fs::read(slot.join(&name).join("cert.pem")).unwrap();
+            let bytes: &[u8] = if prefix { &source[..3] } else { b"foreign" };
+            atomic_write(&stage.join("cert.pem"), bytes).unwrap();
+        }
+        let result = publication.publish(&slot, &record);
+        if recovers {
+            result.unwrap();
+            assert!(
+                publication
+                    .matches(&slot, &record, &slot.join("in_use"))
+                    .unwrap()
+            );
+            assert!(!stage.exists());
+        } else {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(&error, IssueError::Store(CertStoreError::Corrupt { .. })),
+                "{partial_marker} {artifact:?}: {error:?}"
+            );
+            assert!(stage.join(MARKER).exists());
+            assert!(!slot.join("in_use").exists());
+        }
     }
 }
 

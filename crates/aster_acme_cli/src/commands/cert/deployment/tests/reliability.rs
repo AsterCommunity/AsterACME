@@ -91,7 +91,7 @@ async fn uncertain_reload_survives_configuration_update_and_a_new_generation() {
         apply(
             &mut session,
             aster_acme::deployment::DeploymentEvent::ReloadStarted {
-                attempt: NonZeroU8::new(2).unwrap(),
+                attempt: NonZeroU8::new(1).unwrap(),
             },
         )
         .await

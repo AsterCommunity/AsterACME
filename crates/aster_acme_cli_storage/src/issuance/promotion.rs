@@ -593,7 +593,7 @@ fn verify_recovery(
             return Ok(());
         }
         let view = slot.join("in_use");
-        let Some(record) = visible.owned(slot, &view)? else {
+        let Some(record) = visible.owned_for_removal(slot, &view)? else {
             return Ok(());
         };
         if record.phase != IssuancePhase::Downloading {
@@ -619,6 +619,7 @@ fn verify_recovery(
     validate_generation_artifacts(&path, &record)?;
     // Rebuilding the view starts by replacing this operation's staging view.
     visible.validate_stage(
+        slot,
         &slot.join(format!(".in_use-{}", record.operation_id)),
         &selected.generation,
     )?;
@@ -637,9 +638,12 @@ fn verify_recovery(
             staged,
         } => {
             if active.is_some() && active.as_deref() != selected_generation {
-                visible.owned(slot, &active_view)?;
+                visible.owned_for_removal(slot, &active_view)?;
             }
-            if previous.is_some() {
+            if previous.is_some() && previous.as_deref() != selected_generation {
+                visible.owned_for_removal(slot, &previous_view)?;
+            }
+            if previous.as_deref() == selected_generation {
                 visible.owned(slot, &previous_view)?;
             }
             let candidate = if active.as_deref() == selected_generation {

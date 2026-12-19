@@ -42,20 +42,21 @@ pub enum ReloadPlan {
 /// Publishing, barrier                              | Published(Configured)  | Published(g, checkpoint); Nothing
 /// Published, !barrier, phase=PublicationComplete   | ReloadDeferred(e,at)   | Idle(obs(PublicationComplete,0,e) retry_at=at); Persist
 /// Published, barrier                               | ReloadDeferred(e,at)   | Idle(checkpoint); Nothing
-/// Published (any phase)                            | ReloadStarted(n≥1)     | Reloading(g, n, before=checkpoint, obs(Reloading,n,None)); Persist
-/// Reloading                                        | NotStarted             | Idle(before); Persist
+/// Published (expected next n)                      | ReloadStarted(n≥1)     | Reloading(g, n, before=checkpoint, obs(Reloading,n,None)); Persist
+/// Reloading                                        | NotStarted             | Published(g, before); Persist
 /// Reloading, before barrier                        | ReloadSpawnFailed(e)   | Idle(before); Persist
 /// Reloading, before !barrier                       | ReloadSpawnFailed(e)   | Published(g, obs(ReloadFailed,n,e)); Persist
 /// Reloading                                        | ReloadSucceeded        | Idle(obs(Deployed,n,None)); Persist
 /// Reloading                                        | ReloadFailed(e)        | Published(g, obs(ReloadFailed,n,e)); Persist
 /// Reloading                                        | ReloadUnobservable(e)  | Idle(obs(ReloadUncertain,n,e)); Persist
 /// Published, phase=ReloadFailed                    | GaveUp(at,error)       | Idle(after_failure(at), keep prior last_error or use error); Persist (overflow RetryOverflow)
-/// Idle(c), phase=ReloadFailed                      | GaveUp(at,error)       | Idle(after_failure(at), keep prior last_error or use error); Persist (overflow RetryOverflow)
 /// anything else                                    | any                    | Err(Unexpected)
 /// ```
 ///
 /// `obs(g,P,n,e)` sets generation=g, clears pending, phase=P, attempts=n and
 /// `last_error=e`; it resets backoff iff the generation differs or P is Deployed.
+/// The expected next reload attempt is `attempts + 1` after `ReloadFailed` and
+/// `1` otherwise (a new round, including one after a reload barrier).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeploymentMachine {
     pub(in crate::deployment) state: MachineState,
@@ -466,7 +467,7 @@ pub fn next(
                 checkpoint,
             },
             E::ReloadStarted { attempt },
-        ) => {
+        ) if next_attempt(&checkpoint) == Some(attempt.get()) => {
             let next = observed(
                 &checkpoint,
                 &generation,
@@ -498,22 +499,10 @@ pub fn next(
             },
             DeploymentEffect::Persist,
         )),
-        // Cancelling after a reload intent restored `before` leaves the
-        // persisted ReloadFailed at rest; it records the same backoff.
-        (M::Idle(checkpoint), E::GaveUp { at, error })
-            if checkpoint.phase == DeploymentPhase::ReloadFailed =>
-        {
-            Ok((
-                DeploymentMachine {
-                    state: M::Idle(gave_up(checkpoint, at, error)?),
-                },
-                DeploymentEffect::Persist,
-            ))
-        }
         // Reloading
         (
             M::Reloading {
-                generation: _,
+                generation,
                 attempt: _,
                 before,
                 checkpoint: _,
@@ -521,7 +510,10 @@ pub fn next(
             E::NotStarted,
         ) => Ok((
             DeploymentMachine {
-                state: M::Idle(before),
+                state: M::Published {
+                    generation,
+                    checkpoint: before,
+                },
             },
             DeploymentEffect::Persist,
         )),
@@ -633,6 +625,17 @@ pub fn next(
             ))
         }
         _ => Err(DeploymentRefusal::Unexpected),
+    }
+}
+
+/// One-based number the next reload attempt must carry for this checkpoint.
+/// A new round or a barrier leaves the round at one; consecutive failures
+/// continue the numbering within the round.
+fn next_attempt(checkpoint: &DeploymentCheckpoint) -> Option<u8> {
+    if checkpoint.phase == DeploymentPhase::ReloadFailed {
+        checkpoint.attempts.checked_add(1)
+    } else {
+        Some(1)
     }
 }
 

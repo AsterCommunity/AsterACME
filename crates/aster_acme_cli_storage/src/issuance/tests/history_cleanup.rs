@@ -204,6 +204,7 @@ async fn versions_something_still_needs_outlive_every_retention_count() {
     for reason in [
         RetainedReason::RevocationUnconfirmed,
         RetainedReason::Deployment,
+        RetainedReason::PreviousView,
         RetainedReason::UnfinishedRenewal,
         RetainedReason::DnsCleanup,
     ] {
@@ -223,6 +224,28 @@ async fn versions_something_still_needs_outlive_every_retention_count() {
             RetainedReason::RevocationUnconfirmed => {
                 versions[0].revocation = revocation_in(RevocationState::Pending);
                 rewrite(&fixture, &versions[0]);
+            }
+            RetainedReason::PreviousView => {
+                let previous = slot.join(".in_use.previous");
+                if crate::state_file::VIEW_KIND == crate::state_file::ViewKind::Link {
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink(versions[0].generation_name(), &previous).unwrap();
+                } else {
+                    fs::create_dir(&previous).unwrap();
+                    crate::state_file::prepare_directory(&previous).unwrap();
+                    atomic_write(
+                        &previous.join(".generation"),
+                        versions[0].generation_name().as_bytes(),
+                    )
+                    .unwrap();
+                    for name in ["fullchain.pem", "cert.pem", "ca.pem", "private-key.pem"] {
+                        atomic_write(
+                            &previous.join(name),
+                            &fs::read(slot.join(versions[0].generation_name()).join(name)).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                }
             }
             RetainedReason::Deployment => {
                 // One binding last published the oldest version, the other is

@@ -41,13 +41,13 @@ impl Publication {
         self.remove_empty_copy(&slot.join(PREVIOUS))?;
         // Replacing the active view is only allowed when it is one this store
         // wrote for a managed generation; a foreign view is left untouched.
-        self.owned(slot, &active)?;
+        self.owned_for_removal(slot, &active)?;
         let stage = slot.join(format!(".in_use-{}", record.operation_id));
         self.remove_empty_copy(&stage)?;
         match kind {
-            ViewKind::Copy => self.recover_stage(&stage, &record.generation_name())?,
+            ViewKind::Copy => self.recover_stage(slot, &stage, &record.generation_name())?,
             ViewKind::Link => {
-                self.validate_stage(&stage, &record.generation_name())?;
+                self.validate_stage(slot, &stage, &record.generation_name())?;
                 self.remove(&stage)?;
             }
         }
@@ -204,9 +204,71 @@ impl Publication {
         Ok(Some(record))
     }
 
+    /// Prove `path` is a view this store wrote and may remove, even when an
+    /// interrupted removal left part of a copy behind.
+    ///
+    /// A link names a generation whose journal belongs to this slot. A copy
+    /// holds only managed entries, and every artifact still present equals its
+    /// generation's artifact; missing artifacts are allowed because removal
+    /// deletes them one by one. `None` means the entry is absent or an empty
+    /// copy directory. Foreign or inconsistent content is an error.
+    pub(super) fn owned_for_removal(
+        &self,
+        slot: &Path,
+        path: &Path,
+    ) -> Result<Option<IssueRecord>, IssueError> {
+        let Some(target) = self.view_target(path)? else {
+            return Ok(None);
+        };
+        let record = validate_generation(slot, &target, &slot_name(slot)?)?;
+        if self.kind == ViewKind::Copy {
+            validate_entries(path)?;
+            let generation = slot.join(record.generation_name());
+            for name in FILES {
+                let copied = path.join(name);
+                match fs::symlink_metadata(&copied) {
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) => {
+                        return Err(io_error(
+                            data_dir(slot),
+                            &copied,
+                            StoreFile::View,
+                            "cannot inspect a copied file",
+                        ));
+                    }
+                }
+                let source = generation.join(name);
+                let expected = zeroize::Zeroizing::new(
+                    read_private(&source, 1024 * 1024).map_err(file_error(
+                        data_dir(slot),
+                        &source,
+                        StoreFile::Artifacts,
+                    ))?,
+                );
+                let actual = zeroize::Zeroizing::new(
+                    read_private(&copied, 1024 * 1024).map_err(file_error(
+                        data_dir(slot),
+                        &copied,
+                        StoreFile::View,
+                    ))?,
+                );
+                if *actual != *expected {
+                    return Err(corrupt(
+                        data_dir(slot),
+                        path,
+                        StoreFile::View,
+                        "the view does not match its generation",
+                    ));
+                }
+            }
+        }
+        Ok(Some(record))
+    }
+
     /// Remove a view after proving it belongs to a generation of this slot.
     fn remove_owned(&self, slot: &Path, path: &Path) -> Result<(), IssueError> {
-        if self.owned(slot, path)?.is_some() {
+        if self.owned_for_removal(slot, path)?.is_some() {
             self.remove(path)?;
         }
         Ok(())
@@ -214,7 +276,7 @@ impl Publication {
 
     /// Remove an unselected active view only when it is an interrupted promotion.
     fn remove_interrupted(&self, slot: &Path, path: &Path) -> Result<(), IssueError> {
-        let Some(record) = self.owned(slot, path)? else {
+        let Some(record) = self.owned_for_removal(slot, path)? else {
             return Ok(());
         };
         if record.phase != IssuancePhase::Downloading {
@@ -231,7 +293,12 @@ impl Publication {
     /// Read-only half of recovering a leftover staging view: `publish` can
     /// replace it. Renewal previews run the same check before predicting that
     /// a view can be rebuilt.
-    pub(super) fn validate_stage(&self, stage: &Path, expected: &str) -> Result<(), IssueError> {
+    pub(super) fn validate_stage(
+        &self,
+        slot: &Path,
+        stage: &Path,
+        expected: &str,
+    ) -> Result<(), IssueError> {
         let data = entry_data_dir(stage);
         match fs::symlink_metadata(stage) {
             Ok(_) => {}
@@ -261,41 +328,12 @@ impl Publication {
             stage,
             StoreFile::View,
         ))?;
-        // A crash after creating the staging directory leaves it empty; it holds
-        // nothing this store did not create, so it is recoverable like a missing one.
-        let mut entries = fs::read_dir(stage).map_err(|_| {
-            io_error(
-                data,
-                stage,
-                StoreFile::View,
-                "cannot inspect an incomplete copy",
-            )
-        })?;
-        if entries.next().is_none() {
-            return Ok(());
-        }
-        validate_entries(stage)?;
-        // Direct stage writes may leave a partial marker. Only a prefix of this
-        // exact operation's generation is recoverable; unknown content stays intact.
-        let marker = read_private(&stage.join(MARKER), 256).map_err(file_error(
-            data,
-            &stage.join(MARKER),
-            StoreFile::Marker,
-        ))?;
-        if !expected.as_bytes().starts_with(&marker) {
-            return Err(corrupt(
-                data,
-                stage.join(MARKER),
-                StoreFile::Marker,
-                "the staging marker names another generation",
-            ));
-        }
-        Ok(())
+        validate_stage_copy(data, slot, stage, expected)
     }
 
     /// Remove a validated staging directory so this operation can prepare it again.
-    fn recover_stage(&self, stage: &Path, expected: &str) -> Result<(), IssueError> {
-        self.validate_stage(stage, expected)?;
+    fn recover_stage(&self, slot: &Path, stage: &Path, expected: &str) -> Result<(), IssueError> {
+        self.validate_stage(slot, stage, expected)?;
         let data = entry_data_dir(stage);
         for name in FILES.into_iter().chain([MARKER]) {
             match fs::remove_file(stage.join(name)) {
@@ -325,6 +363,109 @@ impl Publication {
         }
         Ok(())
     }
+}
+
+/// Validate a non-link staging copy that holds entries. The caller already
+/// ensured the directory exists; an empty directory is recoverable.
+fn validate_stage_copy(
+    data: &Path,
+    slot: &Path,
+    stage: &Path,
+    expected: &str,
+) -> Result<(), IssueError> {
+    // A crash after creating the staging directory leaves it empty; it holds
+    // nothing this store did not create, so it is recoverable like a missing one.
+    let mut entries = fs::read_dir(stage).map_err(|_| {
+        io_error(
+            data,
+            stage,
+            StoreFile::View,
+            "cannot inspect an incomplete copy",
+        )
+    })?;
+    if entries.next().is_none() {
+        return Ok(());
+    }
+    validate_entries(stage)?;
+    let marker_path = stage.join(MARKER);
+    let marker = read_private(&marker_path, 256).map_err(file_error(
+        data,
+        &marker_path,
+        StoreFile::Marker,
+    ))?;
+    if !expected.as_bytes().starts_with(&marker) {
+        return Err(corrupt(
+            data,
+            marker_path,
+            StoreFile::Marker,
+            "the staging marker names another generation",
+        ));
+    }
+    if marker != expected.as_bytes() {
+        // A partial marker can only come from an interrupted marker write,
+        // which happens before any artifact is copied. A partial marker
+        // beside artifacts proves nothing about them.
+        if FILES.iter().any(|name| stage.join(name).exists()) {
+            return Err(corrupt(
+                data,
+                marker_path,
+                StoreFile::Marker,
+                "the staging marker names another generation",
+            ));
+        }
+        return Ok(());
+    }
+    let generation = slot.join(expected);
+    for name in FILES {
+        validate_staged_artifact(data, &generation, stage, name)?;
+    }
+    Ok(())
+}
+
+/// A staged artifact, when present, must be a byte prefix of its source: a
+/// direct stage write interrupted mid-file leaves a prefix, and anything else
+/// is not proven to belong here.
+fn validate_staged_artifact(
+    data: &Path,
+    generation: &Path,
+    stage: &Path,
+    name: &str,
+) -> Result<(), IssueError> {
+    let staged = stage.join(name);
+    let actual = match fs::symlink_metadata(&staged) {
+        Ok(_) => {
+            zeroize::Zeroizing::new(read_private(&staged, 1024 * 1024).map_err(file_error(
+                data,
+                &staged,
+                StoreFile::View,
+            ))?)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => {
+            return Err(io_error(
+                data,
+                &staged,
+                StoreFile::View,
+                "cannot inspect a staged artifact",
+            ));
+        }
+    };
+    let source = generation.join(name);
+    let expected =
+        zeroize::Zeroizing::new(read_private(&source, 1024 * 1024).map_err(file_error(
+            data,
+            &source,
+            StoreFile::Artifacts,
+        ))?);
+    if !expected.starts_with(&actual) {
+        return Err(corrupt(
+            data,
+            staged,
+            StoreFile::View,
+            "the staging copy does not match its generation",
+        ));
+    }
+    Ok(())
 }
 
 // The unpublished directory is private and contains only deterministic names.

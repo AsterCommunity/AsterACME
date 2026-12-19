@@ -358,7 +358,7 @@ async fn set_previous_phase(
         .unwrap();
     session
         .apply(DeploymentEvent::ReloadStarted {
-            attempt: NonZeroU8::new(2).unwrap(),
+            attempt: NonZeroU8::new(1).unwrap(),
         })
         .await
         .unwrap();
@@ -766,7 +766,7 @@ async fn cancellation_after_reload_intent_does_not_invent_a_process_or_erase_pri
         if phase != DeploymentPhase::PublicationComplete {
             session
                 .apply(DeploymentEvent::ReloadStarted {
-                    attempt: NonZeroU8::new(2).unwrap(),
+                    attempt: NonZeroU8::new(1).unwrap(),
                 })
                 .await
                 .unwrap();
@@ -810,9 +810,14 @@ async fn cancellation_after_reload_intent_does_not_invent_a_process_or_erase_pri
         }
         // Deterministically cancel at the exact point reached when a signal
         // arrives during the awaited intent write, before reload::run is polled.
+        let attempt = if phase == DeploymentPhase::ReloadFailed {
+            previous.checkpoint.attempts + 1
+        } else {
+            1
+        };
         session
             .apply(DeploymentEvent::ReloadStarted {
-                attempt: NonZeroU8::new(1).unwrap(),
+                attempt: NonZeroU8::new(attempt).unwrap(),
             })
             .await
             .unwrap();
@@ -821,7 +826,7 @@ async fn cancellation_after_reload_intent_does_not_invent_a_process_or_erase_pri
             &previous.reload_command,
             Duration::from_secs(30),
             "intent",
-            1,
+            attempt,
             &mut events,
             None,
             &execution,
@@ -830,7 +835,7 @@ async fn cancellation_after_reload_intent_does_not_invent_a_process_or_erase_pri
         assert!(!result.started);
         assert!(!result.timed_out);
         assert!(
-            settle_reload_attempt(&mut session, 1, result, &mut events, None, &execution)
+            settle_reload_attempt(&mut session, attempt, result, &mut events, None, &execution)
                 .await
                 .is_err()
         );
@@ -899,7 +904,7 @@ async fn explicit_retry_retains_uncertainty_through_publication_and_cancellation
                 .unwrap();
             session
                 .apply(DeploymentEvent::ReloadStarted {
-                    attempt: NonZeroU8::new(2).unwrap(),
+                    attempt: NonZeroU8::new(1).unwrap(),
                 })
                 .await
                 .unwrap();

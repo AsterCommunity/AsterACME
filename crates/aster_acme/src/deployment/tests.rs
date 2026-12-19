@@ -37,7 +37,7 @@ pub(super) fn phases() -> [DeploymentPhase; 8] {
     ]
 }
 
-fn events() -> [DeploymentEvent; 14] {
+fn events() -> [DeploymentEvent; 15] {
     [
         DeploymentEvent::Queued {
             generation: "next".into(),
@@ -62,7 +62,10 @@ fn events() -> [DeploymentEvent; 14] {
             at: NOW,
         },
         DeploymentEvent::ReloadStarted {
-            attempt: NonZeroU8::new(2).unwrap(),
+            attempt: NonZeroU8::new(1).unwrap(),
+        },
+        DeploymentEvent::ReloadStarted {
+            attempt: NonZeroU8::new(3).unwrap(),
         },
         DeploymentEvent::ReloadSucceeded,
         DeploymentEvent::ReloadFailed {
@@ -205,7 +208,6 @@ fn accepts(state: &DeploymentMachine, event: &DeploymentEvent) -> bool {
         MachineState::Idle(c) => match event {
             E::Queued { .. } => !c.phase.reload_uncertain(),
             E::Reconfigured | E::PublishStarted { .. } => true,
-            E::GaveUp { .. } => c.phase == DeploymentPhase::ReloadFailed,
             _ => false,
         },
         MachineState::Publishing { .. } => {
@@ -215,7 +217,7 @@ fn accepts(state: &DeploymentMachine, event: &DeploymentEvent) -> bool {
             )
         }
         MachineState::Published { checkpoint, .. } => match event {
-            E::ReloadStarted { .. } => true,
+            E::ReloadStarted { attempt } => expected_attempt(checkpoint) == Some(attempt.get()),
             E::ReloadDeferred { .. } => {
                 checkpoint.phase.reload_uncertain()
                     || checkpoint.phase == DeploymentPhase::PublicationComplete
@@ -231,6 +233,14 @@ fn accepts(state: &DeploymentMachine, event: &DeploymentEvent) -> bool {
                 | E::ReloadSpawnFailed { .. }
                 | E::ReloadUnobservable { .. }
         ),
+    }
+}
+
+fn expected_attempt(checkpoint: &DeploymentCheckpoint) -> Option<u8> {
+    if checkpoint.phase == DeploymentPhase::ReloadFailed {
+        checkpoint.attempts.checked_add(1)
+    } else {
+        Some(1)
     }
 }
 
@@ -690,10 +700,19 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
             checkpoint: reloading.clone(),
         },
     };
+    assert_eq!(
+        next(
+            published_for_attempt(),
+            DeploymentEvent::ReloadStarted {
+                attempt: NonZeroU8::new(2).unwrap(),
+            },
+        ),
+        Err(DeploymentRefusal::Unexpected)
+    );
     let (state, effect) = next(
         published_for_attempt(),
         DeploymentEvent::ReloadStarted {
-            attempt: NonZeroU8::new(2).unwrap(),
+            attempt: NonZeroU8::new(1).unwrap(),
         },
     )
     .unwrap();
@@ -703,13 +722,13 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
         DeploymentMachine {
             state: MachineState::Reloading {
                 generation: "current".into(),
-                attempt: NonZeroU8::new(2).unwrap(),
+                attempt: NonZeroU8::new(1).unwrap(),
                 before: publication.clone(),
                 checkpoint: observation(
                     &publication,
                     "current",
                     DeploymentPhase::Reloading,
-                    2,
+                    1,
                     None
                 ),
             }
@@ -718,7 +737,12 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
     assert_eq!(
         next(reloading_state.clone(), DeploymentEvent::NotStarted),
         Ok((
-            DeploymentMachine::idle(base.clone()),
+            DeploymentMachine {
+                state: MachineState::Published {
+                    generation: "current".into(),
+                    checkpoint: base.clone(),
+                },
+            },
             DeploymentEffect::Persist
         ))
     );

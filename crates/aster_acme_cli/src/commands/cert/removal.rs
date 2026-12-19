@@ -162,6 +162,7 @@ pub(super) fn retained_line(version: &RetainedGeneration) -> String {
     let reason = match version.reason {
         RetainedReason::RevocationUnconfirmed => "the CA has not confirmed its revocation",
         RetainedReason::Deployment => "a deployment still refers to it",
+        RetainedReason::PreviousView => "the previous view still refers to it",
         RetainedReason::UnfinishedRenewal => "an unfinished request renews it",
         RetainedReason::DnsCleanup => "its DNS records are not cleaned up; run provider cleanup",
     };
