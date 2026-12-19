@@ -103,6 +103,8 @@ Good-faith research that follows this policy helps the project. Activity that ha
 
 Published security advisories are listed at [GitHub Security Advisories](https://github.com/AsterCommunity/AsterACME/security/advisories).
 
+The same advisories are mirrored, with OSV records for tooling, in the central [AsterCommunity security advisories](https://github.com/AsterCommunity/security-advisories) repository.
+
 ## Security Updates
 
 Security fixes may be released as normal patch releases, GitHub security advisories, release notes, or mitigation guidance, depending on severity and available information.
