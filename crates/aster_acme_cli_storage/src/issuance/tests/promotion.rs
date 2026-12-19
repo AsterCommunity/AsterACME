@@ -468,11 +468,22 @@ async fn reconcile_fixture_covers_every_table_row_including_refusal_rows() {
     );
 
     // c selected, link missing (copy equivalent active missing, previous missing) already covered.
-    // c=None, view shows x -> restore removes active.
+    // c=None, view shows x. A finished generation is kept, an interrupted one is withdrawn.
     fs::remove_file(slot.join("cert.toml")).unwrap();
     let visible = Publication {
         kind: ViewKind::Copy,
     };
+    let outcome = promotion::reconcile(&slot, &visible).unwrap();
+    assert!(matches!(outcome, promotion::Reconciled::Unverified { .. }));
+    assert!(
+        visible
+            .matches(&slot, &record, &slot.join("in_use"))
+            .unwrap()
+    );
+    let journal = slot.join(record.generation_name()).join("operation.toml");
+    let mut interrupted = read_journal(&journal).unwrap();
+    interrupted.phase = IssuancePhase::Downloading;
+    write_journal(&journal, &interrupted).unwrap();
     promotion::reconcile(&slot, &visible).unwrap();
     assert!(!slot.join("in_use").exists());
 

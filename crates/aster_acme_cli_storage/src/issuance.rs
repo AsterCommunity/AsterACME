@@ -912,7 +912,7 @@ impl CliIssueStore {
                 let selected =
                     selection(&slot)?.cert.in_use.as_deref() == Some(record.operation_id.as_str());
                 if selected {
-                    promotion::verify_committed(
+                    promotion::require_completed(
                         &slot,
                         &record.generation_name(),
                         &publication::NATIVE,

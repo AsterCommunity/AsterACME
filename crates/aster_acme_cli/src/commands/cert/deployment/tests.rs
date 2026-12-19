@@ -270,12 +270,14 @@ pub(in crate::commands::cert::deployment) fn publishing(
     }
 }
 
+/// A publication failure observed at `at`; pass a past time for one that is due.
 pub(in crate::commands::cert::deployment) fn publish_failed(
     error: &str,
+    at: time::OffsetDateTime,
 ) -> aster_acme::deployment::DeploymentEvent {
     aster_acme::deployment::DeploymentEvent::PublishFailed {
         error: error.to_owned(),
-        at: time::OffsetDateTime::now_utc(),
+        at,
     }
 }
 

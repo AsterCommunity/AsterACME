@@ -43,6 +43,10 @@ def main():
             "emit_promotion_compatibility_fixture", "--", "--exact",
             "issuance::tests::emit_promotion_compatibility_fixture",
         ], cwd=source, env=env, check=True)
+        if not output.is_dir() or not any(p.is_file() for p in output.rglob("*")):
+            raise SystemExit(
+                "fixture export is empty: emit_promotion_compatibility_fixture may not have run"
+            )
         target = destination / f"alpha{release}"
         for entry in output.rglob("*"):
             if not entry.is_file():

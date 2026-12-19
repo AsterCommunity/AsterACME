@@ -43,18 +43,12 @@ impl Publication {
         }
         let stage = slot.join(format!(".in_use-{}", record.operation_id));
         self.remove_empty_copy(&stage)?;
-        if kind == ViewKind::Copy {
-            recover_stage(data, &stage, &record.generation_name())?;
-        } else if let Some(target) = self.target(&stage)? {
-            if target != record.generation_name() {
-                return Err(corrupt(
-                    data,
-                    &stage,
-                    StoreFile::Marker,
-                    "the staging marker names another generation",
-                ));
+        match kind {
+            ViewKind::Copy => self.recover_stage(&stage, &record.generation_name())?,
+            ViewKind::Link => {
+                self.validate_stage(&stage, &record.generation_name())?;
+                self.remove(&stage)?;
             }
-            self.remove(&stage)?;
         }
         match kind {
             ViewKind::Link => {
@@ -177,49 +171,82 @@ fn copy_artifacts(data: &Path, generation: &Path, stage: &Path) -> Result<(), Is
     Ok(())
 }
 
-fn recover_stage(data: &Path, stage: &Path, expected: &str) -> Result<(), IssueError> {
-    if !stage.exists() {
-        return Ok(());
-    }
-    crate::state_file::ensure_directory(stage).map_err(file_error(data, stage, StoreFile::View))?;
-    validate_entries(stage)?;
-    // Direct stage writes may leave a partial marker. Only a prefix of this
-    // exact operation's generation is recoverable; unknown content stays intact.
-    let marker = read_private(&stage.join(MARKER), 256).map_err(file_error(
-        data,
-        &stage.join(MARKER),
-        StoreFile::Marker,
-    ))?;
-    if !expected.as_bytes().starts_with(&marker) {
-        return Err(corrupt(
+impl Publication {
+    /// Read-only half of recovering a leftover staging view: `publish` can
+    /// replace it. Renewal previews run the same check before predicting that
+    /// a view can be rebuilt.
+    pub(super) fn validate_stage(&self, stage: &Path, expected: &str) -> Result<(), IssueError> {
+        let data = entry_data_dir(stage);
+        if !stage.exists() {
+            return Ok(());
+        }
+        if self.kind == ViewKind::Link {
+            return match self.target(stage)? {
+                Some(target) if target != expected => Err(corrupt(
+                    data,
+                    stage,
+                    StoreFile::Marker,
+                    "the staging marker names another generation",
+                )),
+                _ => Ok(()),
+            };
+        }
+        crate::state_file::ensure_directory(stage).map_err(file_error(
             data,
-            stage.join(MARKER),
+            stage,
+            StoreFile::View,
+        ))?;
+        validate_entries(stage)?;
+        // Direct stage writes may leave a partial marker. Only a prefix of this
+        // exact operation's generation is recoverable; unknown content stays intact.
+        let marker = read_private(&stage.join(MARKER), 256).map_err(file_error(
+            data,
+            &stage.join(MARKER),
             StoreFile::Marker,
-            "the staging marker names another generation",
-        ));
+        ))?;
+        if !expected.as_bytes().starts_with(&marker) {
+            return Err(corrupt(
+                data,
+                stage.join(MARKER),
+                StoreFile::Marker,
+                "the staging marker names another generation",
+            ));
+        }
+        Ok(())
     }
-    for name in FILES.into_iter().chain([MARKER]) {
-        match fs::remove_file(stage.join(name)) {
+
+    /// Remove a validated staging directory so this operation can prepare it again.
+    fn recover_stage(&self, stage: &Path, expected: &str) -> Result<(), IssueError> {
+        self.validate_stage(stage, expected)?;
+        let data = entry_data_dir(stage);
+        for name in FILES.into_iter().chain([MARKER]) {
+            match fs::remove_file(stage.join(name)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    return Err(io_error(
+                        data,
+                        stage.join(name),
+                        StoreFile::Marker,
+                        "cannot remove an incomplete staging file",
+                    ));
+                }
+            }
+        }
+        match fs::remove_dir(stage) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => {
                 return Err(io_error(
                     data,
-                    stage.join(name),
+                    stage,
                     StoreFile::Marker,
-                    "cannot remove an incomplete staging file",
+                    "cannot remove an incomplete staging directory",
                 ));
             }
         }
+        Ok(())
     }
-    fs::remove_dir(stage).map_err(|_| {
-        io_error(
-            data,
-            stage,
-            StoreFile::Marker,
-            "cannot remove an incomplete staging directory",
-        )
-    })
 }
 
 // The unpublished directory is private and contains only deterministic names.

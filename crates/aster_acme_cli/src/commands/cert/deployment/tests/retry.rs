@@ -35,12 +35,15 @@ async fn stale_daemon_snapshot_cannot_bypass_changed_retry_uncertainty_or_genera
         .await
         .unwrap();
     apply(&mut session, publishing(&generation)).await.unwrap();
-    apply(&mut session, publish_failed("original"))
+    // Both failures are old enough that their retry deadline has passed, so
+    // only the changed snapshot can keep the daemon from replaying them.
+    let due = time::OffsetDateTime::now_utc() - time::Duration::minutes(30);
+    apply(&mut session, publish_failed("original", due))
         .await
         .unwrap();
     let snapshot = session.definition().clone();
     apply(&mut session, publishing(&generation)).await.unwrap();
-    apply(&mut session, publish_failed("new failure"))
+    apply(&mut session, publish_failed("new failure", due))
         .await
         .unwrap();
     let future = session.definition().clone();

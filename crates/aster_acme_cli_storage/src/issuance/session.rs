@@ -204,24 +204,11 @@ fn complete_generation(
         if committed.generation_identity() != record.generation_identity() {
             return Err(promotion::committed_mismatch(generation));
         }
-        match promotion::reconcile(slot, &crate::issuance::publication::NATIVE)? {
-            promotion::Reconciled::Settled => {}
-            promotion::Reconciled::Unverified { cause, .. } => return Err(cause),
-        }
-        let completed = promotion::verify_committed(
+        promotion::require_completed(
             slot,
             &record.generation_name(),
             &crate::issuance::publication::NATIVE,
-        )?;
-        if completed.phase != IssuancePhase::Completed {
-            return Err(corrupt(
-                data_dir(slot),
-                generation.join("operation.toml"),
-                StoreFile::Journal,
-                "catalog selects an incomplete certificate generation",
-            ));
-        }
-        Ok(completed)
+        )
     } else {
         let key = zeroize::Zeroizing::new(
             read_private(&generation.join("private-key.pk8"), 64 * 1024).map_err(file_error(

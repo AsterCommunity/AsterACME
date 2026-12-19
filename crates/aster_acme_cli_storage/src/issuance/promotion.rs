@@ -8,12 +8,12 @@
 use crate::issuance::{
     CertificateConfig, IssueError, IssueRecord, atomic_write, certificate, corrupt, data_dir,
     entry_data_dir, file_error, io_error, publication, read_journal, read_private, selection,
-    write_journal, write_selection,
+    shown, write_journal, write_selection,
 };
 use crate::state_file::ViewKind;
 use aster_acme::issuance::CertificateName;
 use aster_acme::issuance::{ChainSelection, chain::chain_identity};
-use aster_acme::storage::issuance::StoreFile;
+use aster_acme::storage::issuance::{CertStoreError, StoreFile};
 use aster_acme::storage::query::IssueQuery;
 use aster_acme_core::workflow::IssuancePhase;
 use std::path::Path;
@@ -199,6 +199,19 @@ pub(super) fn observe(
     slot: &Path,
     visible: &publication::Publication,
 ) -> Result<SlotObservation, IssueError> {
+    // Every path below is reached through the slot, so a slot that is itself a
+    // link or reparse point would let reconciliation inspect and withdraw views
+    // in a directory this store does not own. A missing slot is a first issuance.
+    match crate::state_file::ensure_directory(slot) {
+        Ok(()) | Err(crate::state_file::FileError::NotFound) => {}
+        Err(_) => {
+            return Err(CertStoreError::Unsafe {
+                file: StoreFile::Catalog,
+                path: shown(data_dir(slot), slot),
+            }
+            .into());
+        }
+    }
     let config_path = slot.join("cert.toml");
     let catalog = match std::fs::symlink_metadata(&config_path) {
         Ok(_) => {
@@ -504,39 +517,59 @@ pub(super) fn verify_committed(
     Ok(committed)
 }
 
+/// Finish reconciliation and return the catalog-selected generation, completed.
+///
+/// Execution entries that resume the selected generation call this: a slot
+/// reconciliation could not verify is refused with that reason, and a selected
+/// generation whose journal is still not completed is refused as incomplete.
+/// Entries that only inspect or remove a certificate are not gated by it.
+///
+/// # Errors
+/// Propagates the reason reconciliation left the slot unverified, a committed
+/// generation that fails verification, or an incomplete selected journal.
+pub(super) fn require_completed(
+    slot: &Path,
+    generation: &str,
+    visible: &publication::Publication,
+) -> Result<IssueRecord, IssueError> {
+    if let Reconciled::Unverified { cause } = reconcile(slot, visible)? {
+        return Err(cause);
+    }
+    let completed = verify_committed(slot, generation, visible)?;
+    if completed.phase != IssuancePhase::Completed {
+        return Err(incomplete_cause(slot, generation));
+    }
+    Ok(completed)
+}
+
 fn verify_recovery(
     slot: &Path,
     observation: &SlotObservation,
     visible: &publication::Publication,
 ) -> Result<(), IssueError> {
     let Some(selected) = &observation.catalog else {
-        if let ViewObservation::Link {
-            target: Some(target),
-        } = &observation.view
-        {
-            let name =
-                CertificateName::new(slot.file_name().and_then(|name| name.to_str()).ok_or_else(
-                    || {
-                        corrupt(
-                            data_dir(slot),
-                            slot,
-                            StoreFile::Catalog,
-                            "a certificate directory name is invalid",
-                        )
-                    },
-                )?)?;
-            let record = publication::validate_generation(slot, target, &name)?;
-            if record.phase != IssuancePhase::Downloading {
-                return Err(corrupt(
-                    data_dir(slot),
-                    slot.join("in_use"),
-                    StoreFile::View,
-                    "the unselected link does not name an interrupted promotion",
-                ));
+        // Without a selection, reconciliation only withdraws the active view;
+        // a retained previous copy is a refusal row classified before this check.
+        let name =
+            CertificateName::new(slot.file_name().and_then(|name| name.to_str()).ok_or_else(
+                || {
+                    corrupt(
+                        data_dir(slot),
+                        slot,
+                        StoreFile::Catalog,
+                        "a certificate directory name is invalid",
+                    )
+                },
+            )?)?;
+        let target = match &observation.view {
+            ViewObservation::Link { target } | ViewObservation::Copy { active: target, .. } => {
+                target.as_ref()
             }
-            validate_generation_artifacts(&slot.join(target), &record)?;
-        }
-        return Ok(());
+        };
+        return match target {
+            Some(target) => verify_interrupted(slot, visible, &name, target),
+            None => Ok(()),
+        };
     };
     let config = selection(slot)?;
     let path = slot.join(&selected.generation);
@@ -548,6 +581,11 @@ fn verify_recovery(
         return Err(committed_mismatch(&path));
     }
     validate_generation_artifacts(&path, &record)?;
+    // Rebuilding the view starts by replacing this operation's staging view.
+    visible.validate_stage(
+        &slot.join(format!(".in_use-{}", record.operation_id)),
+        &selected.generation,
+    )?;
     match &observation.view {
         ViewObservation::Link { target } => {
             if let Some(target) = target
@@ -597,6 +635,45 @@ fn verify_recovery(
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+/// Prove an unselected active view is what an interrupted promotion left behind.
+///
+/// A link or copy that names anything else is not this store's to withdraw: the
+/// caller then leaves it in place and reports the slot as unverified.
+///
+/// # Errors
+/// Rejects a view whose generation is not this slot's own unfinished download,
+/// whose artifacts are invalid, or whose copy is not that generation's content.
+fn verify_interrupted(
+    slot: &Path,
+    visible: &publication::Publication,
+    name: &CertificateName,
+    target: &str,
+) -> Result<(), IssueError> {
+    let view = slot.join("in_use");
+    let record = publication::validate_generation(slot, target, name)?;
+    if record.phase != IssuancePhase::Downloading {
+        return Err(corrupt(
+            data_dir(slot),
+            &view,
+            StoreFile::View,
+            "the unselected view does not name an interrupted promotion",
+        ));
+    }
+    validate_generation_artifacts(&slot.join(target), &record)?;
+    if visible.kind == ViewKind::Copy {
+        publication::validate_entries(&view)?;
+    }
+    if !visible.matches(slot, &record, &view)? {
+        return Err(corrupt(
+            data_dir(slot),
+            &view,
+            StoreFile::View,
+            "the in_use view does not match its generation",
+        ));
     }
     Ok(())
 }

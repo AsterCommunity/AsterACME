@@ -359,6 +359,56 @@ async fn file_password_failure_preserves_published_files_and_secret_reference() 
     assert!(!config.contains(secret));
 }
 
+/// A binding whose password file exists and whose publication failure is due.
+async fn due_control_binding(
+    fixture: &Fixture,
+    root: &std::path::Path,
+    generation: &str,
+    due: time::OffsetDateTime,
+) -> std::path::PathBuf {
+    let password_file = root.join("control-password");
+    std::fs::write(&password_file, "control-secret").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&password_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let control = root.join("control.p12");
+    let added = manage_binding(
+        fixture,
+        &[
+            "add",
+            "-n",
+            "control",
+            "--p12-path",
+            control.to_str().unwrap(),
+            "--p12-password-file",
+            password_file.to_str().unwrap(),
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(matches!(added.exit_status(), ExitStatus::Success));
+    let mut session = fixture
+        .store
+        .open_deployment(&fixture.name, "control", None)
+        .await
+        .unwrap();
+    crate::commands::cert::deployment::tests::apply(
+        &mut session,
+        crate::commands::cert::deployment::tests::publishing(generation),
+    )
+    .await
+    .unwrap();
+    crate::commands::cert::deployment::tests::apply(
+        &mut session,
+        crate::commands::cert::deployment::tests::publish_failed("test failure", due),
+    )
+    .await
+    .unwrap();
+    control
+}
+
 #[tokio::test]
 async fn ephemeral_override_does_not_persist_values_or_schedule_automatic_retry() {
     let fixture = Fixture::new().await;
@@ -393,21 +443,26 @@ async fn ephemeral_override_does_not_persist_values_or_schedule_automatic_retry(
         .await
         .unwrap();
     session.publish().await.unwrap();
-    // Even a failed explicit publication cannot cause automatic replay with a prompt-only binding.
+    // Both failures are old enough that their retry deadline has passed. The
+    // control binding has a password file, so it must be retried; only the
+    // prompt-only binding is filtered out.
+    let generation = fixture.generation().await;
+    let due = time::OffsetDateTime::now_utc() - time::Duration::minutes(30);
     crate::commands::cert::deployment::tests::apply(
         &mut session,
-        crate::commands::cert::deployment::tests::publishing(&fixture.generation().await),
+        crate::commands::cert::deployment::tests::publishing(&generation),
     )
     .await
     .unwrap();
     crate::commands::cert::deployment::tests::apply(
         &mut session,
-        crate::commands::cert::deployment::tests::publish_failed("test failure"),
+        crate::commands::cert::deployment::tests::publish_failed("test failure", due),
     )
     .await
     .unwrap();
     drop(session);
     check_pfx(&ephemeral);
+    let control = due_control_binding(&fixture, root, &generation, due).await;
     let reports = retry_due(
         &fixture.store,
         Duration::from_secs(1),
@@ -417,7 +472,17 @@ async fn ephemeral_override_does_not_persist_values_or_schedule_automatic_retry(
         Vec::new(),
     )
     .await;
-    assert!(reports.is_empty());
+    let retried = reports
+        .iter()
+        .flat_map(|report| report.entries.iter())
+        .map(|entry| entry.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(retried, ["control"]);
+    check_pfx(&control);
+    assert_eq!(
+        fixture.status("ephemeral").await.checkpoint.phase,
+        DeploymentPhase::PublishFailed
+    );
     let config = std::fs::read_to_string(root.join("certs/web/cert.toml")).unwrap();
     assert!(!config.contains("one-time-secret"));
     let updated = manage_binding(

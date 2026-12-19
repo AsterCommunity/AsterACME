@@ -2,6 +2,7 @@
 use crate::issuance::tests::*;
 use crate::issuance::{promotion, publication::Publication};
 use crate::state_file::ViewKind;
+use aster_acme::storage::issuance::{CertStoreError, StoreFile};
 
 #[test]
 fn cancelled_reconciliation_keeps_the_lease_until_its_blocking_worker_finishes() {
@@ -140,6 +141,214 @@ async fn unselected_links_are_removed_only_for_valid_interrupted_promotions() {
         promotion::Reconciled::Settled
     ));
     assert!(!active.exists());
+}
+
+#[tokio::test]
+async fn unselected_copies_are_removed_only_for_valid_interrupted_promotions() {
+    let f = fixture().await;
+    let completed = completed_generation(&f).await;
+    let slot = f.store.slot(&completed.name);
+    let visible = Publication {
+        kind: ViewKind::Copy,
+    };
+    let active = slot.join("in_use");
+    publication::NATIVE.remove(&active).unwrap();
+    visible.publish(&slot, &completed).unwrap();
+    let mut config = selection(&slot).unwrap();
+    config.cert.in_use = None;
+    write_selection(&slot, &config).unwrap();
+    let generation = slot.join(completed.generation_name());
+    let journal = generation.join("operation.toml");
+
+    // A completed generation is a finished selection, not an interrupted promotion.
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Unverified { .. }
+    ));
+    assert!(visible.matches(&slot, &completed, &active).unwrap());
+
+    // Content the store did not write, and content that is not the generation's.
+    let extra = active.join("user.txt");
+    fs::write(&extra, b"keep").unwrap();
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Unverified { .. }
+    ));
+    assert_eq!(fs::read(&extra).unwrap(), b"keep");
+    fs::remove_file(&extra).unwrap();
+    atomic_write(&active.join("cert.pem"), b"not the generation").unwrap();
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Unverified { .. }
+    ));
+    assert_eq!(
+        fs::read(active.join("cert.pem")).unwrap(),
+        b"not the generation"
+    );
+    atomic_write(
+        &active.join("cert.pem"),
+        &fs::read(generation.join("cert.pem")).unwrap(),
+    )
+    .unwrap();
+
+    // The generation this store was promoting when it stopped is withdrawn.
+    let mut pending = completed;
+    pending.phase = IssuancePhase::Downloading;
+    write_journal(&journal, &pending).unwrap();
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Settled
+    ));
+    assert!(!active.exists());
+    assert_eq!(
+        read_journal(&journal).unwrap().phase,
+        IssuancePhase::Downloading
+    );
+}
+
+#[tokio::test]
+async fn preview_checks_the_staging_copy_a_rebuild_would_replace() {
+    let f = fixture().await;
+    let current = completed_generation(&f).await;
+    let slot = f.store.slot(&current.name);
+    let visible = Publication {
+        kind: ViewKind::Copy,
+    };
+    let active = slot.join("in_use");
+    publication::NATIVE.remove(&active).unwrap();
+    visible.publish(&slot, &current).unwrap();
+    // Neither the active nor a retained copy remains, so recovery rebuilds the
+    // view and starts by replacing this operation's staging directory.
+    visible.remove(&active).unwrap();
+    let stage = slot.join(format!(".in_use-{}", current.operation_id));
+    fs::create_dir(&stage).unwrap();
+    crate::state_file::prepare_directory(&stage).unwrap();
+    atomic_write(
+        &stage.join(".generation"),
+        current.generation_name().as_bytes(),
+    )
+    .unwrap();
+    for name in ["fullchain.pem", "cert.pem", "ca.pem", "private-key.pem"] {
+        atomic_write(
+            &stage.join(name),
+            &fs::read(slot.join(current.generation_name()).join(name)).unwrap(),
+        )
+        .unwrap();
+    }
+    let extra = stage.join("user.txt");
+    fs::write(&extra, b"keep").unwrap();
+    assert!(promotion::view_matches_after_reconcile(&slot, &current, &visible).is_err());
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Unverified { .. }
+    ));
+    assert_eq!(fs::read(&extra).unwrap(), b"keep");
+    assert!(!active.exists());
+    fs::remove_file(extra).unwrap();
+    assert!(promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Settled
+    ));
+    assert!(visible.matches(&slot, &current, &active).unwrap());
+    assert!(!stage.exists());
+}
+
+#[tokio::test]
+async fn execution_refuses_a_selected_generation_reconciliation_could_not_verify() {
+    let f = fixture().await;
+    let current = completed_generation(&f).await;
+    let slot = f.store.slot(&current.name);
+    let visible = Publication {
+        kind: ViewKind::Copy,
+    };
+    let active = slot.join("in_use");
+    let previous = slot.join(".in_use.previous");
+    publication::NATIVE.remove(&active).unwrap();
+    visible.publish(&slot, &current).unwrap();
+    // The catalog and the active copy name a committed download whose retained
+    // previous copy holds a file this store did not write.
+    fs::rename(&active, &previous).unwrap();
+    fs::create_dir(&active).unwrap();
+    crate::state_file::prepare_directory(&active).unwrap();
+    atomic_write(
+        &active.join(".generation"),
+        current.generation_name().as_bytes(),
+    )
+    .unwrap();
+    for name in ["fullchain.pem", "cert.pem", "ca.pem", "private-key.pem"] {
+        atomic_write(
+            &active.join(name),
+            &fs::read(slot.join(current.generation_name()).join(name)).unwrap(),
+        )
+        .unwrap();
+    }
+    let extra = previous.join("user.txt");
+    fs::write(&extra, b"keep").unwrap();
+    let journal = slot.join(current.generation_name()).join("operation.toml");
+    let mut pending = current.clone();
+    pending.phase = IssuancePhase::Downloading;
+    write_journal(&journal, &pending).unwrap();
+
+    // Verification of the committed generation itself would pass, so only the
+    // reconciliation outcome keeps an execution session from opening.
+    promotion::verify_committed(&slot, &current.generation_name(), &visible).unwrap();
+    let error = promotion::require_completed(&slot, &current.generation_name(), &visible)
+        .expect_err("an unverified slot must not open an execution session");
+    assert!(
+        matches!(
+            &error,
+            IssueError::Store(CertStoreError::Corrupt { file: StoreFile::View, path, detail })
+                if path == Path::new("certs/example.com/.in_use.previous/user.txt")
+                    && *detail == "contains files the store did not create"
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        read_journal(&journal).unwrap().phase,
+        IssuancePhase::Downloading
+    );
+    assert_eq!(fs::read(&extra).unwrap(), b"keep");
+
+    fs::remove_file(extra).unwrap();
+    let completed =
+        promotion::require_completed(&slot, &current.generation_name(), &visible).unwrap();
+    assert_eq!(completed.phase, IssuancePhase::Completed);
+    assert_eq!(
+        read_journal(&journal).unwrap().phase,
+        IssuancePhase::Completed
+    );
+    assert!(
+        visible
+            .matches(&slot, &current, &slot.join("in_use"))
+            .unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_certificate_slot_is_refused_before_any_view_is_read() {
+    let f = fixture().await;
+    let completed = completed_generation(&f).await;
+    let slot = f.store.slot(&completed.name);
+    let elsewhere = f.temp.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::create_dir(elsewhere.join("in_use")).unwrap();
+    fs::rename(&slot, slot.with_extension("moved")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &slot).unwrap();
+    let visible = Publication {
+        kind: ViewKind::Copy,
+    };
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible),
+        Err(IssueError::Store(CertStoreError::Unsafe {
+            file: StoreFile::Catalog,
+            ..
+        }))
+    ));
+    assert!(elsewhere.join("in_use").is_dir());
+    assert!(f.store.lease(&completed.name).await.is_err());
+    assert!(elsewhere.join("in_use").is_dir());
 }
 
 #[cfg(unix)]
