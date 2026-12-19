@@ -156,13 +156,14 @@ fn deployment_selection_is_exact_and_empty_inventory_is_explicit() {
         reload_command: vec!["true".into()],
         timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
         max_retries: DEFAULT_RETRIES,
-        generation: None,
-        pending_generation: None,
-        phase: DeploymentPhase::Configured,
-        attempts: 0,
-        retry_failures: 0,
-        retry_at: None,
-        last_error: None,
+        checkpoint: aster_acme::deployment::DeploymentCheckpoint {
+            generation: None,
+            pending_generation: None,
+            phase: DeploymentPhase::Configured,
+            attempts: 0,
+            backoff: aster_acme_core::retry::Backoff::default(),
+            last_error: None,
+        },
     }];
     assert_eq!(
         select_targets(entries.clone(), Some("nginx"))
@@ -260,7 +261,7 @@ async fn cli_subcommands_add_run_all_or_one_list_and_remove_without_reissuing() 
             crate::common::session::ExitStatus::Success
         ));
         let saved = fixture.status(id).await;
-        assert_eq!(saved.phase, DeploymentPhase::Deployed);
+        assert_eq!(saved.checkpoint.phase, DeploymentPhase::Deployed);
         assert_eq!(saved.timeout_seconds, 1);
         assert_eq!(saved.max_retries, 0);
         assert!(target.join("private-key.pem").is_file());
@@ -281,7 +282,7 @@ async fn cli_subcommands_add_run_all_or_one_list_and_remove_without_reissuing() 
             report
                 .entries
                 .iter()
-                .all(|entry| entry.phase == DeploymentPhase::Deployed)
+                .all(|entry| entry.checkpoint.phase == DeploymentPhase::Deployed)
         );
     }
     assert!(
@@ -540,8 +541,8 @@ async fn show_exact_binding_is_offline_reads_config_without_private_keys_and_nev
     assert_eq!(name, "web");
     assert_eq!(binding.id, "nginx");
     assert_eq!(binding.reload_command, child_command("failure"));
-    assert_eq!(binding.attempts, 0);
-    assert_eq!(binding.phase, DeploymentPhase::Configured);
+    assert_eq!(binding.checkpoint.attempts, 0);
+    assert_eq!(binding.checkpoint.phase, DeploymentPhase::Configured);
     let json: serde_json::Value = serde_json::from_str(
         &crate::commands::cert::render::render(
             &report,

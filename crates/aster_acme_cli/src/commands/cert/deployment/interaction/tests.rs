@@ -91,13 +91,14 @@ fn invalid_directories_and_reload_quoting_retry_but_explicit_duplicate_names_fai
         reload_command: Vec::new(),
         timeout_seconds: 30,
         max_retries: 3,
-        generation: None,
-        pending_generation: None,
-        phase: DeploymentPhase::Configured,
-        attempts: 0,
-        retry_failures: 0,
-        retry_at: None,
-        last_error: None,
+        checkpoint: aster_acme::deployment::DeploymentCheckpoint {
+            generation: None,
+            pending_generation: None,
+            phase: DeploymentPhase::Configured,
+            attempts: 0,
+            backoff: aster_acme_core::retry::Backoff::default(),
+            last_error: None,
+        },
     };
     let mut prompts = Inputs {
         answers: [
@@ -202,13 +203,14 @@ fn suggested_name_avoids_existing_default_and_can_be_changed_or_retried() {
         reload_command: Vec::new(),
         timeout_seconds: 30,
         max_retries: 3,
-        generation: None,
-        pending_generation: None,
-        phase: DeploymentPhase::Configured,
-        attempts: 0,
-        retry_failures: 0,
-        retry_at: None,
-        last_error: None,
+        checkpoint: aster_acme::deployment::DeploymentCheckpoint {
+            generation: None,
+            pending_generation: None,
+            phase: DeploymentPhase::Configured,
+            attempts: 0,
+            backoff: aster_acme_core::retry::Backoff::default(),
+            last_error: None,
+        },
     };
     for (answers, expected, errors) in [
         (vec![String::new()], "deploy-1", 0),

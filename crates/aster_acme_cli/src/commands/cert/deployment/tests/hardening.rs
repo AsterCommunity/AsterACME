@@ -1,7 +1,7 @@
 //! Failure isolation, configuration patches, permission policy and destination ownership.
 
-use crate::commands::cert::deployment::publication::run_one;
 use crate::commands::cert::deployment::publication::run_target;
+use crate::commands::cert::deployment::tests::run_one;
 use crate::commands::cert::deployment::tests::unbounded;
 use crate::commands::cert::deployment::{automatic::after_issuance, event};
 use crate::commands::cert::{
@@ -59,7 +59,7 @@ async fn reload_observes_complete_files_and_failed_publication_never_reloads() {
     )
     .await
     .unwrap();
-    assert_eq!(original.binding.phase, DeploymentPhase::Deployed);
+    assert_eq!(original.binding.checkpoint.phase, DeploymentPhase::Deployed);
     let previous_files = ["cert.pem", "fullchain.pem", "ca.pem", "private-key.pem"]
         .map(|name| std::fs::read(target.join(name)).unwrap());
     let renewal = fixture.complete(true).await;
@@ -91,8 +91,8 @@ async fn reload_observes_complete_files_and_failed_publication_never_reloads() {
         &crate::common::session::OutputSession::new(true),
     )
     .await;
-    assert_eq!(failed[0].phase, DeploymentPhase::PublishFailed);
-    assert_eq!(failed[0].attempts, 0);
+    assert_eq!(failed[0].checkpoint.phase, DeploymentPhase::PublishFailed);
+    assert_eq!(failed[0].checkpoint.attempts, 0);
     assert!(!observed.exists());
     for (name, previous) in ["cert.pem", "fullchain.pem", "ca.pem", "private-key.pem"]
         .into_iter()
@@ -110,7 +110,7 @@ async fn reload_observes_complete_files_and_failed_publication_never_reloads() {
             .any(|event| event.message.contains("reload succeeded"))
     );
     assert_eq!(
-        fixture.status("verify").await.phase,
+        fixture.status("verify").await.checkpoint.phase,
         DeploymentPhase::PublishFailed
     );
     std::fs::remove_dir(target.join("private-key.pem")).unwrap();
@@ -122,7 +122,10 @@ async fn reload_observes_complete_files_and_failed_publication_never_reloads() {
         &crate::common::session::OutputSession::new(true),
     )
     .await;
-    assert_eq!(recovered[0].phase, DeploymentPhase::PublishFailed);
+    assert_eq!(
+        recovered[0].checkpoint.phase,
+        DeploymentPhase::PublishFailed
+    );
     assert!(
         !observed.exists(),
         "automatic deployment must honor its saved backoff"
@@ -138,7 +141,10 @@ async fn reload_observes_complete_files_and_failed_publication_never_reloads() {
     )
     .await
     .unwrap();
-    assert_eq!(recovered.binding.phase, DeploymentPhase::Deployed);
+    assert_eq!(
+        recovered.binding.checkpoint.phase,
+        DeploymentPhase::Deployed
+    );
     assert_eq!(std::fs::read(observed).unwrap(), b"complete set");
 }
 
@@ -184,7 +190,7 @@ async fn unverifiable_ownership_keeps_history_and_reports_each_target_until_dire
     .unwrap();
     assert!(human.contains("execution failed"));
     assert_eq!(
-        fixture.status("first").await.phase,
+        fixture.status("first").await.checkpoint.phase,
         DeploymentPhase::Deployed
     );
     assert!(!json["events"].as_array().unwrap().iter().any(|event| {
@@ -359,15 +365,22 @@ async fn stale_success_is_never_reported_for_failed_run_and_other_targets_contin
     let CertificateReport::Deployment(report) = report else {
         panic!("expected deployment");
     };
-    assert_eq!(report.entries[0].phase, DeploymentPhase::PublishFailed);
+    assert_eq!(
+        report.entries[0].checkpoint.phase,
+        DeploymentPhase::PublishFailed
+    );
     assert!(
         report.entries[0]
+            .checkpoint
             .last_error
             .as_deref()
             .unwrap()
             .contains("fullchain.pem")
     );
-    assert_eq!(report.entries[1].phase, DeploymentPhase::Deployed);
+    assert_eq!(
+        report.entries[1].checkpoint.phase,
+        DeploymentPhase::Deployed
+    );
     assert!(
         report
             .events
@@ -407,7 +420,10 @@ async fn inventory_errors_and_old_deployed_states_make_single_and_batch_reports_
         Some(&crate::common::session::OutputSession::new(true)),
     )
     .await;
-    assert_eq!(execution.binding.phase, DeploymentPhase::Deployed);
+    assert_eq!(
+        execution.binding.checkpoint.phase,
+        DeploymentPhase::Deployed
+    );
     assert!(
         execution
             .events
@@ -526,9 +542,9 @@ async fn updates_patch_only_requested_fields_never_execute_and_failed_updates_ke
     .await
     .unwrap();
     let saved = fixture.status("nginx").await;
-    assert_eq!(saved.phase, DeploymentPhase::Configured);
+    assert_eq!(saved.checkpoint.phase, DeploymentPhase::Configured);
     assert_eq!(saved.timeout_seconds, 12);
-    assert_eq!(saved.generation, None);
+    assert_eq!(saved.checkpoint.generation, None);
     assert!(!next.join("cert.pem").exists());
     assert!(
         manage_binding(&fixture, &["update", "-n", "missing", "--clear-reload"])
@@ -787,7 +803,7 @@ async fn automatic_deployment_inherits_cancellation_and_deadline_without_publica
         assert!(events.iter().any(|event| event.kind == MessageKind::Error));
         assert!(!target.join("private-key.pem").exists());
         assert_eq!(
-            fixture.status("pending").await.phase,
+            fixture.status("pending").await.checkpoint.phase,
             DeploymentPhase::Configured
         );
     }
@@ -847,8 +863,8 @@ async fn automatic_cancellation_after_child_start_reaps_descendants_and_saves_un
         crate::commands::cert::deployment::tests::cancellation_or_darwin_cleanup(&event.message)
     }));
     let saved = fixture.status("slow").await;
-    assert_eq!(saved.phase, DeploymentPhase::ReloadUncertain);
-    assert_eq!(saved.attempts, 1);
+    assert_eq!(saved.checkpoint.phase, DeploymentPhase::ReloadUncertain);
+    assert_eq!(saved.checkpoint.attempts, 1);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_descendant_exited(&heartbeat).await;
     let stopped = std::fs::read(&heartbeat).unwrap();

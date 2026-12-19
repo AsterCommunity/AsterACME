@@ -4,12 +4,12 @@ use crate::commands::cert::deployment::record_event;
 use crate::commands::cert::deployment::reload_state::reload_with_retries;
 use crate::commands::cert::{
     progress::Progress,
-    report::{DeploymentEvent, DeploymentExecution},
+    report::{DeploymentExecution, DeploymentLogEvent},
 };
 use crate::common::{error::CliResult, output::MessageKind};
 use aster_acme::solver::ExecutionContext;
 use aster_acme::{
-    deployment::{DeploymentIntent, DeploymentPhase},
+    deployment::{DeploymentIntent, DeploymentPhase, ReloadPlan},
     issuance::CertificateName,
 };
 use aster_acme_cli_storage::issuance::{CliIssueStore, DeploymentBinding};
@@ -18,19 +18,21 @@ pub(super) async fn run_target(
     store: &CliIssueStore,
     name: &CertificateName,
     definition: &DeploymentBinding,
-    intent: DeploymentIntent<'_, DeploymentBinding>,
+    intent: DeploymentIntent<'_>,
     progress: Option<&Progress>,
     execution: &ExecutionContext,
     output: Option<&crate::common::session::OutputSession>,
 ) -> DeploymentExecution {
     let id = definition.id.as_str();
-    match Box::pin(run_one(
-        store, name, id, intent, progress, execution, output,
+    match Box::pin(run_one_observed(
+        store, name, id, definition, intent, progress, execution, output,
     ))
     .await
     {
         Ok(mut execution) => {
-            if execution.attempted && execution.binding.phase != DeploymentPhase::Deployed {
+            if execution.attempted
+                && execution.binding.checkpoint.phase != DeploymentPhase::Deployed
+            {
                 record_event(
                     &mut execution.events,
                     MessageKind::Error,
@@ -38,6 +40,7 @@ pub(super) async fn run_target(
                         "Deployment '{id}' did not complete: {}",
                         execution
                             .binding
+                            .checkpoint
                             .last_error
                             .as_deref()
                             .unwrap_or("saved outcome requires inspection")
@@ -75,11 +78,18 @@ pub(super) async fn run_target(
     }
 }
 
-pub(super) async fn run_one(
+/// Run one target against a previously selected binding snapshot; automatic
+/// admission compares that snapshot with the live binding under the lease.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the executor threads the command context and output into one target run"
+)]
+pub(super) async fn run_one_observed(
     store: &CliIssueStore,
     name: &CertificateName,
     id: &str,
-    intent: DeploymentIntent<'_, DeploymentBinding>,
+    observed: &DeploymentBinding,
+    intent: DeploymentIntent<'_>,
     progress: Option<&Progress>,
     execution: &ExecutionContext,
     output: Option<&crate::common::session::OutputSession>,
@@ -89,10 +99,10 @@ pub(super) async fn run_one(
             "deployment was cancelled or its execution deadline expired before startup".into(),
         );
     }
-    let pkcs12_password = interactive_pkcs12_password(store, name, id, &intent, output).await?;
+    let pkcs12_password = interactive_pkcs12_password(store, name, id, intent, output).await?;
     let mut session = store.open_deployment(name, id, pkcs12_password).await?;
     let mut events = Vec::new();
-    if !session.admits(intent, time::OffsetDateTime::now_utc()) {
+    if !session.admits(intent, observed, time::OffsetDateTime::now_utc()) {
         return Ok(DeploymentExecution {
             attempted: false,
             binding: session.definition().clone(),
@@ -100,11 +110,12 @@ pub(super) async fn run_one(
         });
     }
     let current_generation = session.artifacts().generation.clone();
-    if let DeploymentIntent::AfterIssuance { generation } = intent
-        && session.definition().generation.as_deref() != Some(generation)
-        && session.definition().pending_generation.as_deref() != Some(generation)
-    {
-        session.save_pending_generation(generation).await?;
+    if let DeploymentIntent::AfterIssuance { generation } = intent {
+        session
+            .apply(aster_acme::deployment::DeploymentEvent::Queued {
+                generation: generation.to_owned(),
+            })
+            .await?;
     }
     if execution.check().is_err() {
         record_event(
@@ -127,7 +138,7 @@ pub(super) async fn run_one(
         &format!("Started deployment '{id}' for generation {current_generation}"),
         progress,
     );
-    prepare_publication(&mut session, execution).await?;
+    prepare_publication(&mut session, &current_generation, execution).await?;
     Box::pin(publish_and_finish(
         &mut session,
         name,
@@ -146,7 +157,7 @@ async fn interactive_pkcs12_password(
     store: &CliIssueStore,
     name: &CertificateName,
     id: &str,
-    intent: &DeploymentIntent<'_, DeploymentBinding>,
+    intent: DeploymentIntent<'_>,
     output: Option<&crate::common::session::OutputSession>,
 ) -> CliResult<Option<zeroize::Zeroizing<String>>> {
     let Some(output) = output else {
@@ -176,20 +187,21 @@ async fn interactive_pkcs12_password(
 
 pub(super) async fn prepare_publication(
     session: &mut aster_acme_cli_storage::issuance::DeploymentSession,
+    generation: &str,
     execution: &ExecutionContext,
 ) -> CliResult<()> {
-    // An explicit retry does not itself resolve the previous reload. Keep
-    // its durable barrier throughout publication, cancellation and crashes.
-    let previous = session.definition().clone();
-    if !session.definition().phase.reload_uncertain() {
-        session
-            .save_state(DeploymentPhase::Publishing, 0, None)
-            .await?;
-    }
+    // An explicit retry does not itself resolve the previous reload. The
+    // transition keeps its durable barrier throughout publication, cancellation
+    // and crashes.
+    session
+        .apply(aster_acme::deployment::DeploymentEvent::PublishStarted {
+            generation: generation.to_owned(),
+        })
+        .await?;
     if execution.check().is_err() {
-        if !session.definition().phase.reload_uncertain() {
-            session.restore_checkpoint(&previous).await?;
-        }
+        session
+            .apply(aster_acme::deployment::DeploymentEvent::NotStarted)
+            .await?;
         return Err("deployment cancelled before file publication".into());
     }
     Ok(())
@@ -200,7 +212,7 @@ pub(super) async fn prepare_publication(
 pub(super) async fn publish_and_finish(
     session: &mut aster_acme_cli_storage::issuance::DeploymentSession,
     name: &CertificateName,
-    events: &mut Vec<DeploymentEvent>,
+    events: &mut Vec<DeploymentLogEvent>,
     progress: Option<&Progress>,
     execution: &ExecutionContext,
     publish: impl AsyncFnOnce(
@@ -208,21 +220,20 @@ pub(super) async fn publish_and_finish(
     ) -> Result<(), aster_acme::issuance::IssueError>,
 ) -> CliResult<DeploymentExecution> {
     if let Err(error) = publish(session).await {
-        if !session.definition().phase.reload_uncertain() {
-            let retry = session
-                .record_failure(
-                    DeploymentPhase::PublishFailed,
-                    0,
-                    error.to_string(),
-                    time::OffsetDateTime::now_utc(),
-                )
-                .await?;
+        let checkpoint = session
+            .apply(aster_acme::deployment::DeploymentEvent::PublishFailed {
+                error: error.to_string(),
+                at: time::OffsetDateTime::now_utc(),
+            })
+            .await?
+            .clone();
+        if checkpoint.phase == DeploymentPhase::PublishFailed {
             record_event(
                 events,
                 MessageKind::Info,
                 &format!(
                     "Automatic deployment retry scheduled at {}",
-                    crate::common::time::timestamp(retry.retry_at)
+                    crate::common::time::timestamp(checkpoint.backoff.retry_at)
                 ),
                 progress,
             );
@@ -251,7 +262,7 @@ pub(super) async fn publish_and_finish(
 pub(super) async fn finish_publication(
     session: &mut aster_acme_cli_storage::issuance::DeploymentSession,
     name: &CertificateName,
-    events: &mut Vec<DeploymentEvent>,
+    events: &mut Vec<DeploymentLogEvent>,
     progress: Option<&Progress>,
     execution: &ExecutionContext,
 ) -> CliResult<DeploymentExecution> {
@@ -274,7 +285,9 @@ pub(super) async fn finish_publication(
     }
     if session.definition().reload_command.is_empty() {
         session
-            .save_state(DeploymentPhase::Deployed, 0, None)
+            .apply(aster_acme::deployment::DeploymentEvent::Published {
+                reload: ReloadPlan::Absent,
+            })
             .await?;
         record_event(
             events,
@@ -290,21 +303,21 @@ pub(super) async fn finish_publication(
     }
     // Successful publication is known independently of whether reload starts.
     // A prior unknown reload remains a barrier until a new definite result.
-    if !session.definition().phase.reload_uncertain() {
-        session
-            .save_state(DeploymentPhase::PublicationComplete, 0, None)
-            .await?;
-    }
+    session
+        .apply(aster_acme::deployment::DeploymentEvent::Published {
+            reload: ReloadPlan::Configured,
+        })
+        .await?;
     if execution.check().is_err() {
-        if session.definition().phase.reload_uncertain() {
+        if session.definition().checkpoint.phase.reload_uncertain() {
             return Err("previous reload outcome remains unconfirmed after cancellation; inspect the service before retry".into());
         }
         let error = "files were published, but reload was not started because the issuance was cancelled or its deadline expired";
         session
-            .save_state(DeploymentPhase::PublicationComplete, 0, Some(error.into()))
-            .await?;
-        session
-            .schedule_retry(time::OffsetDateTime::now_utc())
+            .apply(aster_acme::deployment::DeploymentEvent::ReloadDeferred {
+                error: error.into(),
+                at: time::OffsetDateTime::now_utc(),
+            })
             .await?;
         record_event(events, MessageKind::Error, error, progress);
         return Ok(DeploymentExecution {

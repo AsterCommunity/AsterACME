@@ -2,7 +2,7 @@
 use crate::commands::cert::render::maintenance::maintenance_log_events;
 use crate::commands::cert::render::tests::detailed_record;
 use crate::commands::cert::report::{
-    CertificateResult, DeploymentEvent, DeploymentReport, RenewalBatch, RenewalEntry,
+    CertificateResult, DeploymentLogEvent, DeploymentReport, RenewalBatch, RenewalEntry,
     RenewalResult, SkipReason,
 };
 use crate::common::output::MessageKind;
@@ -33,7 +33,7 @@ fn maintenance_events_preserve_stage_order_severity_and_saved_deployment_times()
         .collect(),
         cancelled: true,
     };
-    let deployment = DeploymentEvent {
+    let deployment = DeploymentLogEvent {
         pkcs12_path: None,
         cancelled: false,
         deployment: Some("service".into()),

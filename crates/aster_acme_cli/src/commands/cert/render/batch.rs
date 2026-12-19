@@ -204,7 +204,7 @@ pub(in crate::commands::cert::render) fn render_batch_entry(
                         .any(|event| event.kind == output::MessageKind::Error)
                         || deployments
                             .iter()
-                            .any(|entry| !entry.checkpoint().is_deployed()) =>
+                            .any(|entry| !entry.checkpoint.is_deployed()) =>
                 {
                     (
                         "deployment failed",
@@ -278,7 +278,7 @@ pub(in crate::commands::cert::render) fn batch_status_style(result: &RenewalResu
             .any(|event| event.kind == output::MessageKind::Error)
             || deployments
                 .iter()
-                .any(|entry| !entry.checkpoint().is_deployed()) =>
+                .any(|entry| !entry.checkpoint.is_deployed()) =>
         {
             Style::Red
         }
