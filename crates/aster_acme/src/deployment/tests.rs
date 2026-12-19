@@ -271,7 +271,13 @@ fn invariants(before: &DeploymentMachine, after: &DeploymentMachine, event: &Dep
         }
         DeploymentEvent::Published {
             reload: ReloadPlan::Absent,
-        } => assert_eq!(next.phase, DeploymentPhase::Deployed),
+        } => {
+            if barrier(before) {
+                assert_eq!(next, old);
+            } else {
+                assert_eq!(next.phase, DeploymentPhase::Deployed);
+            }
+        }
         DeploymentEvent::ReloadSucceeded | DeploymentEvent::ReloadFailed { .. } => {
             assert_eq!(
                 next.phase,
@@ -583,6 +589,25 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
     };
     assert_eq!(effect, DeploymentEffect::Persist);
     assert_eq!(saved.phase, DeploymentPhase::Deployed);
+    let barrier_publishing = DeploymentMachine {
+        state: MachineState::Publishing {
+            generation: "current".into(),
+            before: blocked.clone(),
+            checkpoint: blocked.clone(),
+        },
+    };
+    assert_eq!(
+        next(
+            barrier_publishing,
+            DeploymentEvent::Published {
+                reload: ReloadPlan::Absent
+            }
+        ),
+        Ok((
+            DeploymentMachine::idle(blocked.clone()),
+            DeploymentEffect::Nothing
+        ))
+    );
     assert_eq!(saved.backoff, Backoff::default());
     let (state, effect) = next(
         publishing.clone(),

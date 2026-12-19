@@ -53,7 +53,10 @@ async fn copy_view_crash_gaps_reconcile_back_to_the_catalog_selection() {
             fs::rename(&stage, slot.join("in_use")).unwrap();
         }
         // Reconcile must restore the catalog selection and leave the journal phases as-is.
-        promotion::reconcile(&slot, &visible).unwrap();
+        assert!(matches!(
+            promotion::reconcile(&slot, &visible).unwrap(),
+            promotion::Reconciled::Settled
+        ));
         assert!(
             visible
                 .matches(&slot, &first, &slot.join("in_use"))
@@ -76,6 +79,32 @@ async fn copy_view_crash_gaps_reconcile_back_to_the_catalog_selection() {
             "gap {gap}"
         );
     }
+}
+
+#[tokio::test]
+async fn publishing_refuses_to_retain_a_partial_selected_active_copy_as_rollback() {
+    let temp = tempfile::tempdir().unwrap();
+    let slot = temp.path().join("certs/example.com");
+    fs::create_dir_all(&slot).unwrap();
+    let visible = Publication {
+        kind: ViewKind::Copy,
+    };
+    let first = copy_generation(&slot, 'a');
+    let second = copy_generation(&slot, 'b');
+    visible.publish(&slot, &first).unwrap();
+    write_cert_config(&slot, &first);
+    // The selected active copy lost a file to an interrupted removal. It is
+    // still provably owned, but must not become the rollback copy of a new
+    // publication because it could not restore the selection after a crash.
+    fs::remove_file(slot.join("in_use/fullchain.pem")).unwrap();
+    assert!(visible.publish(&slot, &second).is_err());
+    assert!(!slot.join(".in_use.previous").exists());
+    assert_eq!(
+        visible.target(&slot.join("in_use")).unwrap(),
+        Some(first.generation_name())
+    );
+    assert!(!slot.join("in_use/fullchain.pem").exists());
+    assert!(!slot.join("in_use/fullchain.pem").exists());
 }
 
 #[tokio::test]

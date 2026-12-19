@@ -266,6 +266,73 @@ async fn the_preview_of_a_view_ahead_of_the_catalog_matches_renew() {
     );
 }
 
+// A certificate whose snapshot cannot decide due-ness fails only its own
+// candidate: the batch due query still offers it for renew to report the error
+// and continues with the healthy certificates.
+#[tokio::test]
+async fn an_inconsistent_view_fails_only_its_own_due_query_candidate() {
+    let fixture = fixture().await;
+    let broken = named(&fixture, "broken").await;
+    let healthy = named(&fixture, "healthy").await;
+    let slot = fixture.store.slot(&broken.name);
+    let active = slot.join("in_use");
+    publication::NATIVE.remove(&active).unwrap();
+    match crate::state_file::VIEW_KIND {
+        crate::state_file::ViewKind::Link => {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink("missing-generation", &active).unwrap();
+        }
+        crate::state_file::ViewKind::Copy => {
+            fs::create_dir(&active).unwrap();
+            crate::state_file::prepare_directory(&active).unwrap();
+            atomic_write(&active.join(".generation"), b"missing-generation").unwrap();
+        }
+    }
+    let later = [&broken, &healthy]
+        .iter()
+        .map(|record| record.renewal.as_ref().unwrap().renew_at)
+        .max()
+        .unwrap()
+        + time::Duration::seconds(1);
+    let mut selected = fixture
+        .store
+        .query(due_query(later))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|generation| generation.record.operation_id)
+        .collect::<Vec<_>>();
+    selected.sort();
+    let mut expected = vec![broken.operation_id.clone(), healthy.operation_id.clone()];
+    expected.sort();
+    assert_eq!(selected, expected);
+    assert!(matches!(
+        fixture
+            .store
+            .renew(
+                &broken.name,
+                &renewal(&broken.operation_id, true, None),
+                &fixture.account,
+            )
+            .await,
+        Err(IssueError::Store(CertStoreError::Corrupt {
+            file: StoreFile::Configuration,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        fixture
+            .store
+            .renew(
+                &healthy.name,
+                &renewal(&healthy.operation_id, true, None),
+                &fixture.account,
+            )
+            .await,
+        Ok(RenewalPreparation::Ready { .. })
+    ));
+}
+
 #[tokio::test]
 async fn due_reports_an_inconsistent_view_like_admission() {
     let fixture = fixture().await;

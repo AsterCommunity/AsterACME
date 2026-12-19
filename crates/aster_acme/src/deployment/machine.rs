@@ -37,7 +37,8 @@ pub enum ReloadPlan {
 /// Publishing                                       | NotStarted             | Idle(before); Persist iff checkpoint != before
 /// Publishing, !barrier                             | PublishFailed(e,at)    | Idle(PublishFailed, attempts=0, last_error=e, after_failure(at)); Persist (overflow RetryOverflow)
 /// Publishing, barrier                              | PublishFailed(e,at)    | Idle(checkpoint); Nothing
-/// Publishing                                       | Published(Absent)      | Idle(obs(Deployed,0,None)); Persist
+/// Publishing, !barrier                             | Published(Absent)      | Idle(obs(Deployed,0,None)); Persist
+/// Publishing, barrier                              | Published(Absent)      | Idle(checkpoint); Nothing
 /// Publishing, !barrier                             | Published(Configured)  | Published(g, obs(PublicationComplete,0,None)); Persist
 /// Publishing, barrier                              | Published(Configured)  | Published(g, checkpoint); Nothing
 /// Published, !barrier, phase=PublicationComplete   | ReloadDeferred(e,at)   | Idle(obs(PublicationComplete,0,e) retry_at=at); Persist
@@ -380,13 +381,23 @@ pub fn next(
                 reload: ReloadPlan::Absent,
             },
         ) => {
-            let checkpoint = observed(&checkpoint, &generation, DeploymentPhase::Deployed, 0, None);
-            Ok((
-                DeploymentMachine {
-                    state: M::Idle(checkpoint),
-                },
-                DeploymentEffect::Persist,
-            ))
+            if checkpoint.phase.reload_uncertain() {
+                Ok((
+                    DeploymentMachine {
+                        state: M::Idle(checkpoint),
+                    },
+                    DeploymentEffect::Nothing,
+                ))
+            } else {
+                let checkpoint =
+                    observed(&checkpoint, &generation, DeploymentPhase::Deployed, 0, None);
+                Ok((
+                    DeploymentMachine {
+                        state: M::Idle(checkpoint),
+                    },
+                    DeploymentEffect::Persist,
+                ))
+            }
         }
         (
             M::Publishing {

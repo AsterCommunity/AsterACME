@@ -105,20 +105,27 @@ fn due(
         renewal_due_at: None,
         ..query.clone()
     };
-    let candidates = match RenewalSnapshot::read(slot, &name) {
-        Ok(snapshot) if snapshot.due(now)? => snapshot
+    let due = RenewalSnapshot::read(slot, &name).and_then(|snapshot| {
+        if snapshot.due(now)? {
+            Ok(Some(snapshot))
+        } else {
+            Ok(None)
+        }
+    });
+    let candidates = match due {
+        Ok(Some(snapshot)) => snapshot
             .generations()
             .iter()
             .filter(|generation| generation.in_use())
             .filter(|generation| others.matches(generation, snapshot.records()))
             .cloned()
             .collect(),
-        Ok(_) => Vec::new(),
+        Ok(None) => Vec::new(),
         Err(error) => {
             tracing::warn!(
                 certificate = name.as_str(),
                 %error,
-                "cannot read the certificate's renewal state; renewing it to report the error"
+                "cannot decide whether the certificate is due; renewing it to report the error"
             );
             let current = IssueQuery {
                 in_use: Some(true),

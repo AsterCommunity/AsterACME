@@ -11,7 +11,7 @@
 //! <https://github.com/AsterCommunity/AsterFs/issues/4>
 use crate::issuance::{IssueRecord, read_journal};
 use crate::issuance::{corrupt, file_error, io_error, read_private};
-use crate::issuance::{data_dir, entry_data_dir, shown, slot_name};
+use crate::issuance::{data_dir, entry_data_dir, selection, shown, slot_name};
 use crate::state_file::{self, ViewKind};
 use aster_acme::issuance::IssueError;
 use aster_acme::storage::issuance::{CertStoreError, StoreFile};
@@ -41,7 +41,17 @@ impl Publication {
         self.remove_empty_copy(&slot.join(PREVIOUS))?;
         // Replacing the active view is only allowed when it is one this store
         // wrote for a managed generation; a foreign view is left untouched.
-        self.owned_for_removal(slot, &active)?;
+        let active_record = self.owned_for_removal(slot, &active)?;
+        // Copy publication moves the active view to `.in_use.previous` as the
+        // rollback copy. When that view is the catalog selection, it must be
+        // complete before it is retained: a partial copy still proves removal
+        // ownership but cannot restore the selected generation after a crash.
+        if kind == ViewKind::Copy
+            && let Some(record) = active_record
+            && catalog_selects(slot, &record.operation_id)?
+        {
+            self.owned(slot, &active)?;
+        }
         let stage = slot.join(format!(".in_use-{}", record.operation_id));
         self.remove_empty_copy(&stage)?;
         match kind {
@@ -482,6 +492,21 @@ fn write_stage(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = options.open(path)?;
     file.write_all(bytes)?;
     file.sync_all()
+}
+
+/// Whether `cert.toml` currently selects `operation_id` as `in_use`.
+fn catalog_selects(slot: &Path, operation_id: &str) -> Result<bool, IssueError> {
+    let config_path = slot.join("cert.toml");
+    match fs::symlink_metadata(&config_path) {
+        Ok(_) => Ok(selection(slot)?.cert.in_use.as_deref() == Some(operation_id)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(io_error(
+            data_dir(slot),
+            &config_path,
+            StoreFile::Configuration,
+            "cannot inspect the certificate configuration",
+        )),
+    }
 }
 
 pub(super) fn validate_generation(
