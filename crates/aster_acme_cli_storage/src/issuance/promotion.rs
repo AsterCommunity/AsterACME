@@ -11,7 +11,6 @@ use crate::issuance::{
     shown, write_journal, write_selection,
 };
 use crate::state_file::ViewKind;
-use aster_acme::issuance::CertificateName;
 use aster_acme::issuance::{ChainSelection, chain::chain_identity};
 use aster_acme::storage::issuance::{CertStoreError, StoreFile};
 use aster_acme::storage::query::IssueQuery;
@@ -395,6 +394,72 @@ pub(super) fn refusal_error(slot: &Path, refusal: PromotionRefusal) -> IssueErro
     }
 }
 
+/// One read-only recovery decision for an observed slot.
+enum Recovery {
+    /// No promotion action remains.
+    Settled,
+    /// Verification failed; nothing was written and the lease stays usable.
+    Unverified { cause: IssueError },
+    /// Restore the active view to the catalog selection.
+    Restore { expected: Option<String> },
+    /// Remove the retained previous copy after a committed catalog selection.
+    Settle,
+    /// Write the selected generation's journal as Completed.
+    Complete { record: Box<IssueRecord> },
+}
+
+/// Decide what recovery does with the observed slot without writing.
+fn recovery(
+    slot: &Path,
+    observation: &SlotObservation,
+    visible: &publication::Publication,
+) -> Result<Recovery, IssueError> {
+    let (generation, state) = match classify(observation) {
+        Ok(value) => value,
+        Err(PromotionRefusal::IncompleteSelection) => {
+            let generation = observation
+                .catalog
+                .as_ref()
+                .map_or_else(String::new, |catalog| catalog.generation.clone());
+            return Ok(Recovery::Unverified {
+                cause: incomplete_cause(slot, &generation),
+            });
+        }
+        Err(refusal) => return Err(refusal_error(slot, refusal)),
+    };
+    let (_, effects) = next(state, PromotionEvent::Reconcile)
+        .map_err(|_| refusal_error(slot, PromotionRefusal::Unexpected))?;
+    if effects.is_empty() {
+        return Ok(Recovery::Settled);
+    }
+    if let Err(cause) = verify_recovery(slot, observation, visible) {
+        return Ok(Recovery::Unverified { cause });
+    }
+    match effects.as_slice() {
+        [PromotionEffect::RestoreView] => Ok(Recovery::Restore {
+            expected: observation
+                .catalog
+                .as_ref()
+                .map(|catalog| catalog.generation.clone()),
+        }),
+        [PromotionEffect::SettleView] => Ok(Recovery::Settle),
+        [
+            PromotionEffect::VerifyCommitted,
+            PromotionEffect::CompleteJournal,
+        ] => {
+            let selected =
+                generation.ok_or_else(|| refusal_error(slot, PromotionRefusal::Unexpected))?;
+            match verify_committed(slot, &selected, visible) {
+                Ok(record) => Ok(Recovery::Complete {
+                    record: Box::new(record),
+                }),
+                Err(cause) => Ok(Recovery::Unverified { cause }),
+            }
+        }
+        _ => Err(refusal_error(slot, PromotionRefusal::Unexpected)),
+    }
+}
+
 /// Reconcile an observed slot under the certificate lease.
 ///
 /// Restores mismatched views, settles retained copy views, verifies a
@@ -408,86 +473,33 @@ pub(super) fn reconcile(
     slot: &Path,
     visible: &publication::Publication,
 ) -> Result<Reconciled, IssueError> {
+    let mut observation = observe(slot, visible)?;
     for _ in 0..4 {
-        let observation = observe(slot, visible)?;
-        let (generation, state) = match classify(&observation) {
-            Ok(value) => value,
-            Err(PromotionRefusal::IncompleteSelection) => {
-                let generation = observation
-                    .catalog
-                    .as_ref()
-                    .map_or_else(String::new, |catalog| catalog.generation.clone());
-                let cause = incomplete_cause(slot, &generation);
-                return Ok(Reconciled::Unverified { cause });
+        match recovery(slot, &observation, visible)? {
+            Recovery::Settled => {
+                visible.clean_empty_views(slot)?;
+                return Ok(Reconciled::Settled);
             }
-            Err(refusal) => return Err(refusal_error(slot, refusal)),
-        };
-        if state == Promotion::Completed {
-            visible.clean_empty_views(slot)?;
-            return Ok(Reconciled::Settled);
-        }
-        // Validate the source and the actual copy we would retain BEFORE
-        // restoring a view or removing a backup. Unverified is read-only.
-        if let Err(cause) = verify_recovery(slot, &observation, visible) {
-            return Ok(Reconciled::Unverified { cause });
-        }
-        visible.clean_empty_views(slot)?;
-        let (_, effects) = next(state, PromotionEvent::Reconcile)
-            .map_err(|_| refusal_error(slot, PromotionRefusal::Unexpected))?;
-        let expected = observation
-            .catalog
-            .as_ref()
-            .map(|catalog| catalog.generation.as_str());
-        let mut verified = None;
-        for effect in effects {
-            match effect {
-                PromotionEffect::RestoreView => {
-                    visible.restore(slot, expected)?;
-                }
-                PromotionEffect::SettleView => {
-                    visible.remove_previous(slot)?;
-                }
-                PromotionEffect::VerifyCommitted => {
-                    let selected = generation.clone().unwrap_or_default();
-                    match verify_committed(slot, &selected, visible) {
-                        Ok(record) => verified = Some(record),
-                        Err(cause) => {
-                            return Ok(Reconciled::Unverified { cause });
-                        }
-                    }
-                }
-                PromotionEffect::CompleteJournal => {
-                    let selected = generation.clone().unwrap_or_default();
-                    let mut record = match verified.take() {
-                        Some(record) => record,
-                        None => read_journal(&slot.join(&selected).join("operation.toml"))?,
-                    };
-                    record.phase = IssuancePhase::Completed;
-                    write_journal(&slot.join(&selected).join("operation.toml"), &record)?;
-                    return Ok(Reconciled::Settled);
-                }
-                PromotionEffect::WriteArtifacts
-                | PromotionEffect::StageJournal
-                | PromotionEffect::PublishView
-                | PromotionEffect::CommitCatalog => {
-                    return Err(refusal_error(slot, PromotionRefusal::Unexpected));
-                }
+            Recovery::Unverified { cause } => return Ok(Reconciled::Unverified { cause }),
+            Recovery::Restore { expected } => visible.restore(slot, expected.as_deref())?,
+            Recovery::Settle => visible.remove_previous(slot)?,
+            Recovery::Complete { record } => {
+                let mut record = *record;
+                record.phase = IssuancePhase::Completed;
+                write_journal(
+                    &slot.join(record.generation_name()).join("operation.toml"),
+                    &record,
+                )?;
+                return Ok(Reconciled::Settled);
             }
         }
+        observation = observe(slot, visible)?;
     }
     Err(refusal_error(slot, PromotionRefusal::Unexpected))
 }
 
-/// Verify a catalog-selected generation without writing.
-///
-/// # Errors
-/// Rejects catalog, journal or definition mismatches, invalid artifacts, wrong
-/// phase and a view that does not match the generation.
-pub(super) fn verify_committed(
-    slot: &Path,
-    generation: &str,
-    visible: &publication::Publication,
-) -> Result<IssueRecord, IssueError> {
+/// Verify the catalog-selected generation's journal, definition and artifacts.
+fn verify_committed_generation(slot: &Path, generation: &str) -> Result<IssueRecord, IssueError> {
     let config = selection(slot)?;
     let path = slot.join(generation);
     let committed = read_journal(&path.join("operation.toml"))?;
@@ -499,13 +511,20 @@ pub(super) fn verify_committed(
         return Err(committed_mismatch(&path));
     }
     validate_generation_artifacts(&path, &committed)?;
-    if let ViewObservation::Link {
-        target: Some(target),
-    } = observe(slot, visible)?.view
-        && target != generation
-    {
-        publication::validate_generation(slot, &target, &committed.name)?;
-    }
+    Ok(committed)
+}
+
+/// Verify a catalog-selected generation and the active view that shows it.
+///
+/// # Errors
+/// Rejects catalog, journal or definition mismatches, invalid artifacts, wrong
+/// phase and a view that does not match the generation.
+pub(super) fn verify_committed(
+    slot: &Path,
+    generation: &str,
+    visible: &publication::Publication,
+) -> Result<IssueRecord, IssueError> {
+    let committed = verify_committed_generation(slot, generation)?;
     if !visible.matches(slot, &committed, &slot.join("in_use"))? {
         return Err(corrupt(
             data_dir(slot),
@@ -515,6 +534,23 @@ pub(super) fn verify_committed(
         ));
     }
     Ok(committed)
+}
+
+/// Reconcile the slot and refuse any unresolved recovery state.
+///
+/// Forward promotion that rewrites views calls this first: a slot recovery
+/// could not verify is not a slot a new publication may overwrite.
+///
+/// # Errors
+/// Propagates the reason reconciliation left the slot unverified.
+pub(super) fn require_settled(
+    slot: &Path,
+    visible: &publication::Publication,
+) -> Result<(), IssueError> {
+    match reconcile(slot, visible)? {
+        Reconciled::Settled => Ok(()),
+        Reconciled::Unverified { cause } => Err(cause),
+    }
 }
 
 /// Finish reconciliation and return the catalog-selected generation, completed.
@@ -532,9 +568,7 @@ pub(super) fn require_completed(
     generation: &str,
     visible: &publication::Publication,
 ) -> Result<IssueRecord, IssueError> {
-    if let Reconciled::Unverified { cause } = reconcile(slot, visible)? {
-        return Err(cause);
-    }
+    require_settled(slot, visible)?;
     let completed = verify_committed(slot, generation, visible)?;
     if completed.phase != IssuancePhase::Completed {
         return Err(incomplete_cause(slot, generation));
@@ -548,28 +582,30 @@ fn verify_recovery(
     visible: &publication::Publication,
 ) -> Result<(), IssueError> {
     let Some(selected) = &observation.catalog else {
-        // Without a selection, reconciliation only withdraws the active view;
-        // a retained previous copy is a refusal row classified before this check.
-        let name =
-            CertificateName::new(slot.file_name().and_then(|name| name.to_str()).ok_or_else(
-                || {
-                    corrupt(
-                        data_dir(slot),
-                        slot,
-                        StoreFile::Catalog,
-                        "a certificate directory name is invalid",
-                    )
-                },
-            )?)?;
-        let target = match &observation.view {
+        // Without a selection, reconciliation only withdraws the active view
+        // when it proves to be this slot's own interrupted promotion.
+        let active = match &observation.view {
             ViewObservation::Link { target } | ViewObservation::Copy { active: target, .. } => {
                 target.as_ref()
             }
         };
-        return match target {
-            Some(target) => verify_interrupted(slot, visible, &name, target),
-            None => Ok(()),
+        if active.is_none() {
+            return Ok(());
+        }
+        let view = slot.join("in_use");
+        let Some(record) = visible.owned(slot, &view)? else {
+            return Ok(());
         };
+        if record.phase != IssuancePhase::Downloading {
+            return Err(corrupt(
+                data_dir(slot),
+                &view,
+                StoreFile::View,
+                "the unselected view does not name an interrupted promotion",
+            ));
+        }
+        validate_generation_artifacts(&slot.join(record.generation_name()), &record)?;
+        return Ok(());
     };
     let config = selection(slot)?;
     let path = slot.join(&selected.generation);
@@ -586,12 +622,13 @@ fn verify_recovery(
         &slot.join(format!(".in_use-{}", record.operation_id)),
         &selected.generation,
     )?;
+    let active_view = slot.join("in_use");
+    let previous_view = slot.join(".in_use.previous");
+    let selected_generation = Some(selected.generation.as_str());
     match &observation.view {
         ViewObservation::Link { target } => {
-            if let Some(target) = target
-                && target != &selected.generation
-            {
-                publication::validate_generation(slot, target, &record.name)?;
+            if target.as_deref() != selected_generation {
+                visible.owned(slot, &active_view)?;
             }
         }
         ViewObservation::Copy {
@@ -599,27 +636,19 @@ fn verify_recovery(
             previous,
             staged,
         } => {
-            let generation = Some(selected.generation.as_str());
-            let active_view = slot.join("in_use");
-            let previous_view = slot.join(".in_use.previous");
-            if let Some(target) = active
-                && Some(target.as_str()) != generation
-            {
-                if previous.is_none() {
-                    publication::validate_generation(slot, target, &record.name)?;
-                }
-                publication::validate_entries(&active_view)?;
+            if active.is_some() && active.as_deref() != selected_generation {
+                visible.owned(slot, &active_view)?;
             }
             if previous.is_some() {
-                publication::validate_entries(&previous_view)?;
+                visible.owned(slot, &previous_view)?;
             }
-            let candidate = if active.as_deref() == generation {
+            let candidate = if active.as_deref() == selected_generation {
                 Some(active_view)
-            } else if previous.as_deref() == generation {
+            } else if previous.as_deref() == selected_generation {
                 Some(previous_view)
-            } else if staged.as_deref() == generation {
+            } else if staged.as_deref() == selected_generation {
                 let stage = slot.join(format!(".in_use-{}", record.operation_id));
-                publication::validate_entries(&stage)?;
+                visible.owned(slot, &stage)?;
                 Some(stage)
             } else {
                 None
@@ -639,46 +668,10 @@ fn verify_recovery(
     Ok(())
 }
 
-/// Prove an unselected active view is what an interrupted promotion left behind.
-///
-/// A link or copy that names anything else is not this store's to withdraw: the
-/// caller then leaves it in place and reports the slot as unverified.
-///
-/// # Errors
-/// Rejects a view whose generation is not this slot's own unfinished download,
-/// whose artifacts are invalid, or whose copy is not that generation's content.
-fn verify_interrupted(
-    slot: &Path,
-    visible: &publication::Publication,
-    name: &CertificateName,
-    target: &str,
-) -> Result<(), IssueError> {
-    let view = slot.join("in_use");
-    let record = publication::validate_generation(slot, target, name)?;
-    if record.phase != IssuancePhase::Downloading {
-        return Err(corrupt(
-            data_dir(slot),
-            &view,
-            StoreFile::View,
-            "the unselected view does not name an interrupted promotion",
-        ));
-    }
-    validate_generation_artifacts(&slot.join(target), &record)?;
-    if visible.kind == ViewKind::Copy {
-        publication::validate_entries(&view)?;
-    }
-    if !visible.matches(slot, &record, &view)? {
-        return Err(corrupt(
-            data_dir(slot),
-            &view,
-            StoreFile::View,
-            "the in_use view does not match its generation",
-        ));
-    }
-    Ok(())
-}
-
 /// Read-only prediction of whether the view shows `record` after lease recovery.
+///
+/// Uses the same recovery decision and verification as [`reconcile`], so a
+/// preview never predicts success for a slot recovery reports as unverified.
 ///
 /// # Errors
 /// Reports view observation failures from the slot.
@@ -695,15 +688,19 @@ pub(super) fn view_matches_after_reconcile(
     {
         return Ok(false);
     }
-    match classify(&observation) {
-        Ok((_, Promotion::ViewPublished | Promotion::CatalogCommitted)) => {
-            verify_recovery(slot, &observation, visible).map(|()| true)
+    match recovery(slot, &observation, visible)? {
+        Recovery::Settled => visible.matches(slot, record, &slot.join("in_use")),
+        Recovery::Unverified { .. } => Ok(false),
+        Recovery::Restore { .. } | Recovery::Settle => {
+            match observation.catalog.as_ref().map(|catalog| catalog.phase) {
+                Some(IssuancePhase::Downloading) => {
+                    verify_committed_generation(slot, &record.generation_name()).map(|_| true)
+                }
+                Some(IssuancePhase::Completed) => Ok(true),
+                _ => Ok(false),
+            }
         }
-        Ok((_, Promotion::Completed | Promotion::ViewSettled)) => match observation.view {
-            ViewObservation::Link { .. } => Ok(true),
-            ViewObservation::Copy { .. } => visible.matches(slot, record, &slot.join("in_use")),
-        },
-        Ok(_) | Err(_) => Ok(false),
+        Recovery::Complete { .. } => Ok(true),
     }
 }
 

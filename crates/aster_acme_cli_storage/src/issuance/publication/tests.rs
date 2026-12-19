@@ -23,19 +23,21 @@ fn generation(slot: &Path, letter: char) -> IssueRecord {
 #[test]
 fn empty_unmarked_copy_staging_and_backup_are_recoverable_but_user_content_is_retained() {
     let temp = tempfile::tempdir().unwrap();
+    let slot = temp.path().join("certs/example.com");
+    fs::create_dir_all(&slot).unwrap();
     let publication = Publication {
         kind: ViewKind::Copy,
     };
-    let record = generation(temp.path(), 'a');
-    let stage = temp.path().join(format!(".in_use-{}", record.operation_id));
+    let record = generation(&slot, 'a');
+    let stage = slot.join(format!(".in_use-{}", record.operation_id));
     fs::create_dir(&stage).unwrap();
     prepare_directory(&stage).unwrap();
-    publication.publish(temp.path(), &record).unwrap();
-    let backup = temp.path().join(PREVIOUS);
+    publication.publish(&slot, &record).unwrap();
+    let backup = slot.join(PREVIOUS);
     fs::create_dir(&backup).unwrap();
     prepare_directory(&backup).unwrap();
     publication
-        .restore(temp.path(), Some(&record.generation_name()))
+        .restore(&slot, Some(&record.generation_name()))
         .unwrap();
     assert!(!backup.exists());
     fs::create_dir(&backup).unwrap();
@@ -43,7 +45,7 @@ fn empty_unmarked_copy_staging_and_backup_are_recoverable_but_user_content_is_re
     fs::write(backup.join("user"), b"retain").unwrap();
     assert!(
         publication
-            .restore(temp.path(), Some(&record.generation_name()))
+            .restore(&slot, Some(&record.generation_name()))
             .is_err()
     );
     assert_eq!(fs::read(backup.join("user")).unwrap(), b"retain");
@@ -53,139 +55,162 @@ fn empty_unmarked_copy_staging_and_backup_are_recoverable_but_user_content_is_re
 #[test]
 fn link_recovery_restores_actual_catalog_selection_after_uncommitted_promotion() {
     let temp = tempfile::tempdir().unwrap();
+    let slot = temp.path().join("certs/example.com");
+    fs::create_dir_all(&slot).unwrap();
     let publication = Publication {
         kind: ViewKind::Link,
     };
-    let first = generation(temp.path(), 'a');
-    let second = generation(temp.path(), 'b');
-    publication.publish(temp.path(), &first).unwrap();
-    publication.publish(temp.path(), &second).unwrap();
+    let first = generation(&slot, 'a');
+    let second = generation(&slot, 'b');
+    publication.publish(&slot, &first).unwrap();
+    publication.publish(&slot, &second).unwrap();
     publication
-        .restore(temp.path(), Some(&first.generation_name()))
+        .restore(&slot, Some(&first.generation_name()))
         .unwrap();
     assert!(
         publication
-            .matches(temp.path(), &first, &temp.path().join("in_use"))
+            .matches(&slot, &first, &slot.join("in_use"))
             .unwrap()
     );
-    publication.restore(temp.path(), None).unwrap();
-    assert!(!temp.path().join("in_use").exists());
-    assert!(temp.path().join(second.generation_name()).is_dir());
+    let mut interrupted = first.clone();
+    interrupted.phase = crate::issuance::IssuancePhase::Downloading;
+    write_journal(
+        &slot.join(first.generation_name()).join("operation.toml"),
+        &interrupted,
+    )
+    .unwrap();
+    publication.restore(&slot, None).unwrap();
+    assert!(!slot.join("in_use").exists());
+    assert!(slot.join(second.generation_name()).is_dir());
 }
 
 #[test]
 fn copy_publication_switches_complete_sets_and_retains_backup_until_catalog_commit() {
     let temp = tempfile::tempdir().unwrap();
+    let slot = temp.path().join("certs/example.com");
+    fs::create_dir_all(&slot).unwrap();
     let publication = Publication {
         kind: ViewKind::Copy,
     };
-    let first = generation(temp.path(), 'a');
-    let second = generation(temp.path(), 'b');
-    publication.publish(temp.path(), &first).unwrap();
+    let first = generation(&slot, 'a');
+    let second = generation(&slot, 'b');
+    publication.publish(&slot, &first).unwrap();
     assert!(
         publication
-            .matches(temp.path(), &first, &temp.path().join("in_use"))
+            .matches(&slot, &first, &slot.join("in_use"))
             .unwrap()
     );
     publication
-        .restore(temp.path(), Some(&first.generation_name()))
+        .restore(&slot, Some(&first.generation_name()))
         .unwrap();
-    publication.publish(temp.path(), &second).unwrap();
+    publication.publish(&slot, &second).unwrap();
     assert!(
         publication
-            .matches(temp.path(), &second, &temp.path().join("in_use"))
+            .matches(&slot, &second, &slot.join("in_use"))
             .unwrap()
     );
-    assert!(temp.path().join(PREVIOUS).is_dir());
+    assert!(&slot.join(PREVIOUS).is_dir());
     publication
-        .restore(temp.path(), Some(&second.generation_name()))
+        .restore(&slot, Some(&second.generation_name()))
         .unwrap();
-    assert!(!temp.path().join(PREVIOUS).exists());
+    assert!(!&slot.join(PREVIOUS).exists());
     for name in FILES {
         assert_eq!(
-            fs::read(temp.path().join("in_use").join(name)).unwrap(),
+            fs::read(slot.join("in_use").join(name)).unwrap(),
             format!("b:{name}").as_bytes()
         );
     }
-    assert!(!temp.path().join("in_use/operation.toml").exists());
-    publication.remove(&temp.path().join("in_use")).unwrap();
-    assert!(!temp.path().join("in_use").exists());
-    assert!(temp.path().join(first.generation_name()).is_dir());
+    assert!(!&slot.join("in_use/operation.toml").exists());
+    publication.remove(&slot.join("in_use")).unwrap();
+    assert!(!&slot.join("in_use").exists());
+    assert!(&slot.join(first.generation_name()).is_dir());
 }
 
 #[test]
 fn interrupted_copy_swaps_roll_back_to_catalog_selection_at_each_directory_boundary() {
     for missing_active in [false, true] {
         let temp = tempfile::tempdir().unwrap();
+        let slot = temp.path().join("certs/example.com");
+        fs::create_dir_all(&slot).unwrap();
         let publication = Publication {
             kind: ViewKind::Copy,
         };
-        let first = generation(temp.path(), 'a');
-        let second = generation(temp.path(), 'b');
-        publication.publish(temp.path(), &first).unwrap();
+        let first = generation(&slot, 'a');
+        let second = generation(&slot, 'b');
+        publication.publish(&slot, &first).unwrap();
         if missing_active {
-            fs::rename(temp.path().join("in_use"), temp.path().join(PREVIOUS)).unwrap();
+            fs::rename(slot.join("in_use"), slot.join(PREVIOUS)).unwrap();
         } else {
-            publication.publish(temp.path(), &second).unwrap();
+            publication.publish(&slot, &second).unwrap();
         }
         assert!(
             !publication
-                .matches(temp.path(), &first, &temp.path().join("in_use"))
+                .matches(&slot, &first, &slot.join("in_use"))
                 .unwrap()
         );
         publication
-            .restore(temp.path(), Some(&first.generation_name()))
+            .restore(&slot, Some(&first.generation_name()))
             .unwrap();
         assert!(
             publication
-                .matches(temp.path(), &first, &temp.path().join("in_use"))
+                .matches(&slot, &first, &slot.join("in_use"))
                 .unwrap()
         );
-        assert!(!temp.path().join(PREVIOUS).exists());
+        assert!(!&slot.join(PREVIOUS).exists());
     }
     let temp = tempfile::tempdir().unwrap();
+    let slot = temp.path().join("certs/example.com");
+    fs::create_dir_all(&slot).unwrap();
     let publication = Publication {
         kind: ViewKind::Copy,
     };
-    let first = generation(temp.path(), 'a');
-    publication.publish(temp.path(), &first).unwrap();
-    // Without a catalog selection, restoring removes the changed active view.
-    atomic_write(&temp.path().join("in_use").join(FILES[0]), b"changed").unwrap();
-    publication.restore(temp.path(), None).unwrap();
-    assert!(!temp.path().join("in_use").exists());
+    let first = generation(&slot, 'a');
+    publication.publish(&slot, &first).unwrap();
+    // Without a catalog selection, a changed active view is not ours to remove.
+    atomic_write(&slot.join("in_use").join(FILES[0]), b"changed").unwrap();
+    assert!(publication.restore(&slot, None).is_err());
+    assert!(slot.join("in_use").exists());
+    // A matching view of an interrupted promotion is withdrawn.
+    publication.remove(&slot.join("in_use")).unwrap();
+    publication.publish(&slot, &first).unwrap();
+    let mut interrupted = first.clone();
+    interrupted.phase = crate::issuance::IssuancePhase::Downloading;
+    write_journal(
+        &slot.join(first.generation_name()).join("operation.toml"),
+        &interrupted,
+    )
+    .unwrap();
+    publication.restore(&slot, None).unwrap();
+    assert!(!slot.join("in_use").exists());
 }
 
 #[test]
 fn incomplete_source_or_user_content_never_replaces_the_existing_copy() {
     let temp = tempfile::tempdir().unwrap();
+    let slot = temp.path().join("certs/example.com");
+    fs::create_dir_all(&slot).unwrap();
     let publication = Publication {
         kind: ViewKind::Copy,
     };
-    let first = generation(temp.path(), 'a');
-    let second = generation(temp.path(), 'b');
-    publication.publish(temp.path(), &first).unwrap();
-    let key = temp
-        .path()
-        .join(second.generation_name())
-        .join("private-key.pem");
+    let first = generation(&slot, 'a');
+    let second = generation(&slot, 'b');
+    publication.publish(&slot, &first).unwrap();
+    let key = slot.join(second.generation_name()).join("private-key.pem");
     fs::remove_file(&key).unwrap();
-    assert!(publication.publish(temp.path(), &second).is_err());
+    assert!(publication.publish(&slot, &second).is_err());
     assert!(
         publication
-            .matches(temp.path(), &first, &temp.path().join("in_use"))
+            .matches(&slot, &first, &slot.join("in_use"))
             .unwrap()
     );
     atomic_write(&key, b"b:private-key.pem").unwrap();
-    fs::write(temp.path().join("in_use/user.txt"), b"keep").unwrap();
-    assert!(publication.publish(temp.path(), &second).is_err());
-    assert_eq!(
-        fs::read(temp.path().join("in_use/user.txt")).unwrap(),
-        b"keep"
-    );
-    assert!(publication.remove(&temp.path().join("in_use")).is_err());
+    fs::write(slot.join("in_use/user.txt"), b"keep").unwrap();
+    assert!(publication.publish(&slot, &second).is_err());
+    assert_eq!(fs::read(slot.join("in_use/user.txt")).unwrap(), b"keep");
+    assert!(publication.remove(&slot.join("in_use")).is_err());
     assert!(
         publication
-            .matches(temp.path(), &first, &temp.path().join("in_use"))
+            .matches(&slot, &first, &slot.join("in_use"))
             .unwrap()
     );
 }
@@ -193,29 +218,33 @@ fn incomplete_source_or_user_content_never_replaces_the_existing_copy() {
 #[test]
 fn copy_markers_and_actual_artifacts_are_checked_before_trusting_or_removing_views() {
     let temp = tempfile::tempdir().unwrap();
+    let slot = temp.path().join("certs/example.com");
+    fs::create_dir_all(&slot).unwrap();
     let publication = Publication {
         kind: ViewKind::Copy,
     };
-    let record = generation(temp.path(), 'a');
-    publication.publish(temp.path(), &record).unwrap();
-    atomic_write(&temp.path().join("in_use/cert.pem"), b"tampered").unwrap();
+    let record = generation(&slot, 'a');
+    publication.publish(&slot, &record).unwrap();
+    atomic_write(&slot.join("in_use/cert.pem"), b"tampered").unwrap();
     assert!(
         !publication
-            .matches(temp.path(), &record, &temp.path().join("in_use"))
+            .matches(&slot, &record, &slot.join("in_use"))
             .unwrap()
     );
-    atomic_write(&temp.path().join("in_use/.generation"), b"../outside").unwrap();
-    assert!(publication.target(&temp.path().join("in_use")).is_err());
-    assert!(publication.remove(&temp.path().join("in_use")).is_err());
-    assert!(temp.path().join("in_use/private-key.pem").exists());
+    atomic_write(&slot.join("in_use/.generation"), b"../outside").unwrap();
+    assert!(publication.target(&slot.join("in_use")).is_err());
+    assert!(publication.remove(&slot.join("in_use")).is_err());
+    assert!(&slot.join("in_use/private-key.pem").exists());
 }
 
 #[test]
 fn copy_stage_partial_fixed_files_recover_without_accepting_unknown_entries() {
     for partial in [false, true] {
         let temp = tempfile::tempdir().unwrap();
-        let record = generation(temp.path(), 'a');
-        let stage = temp.path().join(format!(".in_use-{}", record.operation_id));
+        let slot = temp.path().join("certs/example.com");
+        fs::create_dir_all(&slot).unwrap();
+        let record = generation(&slot, 'a');
+        let stage = slot.join(format!(".in_use-{}", record.operation_id));
         fs::create_dir(&stage).unwrap();
         prepare_directory(&stage).unwrap();
         let name = record.generation_name();
@@ -232,10 +261,10 @@ fn copy_stage_partial_fixed_files_recover_without_accepting_unknown_entries() {
         let publication = Publication {
             kind: ViewKind::Copy,
         };
-        publication.publish(temp.path(), &record).unwrap();
+        publication.publish(&slot, &record).unwrap();
         assert!(
             publication
-                .matches(temp.path(), &record, &temp.path().join("in_use"))
+                .matches(&slot, &record, &slot.join("in_use"))
                 .unwrap()
         );
         assert!(!stage.exists());

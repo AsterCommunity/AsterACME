@@ -1,5 +1,6 @@
 //! Cancellation boundaries and uncertain reload outcomes use real checkpoints.
 use aster_acme::deployment::{DeploymentEvent, ReloadPlan};
+use std::num::NonZeroU8;
 
 use crate::commands::cert::deployment::publication::{
     finish_publication, prepare_publication, publish_and_finish,
@@ -44,7 +45,9 @@ async fn started_reload_wait_failure_is_uncertain_and_never_authorizes_automatic
         .unwrap();
     let binding = session.definition().clone();
     session
-        .apply(aster_acme::deployment::DeploymentEvent::ReloadStarted { attempt: 1 })
+        .apply(aster_acme::deployment::DeploymentEvent::ReloadStarted {
+            attempt: NonZeroU8::new(1).unwrap(),
+        })
         .await
         .unwrap();
     // OS wait failures are rare and platform-specific. Inject the result at
@@ -122,7 +125,9 @@ async fn reload_start_failure_remains_retryable_and_successful_exit_is_confirmed
         .await
         .unwrap();
     session
-        .apply(aster_acme::deployment::DeploymentEvent::ReloadStarted { attempt: 1 })
+        .apply(aster_acme::deployment::DeploymentEvent::ReloadStarted {
+            attempt: NonZeroU8::new(1).unwrap(),
+        })
         .await
         .unwrap();
     let retry = finish_reload_attempt(
@@ -172,7 +177,9 @@ async fn spawn_failure_records_the_host_diagnostic_prefix() {
         .unwrap();
     let execution = unbounded();
     session
-        .apply(DeploymentEvent::ReloadStarted { attempt: 1 })
+        .apply(DeploymentEvent::ReloadStarted {
+            attempt: NonZeroU8::new(1).unwrap(),
+        })
         .await
         .unwrap();
     let result = reload::ReloadResult {
@@ -350,7 +357,9 @@ async fn set_previous_phase(
         .await
         .unwrap();
     session
-        .apply(DeploymentEvent::ReloadStarted { attempt: 2 })
+        .apply(DeploymentEvent::ReloadStarted {
+            attempt: NonZeroU8::new(2).unwrap(),
+        })
         .await
         .unwrap();
     if phase == DeploymentPhase::Deployed {
@@ -756,7 +765,9 @@ async fn cancellation_after_reload_intent_does_not_invent_a_process_or_erase_pri
             .unwrap();
         if phase != DeploymentPhase::PublicationComplete {
             session
-                .apply(DeploymentEvent::ReloadStarted { attempt: 2 })
+                .apply(DeploymentEvent::ReloadStarted {
+                    attempt: NonZeroU8::new(2).unwrap(),
+                })
                 .await
                 .unwrap();
             if phase == DeploymentPhase::ReloadUncertain {
@@ -786,7 +797,9 @@ async fn cancellation_after_reload_intent_does_not_invent_a_process_or_erase_pri
             // overwriting the uncertain outcome with an unobservable attempt.
             assert!(matches!(
                 session
-                    .apply(DeploymentEvent::ReloadStarted { attempt: 1 })
+                    .apply(DeploymentEvent::ReloadStarted {
+                        attempt: NonZeroU8::new(1).unwrap()
+                    })
                     .await,
                 Err(aster_acme::issuance::IssueError::Deployment(
                     aster_acme::deployment::DeploymentRefusal::Unexpected
@@ -798,7 +811,9 @@ async fn cancellation_after_reload_intent_does_not_invent_a_process_or_erase_pri
         // Deterministically cancel at the exact point reached when a signal
         // arrives during the awaited intent write, before reload::run is polled.
         session
-            .apply(DeploymentEvent::ReloadStarted { attempt: 1 })
+            .apply(DeploymentEvent::ReloadStarted {
+                attempt: NonZeroU8::new(1).unwrap(),
+            })
             .await
             .unwrap();
         let mut events = Vec::new();
@@ -819,7 +834,26 @@ async fn cancellation_after_reload_intent_does_not_invent_a_process_or_erase_pri
                 .await
                 .is_err()
         );
-        assert_eq!(session.definition(), &previous);
+        let after = session.definition();
+        if phase == DeploymentPhase::ReloadFailed {
+            // A cancelled later attempt returns to the failed checkpoint and
+            // records the backoff of the attempt that already failed.
+            assert_eq!(after.checkpoint.phase, DeploymentPhase::ReloadFailed);
+            assert_eq!(after.checkpoint.attempts, previous.checkpoint.attempts);
+            assert_eq!(
+                after.checkpoint.backoff.failures,
+                previous.checkpoint.backoff.failures + 1
+            );
+            assert!(after.checkpoint.backoff.retry_at.is_some());
+            assert!(events.iter().any(|event| {
+                event
+                    .message
+                    .contains("Automatic deployment retry scheduled")
+            }));
+        } else {
+            assert_eq!(after, &previous);
+        }
+        let saved = after.clone();
         assert!(!heartbeat.with_extension("alive").exists());
         assert!(
             !events
@@ -827,7 +861,7 @@ async fn cancellation_after_reload_intent_does_not_invent_a_process_or_erase_pri
                 .any(|event| event.message.contains("tree was terminated"))
         );
         drop(session);
-        assert_eq!(fixture.status("intent").await, previous);
+        assert_eq!(fixture.status("intent").await, saved);
     }
 }
 
@@ -864,7 +898,9 @@ async fn explicit_retry_retains_uncertainty_through_publication_and_cancellation
                 .await
                 .unwrap();
             session
-                .apply(DeploymentEvent::ReloadStarted { attempt: 2 })
+                .apply(DeploymentEvent::ReloadStarted {
+                    attempt: NonZeroU8::new(2).unwrap(),
+                })
                 .await
                 .unwrap();
             if original == DeploymentPhase::ReloadUncertain {

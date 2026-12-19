@@ -51,7 +51,7 @@ impl CliIssueStore {
                 })?;
             crate::issuance::deployment::configuration::validate_binding(binding)?;
             let (machine, effect) = next(
-                DeploymentMachine::Idle(binding.checkpoint.clone()),
+                DeploymentMachine::idle(binding.checkpoint.clone()),
                 DeploymentEvent::Queued { generation },
             )?;
             let mut updated = binding.clone();

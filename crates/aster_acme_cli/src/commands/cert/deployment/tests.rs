@@ -301,7 +301,9 @@ pub(in crate::commands::cert::deployment) async fn reload_failed(
         .await
         .unwrap();
     session
-        .apply(DeploymentEvent::ReloadStarted { attempt })
+        .apply(DeploymentEvent::ReloadStarted {
+            attempt: std::num::NonZeroU8::new(attempt).unwrap(),
+        })
         .await
         .unwrap();
     session

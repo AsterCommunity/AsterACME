@@ -1,14 +1,16 @@
 //! Deployment policy boundaries and the full state machine table.
+use crate::deployment::machine::MachineState;
 use crate::deployment::{
-    DeploymentCheckpoint, DeploymentEffect, DeploymentEvent, DeploymentIntent, DeploymentMachine,
-    DeploymentPhase, DeploymentRefusal, ReloadPlan, SnapshotMatch, next,
+    DeploymentCheckpoint, DeploymentEffect, DeploymentEvent, DeploymentMachine, DeploymentPhase,
+    DeploymentRefusal, ReloadPlan, next,
 };
 use aster_acme_core::retry::Backoff;
+use std::num::NonZeroU8;
 use time::{Duration, OffsetDateTime};
 
 const NOW: OffsetDateTime = OffsetDateTime::UNIX_EPOCH;
 
-fn checkpoint() -> DeploymentCheckpoint {
+pub(super) fn checkpoint() -> DeploymentCheckpoint {
     DeploymentCheckpoint {
         generation: Some("current".into()),
         pending_generation: None,
@@ -22,7 +24,7 @@ fn checkpoint() -> DeploymentCheckpoint {
     }
 }
 
-fn phases() -> [DeploymentPhase; 8] {
+pub(super) fn phases() -> [DeploymentPhase; 8] {
     [
         DeploymentPhase::Configured,
         DeploymentPhase::Publishing,
@@ -59,7 +61,9 @@ fn events() -> [DeploymentEvent; 14] {
             error: "deferred".into(),
             at: NOW,
         },
-        DeploymentEvent::ReloadStarted { attempt: 2 },
+        DeploymentEvent::ReloadStarted {
+            attempt: NonZeroU8::new(2).unwrap(),
+        },
         DeploymentEvent::ReloadSucceeded,
         DeploymentEvent::ReloadFailed {
             error: "exited 1".into(),
@@ -87,7 +91,7 @@ fn states() -> Vec<DeploymentMachine> {
             let mut value = checkpoint();
             value.phase = phase;
             value.pending_generation = pending;
-            states.push(DeploymentMachine::Idle(value));
+            states.push(DeploymentMachine::idle(value));
         }
     }
     for phase in [
@@ -101,7 +105,7 @@ fn states() -> Vec<DeploymentMachine> {
         before.backoff = Backoff::default();
         before.pending_generation = Some("queued".into());
         let (publishing, effect) = next(
-            DeploymentMachine::Idle(before.clone()),
+            DeploymentMachine::idle(before.clone()),
             DeploymentEvent::PublishStarted {
                 generation: "next".into(),
             },
@@ -120,9 +124,11 @@ fn states() -> Vec<DeploymentMachine> {
         let mut value = checkpoint();
         value.phase = phase;
         value.attempts = 2;
-        states.push(DeploymentMachine::Published {
-            generation: "current".into(),
-            checkpoint: value,
+        states.push(DeploymentMachine {
+            state: MachineState::Published {
+                generation: "current".into(),
+                checkpoint: value,
+            },
         });
     }
     for phase in [DeploymentPhase::Reloading, DeploymentPhase::ReloadUncertain] {
@@ -132,11 +138,13 @@ fn states() -> Vec<DeploymentMachine> {
         let mut checkpoint = before.clone();
         checkpoint.phase = DeploymentPhase::Reloading;
         checkpoint.attempts = 2;
-        states.push(DeploymentMachine::Reloading {
-            generation: "current".into(),
-            attempt: 2,
-            before,
-            checkpoint,
+        states.push(DeploymentMachine {
+            state: MachineState::Reloading {
+                generation: "current".into(),
+                attempt: NonZeroU8::new(2).unwrap(),
+                before,
+                checkpoint,
+            },
         });
     }
     states
@@ -175,7 +183,7 @@ fn every_state_event_pair_is_accepted_or_refused_without_mutation() {
                 Err(refusal) => {
                     assert_eq!(state, before, "{event:?}");
                     match event {
-                        DeploymentEvent::Queued { .. } if matches!(&before, DeploymentMachine::Idle(c) if c.phase.reload_uncertain()) =>
+                        DeploymentEvent::Queued { .. } if matches!(&before.state, MachineState::Idle(c) if c.phase.reload_uncertain()) =>
                         {
                             assert_eq!(refusal, DeploymentRefusal::UncertainReload);
                         }
@@ -193,19 +201,20 @@ fn every_state_event_pair_is_accepted_or_refused_without_mutation() {
 
 fn accepts(state: &DeploymentMachine, event: &DeploymentEvent) -> bool {
     use DeploymentEvent as E;
-    match state {
-        DeploymentMachine::Idle(c) => match event {
+    match &state.state {
+        MachineState::Idle(c) => match event {
             E::Queued { .. } => !c.phase.reload_uncertain(),
             E::Reconfigured | E::PublishStarted { .. } => true,
+            E::GaveUp { .. } => c.phase == DeploymentPhase::ReloadFailed,
             _ => false,
         },
-        DeploymentMachine::Publishing { .. } => {
+        MachineState::Publishing { .. } => {
             matches!(
                 event,
                 E::NotStarted | E::PublishFailed { .. } | E::Published { .. }
             )
         }
-        DeploymentMachine::Published { checkpoint, .. } => match event {
+        MachineState::Published { checkpoint, .. } => match event {
             E::ReloadStarted { .. } => true,
             E::ReloadDeferred { .. } => {
                 checkpoint.phase.reload_uncertain()
@@ -214,7 +223,7 @@ fn accepts(state: &DeploymentMachine, event: &DeploymentEvent) -> bool {
             E::GaveUp { .. } => checkpoint.phase == DeploymentPhase::ReloadFailed,
             _ => false,
         },
-        DeploymentMachine::Reloading { .. } => matches!(
+        MachineState::Reloading { .. } => matches!(
             event,
             E::NotStarted
                 | E::ReloadSucceeded
@@ -244,8 +253,8 @@ fn invariants(before: &DeploymentMachine, after: &DeploymentMachine, event: &Dep
             assert_eq!(old.phase.reload_uncertain(), next.phase.reload_uncertain());
         }
         DeploymentEvent::NotStarted => {
-            if let DeploymentMachine::Publishing { before: prior, .. }
-            | DeploymentMachine::Reloading { before: prior, .. } = before
+            if let MachineState::Publishing { before: prior, .. }
+            | MachineState::Reloading { before: prior, .. } = &before.state
             {
                 assert_eq!(next, prior);
             }
@@ -275,7 +284,7 @@ fn invariants(before: &DeploymentMachine, after: &DeploymentMachine, event: &Dep
             );
         }
         DeploymentEvent::ReloadSpawnFailed { .. } => {
-            if let DeploymentMachine::Reloading { .. } = before {
+            if let MachineState::Reloading { .. } = &before.state {
                 if old.phase.reload_uncertain() {
                     assert!(barrier(after));
                 } else {
@@ -285,7 +294,13 @@ fn invariants(before: &DeploymentMachine, after: &DeploymentMachine, event: &Dep
                 panic!("unexpected spawn failure");
             }
         }
-        DeploymentEvent::ReloadDeferred { .. } | DeploymentEvent::ReloadStarted { .. } => {}
+        DeploymentEvent::ReloadDeferred { at, .. } => {
+            if !barrier(before) {
+                assert_eq!(next.backoff.failures, old.backoff.failures);
+                assert_eq!(next.backoff.retry_at, Some(*at));
+            }
+        }
+        DeploymentEvent::ReloadStarted { .. } => {}
     }
     if !matches!(
         event,
@@ -298,7 +313,10 @@ fn invariants(before: &DeploymentMachine, after: &DeploymentMachine, event: &Dep
             assert_eq!(next.backoff.failures, old.backoff.failures);
         } else if old.phase != DeploymentPhase::Deployed
             && old.generation == next.generation
-            && !matches!(event, DeploymentEvent::Queued { .. })
+            && !matches!(
+                event,
+                DeploymentEvent::Queued { .. } | DeploymentEvent::ReloadDeferred { .. }
+            )
         {
             assert_eq!(next.backoff, old.backoff, "{before:?} {event:?}");
         }
@@ -327,7 +345,7 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
         idle.phase = phase;
         assert_eq!(
             next(
-                DeploymentMachine::Idle(idle),
+                DeploymentMachine::idle(idle),
                 DeploymentEvent::Queued {
                     generation: "next".into()
                 }
@@ -341,16 +359,16 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
     let mut with_pending = deployed.clone();
     with_pending.pending_generation = Some("next".into());
     let (state, effect) = next(
-        DeploymentMachine::Idle(with_pending.clone()),
+        DeploymentMachine::idle(with_pending.clone()),
         DeploymentEvent::Queued {
             generation: "current".into(),
         },
     )
     .unwrap();
-    assert_eq!(state, DeploymentMachine::Idle(deployed.clone()));
+    assert_eq!(state, DeploymentMachine::idle(deployed.clone()));
     assert_eq!(effect, DeploymentEffect::Persist);
     let (state, effect) = next(
-        DeploymentMachine::Idle(deployed.clone()),
+        DeploymentMachine::idle(deployed.clone()),
         DeploymentEvent::Queued {
             generation: "current".into(),
         },
@@ -359,13 +377,13 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
     assert_eq!(
         (state, effect),
         (
-            DeploymentMachine::Idle(deployed.clone()),
+            DeploymentMachine::idle(deployed.clone()),
             DeploymentEffect::Nothing
         )
     );
     // 3. Same generation or already pending is a no-write no-op.
     let (state, effect) = next(
-        DeploymentMachine::Idle(base.clone()),
+        DeploymentMachine::idle(base.clone()),
         DeploymentEvent::Queued {
             generation: "current".into(),
         },
@@ -374,7 +392,7 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
     assert_eq!(
         (state, effect),
         (
-            DeploymentMachine::Idle(base.clone()),
+            DeploymentMachine::idle(base.clone()),
             DeploymentEffect::Nothing
         )
     );
@@ -384,7 +402,7 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
         value
     };
     let (state, effect) = next(
-        DeploymentMachine::Idle(pending.clone()),
+        DeploymentMachine::idle(pending.clone()),
         DeploymentEvent::Queued {
             generation: "next".into(),
         },
@@ -392,7 +410,7 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
     .unwrap();
     assert_eq!(
         (state, effect),
-        (DeploymentMachine::Idle(pending), DeploymentEffect::Nothing)
+        (DeploymentMachine::idle(pending), DeploymentEffect::Nothing)
     );
     // 4. New generation queues pending and clears a retry deadline.
     let mut other = base.clone();
@@ -404,23 +422,23 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
     expected.backoff.retry_at = None;
     assert_eq!(
         next(
-            DeploymentMachine::Idle(other),
+            DeploymentMachine::idle(other),
             DeploymentEvent::Queued {
                 generation: "next".into()
             }
         ),
-        Ok((DeploymentMachine::Idle(expected), DeploymentEffect::Persist))
+        Ok((DeploymentMachine::idle(expected), DeploymentEffect::Persist))
     );
     // 5/6. Reconfigured
     let mut blocked = base.clone();
     blocked.phase = DeploymentPhase::ReloadUncertain;
     assert_eq!(
         next(
-            DeploymentMachine::Idle(blocked.clone()),
+            DeploymentMachine::idle(blocked.clone()),
             DeploymentEvent::Reconfigured
         ),
         Ok((
-            DeploymentMachine::Idle(blocked.clone()),
+            DeploymentMachine::idle(blocked.clone()),
             DeploymentEffect::Nothing
         ))
     );
@@ -429,64 +447,72 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
     expected.backoff = base.backoff;
     assert_eq!(
         next(
-            DeploymentMachine::Idle(base.clone()),
+            DeploymentMachine::idle(base.clone()),
             DeploymentEvent::Reconfigured
         ),
-        Ok((DeploymentMachine::Idle(expected), DeploymentEffect::Persist))
+        Ok((DeploymentMachine::idle(expected), DeploymentEffect::Persist))
     );
     // 7/8. PublishStarted
     let observed = observation(&base, "next", DeploymentPhase::Publishing, 0, None);
     assert_eq!(
         next(
-            DeploymentMachine::Idle(base.clone()),
+            DeploymentMachine::idle(base.clone()),
             DeploymentEvent::PublishStarted {
                 generation: "next".into()
             }
         ),
         Ok((
-            DeploymentMachine::Publishing {
-                generation: "next".into(),
-                before: base.clone(),
-                checkpoint: observed,
+            DeploymentMachine {
+                state: MachineState::Publishing {
+                    generation: "next".into(),
+                    before: base.clone(),
+                    checkpoint: observed,
+                }
             },
             DeploymentEffect::Persist
         ))
     );
     assert_eq!(
         next(
-            DeploymentMachine::Idle(blocked.clone()),
+            DeploymentMachine::idle(blocked.clone()),
             DeploymentEvent::PublishStarted {
                 generation: "next".into()
             }
         ),
         Ok((
-            DeploymentMachine::Publishing {
-                generation: "next".into(),
-                before: blocked.clone(),
-                checkpoint: blocked.clone(),
+            DeploymentMachine {
+                state: MachineState::Publishing {
+                    generation: "next".into(),
+                    before: blocked.clone(),
+                    checkpoint: blocked.clone(),
+                }
             },
             DeploymentEffect::Nothing
         ))
     );
     // 9-14. Publishing outcomes
-    let publishing = DeploymentMachine::Publishing {
-        generation: "next".into(),
-        before: base.clone(),
-        checkpoint: base.clone(),
+    let publishing = DeploymentMachine {
+        state: MachineState::Publishing {
+            generation: "next".into(),
+            before: base.clone(),
+            checkpoint: base.clone(),
+        },
     };
     assert_eq!(
         next(publishing.clone(), DeploymentEvent::NotStarted),
         Ok((
-            DeploymentMachine::Idle(base.clone()),
+            DeploymentMachine::idle(base.clone()),
             DeploymentEffect::Nothing
         ))
     );
     let failed_at = |checkpoint: DeploymentCheckpoint| {
         let (state, effect) = next(
-            DeploymentMachine::Publishing {
-                generation: "next".into(),
-                before: base.clone(),
-                checkpoint,
+            DeploymentMachine {
+                state: MachineState::Publishing {
+                    generation: "next".into(),
+                    before: base.clone(),
+                    checkpoint,
+                },
             },
             DeploymentEvent::PublishFailed {
                 error: "failed".into(),
@@ -500,7 +526,7 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
     let mut publication_checkpoint = base.clone();
     publication_checkpoint.phase = DeploymentPhase::Publishing;
     let state = failed_at(publication_checkpoint);
-    let DeploymentMachine::Idle(saved) = state else {
+    let MachineState::Idle(saved) = state.state else {
         panic!("expected idle")
     };
     assert_eq!(saved.phase, DeploymentPhase::PublishFailed);
@@ -515,10 +541,12 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
         }
     );
     let (state, effect) = next(
-        DeploymentMachine::Publishing {
-            generation: "next".into(),
-            before: base.clone(),
-            checkpoint: blocked.clone(),
+        DeploymentMachine {
+            state: MachineState::Publishing {
+                generation: "next".into(),
+                before: base.clone(),
+                checkpoint: blocked.clone(),
+            },
         },
         DeploymentEvent::PublishFailed {
             error: "failed".into(),
@@ -527,7 +555,7 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
     )
     .unwrap();
     assert_eq!(effect, DeploymentEffect::Nothing);
-    let DeploymentMachine::Idle(saved) = state else {
+    let MachineState::Idle(saved) = state.state else {
         panic!("expected idle")
     };
     assert_eq!(saved.phase, DeploymentPhase::ReloadUncertain);
@@ -538,7 +566,7 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
         },
     )
     .unwrap();
-    let DeploymentMachine::Idle(saved) = state else {
+    let MachineState::Idle(saved) = state.state else {
         panic!("expected idle")
     };
     assert_eq!(effect, DeploymentEffect::Persist);
@@ -554,15 +582,25 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
     assert_eq!(effect, DeploymentEffect::Persist);
     assert_eq!(
         state,
-        DeploymentMachine::Published {
-            generation: "next".into(),
-            checkpoint: observation(&base, "next", DeploymentPhase::PublicationComplete, 0, None),
+        DeploymentMachine {
+            state: MachineState::Published {
+                generation: "next".into(),
+                checkpoint: observation(
+                    &base,
+                    "next",
+                    DeploymentPhase::PublicationComplete,
+                    0,
+                    None
+                ),
+            }
         }
     );
-    let barrier_publishing = DeploymentMachine::Publishing {
-        generation: "current".into(),
-        before: blocked.clone(),
-        checkpoint: blocked.clone(),
+    let barrier_publishing = DeploymentMachine {
+        state: MachineState::Publishing {
+            generation: "current".into(),
+            before: blocked.clone(),
+            checkpoint: blocked.clone(),
+        },
     };
     assert_eq!(
         next(
@@ -572,38 +610,51 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
             }
         ),
         Ok((
-            DeploymentMachine::Published {
-                generation: "current".into(),
-                checkpoint: blocked.clone(),
+            DeploymentMachine {
+                state: MachineState::Published {
+                    generation: "current".into(),
+                    checkpoint: blocked.clone(),
+                }
             },
             DeploymentEffect::Nothing
         ))
     );
     // 15/16. ReloadDeferred
-    let published = DeploymentMachine::Published {
-        generation: "current".into(),
-        checkpoint: publication.clone(),
+    let published = DeploymentMachine {
+        state: MachineState::Published {
+            generation: "current".into(),
+            checkpoint: publication.clone(),
+        },
     };
+    let deferred_at = NOW + Duration::seconds(60);
     let (state, effect) = next(
         published,
         DeploymentEvent::ReloadDeferred {
             error: "cancelled".into(),
-            at: NOW,
+            at: deferred_at,
         },
     )
     .unwrap();
-    let DeploymentMachine::Idle(saved) = state else {
+    let MachineState::Idle(saved) = state.state else {
         panic!("expected idle")
     };
     assert_eq!(effect, DeploymentEffect::Persist);
     assert_eq!(saved.phase, DeploymentPhase::PublicationComplete);
-    assert_eq!(saved.backoff.retry_at, Some(NOW));
+    assert_eq!(
+        saved.backoff,
+        Backoff {
+            failures: publication.backoff.failures,
+            retry_at: Some(deferred_at),
+        }
+    );
     assert_eq!(saved.last_error.as_deref(), Some("cancelled"));
     assert_eq!(
         next(
-            DeploymentMachine::Published {
-                generation: "current".into(),
-                checkpoint: blocked.clone()
+            DeploymentMachine {
+                state: MachineState::Published {
+                    generation: "current".into(),
+                    checkpoint: blocked.clone()
+                }
             },
             DeploymentEvent::ReloadDeferred {
                 error: "cancelled".into(),
@@ -611,15 +662,17 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
             }
         ),
         Ok((
-            DeploymentMachine::Idle(blocked.clone()),
+            DeploymentMachine::idle(blocked.clone()),
             DeploymentEffect::Nothing
         ))
     );
     assert_eq!(
         next(
-            DeploymentMachine::Published {
-                generation: "current".into(),
-                checkpoint: base.clone()
+            DeploymentMachine {
+                state: MachineState::Published {
+                    generation: "current".into(),
+                    checkpoint: base.clone()
+                }
             },
             DeploymentEvent::ReloadDeferred {
                 error: "cancelled".into(),
@@ -629,31 +682,43 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
         Err(DeploymentRefusal::Unexpected)
     );
     // 17/18/19/20/21/22/23. Reloading
-    let reloading_state = DeploymentMachine::Reloading {
-        generation: "current".into(),
-        attempt: 2,
-        before: base.clone(),
-        checkpoint: reloading.clone(),
+    let reloading_state = DeploymentMachine {
+        state: MachineState::Reloading {
+            generation: "current".into(),
+            attempt: NonZeroU8::new(2).unwrap(),
+            before: base.clone(),
+            checkpoint: reloading.clone(),
+        },
     };
     let (state, effect) = next(
         published_for_attempt(),
-        DeploymentEvent::ReloadStarted { attempt: 2 },
+        DeploymentEvent::ReloadStarted {
+            attempt: NonZeroU8::new(2).unwrap(),
+        },
     )
     .unwrap();
     assert_eq!(effect, DeploymentEffect::Persist);
     assert_eq!(
         state,
-        DeploymentMachine::Reloading {
-            generation: "current".into(),
-            attempt: 2,
-            before: publication.clone(),
-            checkpoint: observation(&publication, "current", DeploymentPhase::Reloading, 2, None),
+        DeploymentMachine {
+            state: MachineState::Reloading {
+                generation: "current".into(),
+                attempt: NonZeroU8::new(2).unwrap(),
+                before: publication.clone(),
+                checkpoint: observation(
+                    &publication,
+                    "current",
+                    DeploymentPhase::Reloading,
+                    2,
+                    None
+                ),
+            }
         }
     );
     assert_eq!(
         next(reloading_state.clone(), DeploymentEvent::NotStarted),
         Ok((
-            DeploymentMachine::Idle(base.clone()),
+            DeploymentMachine::idle(base.clone()),
             DeploymentEffect::Persist
         ))
     );
@@ -665,7 +730,7 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
     )
     .unwrap();
     assert_eq!(effect, DeploymentEffect::Persist);
-    let DeploymentMachine::Published { checkpoint, .. } = state else {
+    let MachineState::Published { checkpoint, .. } = state.state else {
         panic!("expected published")
     };
     assert_eq!(checkpoint.phase, DeploymentPhase::ReloadFailed);
@@ -673,11 +738,13 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
     assert_eq!(checkpoint.last_error.as_deref(), Some("missing"));
     let mut barrier_before = base.clone();
     barrier_before.phase = DeploymentPhase::ReloadUncertain;
-    let barrier_reload = DeploymentMachine::Reloading {
-        generation: "current".into(),
-        attempt: 2,
-        before: barrier_before.clone(),
-        checkpoint: reloading.clone(),
+    let barrier_reload = DeploymentMachine {
+        state: MachineState::Reloading {
+            generation: "current".into(),
+            attempt: NonZeroU8::new(2).unwrap(),
+            before: barrier_before.clone(),
+            checkpoint: reloading.clone(),
+        },
     };
     assert_eq!(
         next(
@@ -687,12 +754,12 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
             }
         ),
         Ok((
-            DeploymentMachine::Idle(barrier_before),
+            DeploymentMachine::idle(barrier_before),
             DeploymentEffect::Persist
         ))
     );
     let (state, _) = next(reloading_state.clone(), DeploymentEvent::ReloadSucceeded).unwrap();
-    let DeploymentMachine::Idle(saved) = state else {
+    let MachineState::Idle(saved) = state.state else {
         panic!("expected idle")
     };
     assert_eq!(saved.phase, DeploymentPhase::Deployed);
@@ -705,7 +772,7 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
         },
     )
     .unwrap();
-    let DeploymentMachine::Published { checkpoint, .. } = state else {
+    let MachineState::Published { checkpoint, .. } = state.state else {
         panic!("expected published")
     };
     assert_eq!(checkpoint.phase, DeploymentPhase::ReloadFailed);
@@ -718,20 +785,22 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
         },
     )
     .unwrap();
-    let DeploymentMachine::Idle(saved) = state else {
+    let MachineState::Idle(saved) = state.state else {
         panic!("expected idle")
     };
     assert_eq!(saved.phase, DeploymentPhase::ReloadUncertain);
     assert_eq!(saved.attempts, 2);
     // 24. GaveUp
     let (state, effect) = next(
-        DeploymentMachine::Published {
-            generation: "current".into(),
-            checkpoint: {
-                let mut value = publication.clone();
-                value.phase = DeploymentPhase::ReloadFailed;
-                value.last_error = None;
-                value
+        DeploymentMachine {
+            state: MachineState::Published {
+                generation: "current".into(),
+                checkpoint: {
+                    let mut value = publication.clone();
+                    value.phase = DeploymentPhase::ReloadFailed;
+                    value.last_error = None;
+                    value
+                },
             },
         },
         DeploymentEvent::GaveUp {
@@ -741,7 +810,7 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
     )
     .unwrap();
     assert_eq!(effect, DeploymentEffect::Persist);
-    let DeploymentMachine::Idle(saved) = state else {
+    let MachineState::Idle(saved) = state.state else {
         panic!("expected idle")
     };
     assert_eq!(saved.phase, DeploymentPhase::ReloadFailed);
@@ -751,13 +820,15 @@ fn every_legal_row_produces_its_documented_checkpoint_and_effect() {
         Some("reload command exited unsuccessfully")
     );
     let (state, _) = next(
-        DeploymentMachine::Published {
-            generation: "current".into(),
-            checkpoint: {
-                let mut value = publication.clone();
-                value.phase = DeploymentPhase::ReloadFailed;
-                value.last_error = Some("actual executor diagnostic".into());
-                value
+        DeploymentMachine {
+            state: MachineState::Published {
+                generation: "current".into(),
+                checkpoint: {
+                    let mut value = publication.clone();
+                    value.phase = DeploymentPhase::ReloadFailed;
+                    value.last_error = Some("actual executor diagnostic".into());
+                    value
+                },
             },
         },
         DeploymentEvent::GaveUp {
@@ -776,13 +847,15 @@ fn published_for_attempt() -> DeploymentMachine {
     let mut value = checkpoint();
     value.phase = DeploymentPhase::PublicationComplete;
     value.attempts = 0;
-    DeploymentMachine::Published {
-        generation: "current".into(),
-        checkpoint: value,
+    DeploymentMachine {
+        state: MachineState::Published {
+            generation: "current".into(),
+            checkpoint: value,
+        },
     }
 }
 
-fn observation(
+pub(super) fn observation(
     checkpoint: &DeploymentCheckpoint,
     generation: &str,
     phase: DeploymentPhase,
@@ -805,132 +878,4 @@ fn observation(
     }
 }
 
-#[test]
-fn overflow_and_gave_up_boundaries_are_typed_refusals() {
-    let max = time::PrimitiveDateTime::MAX.assume_utc();
-    let mut publishing = checkpoint();
-    publishing.phase = DeploymentPhase::Publishing;
-    assert_eq!(
-        next(
-            DeploymentMachine::Publishing {
-                generation: "current".into(),
-                before: publishing.clone(),
-                checkpoint: publishing,
-            },
-            DeploymentEvent::PublishFailed {
-                error: "failed".into(),
-                at: max,
-            },
-        ),
-        Err(DeploymentRefusal::RetryOverflow)
-    );
-    let mut value = checkpoint();
-    value.phase = DeploymentPhase::ReloadFailed;
-    assert_eq!(
-        next(
-            DeploymentMachine::Published {
-                generation: "current".into(),
-                checkpoint: value,
-            },
-            DeploymentEvent::GaveUp {
-                at: max,
-                error: "failed".into()
-            },
-        ),
-        Err(DeploymentRefusal::RetryOverflow)
-    );
-}
-
-#[test]
-fn gave_up_uses_the_executor_diagnostic_as_its_fallback() {
-    let mut checkpoint = checkpoint();
-    checkpoint.phase = DeploymentPhase::ReloadFailed;
-    checkpoint.last_error = None;
-    let (machine, effect) = next(
-        DeploymentMachine::Published {
-            generation: "current".into(),
-            checkpoint,
-        },
-        DeploymentEvent::GaveUp {
-            at: NOW,
-            error: "host-specific diagnostic".into(),
-        },
-    )
-    .unwrap();
-    assert_eq!(effect, DeploymentEffect::Persist);
-    assert_eq!(
-        machine.persisted().last_error.as_deref(),
-        Some("host-specific diagnostic")
-    );
-}
-
-#[test]
-fn admission_predicates_keep_generation_phase_and_snapshot_rules() {
-    let now = OffsetDateTime::UNIX_EPOCH + Duration::nanoseconds(1);
-    for phase in phases() {
-        let mut value = checkpoint();
-        value.phase = phase;
-        value.backoff.retry_at = Some(now);
-        let eligible = matches!(
-            phase,
-            DeploymentPhase::Publishing
-                | DeploymentPhase::PublishFailed
-                | DeploymentPhase::PublicationComplete
-                | DeploymentPhase::ReloadFailed
-        );
-        assert_eq!(value.due("current", now), eligible, "{phase:?}");
-        assert!(!value.due("other", now));
-        assert!(!value.due("current", now - Duration::nanoseconds(1)));
-        assert_eq!(
-            value.admits(
-                "current",
-                DeploymentIntent::Retry {
-                    generation: "current"
-                },
-                SnapshotMatch::Same,
-                now
-            ),
-            eligible
-        );
-        assert!(!value.admits(
-            "current",
-            DeploymentIntent::Retry {
-                generation: "current"
-            },
-            SnapshotMatch::Changed,
-            now
-        ));
-        assert!(value.admits(
-            "current",
-            DeploymentIntent::Explicit,
-            SnapshotMatch::Changed,
-            now
-        ));
-        assert_eq!(
-            value.admits(
-                "next",
-                DeploymentIntent::AfterIssuance { generation: "next" },
-                SnapshotMatch::Changed,
-                now
-            ),
-            !phase.reload_uncertain()
-        );
-    }
-    let mut value = checkpoint();
-    value.phase = DeploymentPhase::Deployed;
-    value.pending_generation = Some("next".into());
-    assert!(value.due("next", now));
-    value.phase = DeploymentPhase::ReloadUncertain;
-    assert!(!value.due("next", now));
-    assert!(!value.admits(
-        "next",
-        DeploymentIntent::AfterIssuance { generation: "next" },
-        SnapshotMatch::Same,
-        now
-    ));
-    value.phase = DeploymentPhase::Deployed;
-    value.pending_generation = None;
-    assert!(value.is_deployed());
-    value.pending_generation = Some("next".into());
-    assert!(!value.is_deployed());
-}
+mod admission;

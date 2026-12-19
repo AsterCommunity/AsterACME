@@ -92,7 +92,7 @@ impl CliIssueStore {
                 &record.name.to_string(),
                 pkcs12_password_override.as_ref(),
             )?;
-            let machine = DeploymentMachine::Idle(definition.checkpoint.clone());
+            let machine = DeploymentMachine::idle(definition.checkpoint.clone());
             Ok(DeploymentSession {
                 slot,
                 name,

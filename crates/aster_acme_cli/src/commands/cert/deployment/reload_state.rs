@@ -10,6 +10,7 @@ use aster_acme::{
     issuance::CertificateName,
 };
 use aster_acme_cli_storage::issuance::DeploymentBinding;
+use std::num::NonZeroU8;
 use std::time::Duration;
 
 pub(super) async fn reload_with_retries(
@@ -31,8 +32,9 @@ pub(super) async fn reload_with_retries(
                 "issuance was cancelled or its execution deadline expired before reload".into(),
             );
         }
+        let number = NonZeroU8::new(attempt).ok_or("reload attempt numbers start at one")?;
         session
-            .apply(DeploymentEvent::ReloadStarted { attempt })
+            .apply(DeploymentEvent::ReloadStarted { attempt: number })
             .await?;
         let result = Box::pin(reload::run(
             &binding.reload_command,
@@ -104,6 +106,9 @@ pub(super) async fn settle_reload_attempt(
     if !result.started {
         if execution.check().is_err() {
             session.apply(DeploymentEvent::NotStarted).await?;
+            if session.definition().checkpoint.phase == DeploymentPhase::ReloadFailed {
+                record_reload_failure(session, events, progress).await?;
+            }
             return Err(
                 "reload was not started; previous execution state retained; no process was terminated"
                     .into(),

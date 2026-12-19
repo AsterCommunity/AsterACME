@@ -169,6 +169,50 @@ async fn no_predecessor_generation_cannot_promote_over_a_corrupted_selection() {
     assert_eq!(selection(&slot).unwrap().cert.in_use, Some(other));
 }
 
+#[tokio::test]
+async fn forward_promotion_refuses_a_slot_recovery_could_not_verify() {
+    let fixture = fixture().await;
+    let session = fixture
+        .store
+        .create(&request(), &fixture.account)
+        .await
+        .unwrap();
+    let mut pending = session.generation().await.unwrap().record;
+    let slot = fixture.store.slot(&pending.name);
+    // A finished, unselected generation stays visible: recovery keeps it and
+    // reports Unverified, and a new generation must not overwrite it.
+    let visible = copy_generation(&slot, 'a');
+    publication::NATIVE.publish(&slot, &visible).unwrap();
+    let generation = slot.join(pending.generation_name());
+    let chain = leaf_for(&generation, &pending.identifiers);
+    pending.phase = IssuancePhase::Completed;
+    let error = session
+        .complete(&pending, chain.as_bytes())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            IssueError::Store(CertStoreError::Corrupt {
+                file: StoreFile::View,
+                path,
+                detail,
+            }) if path == Path::new("certs/example.com/in_use")
+                && *detail == "the unselected view does not name an interrupted promotion"
+        ),
+        "{error:?}"
+    );
+    assert!(!generation.join("fullchain.pem").exists());
+    assert_eq!(
+        publication::NATIVE
+            .target(&slot.join("in_use"))
+            .unwrap()
+            .as_deref(),
+        Some(visible.generation_name().as_str())
+    );
+    assert!(selection(&slot).unwrap().cert.in_use.is_none());
+}
+
 fn setup_record(record: &mut IssueRecord, chain: &str) {
     record.selected_chain =
         Some(aster_acme::issuance::chain::chain_identity(chain.as_bytes()).unwrap());
@@ -258,7 +302,7 @@ async fn promotion_crash_at_each_write_step_recovers_catalog_view_and_journal() 
         run_to_crash(&fixture, &mut record, crash);
         let journal_path = slot.join(record.generation_name()).join("operation.toml");
         // Drop all handles and acquire a fresh lease through a public read.
-        let _ = fixture.store.deployments(&record.name).await;
+        fixture.store.deployments(&record.name).await.unwrap();
         let selected = selection(&slot).unwrap().cert.in_use;
         let journal = read_journal(&journal_path).unwrap();
         match crash {
@@ -362,8 +406,8 @@ async fn copy_view_crash_gaps_reconcile_back_to_the_catalog_selection() {
         .unwrap();
         for letter in ["fullchain.pem", "cert.pem", "ca.pem", "private-key.pem"] {
             atomic_write(
-                stage.join(letter).as_path(),
-                format!("b:{letter}").as_bytes(),
+                &stage.join(letter),
+                &fs::read(slot.join(second.generation_name()).join(letter)).unwrap(),
             )
             .unwrap();
         }
@@ -455,7 +499,7 @@ async fn reconcile_fixture_covers_every_table_row_including_refusal_rows() {
     for name in ["fullchain.pem", "cert.pem", "ca.pem", "private-key.pem"] {
         atomic_write(
             &slot.join(".in_use.previous").join(name),
-            format!("a:{name}").as_bytes(),
+            &fs::read(slot.join(record.generation_name()).join(name)).unwrap(),
         )
         .unwrap();
     }

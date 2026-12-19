@@ -7,6 +7,7 @@ use crate::issuance::{
 use aster_acme::deployment::{DeploymentEvent, DeploymentPhase, ReloadPlan};
 use aster_acme::issuance::IssueError;
 use aster_acme::storage::issuance::{CertStoreError, DeploymentStage, StaleState};
+use std::num::NonZeroU8;
 use std::path::Path;
 use time::OffsetDateTime;
 
@@ -175,7 +176,9 @@ async fn apply_updates_reject_changed_binding_and_selection_without_overwriting_
                 // Session is Published, so a PublishStarted is an illegal
                 // transition before persistence; use a legal Published-phase event.
                 session
-                    .apply(DeploymentEvent::ReloadStarted { attempt: 1 })
+                    .apply(DeploymentEvent::ReloadStarted {
+                        attempt: NonZeroU8::new(1).unwrap(),
+                    })
                     .await
             };
             assert!(stale(result, expected, &slot), "{expected:?}");

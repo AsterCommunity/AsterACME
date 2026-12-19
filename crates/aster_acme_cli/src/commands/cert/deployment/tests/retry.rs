@@ -6,6 +6,7 @@ use crate::commands::cert::deployment::tests::*;
 use crate::commands::cert::deployment::tests::{apply, publish_failed, publishing};
 use aster_acme::deployment::{DeploymentIntent, DeploymentPhase};
 use aster_acme_cli_storage::issuance::{CliIssueStore, DeploymentBinding, DeploymentPatch};
+use std::num::NonZeroU8;
 use std::{fs, path::Path, time::Duration};
 
 #[tokio::test]
@@ -73,7 +74,9 @@ async fn stale_daemon_snapshot_cannot_bypass_changed_retry_uncertainty_or_genera
         .unwrap();
         apply(
             &mut session,
-            aster_acme::deployment::DeploymentEvent::ReloadStarted { attempt: 1 },
+            aster_acme::deployment::DeploymentEvent::ReloadStarted {
+                attempt: NonZeroU8::new(1).unwrap(),
+            },
         )
         .await
         .unwrap();
@@ -455,7 +458,9 @@ async fn scheduled_failure() -> (
     .unwrap();
     apply(
         &mut session,
-        aster_acme::deployment::DeploymentEvent::ReloadStarted { attempt: 1 },
+        aster_acme::deployment::DeploymentEvent::ReloadStarted {
+            attempt: NonZeroU8::new(1).unwrap(),
+        },
     )
     .await
     .unwrap();
@@ -504,7 +509,9 @@ async fn daemon_never_replays_uncertain_reload_and_recovers_interrupted_publicat
     .unwrap();
     apply(
         &mut session,
-        aster_acme::deployment::DeploymentEvent::ReloadStarted { attempt: 1 },
+        aster_acme::deployment::DeploymentEvent::ReloadStarted {
+            attempt: NonZeroU8::new(1).unwrap(),
+        },
     )
     .await
     .unwrap();

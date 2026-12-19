@@ -96,7 +96,7 @@ fn assert_bindings(bindings: &[DeploymentBinding], generation: &str) {
     );
     assert_eq!(
         aster_acme::deployment::next(
-            aster_acme::deployment::DeploymentMachine::Idle(bindings[2].checkpoint.clone()),
+            aster_acme::deployment::DeploymentMachine::idle(bindings[2].checkpoint.clone()),
             aster_acme::deployment::DeploymentEvent::Queued {
                 generation: generation.into()
             }

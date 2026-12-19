@@ -237,7 +237,7 @@ async fn preview_checks_the_staging_copy_a_rebuild_would_replace() {
     }
     let extra = stage.join("user.txt");
     fs::write(&extra, b"keep").unwrap();
-    assert!(promotion::view_matches_after_reconcile(&slot, &current, &visible).is_err());
+    assert!(!promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
     assert!(matches!(
         promotion::reconcile(&slot, &visible).unwrap(),
         promotion::Reconciled::Unverified { .. }
@@ -323,6 +323,181 @@ async fn execution_refuses_a_selected_generation_reconciliation_could_not_verify
             .matches(&slot, &current, &slot.join("in_use"))
             .unwrap()
     );
+}
+
+#[tokio::test]
+async fn previous_copy_is_removed_only_when_it_matches_its_generation() {
+    let f = fixture().await;
+    let current = completed_generation(&f).await;
+    let slot = f.store.slot(&current.name);
+    let visible = Publication {
+        kind: ViewKind::Copy,
+    };
+    let active = slot.join("in_use");
+    let previous = slot.join(".in_use.previous");
+    publication::NATIVE.remove(&active).unwrap();
+    visible.publish(&slot, &current).unwrap();
+    fs::create_dir(&previous).unwrap();
+    crate::state_file::prepare_directory(&previous).unwrap();
+    atomic_write(
+        &previous.join(".generation"),
+        current.generation_name().as_bytes(),
+    )
+    .unwrap();
+    // A user copy that merely reuses the managed names and a readable marker.
+    for name in ["fullchain.pem", "cert.pem", "ca.pem", "private-key.pem"] {
+        fs::write(previous.join(name), format!("user:{name}")).unwrap();
+    }
+    assert!(!promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Unverified { .. }
+    ));
+    assert_eq!(
+        fs::read(previous.join("cert.pem")).unwrap(),
+        b"user:cert.pem"
+    );
+    assert!(visible.matches(&slot, &current, &active).unwrap());
+
+    // A marker naming a generation this slot does not have is not ownership either.
+    atomic_write(&previous.join(".generation"), b"missing-generation").unwrap();
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Unverified { .. }
+    ));
+    assert!(previous.is_dir());
+
+    // The same previous copy with the generation's own bytes is settled.
+    atomic_write(
+        &previous.join(".generation"),
+        current.generation_name().as_bytes(),
+    )
+    .unwrap();
+    for name in ["fullchain.pem", "cert.pem", "ca.pem", "private-key.pem"] {
+        atomic_write(
+            &previous.join(name),
+            &fs::read(slot.join(current.generation_name()).join(name)).unwrap(),
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Settled
+    ));
+    assert!(!previous.exists());
+}
+
+#[tokio::test]
+async fn an_empty_staging_copy_is_recoverable_but_unmanaged_content_is_not() {
+    let f = fixture().await;
+    let current = completed_generation(&f).await;
+    let slot = f.store.slot(&current.name);
+    let visible = Publication {
+        kind: ViewKind::Copy,
+    };
+    let active = slot.join("in_use");
+    publication::NATIVE.remove(&active).unwrap();
+    visible.publish(&slot, &current).unwrap();
+    visible.remove(&active).unwrap();
+    let stage = slot.join(format!(".in_use-{}", current.operation_id));
+    fs::create_dir(&stage).unwrap();
+    crate::state_file::prepare_directory(&stage).unwrap();
+    // A crash after creating the staging directory leaves it empty.
+    assert!(promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Settled
+    ));
+    assert!(visible.matches(&slot, &current, &active).unwrap());
+    assert!(!stage.exists());
+
+    // A nonempty staging directory without a marker is not ours to delete.
+    visible.remove(&active).unwrap();
+    fs::create_dir(&stage).unwrap();
+    crate::state_file::prepare_directory(&stage).unwrap();
+    fs::write(stage.join("user.txt"), b"keep").unwrap();
+    assert!(!promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Unverified { .. }
+    ));
+    assert_eq!(fs::read(stage.join("user.txt")).unwrap(), b"keep");
+    assert!(!active.exists());
+}
+
+#[tokio::test]
+async fn settled_preview_checks_the_staging_copy_recovery_would_replace() {
+    let f = fixture().await;
+    let current = completed_generation(&f).await;
+    let slot = f.store.slot(&current.name);
+    let visible = Publication {
+        kind: ViewKind::Copy,
+    };
+    let active = slot.join("in_use");
+    let journal = slot.join(current.generation_name()).join("operation.toml");
+    publication::NATIVE.remove(&active).unwrap();
+    visible.publish(&slot, &current).unwrap();
+    let mut downloading = current.clone();
+    downloading.phase = IssuancePhase::Downloading;
+    write_journal(&journal, &downloading).unwrap();
+    let stage = slot.join(format!(".in_use-{}", current.operation_id));
+    fs::create_dir(&stage).unwrap();
+    crate::state_file::prepare_directory(&stage).unwrap();
+    fs::write(stage.join("user.txt"), b"keep").unwrap();
+    // The active view already shows the selection, yet recovery refuses the
+    // staging copy; the preview must agree with reconciliation.
+    assert!(!promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Unverified { .. }
+    ));
+    assert_eq!(
+        read_journal(&journal).unwrap().phase,
+        IssuancePhase::Downloading
+    );
+    fs::remove_dir_all(&stage).unwrap();
+    assert!(promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Settled
+    ));
+    assert_eq!(
+        read_journal(&journal).unwrap().phase,
+        IssuancePhase::Completed
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_staging_link_is_checked_without_following_it() {
+    let f = fixture().await;
+    let current = completed_generation(&f).await;
+    let slot = f.store.slot(&current.name);
+    let visible = Publication {
+        kind: ViewKind::Link,
+    };
+    let journal = slot.join(current.generation_name()).join("operation.toml");
+    let mut downloading = current.clone();
+    downloading.phase = IssuancePhase::Downloading;
+    write_journal(&journal, &downloading).unwrap();
+    let stage = slot.join(format!(".in_use-{}", current.operation_id));
+    // A dangling link to another name is invisible to Path::exists.
+    std::os::unix::fs::symlink("other", &stage).unwrap();
+    assert!(!promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Unverified { .. }
+    ));
+    assert_eq!(fs::read_link(&stage).unwrap(), Path::new("other"));
+    assert_eq!(
+        read_journal(&journal).unwrap().phase,
+        IssuancePhase::Downloading
+    );
+    fs::remove_file(&stage).unwrap();
+    assert!(matches!(
+        promotion::reconcile(&slot, &visible).unwrap(),
+        promotion::Reconciled::Settled
+    ));
 }
 
 #[cfg(unix)]
@@ -464,7 +639,7 @@ async fn staged_copy_repair_finishes_after_the_old_active_was_moved_away() {
     fs::rename(slot.join("in_use"), slot.join(".in_use.previous")).unwrap();
     let extra = stage.join("user.txt");
     fs::write(&extra, b"keep").unwrap();
-    assert!(promotion::view_matches_after_reconcile(&slot, &second, &visible).is_err());
+    assert!(!promotion::view_matches_after_reconcile(&slot, &second, &visible).unwrap());
     assert!(matches!(
         promotion::reconcile(&slot, &visible).unwrap(),
         promotion::Reconciled::Unverified { .. }
@@ -500,7 +675,7 @@ async fn copy_preview_requires_the_journal_for_the_view_it_would_replace() {
     visible.publish(&slot, &previous).unwrap();
     let journal = slot.join(previous.generation_name()).join("operation.toml");
     fs::remove_file(&journal).unwrap();
-    assert!(promotion::view_matches_after_reconcile(&slot, &current, &visible).is_err());
+    assert!(!promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
     assert!(matches!(
         promotion::reconcile(&slot, &visible).unwrap(),
         promotion::Reconciled::Unverified { .. }
@@ -537,7 +712,7 @@ async fn preview_checks_the_previous_copy_it_would_restore() {
     let previous = slot.join(".in_use.previous");
     fs::rename(slot.join("in_use"), &previous).unwrap();
     atomic_write(&previous.join("cert.pem"), b"corrupt copy").unwrap();
-    assert!(promotion::view_matches_after_reconcile(&slot, &current, &visible).is_err());
+    assert!(!promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
     assert!(matches!(
         promotion::reconcile(&slot, &visible).unwrap(),
         promotion::Reconciled::Unverified { .. }

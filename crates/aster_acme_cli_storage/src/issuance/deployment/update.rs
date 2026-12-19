@@ -62,7 +62,7 @@ impl CliIssueStore {
             let reconfigured = *binding != old;
             let updated = if reconfigured {
                 let (machine, _) = aster_acme::deployment::next(
-                    aster_acme::deployment::DeploymentMachine::Idle(binding.checkpoint.clone()),
+                    aster_acme::deployment::DeploymentMachine::idle(binding.checkpoint.clone()),
                     aster_acme::deployment::DeploymentEvent::Reconfigured,
                 )
                 .map_err(IssueError::from)?;

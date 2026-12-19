@@ -1,5 +1,6 @@
 use crate::issuance::tests::*;
 use aster_acme::deployment::{DeploymentEvent, ReloadPlan};
+use std::num::NonZeroU8;
 
 #[tokio::test]
 async fn renewal_fallback_and_ari_selection_survive_reopen_without_new_get_or_key_changes() {
@@ -606,7 +607,9 @@ async fn deployment_retry_is_durable_bounded_and_uncertain_reload_is_never_sched
         .await
         .unwrap();
     session
-        .apply(DeploymentEvent::ReloadStarted { attempt: 1 })
+        .apply(DeploymentEvent::ReloadStarted {
+            attempt: NonZeroU8::new(1).unwrap(),
+        })
         .await
         .unwrap();
     session

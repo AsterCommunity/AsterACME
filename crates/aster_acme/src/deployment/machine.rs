@@ -5,6 +5,7 @@
 //! See the transition table in the module tests for every legal row.
 use crate::deployment::{DeploymentCheckpoint, DeploymentPhase};
 use aster_acme_core::retry::Backoff;
+use std::num::NonZeroU8;
 use thiserror::Error;
 use time::OffsetDateTime;
 
@@ -18,6 +19,10 @@ pub enum ReloadPlan {
 }
 
 /// State machine carrying the durable checkpoint plus pre-side-effect recovery snapshots.
+///
+/// Only [`DeploymentMachine::idle`] and [`next`] construct a machine, so a
+/// transient state always comes from a legal transition; [`DeploymentMachine::persisted`]
+/// exposes the durable checkpoint.
 ///
 /// ```text
 /// State / condition                                | Event                  | Next state / effect
@@ -37,7 +42,7 @@ pub enum ReloadPlan {
 /// Publishing, barrier                              | Published(Configured)  | Published(g, checkpoint); Nothing
 /// Published, !barrier, phase=PublicationComplete   | ReloadDeferred(e,at)   | Idle(obs(PublicationComplete,0,e) retry_at=at); Persist
 /// Published, barrier                               | ReloadDeferred(e,at)   | Idle(checkpoint); Nothing
-/// Published (any phase)                            | ReloadStarted(n)       | Reloading(g, n, before=checkpoint, obs(Reloading,n,None)); Persist
+/// Published (any phase)                            | ReloadStarted(n≥1)     | Reloading(g, n, before=checkpoint, obs(Reloading,n,None)); Persist
 /// Reloading                                        | NotStarted             | Idle(before); Persist
 /// Reloading, before barrier                        | ReloadSpawnFailed(e)   | Idle(before); Persist
 /// Reloading, before !barrier                       | ReloadSpawnFailed(e)   | Published(g, obs(ReloadFailed,n,e)); Persist
@@ -45,13 +50,19 @@ pub enum ReloadPlan {
 /// Reloading                                        | ReloadFailed(e)        | Published(g, obs(ReloadFailed,n,e)); Persist
 /// Reloading                                        | ReloadUnobservable(e)  | Idle(obs(ReloadUncertain,n,e)); Persist
 /// Published, phase=ReloadFailed                    | GaveUp(at,error)       | Idle(after_failure(at), keep prior last_error or use error); Persist (overflow RetryOverflow)
+/// Idle(c), phase=ReloadFailed                      | GaveUp(at,error)       | Idle(after_failure(at), keep prior last_error or use error); Persist (overflow RetryOverflow)
 /// anything else                                    | any                    | Err(Unexpected)
 /// ```
 ///
 /// `obs(g,P,n,e)` sets generation=g, clears pending, phase=P, attempts=n and
 /// `last_error=e`; it resets backoff iff the generation differs or P is Deployed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DeploymentMachine {
+pub struct DeploymentMachine {
+    pub(in crate::deployment) state: MachineState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::deployment) enum MachineState {
     /// No side effect is in flight; the checkpoint is durable.
     Idle(DeploymentCheckpoint),
     /// Publication intent was recorded; `NotStarted` restores `before`.
@@ -75,7 +86,7 @@ pub enum DeploymentMachine {
         /// Generation whose reload is running.
         generation: String,
         /// One-based reload attempt number.
-        attempt: u8,
+        attempt: NonZeroU8,
         /// Snapshot from before this reload attempt started.
         before: DeploymentCheckpoint,
         /// Latest durable checkpoint.
@@ -84,14 +95,22 @@ pub enum DeploymentMachine {
 }
 
 impl DeploymentMachine {
+    /// A machine at rest with its durable checkpoint.
+    #[must_use]
+    pub fn idle(checkpoint: DeploymentCheckpoint) -> Self {
+        Self {
+            state: MachineState::Idle(checkpoint),
+        }
+    }
+
     /// The checkpoint that is persisted or would be persisted for this state.
     #[must_use]
     pub fn persisted(&self) -> &DeploymentCheckpoint {
-        match self {
-            Self::Idle(checkpoint)
-            | Self::Published { checkpoint, .. }
-            | Self::Publishing { checkpoint, .. }
-            | Self::Reloading { checkpoint, .. } => checkpoint,
+        match &self.state {
+            MachineState::Idle(checkpoint)
+            | MachineState::Published { checkpoint, .. }
+            | MachineState::Publishing { checkpoint, .. }
+            | MachineState::Reloading { checkpoint, .. } => checkpoint,
         }
     }
 }
@@ -135,7 +154,7 @@ pub enum DeploymentEvent {
     /// A reload attempt process is about to start.
     ReloadStarted {
         /// One-based reload attempt number.
-        attempt: u8,
+        attempt: NonZeroU8,
     },
     /// The reload process exited successfully.
     ReloadSucceeded,
@@ -201,8 +220,8 @@ pub fn next(
     event: DeploymentEvent,
 ) -> Result<(DeploymentMachine, DeploymentEffect), DeploymentRefusal> {
     use DeploymentEvent as E;
-    use DeploymentMachine as M;
-    match (state, event) {
+    use MachineState as M;
+    match (state.state, event) {
         // Queued: barrier stays untouched only by refusing the intent.
         (M::Idle(c), E::Queued { generation }) => {
             if c.phase.reload_uncertain() {
@@ -217,22 +236,38 @@ pub fn next(
                 } else {
                     DeploymentEffect::Nothing
                 };
-                Ok((M::Idle(next), effect))
+                Ok((
+                    DeploymentMachine {
+                        state: M::Idle(next),
+                    },
+                    effect,
+                ))
             } else if c.generation.as_deref() == Some(generation.as_str())
                 || c.pending_generation.as_deref() == Some(generation.as_str())
             {
-                Ok((M::Idle(c), DeploymentEffect::Nothing))
+                Ok((
+                    DeploymentMachine { state: M::Idle(c) },
+                    DeploymentEffect::Nothing,
+                ))
             } else {
                 let mut next = c;
                 next.pending_generation = Some(generation);
                 next.backoff.retry_at = None;
-                Ok((M::Idle(next), DeploymentEffect::Persist))
+                Ok((
+                    DeploymentMachine {
+                        state: M::Idle(next),
+                    },
+                    DeploymentEffect::Persist,
+                ))
             }
         }
         // Reconfigured
         (M::Idle(c), E::Reconfigured) => {
             if c.phase.reload_uncertain() {
-                Ok((M::Idle(c), DeploymentEffect::Nothing))
+                Ok((
+                    DeploymentMachine { state: M::Idle(c) },
+                    DeploymentEffect::Nothing,
+                ))
             } else {
                 let next = DeploymentCheckpoint {
                     generation: None,
@@ -242,7 +277,12 @@ pub fn next(
                     backoff: c.backoff,
                     last_error: None,
                 };
-                Ok((M::Idle(next), DeploymentEffect::Persist))
+                Ok((
+                    DeploymentMachine {
+                        state: M::Idle(next),
+                    },
+                    DeploymentEffect::Persist,
+                ))
             }
         }
         // PublishStarted
@@ -250,20 +290,24 @@ pub fn next(
             if c.phase.reload_uncertain() {
                 let checkpoint = c.clone();
                 Ok((
-                    M::Publishing {
-                        generation,
-                        before: c,
-                        checkpoint,
+                    DeploymentMachine {
+                        state: M::Publishing {
+                            generation,
+                            before: c,
+                            checkpoint,
+                        },
                     },
                     DeploymentEffect::Nothing,
                 ))
             } else {
                 let checkpoint = observed(&c, &generation, DeploymentPhase::Publishing, 0, None);
                 Ok((
-                    M::Publishing {
-                        generation,
-                        before: c,
-                        checkpoint,
+                    DeploymentMachine {
+                        state: M::Publishing {
+                            generation,
+                            before: c,
+                            checkpoint,
+                        },
                     },
                     DeploymentEffect::Persist,
                 ))
@@ -283,7 +327,12 @@ pub fn next(
             } else {
                 DeploymentEffect::Persist
             };
-            Ok((M::Idle(before), effect))
+            Ok((
+                DeploymentMachine {
+                    state: M::Idle(before),
+                },
+                effect,
+            ))
         }
         (
             M::Publishing {
@@ -294,7 +343,12 @@ pub fn next(
             E::PublishFailed { error, at },
         ) => {
             if checkpoint.phase.reload_uncertain() {
-                Ok((M::Idle(checkpoint), DeploymentEffect::Nothing))
+                Ok((
+                    DeploymentMachine {
+                        state: M::Idle(checkpoint),
+                    },
+                    DeploymentEffect::Nothing,
+                ))
             } else {
                 let backoff = checkpoint
                     .backoff
@@ -307,7 +361,12 @@ pub fn next(
                     last_error: Some(error),
                     ..checkpoint
                 };
-                Ok((M::Idle(next), DeploymentEffect::Persist))
+                Ok((
+                    DeploymentMachine {
+                        state: M::Idle(next),
+                    },
+                    DeploymentEffect::Persist,
+                ))
             }
         }
         (
@@ -321,7 +380,12 @@ pub fn next(
             },
         ) => {
             let checkpoint = observed(&checkpoint, &generation, DeploymentPhase::Deployed, 0, None);
-            Ok((M::Idle(checkpoint), DeploymentEffect::Persist))
+            Ok((
+                DeploymentMachine {
+                    state: M::Idle(checkpoint),
+                },
+                DeploymentEffect::Persist,
+            ))
         }
         (
             M::Publishing {
@@ -335,9 +399,11 @@ pub fn next(
         ) => {
             if checkpoint.phase.reload_uncertain() {
                 Ok((
-                    M::Published {
-                        generation,
-                        checkpoint,
+                    DeploymentMachine {
+                        state: M::Published {
+                            generation,
+                            checkpoint,
+                        },
                     },
                     DeploymentEffect::Nothing,
                 ))
@@ -350,9 +416,11 @@ pub fn next(
                     None,
                 );
                 Ok((
-                    M::Published {
-                        generation,
-                        checkpoint: next,
+                    DeploymentMachine {
+                        state: M::Published {
+                            generation,
+                            checkpoint: next,
+                        },
                     },
                     DeploymentEffect::Persist,
                 ))
@@ -367,7 +435,12 @@ pub fn next(
             E::ReloadDeferred { error, at },
         ) => {
             if checkpoint.phase.reload_uncertain() {
-                Ok((M::Idle(checkpoint), DeploymentEffect::Nothing))
+                Ok((
+                    DeploymentMachine {
+                        state: M::Idle(checkpoint),
+                    },
+                    DeploymentEffect::Nothing,
+                ))
             } else if checkpoint.phase == DeploymentPhase::PublicationComplete {
                 let mut next = observed(
                     &checkpoint,
@@ -377,7 +450,12 @@ pub fn next(
                     Some(error),
                 );
                 next.backoff.retry_at = Some(at);
-                Ok((M::Idle(next), DeploymentEffect::Persist))
+                Ok((
+                    DeploymentMachine {
+                        state: M::Idle(next),
+                    },
+                    DeploymentEffect::Persist,
+                ))
             } else {
                 Err(DeploymentRefusal::Unexpected)
             }
@@ -393,15 +471,17 @@ pub fn next(
                 &checkpoint,
                 &generation,
                 DeploymentPhase::Reloading,
-                attempt,
+                attempt.get(),
                 None,
             );
             Ok((
-                M::Reloading {
-                    generation,
-                    attempt,
-                    before: checkpoint,
-                    checkpoint: next,
+                DeploymentMachine {
+                    state: M::Reloading {
+                        generation,
+                        attempt,
+                        before: checkpoint,
+                        checkpoint: next,
+                    },
                 },
                 DeploymentEffect::Persist,
             ))
@@ -412,17 +492,23 @@ pub fn next(
                 checkpoint,
             },
             E::GaveUp { at, error },
-        ) if checkpoint.phase == DeploymentPhase::ReloadFailed => {
-            let backoff = checkpoint
-                .backoff
-                .after_failure(at)
-                .map_err(|_| DeploymentRefusal::RetryOverflow)?;
-            let mut next = checkpoint;
-            next.backoff = backoff;
-            if next.last_error.is_none() {
-                next.last_error = Some(error);
-            }
-            Ok((M::Idle(next), DeploymentEffect::Persist))
+        ) if checkpoint.phase == DeploymentPhase::ReloadFailed => Ok((
+            DeploymentMachine {
+                state: M::Idle(gave_up(checkpoint, at, error)?),
+            },
+            DeploymentEffect::Persist,
+        )),
+        // Cancelling after a reload intent restored `before` leaves the
+        // persisted ReloadFailed at rest; it records the same backoff.
+        (M::Idle(checkpoint), E::GaveUp { at, error })
+            if checkpoint.phase == DeploymentPhase::ReloadFailed =>
+        {
+            Ok((
+                DeploymentMachine {
+                    state: M::Idle(gave_up(checkpoint, at, error)?),
+                },
+                DeploymentEffect::Persist,
+            ))
         }
         // Reloading
         (
@@ -433,7 +519,12 @@ pub fn next(
                 checkpoint: _,
             },
             E::NotStarted,
-        ) => Ok((M::Idle(before), DeploymentEffect::Persist)),
+        ) => Ok((
+            DeploymentMachine {
+                state: M::Idle(before),
+            },
+            DeploymentEffect::Persist,
+        )),
         (
             M::Reloading {
                 generation,
@@ -444,19 +535,26 @@ pub fn next(
             E::ReloadSpawnFailed { error },
         ) => {
             if before.phase.reload_uncertain() {
-                Ok((M::Idle(before), DeploymentEffect::Persist))
+                Ok((
+                    DeploymentMachine {
+                        state: M::Idle(before),
+                    },
+                    DeploymentEffect::Persist,
+                ))
             } else {
                 let next = observed(
                     &checkpoint,
                     &generation,
                     DeploymentPhase::ReloadFailed,
-                    attempt,
+                    attempt.get(),
                     Some(error),
                 );
                 Ok((
-                    M::Published {
-                        generation,
-                        checkpoint: next,
+                    DeploymentMachine {
+                        state: M::Published {
+                            generation,
+                            checkpoint: next,
+                        },
                     },
                     DeploymentEffect::Persist,
                 ))
@@ -475,10 +573,15 @@ pub fn next(
                 &checkpoint,
                 &generation,
                 DeploymentPhase::Deployed,
-                attempt,
+                attempt.get(),
                 None,
             );
-            Ok((M::Idle(next), DeploymentEffect::Persist))
+            Ok((
+                DeploymentMachine {
+                    state: M::Idle(next),
+                },
+                DeploymentEffect::Persist,
+            ))
         }
         (
             M::Reloading {
@@ -493,13 +596,15 @@ pub fn next(
                 &checkpoint,
                 &generation,
                 DeploymentPhase::ReloadFailed,
-                attempt,
+                attempt.get(),
                 Some(error),
             );
             Ok((
-                M::Published {
-                    generation,
-                    checkpoint: next,
+                DeploymentMachine {
+                    state: M::Published {
+                        generation,
+                        checkpoint: next,
+                    },
                 },
                 DeploymentEffect::Persist,
             ))
@@ -517,13 +622,34 @@ pub fn next(
                 &checkpoint,
                 &generation,
                 DeploymentPhase::ReloadUncertain,
-                attempt,
+                attempt.get(),
                 Some(error),
             );
-            Ok((M::Idle(next), DeploymentEffect::Persist))
+            Ok((
+                DeploymentMachine {
+                    state: M::Idle(next),
+                },
+                DeploymentEffect::Persist,
+            ))
         }
         _ => Err(DeploymentRefusal::Unexpected),
     }
+}
+
+/// Advance a failed checkpoint with one more failure and its retry deadline.
+fn gave_up(
+    mut checkpoint: DeploymentCheckpoint,
+    at: OffsetDateTime,
+    error: String,
+) -> Result<DeploymentCheckpoint, DeploymentRefusal> {
+    checkpoint.backoff = checkpoint
+        .backoff
+        .after_failure(at)
+        .map_err(|_| DeploymentRefusal::RetryOverflow)?;
+    if checkpoint.last_error.is_none() {
+        checkpoint.last_error = Some(error);
+    }
+    Ok(checkpoint)
 }
 
 /// Build the checkpoint observation for `generation`: consume pending intent,

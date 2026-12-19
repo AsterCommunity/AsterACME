@@ -261,6 +261,22 @@ pub(crate) fn shown(data: &Path, path: impl AsRef<Path>) -> PathBuf {
     }
 }
 
+/// Certificate name of a slot directory, which is always `<data-dir>/certs/<name>`.
+pub(crate) fn slot_name(slot: &Path) -> Result<aster_acme::issuance::CertificateName, IssueError> {
+    let name = slot
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            corrupt(
+                data_dir(slot),
+                slot,
+                StoreFile::Catalog,
+                "a certificate directory name is invalid",
+            )
+        })?;
+    aster_acme::issuance::CertificateName::new(name)
+}
+
 /// Data directory of a certificate directory, which is always
 /// `<data-dir>/certs/<name>` ([`CliIssueStore::slot`]).
 pub(crate) fn data_dir(slot: &Path) -> &Path {

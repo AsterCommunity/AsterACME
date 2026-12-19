@@ -7,6 +7,7 @@ use aster_acme::deployment::DeploymentPhase;
 use aster_acme::storage::issuance::IssueStore;
 use aster_acme::storage::query::IssueQuery;
 use aster_acme_cli_storage::issuance::DeploymentPatch;
+use std::num::NonZeroU8;
 
 #[tokio::test]
 async fn wrong_certificate_is_rejected_and_private_pem_is_derived_from_the_verified_der() {
@@ -89,7 +90,9 @@ async fn uncertain_reload_survives_configuration_update_and_a_new_generation() {
         .unwrap();
         apply(
             &mut session,
-            aster_acme::deployment::DeploymentEvent::ReloadStarted { attempt: 2 },
+            aster_acme::deployment::DeploymentEvent::ReloadStarted {
+                attempt: NonZeroU8::new(2).unwrap(),
+            },
         )
         .await
         .unwrap();

@@ -272,6 +272,9 @@ fn complete_generation(
                 path: shown(data_dir(slot), slot.join("cert.toml")),
             }));
         }
+        // Forward promotion rewrites the visible view; a slot recovery could
+        // not verify is not one a new generation may overwrite.
+        promotion::require_settled(slot, &crate::issuance::publication::NATIVE)?;
         let (_, effects) = promotion::next(
             promotion::Promotion::Prepared,
             promotion::PromotionEvent::Promote,

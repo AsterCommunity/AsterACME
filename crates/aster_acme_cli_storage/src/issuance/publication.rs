@@ -11,10 +11,11 @@
 //! <https://github.com/AsterCommunity/AsterFs/issues/4>
 use crate::issuance::{IssueRecord, read_journal};
 use crate::issuance::{corrupt, file_error, io_error, read_private};
-use crate::issuance::{data_dir, entry_data_dir, shown};
+use crate::issuance::{data_dir, entry_data_dir, shown, slot_name};
 use crate::state_file::{self, ViewKind};
 use aster_acme::issuance::IssueError;
 use aster_acme::storage::issuance::{CertStoreError, StoreFile};
+use aster_acme_core::workflow::IssuancePhase;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -38,9 +39,9 @@ impl Publication {
         let active = slot.join("in_use");
         self.remove_empty_copy(&active)?;
         self.remove_empty_copy(&slot.join(PREVIOUS))?;
-        if let Some(target) = self.target(&active)? {
-            validate_generation(slot, &target, &record.name)?;
-        }
+        // Replacing the active view is only allowed when it is one this store
+        // wrote for a managed generation; a foreign view is left untouched.
+        self.owned(slot, &active)?;
         let stage = slot.join(format!(".in_use-{}", record.operation_id));
         self.remove_empty_copy(&stage)?;
         match kind {
@@ -113,8 +114,6 @@ impl Publication {
             ));
         }
         if self.target(active)?.is_some() {
-            // Reject unknown user content before moving or deleting a managed view.
-            validate_entries(active)?;
             fs::rename(active, &backup).map_err(|_| {
                 io_error(
                     data,
@@ -172,13 +171,79 @@ fn copy_artifacts(data: &Path, generation: &Path, stage: &Path) -> Result<(), Is
 }
 
 impl Publication {
+    /// Prove `path` is a view this store wrote for a generation of `slot`.
+    ///
+    /// A link names a generation whose journal belongs to this slot. A copy
+    /// additionally holds only managed entries and its bytes equal that
+    /// generation's artifacts. `None` means the entry is absent or an empty
+    /// copy directory. Foreign or inconsistent content is an error.
+    ///
+    /// # Errors
+    /// Rejects a view that is linked, unreadable, names no generation of this
+    /// slot, or whose copy differs from its generation.
+    pub(super) fn owned(
+        &self,
+        slot: &Path,
+        path: &Path,
+    ) -> Result<Option<IssueRecord>, IssueError> {
+        let Some(target) = self.view_target(path)? else {
+            return Ok(None);
+        };
+        let record = validate_generation(slot, &target, &slot_name(slot)?)?;
+        if self.kind == ViewKind::Copy {
+            validate_entries(path)?;
+            if !self.matches(slot, &record, path)? {
+                return Err(corrupt(
+                    data_dir(slot),
+                    path,
+                    StoreFile::View,
+                    "the view does not match its generation",
+                ));
+            }
+        }
+        Ok(Some(record))
+    }
+
+    /// Remove a view after proving it belongs to a generation of this slot.
+    fn remove_owned(&self, slot: &Path, path: &Path) -> Result<(), IssueError> {
+        if self.owned(slot, path)?.is_some() {
+            self.remove(path)?;
+        }
+        Ok(())
+    }
+
+    /// Remove an unselected active view only when it is an interrupted promotion.
+    fn remove_interrupted(&self, slot: &Path, path: &Path) -> Result<(), IssueError> {
+        let Some(record) = self.owned(slot, path)? else {
+            return Ok(());
+        };
+        if record.phase != IssuancePhase::Downloading {
+            return Err(corrupt(
+                data_dir(slot),
+                path,
+                StoreFile::View,
+                "the unselected view does not name an interrupted promotion",
+            ));
+        }
+        self.remove(path)
+    }
+
     /// Read-only half of recovering a leftover staging view: `publish` can
     /// replace it. Renewal previews run the same check before predicting that
     /// a view can be rebuilt.
     pub(super) fn validate_stage(&self, stage: &Path, expected: &str) -> Result<(), IssueError> {
         let data = entry_data_dir(stage);
-        if !stage.exists() {
-            return Ok(());
+        match fs::symlink_metadata(stage) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => {
+                return Err(io_error(
+                    data,
+                    stage,
+                    StoreFile::View,
+                    "cannot inspect the staging view",
+                ));
+            }
         }
         if self.kind == ViewKind::Link {
             return match self.target(stage)? {
@@ -196,6 +261,19 @@ impl Publication {
             stage,
             StoreFile::View,
         ))?;
+        // A crash after creating the staging directory leaves it empty; it holds
+        // nothing this store did not create, so it is recoverable like a missing one.
+        let mut entries = fs::read_dir(stage).map_err(|_| {
+            io_error(
+                data,
+                stage,
+                StoreFile::View,
+                "cannot inspect an incomplete copy",
+            )
+        })?;
+        if entries.next().is_none() {
+            return Ok(());
+        }
         validate_entries(stage)?;
         // Direct stage writes may leave a partial marker. Only a prefix of this
         // exact operation's generation is recoverable; unknown content stays intact.
@@ -284,7 +362,8 @@ pub(super) fn validate_generation(
 
 impl Publication {
     /// Restore the visible view to the catalog selection after an interrupted
-    /// promotion. Refusal cases are classified before this mechanism runs.
+    /// promotion. Every removed or replaced view must first prove ownership
+    /// through [`Self::owned`]; refusal cases are classified before this runs.
     pub(super) fn restore(&self, slot: &Path, expected: Option<&str>) -> Result<(), IssueError> {
         let data = data_dir(slot);
         let active = slot.join("in_use");
@@ -293,7 +372,7 @@ impl Publication {
             if actual.as_deref() != expected {
                 match expected {
                     Some(target) => self.republish_journal(slot, target)?,
-                    None => self.remove(&active)?,
+                    None => self.remove_interrupted(slot, &active)?,
                 }
             }
             return Ok(());
@@ -307,7 +386,10 @@ impl Publication {
             (Some(selected), None, Some(previous)) if previous != selected => {
                 let record = read_journal(&slot.join(selected).join("operation.toml"))?;
                 let stage = slot.join(format!(".in_use-{}", record.operation_id));
-                if self.view_target(&stage)?.as_deref() != Some(selected) {
+                if self
+                    .owned(slot, &stage)?
+                    .is_none_or(|staged| staged.generation_name() != selected)
+                {
                     return Err(corrupt(
                         data,
                         &backup,
@@ -315,15 +397,6 @@ impl Publication {
                         "the previous view does not match the selection",
                     ));
                 }
-                if !self.matches(slot, &record, &stage)? {
-                    return Err(corrupt(
-                        data,
-                        &stage,
-                        StoreFile::View,
-                        "the staged repair does not match the selection",
-                    ));
-                }
-                validate_entries(&stage)?;
                 fs::rename(&stage, &active).map_err(|_| {
                     io_error(
                         data,
@@ -332,14 +405,14 @@ impl Publication {
                         "cannot finish the staged view repair",
                     )
                 })?;
-                self.remove(&backup)?;
+                self.remove_owned(slot, &backup)?;
             }
             (Some(selected), Some(current), Some(_)) if current == selected => {
-                self.remove(&backup)?;
+                self.remove_owned(slot, &backup)?;
             }
             (Some(selected), current, Some(previous)) if previous == selected => {
                 if current.is_some() {
-                    self.remove(&active)?;
+                    self.remove_owned(slot, &active)?;
                 }
                 fs::rename(&backup, &active).map_err(|_| {
                     io_error(
@@ -369,7 +442,7 @@ impl Publication {
                     "the view swap does not match the selection",
                 ));
             }
-            (None, Some(_), None) => self.remove(&active)?,
+            (None, Some(_), None) => self.remove_interrupted(slot, &active)?,
             _ => {}
         }
         state_file::sync_directory(slot).map_err(|_| {
@@ -404,9 +477,7 @@ impl Publication {
         let data = data_dir(slot);
         let backup = slot.join(PREVIOUS);
         self.remove_empty_copy(&backup)?;
-        if self.target(&backup)?.is_some() {
-            self.remove(&backup)?;
-        }
+        self.remove_owned(slot, &backup)?;
         state_file::sync_directory(slot).map_err(|_| {
             io_error(
                 data,
