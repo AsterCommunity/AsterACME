@@ -265,3 +265,40 @@ async fn the_preview_of_a_view_ahead_of_the_catalog_matches_renew() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn due_reports_an_inconsistent_view_like_admission() {
+    let fixture = fixture().await;
+    let current = completed_generation(&fixture).await;
+    let slot = fixture.store.slot(&current.name);
+    let active = slot.join("in_use");
+    publication::NATIVE.remove(&active).unwrap();
+    match crate::state_file::VIEW_KIND {
+        crate::state_file::ViewKind::Link => {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink("missing-generation", &active).unwrap();
+        }
+        crate::state_file::ViewKind::Copy => {
+            fs::create_dir(&active).unwrap();
+            crate::state_file::prepare_directory(&active).unwrap();
+            atomic_write(&active.join(".generation"), b"missing-generation").unwrap();
+        }
+    }
+    let now = time::OffsetDateTime::now_utc();
+    let snapshot = fixture.store.renewal_snapshot(&current.name).await.unwrap();
+    let request = renewal(&current.operation_id, false, None);
+    let preview_error = snapshot
+        .preview(&request, &fixture.account, now)
+        .unwrap_err();
+    let due_error = snapshot.due(now).unwrap_err();
+    assert!(
+        matches!(
+            &due_error,
+            IssueError::Store(CertStoreError::Corrupt { path, detail, .. })
+                if path == std::path::Path::new("certs/example.com/cert.toml")
+                    && *detail == "the in_use selection is inconsistent"
+        ),
+        "{due_error:?}"
+    );
+    assert_eq!(due_error.to_string(), preview_error.to_string());
+}

@@ -83,6 +83,24 @@ async fn refused_renewal(fixture: &Fixture) -> IssueRecord {
     record
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn link_mode_history_ignores_a_previous_directory() {
+    let fixture = fixture().await;
+    let versions = issued(&fixture, 2).await;
+    let slot = fixture.store.slot(&versions[0].name);
+    let previous = slot.join(".in_use.previous");
+    fs::create_dir(&previous).unwrap();
+    fs::write(previous.join("user.txt"), b"keep").unwrap();
+    let removal = cleanup(&fixture, 1).await;
+    assert_eq!(
+        ids(removal.records()),
+        vec![versions[0].operation_id.as_str()]
+    );
+    removal.remove().await.unwrap();
+    assert_eq!(fs::read(previous.join("user.txt")).unwrap(), b"keep");
+}
+
 #[tokio::test]
 async fn the_newest_issued_versions_stay_and_in_use_is_one_of_them() {
     for keep in 1..=5 {
@@ -207,7 +225,12 @@ async fn versions_something_still_needs_outlive_every_retention_count() {
         RetainedReason::PreviousView,
         RetainedReason::UnfinishedRenewal,
         RetainedReason::DnsCleanup,
-    ] {
+    ]
+    .into_iter()
+    .filter(|reason| {
+        *reason != RetainedReason::PreviousView
+            || crate::state_file::VIEW_KIND == crate::state_file::ViewKind::Copy
+    }) {
         let fixture = fixture().await;
         let mut versions = issued(&fixture, 1).await;
         let slot = fixture.store.slot(&versions[0].name);

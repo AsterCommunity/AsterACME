@@ -94,7 +94,11 @@ pub(super) fn select(
     let now = time::OffsetDateTime::now_utc();
     // A previous copy view is only settled when reconciliation completes; the
     // generation it names must survive until then or the view cannot be verified.
-    let previous = publication::NATIVE.view_target(&slot.join(".in_use.previous"))?;
+    let previous = if publication::NATIVE.kind == crate::state_file::ViewKind::Copy {
+        publication::NATIVE.view_target(&slot.join(".in_use.previous"))?
+    } else {
+        None
+    };
     let mut selected = Selected {
         records: Vec::new(),
         retained: Vec::new(),

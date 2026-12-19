@@ -126,6 +126,14 @@ impl RenewalSnapshot {
         let Some(current) = self.current()? else {
             return Ok(false);
         };
+        if current.record.unfinished() || !self.view_matches {
+            return Err(corrupt(
+                data_dir(&self.slot),
+                self.slot.join("cert.toml"),
+                StoreFile::Configuration,
+                "the in_use selection is inconsistent",
+            ));
+        }
         Ok(matches!(
             self.admission(current, RenewalTiming::Scheduled, None, now),
             Ok(RenewalAdmission::Start | RenewalAdmission::Resume(_))
