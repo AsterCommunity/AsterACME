@@ -823,7 +823,8 @@ async fn copy_backup_partial_deletion_is_preserved_if_selected_artifacts_are_cor
     .unwrap();
     visible.publish(&slot, &second).unwrap();
     write_cert_config(&slot, &second);
-    // W5 crashed after deleting some files from the retained previous copy.
+    // W5 crashed after deleting some files from the retained previous copy;
+    // the remaining files still match the first generation.
     let backup = slot.join(".in_use.previous");
     fs::create_dir(&backup).unwrap();
     crate::state_file::prepare_directory(&backup).unwrap();
@@ -832,7 +833,8 @@ async fn copy_backup_partial_deletion_is_preserved_if_selected_artifacts_are_cor
         first.generation_name().as_bytes(),
     )
     .unwrap();
-    atomic_write(backup.join("cert.pem").as_path(), b"partial").unwrap();
+    let first_cert = fs::read(slot.join(first.generation_name()).join("cert.pem")).unwrap();
+    atomic_write(backup.join("cert.pem").as_path(), &first_cert).unwrap();
     atomic_write(
         &slot.join(second.generation_name()).join("ca.pem"),
         b"corrupt",
@@ -840,8 +842,18 @@ async fn copy_backup_partial_deletion_is_preserved_if_selected_artifacts_are_cor
     .unwrap();
     let outcome = promotion::reconcile(&slot, &visible).unwrap();
     assert!(backup.exists());
-    assert_eq!(fs::read(backup.join("cert.pem")).unwrap(), b"partial");
-    assert!(matches!(&outcome, promotion::Reconciled::Unverified { .. }));
+    assert_eq!(fs::read(backup.join("cert.pem")).unwrap(), first_cert);
+    let promotion::Reconciled::Unverified { cause } = &outcome else {
+        panic!("expected unverified: {outcome:?}");
+    };
+    assert!(
+        matches!(
+            cause,
+            IssueError::Store(CertStoreError::Corrupt { path, .. })
+                if path.ends_with(Path::new(&second.generation_name()).join("ca.pem"))
+        ),
+        "{cause:?}"
+    );
     assert_eq!(
         read_journal(&slot.join(second.generation_name()).join("operation.toml"))
             .unwrap()

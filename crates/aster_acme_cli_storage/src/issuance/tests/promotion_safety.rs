@@ -380,11 +380,15 @@ async fn previous_copy_is_removed_only_when_it_matches_its_generation() {
         )
         .unwrap();
     }
+    // W5 crashed after deleting one artifact from the previous copy.
+    fs::remove_file(previous.join("fullchain.pem")).unwrap();
+    assert!(promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
     assert!(matches!(
         promotion::reconcile(&slot, &visible).unwrap(),
         promotion::Reconciled::Settled
     ));
     assert!(!previous.exists());
+    assert!(visible.matches(&slot, &current, &active).unwrap());
 }
 
 #[tokio::test]
@@ -426,7 +430,7 @@ async fn an_empty_staging_copy_is_recoverable_but_unmanaged_content_is_not() {
 }
 
 #[tokio::test]
-async fn settled_preview_checks_the_staging_copy_recovery_would_replace() {
+async fn settled_recovery_leaves_an_unused_staging_copy_untouched() {
     let f = fixture().await;
     let current = completed_generation(&f).await;
     let slot = f.store.slot(&current.name);
@@ -444,18 +448,8 @@ async fn settled_preview_checks_the_staging_copy_recovery_would_replace() {
     fs::create_dir(&stage).unwrap();
     crate::state_file::prepare_directory(&stage).unwrap();
     fs::write(stage.join("user.txt"), b"keep").unwrap();
-    // The active view already shows the selection, yet recovery refuses the
-    // staging copy; the preview must agree with reconciliation.
-    assert!(!promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
-    assert!(matches!(
-        promotion::reconcile(&slot, &visible).unwrap(),
-        promotion::Reconciled::Unverified { .. }
-    ));
-    assert_eq!(
-        read_journal(&journal).unwrap().phase,
-        IssuancePhase::Downloading
-    );
-    fs::remove_dir_all(&stage).unwrap();
+    // W6 completes the journal from the active view and never reads the
+    // staging path, so an unrelated directory there does not block recovery.
     assert!(promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
     assert!(matches!(
         promotion::reconcile(&slot, &visible).unwrap(),
@@ -465,6 +459,7 @@ async fn settled_preview_checks_the_staging_copy_recovery_would_replace() {
         read_journal(&journal).unwrap().phase,
         IssuancePhase::Completed
     );
+    assert_eq!(fs::read(stage.join("user.txt")).unwrap(), b"keep");
 }
 
 #[cfg(unix)]
@@ -481,7 +476,10 @@ async fn a_staging_link_is_checked_without_following_it() {
     downloading.phase = IssuancePhase::Downloading;
     write_journal(&journal, &downloading).unwrap();
     let stage = slot.join(format!(".in_use-{}", current.operation_id));
-    // A dangling link to another name is invisible to Path::exists.
+    // Rebuilding the missing active view reads the staging path before
+    // replacing it; a dangling link to another name is invisible to
+    // Path::exists but names another generation and must be rejected.
+    fs::remove_file(slot.join("in_use")).unwrap();
     std::os::unix::fs::symlink("other", &stage).unwrap();
     assert!(!promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
     assert!(matches!(
@@ -494,10 +492,16 @@ async fn a_staging_link_is_checked_without_following_it() {
         IssuancePhase::Downloading
     );
     fs::remove_file(&stage).unwrap();
+    assert!(promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
     assert!(matches!(
         promotion::reconcile(&slot, &visible).unwrap(),
         promotion::Reconciled::Settled
     ));
+    assert!(
+        visible
+            .matches(&slot, &current, &slot.join("in_use"))
+            .unwrap()
+    );
 }
 
 #[cfg(unix)]

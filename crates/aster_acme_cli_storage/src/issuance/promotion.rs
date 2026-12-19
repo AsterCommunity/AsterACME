@@ -432,7 +432,7 @@ fn recovery(
     if effects.is_empty() {
         return Ok(Recovery::Settled);
     }
-    if let Err(cause) = verify_recovery(slot, observation, visible) {
+    if let Err(cause) = verify_recovery(slot, observation, visible, &effects) {
         return Ok(Recovery::Unverified { cause });
     }
     match effects.as_slice() {
@@ -576,10 +576,29 @@ pub(super) fn require_completed(
     Ok(completed)
 }
 
+/// Whether restoring the observed view reads or replaces the staging path:
+/// installing a staged repair or rebuilding the view through `publish`.
+fn restore_uses_stage(observation: &SlotObservation, selected: &str) -> bool {
+    match &observation.view {
+        ViewObservation::Link { target } => target.as_deref() != Some(selected),
+        ViewObservation::Copy {
+            active, previous, ..
+        } => {
+            let staged_repair = active.is_none()
+                && previous
+                    .as_deref()
+                    .is_some_and(|previous| previous != selected);
+            let rebuild = active.as_deref() != Some(selected) && previous.is_none();
+            staged_repair || rebuild
+        }
+    }
+}
+
 fn verify_recovery(
     slot: &Path,
     observation: &SlotObservation,
     visible: &publication::Publication,
+    effects: &[PromotionEffect],
 ) -> Result<(), IssueError> {
     let Some(selected) = &observation.catalog else {
         // Without a selection, reconciliation only withdraws the active view
@@ -617,12 +636,17 @@ fn verify_recovery(
         return Err(committed_mismatch(&path));
     }
     validate_generation_artifacts(&path, &record)?;
-    // Rebuilding the view starts by replacing this operation's staging view.
-    visible.validate_stage(
-        slot,
-        &slot.join(format!(".in_use-{}", record.operation_id)),
-        &selected.generation,
-    )?;
+    // Rebuilding the view or installing a staged repair reads and replaces this
+    // operation's staging path; other restores leave it untouched.
+    if effects.contains(&PromotionEffect::RestoreView)
+        && restore_uses_stage(observation, &selected.generation)
+    {
+        visible.validate_stage(
+            slot,
+            &slot.join(format!(".in_use-{}", record.operation_id)),
+            &selected.generation,
+        )?;
+    }
     let active_view = slot.join("in_use");
     let previous_view = slot.join(".in_use.previous");
     let selected_generation = Some(selected.generation.as_str());
@@ -640,11 +664,14 @@ fn verify_recovery(
             if active.is_some() && active.as_deref() != selected_generation {
                 visible.owned_for_removal(slot, &active_view)?;
             }
-            if previous.is_some() && previous.as_deref() != selected_generation {
-                visible.owned_for_removal(slot, &previous_view)?;
-            }
-            if previous.as_deref() == selected_generation {
+            if previous.as_deref() == selected_generation
+                && active.as_deref() != selected_generation
+            {
+                // The backup becomes the active view, so it must match in full.
                 visible.owned(slot, &previous_view)?;
+            } else if previous.is_some() {
+                // The backup is removed, which a partial earlier removal may finish.
+                visible.owned_for_removal(slot, &previous_view)?;
             }
             let candidate = if active.as_deref() == selected_generation {
                 Some(active_view)
@@ -890,7 +917,12 @@ impl<'a> PromotionRun<'a> {
             }
             PromotionEffect::RestoreView => {
                 let observation = observe(self.slot, &publication::NATIVE)?;
-                verify_recovery(self.slot, &observation, &publication::NATIVE)?;
+                verify_recovery(
+                    self.slot,
+                    &observation,
+                    &publication::NATIVE,
+                    &[PromotionEffect::RestoreView],
+                )?;
                 let expected = observation
                     .catalog
                     .as_ref()

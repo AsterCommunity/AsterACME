@@ -312,7 +312,14 @@ fn complete_generation(
                         )
                     })?;
                 for effect in restore {
-                    run.apply_effect(effect)?;
+                    if let Err(rollback) = run.apply_effect(effect) {
+                        tracing::warn!(
+                            %error,
+                            %rollback,
+                            "catalog commit failed and the view rollback could not be completed"
+                        );
+                        return Err(rollback);
+                    }
                 }
                 return Err(error);
             }
