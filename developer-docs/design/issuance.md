@@ -14,6 +14,10 @@ IssueRequest保存域名集合、账户、密钥算法及固定验证实现/配�
 
 ## 提交与恢复
 
+`IssueRecord.lifecycle` 只记录本地动作和变更响应。订单、授权快照与时钟由 `status(now)` 统一解释，优先级为固定 CSR 拒绝、创建响应、无效订单、缺失 Location、授权失败、本地过期，最后才是完成或进行中。选择恢复候选时故意不看过期时间，执行时才指出已过期；缺失 Location 可以选中但不能重新提交。续期的 `blocked_reason` 是枚举，不再从诊断文字推断。
+
+[签发迁移](../../crates/aster_acme_core/src/issuance/transitions.md)、[挑战确认](../../crates/aster_acme_core/src/workflow/transitions.md)和[发布检查点](../../crates/aster_acme_core/src/publication/transitions.md)由核心 `next()` 生成。下载后以 `Promoting` 交给 `IssueSession::complete`；存储写入链和恢复检查点，沿用世代晋升状态机，目录提交后才用 `committed()` 补写 `Completed`。`Cleaned` 不再用于发布，保留 ID 与已有回执用于排查，不保留路由。`publication_retry_at` 独立于发布阶段。
+
 1. newOrder前保存创建意图；201响应先保存Location再解析body。无URL且结果不确定时拒绝自动再下单。
 1. profile（draft-ietf-acme-profiles，https://datatracker.ietf.org/doc/html/draft-ietf-acme-profiles）属于请求定义：newOrder提交单数`profile`字段，按directory广告校验可用性（未广告或metadata缺失即拒绝，CA拒绝原样保留）；显式`--profile`优先于账户默认，已保存证书定义固定原选择，元数据漂移不触发隐式替换，订单回显不同profile按身份不一致拒绝。
 2. 保存全部验证材料后调用ready；返回false产生action_required。人工方式首次脚本执行先展示材料，后续显式确认。
@@ -64,7 +68,7 @@ DNS/HTTP本地预检共用专用时限，固定最多5秒，均为建议性，�
 
 已有相同内容借用，不覆盖冲突内容。拥有文件的target和receipt必须是同一对象且内容未变。终态清理先把实际路径项移入私有同级临时目录再核验；确认归属才删除，身份变化则无覆盖恢复。恢复冲突保留隔离内容并报告位置，不删除替换后的用户文件。
 
-成功或CA明确invalid后尝试清理；失败保留cleanup_pending，不抹掉证书或原CA Problem。取消、超时、轮询上限和结果未知保留材料；manual实现只返回用户清理指令。
+成功或CA明确invalid后尝试清理；失败保留待清理的发布状态，不抹掉证书或原CA Problem。取消、超时、轮询上限和结果未知保留材料；manual实现只返回用户清理指令。
 
 ## 临时HTTP/TLS服务
 
