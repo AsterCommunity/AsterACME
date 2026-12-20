@@ -6,6 +6,7 @@ use crate::workflow::{
     SubmissionState::{NotSubmitted, Submitted},
     next,
 };
+use std::fmt::Write as _;
 
 #[test]
 fn every_acknowledgement_pair_has_one_exact_result() {
@@ -31,6 +32,7 @@ fn every_acknowledgement_pair_has_one_exact_result() {
         Ok((sent, Nothing)),
         Ok((sent, Persist)),
     ];
+    let mut doc = String::new();
     for (state, expected, checkpoint) in [
         (idle, initial, NotSubmitted),
         (sent, [Err(Unexpected); 7], Submitted),
@@ -38,7 +40,12 @@ fn every_acknowledgement_pair_has_one_exact_result() {
     ] {
         assert_eq!(state.persisted(), checkpoint);
         for (event, result) in events.into_iter().zip(expected) {
-            assert_eq!(next(state, event), result, "{state:?} x {event:?}");
+            let actual = next(state, event);
+            assert_eq!(actual, result, "{state:?} x {event:?}");
+            if let Ok((to, effect)) = actual {
+                writeln!(doc, "| `{state:?}` | `{event:?}` | `{to:?} / {effect:?}` |").unwrap();
+            }
         }
     }
+    crate::tests::check_table("workflow", &doc);
 }

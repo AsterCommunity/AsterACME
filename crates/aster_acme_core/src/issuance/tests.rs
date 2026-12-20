@@ -7,8 +7,13 @@ use crate::issuance::{
     IssuanceState as S, next,
 };
 use crate::workflow::SubmissionState;
+use std::fmt::Write as _;
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the full state/event grid and its independent oracle together"
+)]
 fn every_issuance_pair_has_one_exact_result() {
     let order_url = "location";
     let failure = "saved failure";
@@ -65,46 +70,47 @@ fn every_issuance_pair_has_one_exact_result() {
         E::Committed,
     ];
     let mut table = vec![vec![Err(Unexpected); events.len()]; states.len()];
-    let mut set = |from, event, to, effect| {
+    let mut permit = |from, event, to, effect| {
         let i = states.iter().position(|s| *s == from).unwrap();
         let j = events.iter().position(|e| *e == event).unwrap();
         table[i][j] = Ok((to, effect));
     };
-    set(&planned, E::SubmitOrder, &CreatingOrder, Submit);
-    set(&CreatingOrder, E::Unsent, &planned, Nothing);
-    set(&CreatingOrder, E::IntentFailed, &planned, Persist);
-    set(&CreatingOrder, E::OrderLocated(order_url), &auth, Persist);
-    set(
+    permit(&planned, E::SubmitOrder, &CreatingOrder, Submit);
+    permit(&CreatingOrder, E::Unsent, &planned, Nothing);
+    permit(&CreatingOrder, E::IntentFailed, &planned, Persist);
+    permit(&CreatingOrder, E::OrderLocated(order_url), &auth, Persist);
+    permit(
         &CreatingOrder,
         E::CreationFailed(failure),
         &refused,
         Persist,
     );
-    set(&CreatingOrder, E::Unknown, &intent, Nothing);
+    permit(&CreatingOrder, E::Unknown, &intent, Nothing);
     for s in [&auth, &sent, &waiting] {
-        set(s, E::AuthorizationStarted, s, Nothing);
+        permit(s, E::AuthorizationStarted, s, Nothing);
     }
-    set(&ready, E::AuthorizationStarted, &auth, Persist);
+    permit(&ready, E::AuthorizationStarted, &auth, Persist);
     for (before, flight) in [(&auth, &first), (&ready, &later)] {
-        set(before, E::SubmitFinalize, flight, Submit);
-        set(flight, E::Unsent, before, Nothing);
-        set(flight, E::IntentFailed, before, Persist);
-        set(flight, E::FinalizeAccepted, &waiting, Persist);
-        set(flight, E::FinalizeRefused, &ready, Persist);
-        set(flight, E::CsrRejected(failure), &rejected, Persist);
-        set(flight, E::Deferred, &sent, Persist);
-        set(flight, E::Unknown, &sent, Nothing);
+        permit(before, E::SubmitFinalize, flight, Submit);
+        permit(flight, E::Unsent, before, Nothing);
+        permit(flight, E::IntentFailed, before, Persist);
+        permit(flight, E::FinalizeAccepted, &waiting, Persist);
+        permit(flight, E::FinalizeRefused, &ready, Persist);
+        permit(flight, E::CsrRejected(failure), &rejected, Persist);
+        permit(flight, E::Deferred, &sent, Persist);
+        permit(flight, E::Unknown, &sent, Nothing);
     }
     for s in [&auth, &ready, &sent, &waiting, &downloading, &promoting] {
-        set(s, E::DownloadStarted, &downloading, Persist);
+        permit(s, E::DownloadStarted, &downloading, Persist);
     }
-    set(&downloading, E::ChainSelected, &promoting, Promote);
-    set(&promoting, E::Committed, &done, Persist);
-    set(&done, E::Committed, &done, Nothing);
+    permit(&downloading, E::ChainSelected, &promoting, Promote);
+    permit(&promoting, E::Committed, &done, Persist);
+    permit(&done, E::Committed, &done, Nothing);
     table[1][0] = Err(CreationUncertain);
     table[2][0] = Err(CreationUncertain);
     table[5][4] = Err(FinalizeUncertain);
     assert_eq!(states.len() * events.len(), 210);
+    let mut doc = String::new();
     for (state, row) in states.into_iter().zip(table) {
         for (event, expected) in events.iter().zip(row) {
             let actual = next(state.clone(), event.clone());
@@ -116,6 +122,9 @@ fn every_issuance_pair_has_one_exact_result() {
                 expected,
                 "{state:?} x {event:?}"
             );
+            if !matches!(actual, Err(Unexpected)) {
+                writeln!(doc, "| `{state:?}` | `{event:?}` | `{actual:?}` |").unwrap();
+            }
         }
     }
     for (i, state) in states.into_iter().enumerate() {
@@ -137,4 +146,5 @@ fn every_issuance_pair_has_one_exact_result() {
             durable.label()
         );
     }
+    crate::tests::check_table("issuance", &doc);
 }

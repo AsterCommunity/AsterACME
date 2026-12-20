@@ -5,7 +5,8 @@ use crate::issuance::chain::ChainSelector;
 use crate::issuance::progress::{IssueEvent, IssueObserver};
 use crate::issuance::service::response::{certificate_url, parse_order, require_status, schedule};
 use crate::issuance::{
-    IssueError, IssueExecution, IssueIdentity, IssueOutcome, IssueRecord, ProfileError,
+    IssueError, IssueExecution, IssueIdentity, IssueLifecycle, IssueOutcome, IssueRecord,
+    ProfileError,
 };
 use crate::solver::ChallengeSolver;
 use crate::storage::issuance::IssueSession;
@@ -92,9 +93,8 @@ impl IssueService {
         let url = record
             .lifecycle
             .order_url()
-            .cloned()
             .ok_or(IssueError::CreationUncertain)?;
-        let response = execution.run(self.post(&url, b"")).await??;
+        let response = execution.run(self.post(url, b"")).await??;
         require_status(&response, reqwest::StatusCode::OK, ViolationKind::Order)?;
         record.order = Some(parse_order(&response, &record)?);
         let urls = record
@@ -132,7 +132,6 @@ impl IssueService {
             .await?;
         let mut last_order_status = None;
         let mut polls = 0_u32;
-        use crate::issuance::IssueLifecycle;
         match record.lifecycle {
             IssueLifecycle::Completed { .. } => {
                 let record = self
@@ -143,7 +142,7 @@ impl IssueService {
             IssueLifecycle::Planned
             | IssueLifecycle::OrderIntentSaved
             | IssueLifecycle::CreationFailed { .. } => {
-                self.create(session, &mut record, execution).await?
+                self.create(session, &mut record, execution).await?;
             }
             _ => {}
         }
@@ -167,15 +166,11 @@ impl IssueService {
             let url = record
                 .lifecycle
                 .order_url()
-                .cloned()
                 .ok_or(IssueError::CreationUncertain)?;
-            let response = execution.context.run(self.post(&url, b"")).await??;
+            let response = execution.context.run(self.post(url, b"")).await??;
             require_status(&response, reqwest::StatusCode::OK, ViolationKind::Order)?;
-            record.order = Some(parse_order(&response, &record)?);
-            let order = record
-                .order
-                .clone()
-                .ok_or(IssueError::InvalidInput("missing order"))?;
+            let order = parse_order(&response, &record)?;
+            record.order = Some(order.clone());
             schedule(&mut record, &response, execution.poll_interval);
             session.save(&record).await?;
             if last_order_status.as_ref() != Some(&order.status) {
@@ -197,14 +192,8 @@ impl IssueService {
                 .iter()
                 .map(|auth| auth.resource.status.clone())
                 .collect::<Vec<_>>();
-            let observations = match &order.status {
-                OrderStatus::Pending => None,
-                OrderStatus::Ready
-                | OrderStatus::Processing
-                | OrderStatus::Valid
-                | OrderStatus::Invalid
-                | OrderStatus::Unknown(_) => Some(statuses.as_slice()),
-            };
+            let observations =
+                (order.status != OrderStatus::Pending).then_some(statuses.as_slice());
             let action = order_action(&order.status, observations, record.lifecycle.finalize())?;
             match action {
                 OrderAction::ResolveAuthorizations => {

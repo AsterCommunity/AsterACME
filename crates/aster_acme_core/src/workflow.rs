@@ -62,13 +62,7 @@ pub enum AckRefusal {
     #[error("acknowledgement event does not apply to the current state")]
     Unexpected,
 }
-/// | From | Event | To / effect |
-/// |---|---|---|
-/// | NotSubmitted | Requested | Sending / submit |
-/// | Sending | Unsent | NotSubmitted / nothing |
-/// | Sending | IntentFailed, Rejected | NotSubmitted / persist |
-/// | Sending | Deferred, Accepted | Submitted / persist |
-/// | Sending | Unknown | Submitted / nothing |
+#[doc = include_str!("workflow/transitions.md")]
 ///
 /// # Errors
 /// Rejects replay and results without an in-flight notification.

@@ -126,13 +126,7 @@ pub enum PublicationRefusal {
     /// The event does not apply to this publication.
     Unexpected,
 }
-/// | From | Event | To / effect |
-/// |---|---|---|
-/// | NotPrepared | Prepared | Planned or Persistent / persist |
-/// | Planned | Routed | Routed / persist |
-/// | Routed | Receipt | Published / persist |
-/// | Planned, Routed, Published | Cleaned | Cleaned / persist |
-/// | live | identical preparation, route or receipt | unchanged / nothing |
+#[doc = include_str!("publication/transitions.md")]
 ///
 /// # Errors
 /// Refuses changed evidence, out-of-order calls and resurrection after cleanup.

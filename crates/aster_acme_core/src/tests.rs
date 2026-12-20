@@ -206,3 +206,18 @@ fn unfetched_authorizations_are_distinct_from_an_explicit_empty_set() {
         Ok(OrderAction::RefreshOrder)
     );
 }
+
+/// Generate documentation only after checking the independent transition oracle.
+pub(crate) fn check_table(module: &str, rows: &str) {
+    let doc = format!(
+        "Unlisted pairs return `Unexpected`. Payloads are illustrative.\n\n| State | Event | Result |\n|---|---|---|\n{rows}"
+    );
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join(module)
+        .join("transitions.md");
+    if std::env::var_os("ASTER_ACME_UPDATE_ISSUANCE_TABLES").is_some() {
+        std::fs::write(&path, &doc).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap(), doc);
+}

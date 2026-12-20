@@ -222,17 +222,7 @@ pub enum IssuanceRefusal {
 
 /// Advance one issuance checkpoint without inspecting remote snapshots or doing I/O.
 ///
-/// | From | Event | To / effect |
-/// |---|---|---|
-/// | Planned | SubmitOrder | CreatingOrder / submit |
-/// | CreatingOrder | OrderLocated, CreationFailed | Authorizing, CreationFailed / persist |
-/// | Authorizing, AwaitingOrderReady | SubmitFinalize | Finalizing / submit |
-/// | in flight | Unsent, IntentFailed, Unknown | previous, persist previous, retain intent |
-/// | Finalizing | accepted, refused, bad CSR, deferred | AwaitingCertificate, AwaitingOrderReady, CsrRejected, FinalizeSubmitted / persist |
-/// | AwaitingOrderReady | AuthorizationStarted | Authorizing / persist; submitted intents never regress |
-/// | live located order | DownloadStarted | Downloading / persist |
-/// | Downloading | ChainSelected | Promoting / promote |
-/// | Promoting, Completed | Committed | Completed / persist once |
+#[doc = include_str!("issuance/transitions.md")]
 ///
 /// # Errors
 /// Rejects replays and events that do not apply to the current checkpoint.
@@ -251,7 +241,6 @@ pub fn next<U, F>(
         }
         (CreatingOrder, E::Unsent) => (S::Planned, Nothing),
         (CreatingOrder, E::IntentFailed) => (S::Planned, Persist),
-        (CreatingOrder, E::OrderLocated(order_url)) => (S::Authorizing { order_url }, Persist),
         (CreatingOrder, E::CreationFailed(failure)) => (S::CreationFailed { failure }, Persist),
         (CreatingOrder, E::Unknown) => (S::OrderIntentSaved, Nothing),
         (
@@ -261,8 +250,10 @@ pub fn next<U, F>(
                 | S::AwaitingCertificate { .. }),
             ),
             E::AuthorizationStarted,
-        ) => (s, Nothing),
-        (Settled(S::AwaitingOrderReady { order_url }), E::AuthorizationStarted) => {
+        )
+        | (Settled(s @ S::Completed { .. }), E::Committed) => (s, Nothing),
+        (CreatingOrder, E::OrderLocated(order_url))
+        | (Settled(S::AwaitingOrderReady { order_url }), E::AuthorizationStarted) => {
             (S::Authorizing { order_url }, Persist)
         }
         (Settled(S::Authorizing { order_url }), E::SubmitFinalize) => {
@@ -336,7 +327,6 @@ pub fn next<U, F>(
         (Settled(S::Promoting { order_url }), E::Committed) => {
             (S::Completed { order_url }, Persist)
         }
-        (Settled(s @ S::Completed { .. }), E::Committed) => (s, Nothing),
         _ => return Err(IssuanceRefusal::Unexpected),
     };
     Ok((Settled(state), effect))

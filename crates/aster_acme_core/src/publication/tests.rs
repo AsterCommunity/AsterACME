@@ -5,8 +5,13 @@ use crate::publication::{
     PublicationRefusal::{PlanChanged, ReceiptChanged, ReceiptWithoutPlan, Unexpected},
     PublicationState as S, next,
 };
+use std::fmt::Write as _;
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the full state/event grid and its independent oracle together"
+)]
 fn every_publication_pair_checks_identity_and_preserves_evidence() {
     let id = "pub";
     let plan = "owner";
@@ -107,6 +112,7 @@ fn every_publication_pair_checks_identity_and_preserves_evidence() {
         (&cleaned, [no; 8]),
         (&removed, [no; 8]),
     ];
+    let mut doc = String::new();
     for (i, (state, row)) in rows.into_iter().enumerate() {
         assert_eq!(state.cleanup_pending(), matches!(i, 2..=4));
         assert_eq!(state.id(), (i != 0).then_some(&id));
@@ -122,6 +128,10 @@ fn every_publication_pair_checks_identity_and_preserves_evidence() {
                 expected,
                 "{state:?} x {event:?}"
             );
+            if !matches!(actual, Err(Unexpected)) {
+                writeln!(doc, "| `{state:?}` | `{event:?}` | `{actual:?}` |").unwrap();
+            }
         }
     }
+    crate::tests::check_table("publication", &doc);
 }
