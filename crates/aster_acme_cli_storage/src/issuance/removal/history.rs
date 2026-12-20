@@ -49,7 +49,7 @@ pub struct RetainedGeneration {
 
 /// Select the issued versions older than the newest `keep`. `in_use` is always
 /// one of the kept ones, whatever its age.
-pub(super) fn select(
+pub(in crate::issuance) fn select(
     slot: &Path,
     records: &[IssueRecord],
     config: &CertificateConfig,
