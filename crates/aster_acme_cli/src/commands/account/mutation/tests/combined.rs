@@ -198,8 +198,11 @@ async fn update_without_an_explicit_scope_lists_every_option() {
 
 #[tokio::test]
 async fn local_preferences_recheck_account_state_after_preflight() {
-    use aster_acme_core::account::DeactivationState;
-    for state in [DeactivationState::Pending, DeactivationState::Confirmed] {
+    use aster_acme_core::account::AccountLifecycle;
+    for state in [
+        AccountError::DeactivationUncertain,
+        AccountError::AccountNotActive,
+    ] {
         let (_server, context, signer, transport, _directory, _handles) =
             harness_with_terms(Some("https://ca.example/terms/v2")).await;
         let snapshot = stored(&context, &signer).await;
@@ -208,7 +211,11 @@ async fn local_preferences_recheck_account_state_after_preflight() {
             .await
             .unwrap();
         let mut changed = snapshot.clone();
-        changed.deactivation = state;
+        let url = changed.lifecycle.url().unwrap().clone();
+        changed.lifecycle = match state {
+            AccountError::DeactivationUncertain => AccountLifecycle::Deactivating { url },
+            _ => AccountLifecycle::Deactivated { url },
+        };
         context.store.save(&changed).await.unwrap();
         let error = apply_terms_change(&context, &signer, &snapshot, true, true, &preflight, &cli)
             .await
@@ -216,7 +223,7 @@ async fn local_preferences_recheck_account_state_after_preflight() {
             .unwrap();
         assert!(matches!(
             error.downcast_ref::<AccountError>(),
-            Some(AccountError::DeactivationUncertain | AccountError::AccountNotActive)
+            Some(actual) if std::mem::discriminant(actual) == std::mem::discriminant(&state)
         ));
         assert_eq!(stored(&context, &signer).await, changed);
         let error = save_profile_preference(&context, signer.as_ref(), None, None, true, &cli)
@@ -225,7 +232,7 @@ async fn local_preferences_recheck_account_state_after_preflight() {
             .unwrap();
         assert!(matches!(
             error.downcast_ref::<AccountError>(),
-            Some(AccountError::DeactivationUncertain | AccountError::AccountNotActive)
+            Some(actual) if std::mem::discriminant(actual) == std::mem::discriminant(&state)
         ));
         assert_eq!(stored(&context, &signer).await, changed);
     }

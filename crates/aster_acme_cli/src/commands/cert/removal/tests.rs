@@ -3,7 +3,7 @@ use crate::commands::cert::removal::*;
 use aster_acme::issuance::{CertificateName, IssueRequest};
 use aster_acme::storage::account::{AccountKeyStore, AccountStore};
 use aster_acme_cli_storage::account::CliAccountStore;
-use aster_acme_core::{account::AccountRecordState, protocol::AccountStatus};
+use aster_acme_core::{account::AccountLifecycle, protocol::AccountStatus};
 use aster_acme_protocol::url::AcmeUrl;
 
 #[tokio::test]
@@ -21,9 +21,10 @@ async fn local_removal_requires_confirmation_preserves_cancelled_files_and_needs
         .unwrap();
     let thumb = signer.jwk().unwrap().thumbprint().unwrap();
     let mut account = accounts.load(&directory, &thumb).await.unwrap().unwrap();
-    account.state = AccountRecordState::Registered;
     account.last_status = Some(AccountStatus::Valid);
-    account.account_url = Some(AcmeUrl::new("https://127.0.0.1:1/account").unwrap());
+    account.lifecycle = AccountLifecycle::Active {
+        url: AcmeUrl::new("https://127.0.0.1:1/account").unwrap(),
+    };
     let store = CliIssueStore::new(temp.path().into());
     let name = CertificateName::new("example.com").unwrap();
     let session = store
@@ -122,9 +123,10 @@ async fn interrupted_all_removal_reruns_after_its_in_use_generation_is_gone() {
         .unwrap();
     let thumb = signer.jwk().unwrap().thumbprint().unwrap();
     let mut account = accounts.load(&directory, &thumb).await.unwrap().unwrap();
-    account.state = AccountRecordState::Registered;
     account.last_status = Some(AccountStatus::Valid);
-    account.account_url = Some(AcmeUrl::new("https://127.0.0.1:1/account").unwrap());
+    account.lifecycle = AccountLifecycle::Active {
+        url: AcmeUrl::new("https://127.0.0.1:1/account").unwrap(),
+    };
     let store = CliIssueStore::new(temp.path().into());
     let session = store
         .create(

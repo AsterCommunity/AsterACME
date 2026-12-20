@@ -3,13 +3,13 @@
 use crate::commands::account::report::{
     AccountReport, LocalAccountReport, deactivation_label, state_label,
 };
+use crate::commands::account::report::{Deactivation, LocalState};
 use crate::common::output::Style;
 use crate::common::time::timestamp;
 use crate::common::{
     error::CliResult,
     output::{field, safe, styled},
 };
-use aster_acme_core::account::AccountRecordState;
 
 use crate::common::session::Format;
 
@@ -40,7 +40,11 @@ pub(crate) fn render(report: &AccountReport, format: Format) -> CliResult<String
                 RemoteAction::Register | RemoteAction::Recover => {
                     let verb = match action {
                         RemoteAction::Register if *reused => "Reused",
-                        RemoteAction::Register if account.recovered => "Recovered existing",
+                        RemoteAction::Register
+                            if account.recovery == aster_acme::account::Recovery::Recovered =>
+                        {
+                            "Recovered existing"
+                        }
                         RemoteAction::Register => "Registered",
                         RemoteAction::Recover => "Recovered",
                     };
@@ -305,12 +309,12 @@ fn list_text(
             ),
             safe(account.directory.as_str()),
             account.key_algorithm.as_str().into(),
-            match &account.key_rotation {
+            match account.lifecycle.rotation() {
                 Some(rotation) => rotation_label(rotation.phase).into(),
-                None => state_label(account.state).into(),
+                None => state_label(LocalState::from(&account.lifecycle)).into(),
             },
             safe(&status),
-            deactivation_label(account.deactivation).into(),
+            deactivation_label(Deactivation::from(&account.lifecycle)).into(),
             timestamp(account.times.registered_at),
             timestamp(account.times.last_status_at),
             timestamp(account.times.last_used_at),
@@ -368,9 +372,13 @@ fn time_lines(times: aster_acme::account::AccountTimes, color: bool) -> [String;
 }
 
 fn local_state(local: &LocalAccountReport, color: bool) -> String {
-    let (label, style) = match local.record.as_ref().map(|record| record.state) {
-        Some(AccountRecordState::Registered) => ("registered", Style::Green),
-        Some(AccountRecordState::RegistrationPending) => ("registration_pending", Style::Yellow),
+    let (label, style) = match local
+        .record
+        .as_ref()
+        .map(|record| LocalState::from(&record.lifecycle))
+    {
+        Some(LocalState::Registered) => ("registered", Style::Green),
+        Some(LocalState::RegistrationPending) => ("registration_pending", Style::Yellow),
         None => ("key_only", Style::Yellow),
     };
     styled(label, style, color)
@@ -412,7 +420,7 @@ fn local_text(local: &LocalAccountReport, color: bool) -> String {
         if let Some(user_agent) = &record.user_agent {
             lines.push(field("User-Agent:", &safe(user_agent), color));
         }
-        if let Some(rotation) = &record.key_rotation {
+        if let Some(rotation) = record.lifecycle.rotation() {
             lines.push(field(
                 "Key rotation:",
                 &styled(
@@ -435,21 +443,18 @@ fn local_text(local: &LocalAccountReport, color: bool) -> String {
                 color,
             ));
         }
-        let deactivation_style = match record.deactivation {
-            aster_acme_core::account::DeactivationState::NotRequested => Style::Green,
-            aster_acme_core::account::DeactivationState::Pending => Style::Yellow,
-            aster_acme_core::account::DeactivationState::Confirmed => Style::Red,
+        let deactivation = Deactivation::from(&record.lifecycle);
+        let deactivation_style = match deactivation {
+            Deactivation::NotRequested => Style::Green,
+            Deactivation::Pending => Style::Yellow,
+            Deactivation::Confirmed => Style::Red,
         };
         lines.push(field(
             "Deactivation:",
-            &styled(
-                deactivation_label(record.deactivation),
-                deactivation_style,
-                color,
-            ),
+            &styled(deactivation_label(deactivation), deactivation_style, color),
             color,
         ));
-        if let Some(url) = &record.account_url {
+        if let Some(url) = record.lifecycle.url() {
             lines.push(field("Account:", &safe(url.as_str()), color));
         }
         for contact in &record.contacts {

@@ -1,7 +1,7 @@
 use crate::commands::account::args::AccountCommand;
 use crate::common::args::{HttpArgs, LocalArgs};
 use aster_acme::storage::account::KeyAccess;
-use aster_acme_core::account::AccountRecordState;
+use aster_acme_core::account::AccountLifecycle;
 use aster_acme_protocol::url::AcmeUrl;
 
 #[tokio::test]
@@ -97,8 +97,9 @@ async fn list_is_offline_sorted_marks_default_and_never_loads_keys() {
             .unwrap();
         if name == "alpha" {
             let mut record = store.load(&ca, &thumb).await.unwrap().unwrap();
-            record.state = AccountRecordState::Registered;
-            record.account_url = Some(AcmeUrl::new("https://ca.example/account/1").unwrap());
+            record.lifecycle = AccountLifecycle::Active {
+                url: AcmeUrl::new("https://ca.example/account/1").unwrap(),
+            };
             store.save(&record).await.unwrap();
         }
         // Listing metadata remains useful even when a key needs restoration.

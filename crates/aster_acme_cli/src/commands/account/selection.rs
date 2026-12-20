@@ -161,12 +161,11 @@ pub(super) fn resolve(
     let choices = candidates
         .iter()
         .map(|account| {
-            let state = match account.deactivation {
-                aster_acme_core::account::DeactivationState::Pending => "deactivation pending",
-                aster_acme_core::account::DeactivationState::Confirmed => "deactivated",
-                aster_acme_core::account::DeactivationState::NotRequested => {
-                    crate::commands::account::report::state_label(account.state)
-                }
+            use crate::commands::account::report::{Deactivation, LocalState, state_label};
+            let state = match Deactivation::from(&account.lifecycle) {
+                Deactivation::Pending => "deactivation pending",
+                Deactivation::Confirmed => "deactivated",
+                Deactivation::NotRequested => state_label(LocalState::from(&account.lifecycle)),
             };
             crate::common::selection::ChoiceLabel {
                 name: &account.name,

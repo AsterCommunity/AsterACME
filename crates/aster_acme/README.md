@@ -12,6 +12,8 @@ Key modules:
 - `renewal`, `revocation`, and `maintenance` define ARI plans, retry admission, explicit signing identity, and host-supplied maintenance execution.
 - `precheck` is optional and advisory; it never replaces CA validation.
 
+`AccountRecord.lifecycle` holds the local registration, deactivation or key-change checkpoint. Read the exact account identifier with `record.lifecycle.url()` and check eligibility with `record.action(operation)`. A known URL is not evidence of current CA validity. An `AccountRotation` adapter installs the staged key and writes the result of `record.clone().committed_rotation(algorithm)` under the same lease, after verifying the staged thumbprint.
+
 `AccountService::update_contacts` returns `ContactUpdateError` to distinguish no submission, explicit CA rejection, an unconfirmed remote result, and CA acceptance followed by failed local persistence. Callers must retain that evidence and must not automatically replay an unconfirmed update.
 
 DNS provider records use the protocol-neutral contracts in `aster_acme_dns`. The CLI supplies the ADPP executable adapter; embedded applications can provide another solver.

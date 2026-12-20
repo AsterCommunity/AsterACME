@@ -3,7 +3,7 @@ use crate::commands::account::args::AccountCommand;
 use crate::common::args::{HttpArgs, LocalArgs};
 use aster_acme::storage::account::KeyAccess;
 use aster_acme::storage::query::AccountQuery;
-use aster_acme_core::account::{AccountRecordState, DeactivationState};
+use aster_acme_core::account::AccountLifecycle;
 use aster_acme_protocol::url::AcmeUrl;
 use clap::Parser;
 
@@ -113,8 +113,9 @@ async fn deactivate_requires_confirmation_and_retains_identity_on_discovery_fail
         .thumbprint()
         .unwrap();
     let mut record = store.load(&ca, &thumb).await.unwrap().unwrap();
-    record.state = AccountRecordState::Registered;
-    record.account_url = Some(AcmeUrl::new("https://ca.example/account/1").unwrap());
+    record.lifecycle = AccountLifecycle::Active {
+        url: AcmeUrl::new("https://ca.example/account/1").unwrap(),
+    };
     store.save(&record).await.unwrap();
     let paths = [
         temp.path().join("config.toml"),
@@ -180,10 +181,10 @@ async fn deactivate_requires_confirmation_and_retains_identity_on_discovery_fail
         .is_err()
     );
     peer.await.unwrap();
-    assert_eq!(
-        store.load(&ca, &thumb).await.unwrap().unwrap().deactivation,
-        DeactivationState::NotRequested
-    );
+    assert!(matches!(
+        store.load(&ca, &thumb).await.unwrap().unwrap().lifecycle,
+        AccountLifecycle::Active { .. }
+    ));
     assert_eq!(std::fs::read(&paths[2]).unwrap(), before[2]);
 }
 
@@ -205,10 +206,10 @@ async fn confirmed_deactivation_is_local_and_cannot_be_switched_to_active_use() 
         .thumbprint()
         .unwrap();
     let mut record = store.load(&ca, &thumb).await.unwrap().unwrap();
-    record.state = AccountRecordState::Registered;
-    record.account_url = Some(AcmeUrl::new("https://unreachable.invalid/account/1").unwrap());
+    record.lifecycle = AccountLifecycle::Deactivated {
+        url: AcmeUrl::new("https://unreachable.invalid/account/1").unwrap(),
+    };
     record.last_status = Some(aster_acme_core::protocol::AccountStatus::Deactivated);
-    record.deactivation = DeactivationState::Confirmed;
     store.save(&record).await.unwrap();
     let report = execute::execute(
         AccountCommand::Remove(RemoveArgs {
@@ -273,18 +274,22 @@ async fn confirmed_rotation_is_committed_locally_even_when_directory_is_unreacha
         .await
         .unwrap();
     let mut record = store.metadata().await.unwrap().unwrap();
-    record.state = AccountRecordState::Registered;
     record.last_status = Some(aster_acme_core::protocol::AccountStatus::Valid);
-    record.account_url = Some(AcmeUrl::new("https://127.0.0.1:1/account").unwrap());
+    record.lifecycle = AccountLifecycle::Active {
+        url: AcmeUrl::new("https://127.0.0.1:1/account").unwrap(),
+    };
     store.save(&record).await.unwrap();
     let session = store.rotation(&directory).await.unwrap();
     let next = session.stage(None).await.unwrap();
     let thumb = next.jwk().unwrap().thumbprint().unwrap();
     assert_ne!(key.jwk().unwrap().thumbprint().unwrap(), thumb);
-    record.key_rotation = Some(aster_acme_core::account::KeyRotation {
-        new_thumbprint: thumb.clone(),
-        phase: aster_acme_core::account::KeyRotationPhase::Confirmed,
-    });
+    record.lifecycle = AccountLifecycle::Rotating {
+        url: record.lifecycle.url().unwrap().clone(),
+        rotation: aster_acme_core::account::KeyRotation {
+            new_thumbprint: thumb.clone(),
+            phase: aster_acme_core::account::KeyRotationPhase::Confirmed,
+        },
+    };
     session.save(&record).await.unwrap();
     drop(session);
     let parsed = Args::try_parse_from([
@@ -311,7 +316,7 @@ async fn confirmed_rotation_is_committed_locally_even_when_directory_is_unreacha
         panic!("rotation");
     };
     assert_eq!(record.key_thumbprint, thumb);
-    assert!(record.key_rotation.is_none());
+    assert!(record.lifecycle.rotation().is_none());
     assert_eq!(
         store.metadata().await.unwrap().unwrap().key_thumbprint,
         thumb

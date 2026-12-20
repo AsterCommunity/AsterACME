@@ -24,7 +24,7 @@ async fn dns_persist_initial_setup_restart_and_unattended_renewal_keep_exact_txt
     assert!(
         !publication
             .value
-            .contains(fixture.account.account_url.as_ref().unwrap().as_str())
+            .contains(fixture.account.lifecycle.url().unwrap().as_str())
     );
     assert!(
         record
@@ -256,8 +256,9 @@ async fn dns_persist_changed_prefix_requires_manual_publication_and_account_reta
     };
     drop(fixture.session.take());
     let mut retargeted = fixture.account.clone();
-    retargeted.account_url =
-        Some(AcmeUrl::new(&format!("{}/account/other", fixture.server.uri())).unwrap());
+    retargeted.lifecycle = aster_acme_core::account::AccountLifecycle::Active {
+        url: AcmeUrl::new(&format!("{}/account/other", fixture.server.uri())).unwrap(),
+    };
     assert!(
         fixture
             .store

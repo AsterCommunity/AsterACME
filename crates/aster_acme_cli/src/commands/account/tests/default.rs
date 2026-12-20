@@ -1,6 +1,6 @@
 use crate::commands::account::args::AccountCommand;
 use aster_acme::storage::account::KeyAccess;
-use aster_acme_core::account::AccountRecordState;
+use aster_acme_core::account::AccountLifecycle;
 use aster_acme_protocol::url::AcmeUrl;
 
 #[tokio::test]
@@ -78,8 +78,9 @@ async fn switch_edits_config_and_uses_the_named_accounts_ca_offline() {
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
     let mut record = store.load(&ca, &thumb).await.unwrap().unwrap();
-    record.state = AccountRecordState::Registered;
-    record.account_url = Some(AcmeUrl::new("https://custom.invalid/account/1").unwrap());
+    record.lifecycle = AccountLifecycle::Active {
+        url: AcmeUrl::new("https://custom.invalid/account/1").unwrap(),
+    };
     store.save(&record).await.unwrap();
     let result = execute::execute(
         AccountCommand::Default(crate::commands::account::args::LocalTargetArgs {

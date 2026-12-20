@@ -33,10 +33,10 @@ async fn seed_account(root: &Path) {
         .unwrap();
     let thumbprint = signer.jwk().unwrap().thumbprint().unwrap();
     let mut record = store.load(&directory, &thumbprint).await.unwrap().unwrap();
-    record.state = aster_acme_core::account::AccountRecordState::Registered;
     record.last_status = Some(aster_acme_core::protocol::AccountStatus::Valid);
-    record.account_url =
-        Some(aster_acme_protocol::url::AcmeUrl::new("http://127.0.0.1:1/account").unwrap());
+    record.lifecycle = aster_acme_core::account::AccountLifecycle::Active {
+        url: aster_acme_protocol::url::AcmeUrl::new("http://127.0.0.1:1/account").unwrap(),
+    };
     store.save(&record).await.unwrap();
 }
 

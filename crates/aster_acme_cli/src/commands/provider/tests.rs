@@ -446,10 +446,9 @@ async fn cleanup_filters_other_solver_foreign_idle_and_nonterminal_requests() {
     let account: aster_acme::account::AccountRecord = serde_json::from_value(serde_json::json!({
         "key_algorithm":"ecdsa-p256", "account_id":"test-account",
         "directory_url":"https://ca.example/directory",
-        "account_url":"https://ca.example/account/1", "key_thumbprint":"test-thumbprint",
+        "lifecycle":{"state":"active","url":"https://ca.example/account/1"}, "key_thumbprint":"test-thumbprint",
         "contacts":[], "server_contacts":null, "last_status":"valid",
-        "deactivation":"not_requested", "key_rotation":null, "accepted_terms_url":null,
-        "state":"registered"
+        "accepted_terms_url":null
     }))
     .unwrap();
     let issues = aster_acme_cli_storage::issuance::CliIssueStore::new(temp.path().into());
@@ -535,10 +534,9 @@ async fn cleanup_records_open_failures_and_continues_to_later_matching_certifica
     let account: aster_acme::account::AccountRecord = serde_json::from_value(serde_json::json!({
         "key_algorithm":"ecdsa-p256", "account_id":"test-account",
         "directory_url":"https://ca.example/directory",
-        "account_url":"https://ca.example/account/1", "key_thumbprint":"test-thumbprint",
+        "lifecycle":{"state":"active","url":"https://ca.example/account/1"}, "key_thumbprint":"test-thumbprint",
         "contacts":[], "server_contacts":null, "last_status":"valid",
-        "deactivation":"not_requested", "key_rotation":null, "accepted_terms_url":null,
-        "state":"registered"
+        "accepted_terms_url":null
     }))
     .unwrap();
     let issues = aster_acme_cli_storage::issuance::CliIssueStore::new(temp.path().into());

@@ -304,8 +304,9 @@ async fn preview_and_run_both_fail_a_certificate_whose_account_was_recreated() {
     )
     .unwrap();
     let mut recreated = fixture.account.clone();
-    recreated.account_url =
-        Some(aster_acme_protocol::url::AcmeUrl::new("https://127.0.0.1:1/account/2").unwrap());
+    recreated.lifecycle = aster_acme_core::account::AccountLifecycle::Active {
+        url: aster_acme_protocol::url::AcmeUrl::new("https://127.0.0.1:1/account/2").unwrap(),
+    };
     accounts.save(&recreated).await.unwrap();
     let records = fixture.store.query(IssueQuery::default()).await.unwrap();
     let host = fixture.host();

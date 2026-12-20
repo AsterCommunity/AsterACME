@@ -207,7 +207,7 @@ async fn update_replaces_or_clears_contacts_without_touching_identity() {
         assert_eq!(record.server_contacts, None);
         assert_eq!(record.account_id, before.account_id);
         assert_eq!(record.key_thumbprint, before.key_thumbprint);
-        assert_eq!(record.account_url, before.account_url);
+        assert_eq!(record.lifecycle.url(), before.lifecycle.url());
         assert!(record.times.last_used_at.is_some());
         let requests = server.received_requests().await.unwrap();
         let post = requests
@@ -220,7 +220,7 @@ async fn update_replaces_or_clears_contacts_without_touching_identity() {
         assert_eq!(payload, serde_json::json!({"contact":contacts}));
         let header: serde_json::Value =
             serde_json::from_slice(&URL_SAFE_NO_PAD.decode(jws.protected).unwrap()).unwrap();
-        assert_eq!(header["kid"], before.account_url.unwrap().as_str());
+        assert_eq!(header["kid"], before.lifecycle.url().unwrap().as_str());
         assert!(header.get("jwk").is_none());
     }
 }
@@ -286,15 +286,20 @@ async fn invalid_or_inactive_updates_and_failed_intent_never_post() {
                     Some(AccountStatus::Deactivated);
             }
             2 => {
-                store.record.lock().await.as_mut().unwrap().state =
-                    AccountRecordState::RegistrationPending;
+                store.record.lock().await.as_mut().unwrap().lifecycle =
+                    AccountLifecycle::RegistrationPending;
             }
             3 => store.fail_save.store(true, Ordering::SeqCst),
             4 => {
-                store.record.lock().await.as_mut().unwrap().key_rotation = Some(KeyRotation {
-                    new_thumbprint: "x".repeat(43),
-                    phase: KeyRotationPhase::Pending,
-                });
+                let mut locked = store.record.lock().await;
+                let record = locked.as_mut().unwrap();
+                record.lifecycle = AccountLifecycle::Rotating {
+                    url: record.lifecycle.url().unwrap().clone(),
+                    rotation: KeyRotation {
+                        new_thumbprint: "x".repeat(43),
+                        phase: KeyRotationPhase::Pending,
+                    },
+                };
             }
             _ => unreachable!(),
         }

@@ -108,7 +108,9 @@ async fn a_renewal_under_another_account_url_is_a_corrupt_journal() {
     let fixture = fixture().await;
     let current = completed_generation(&fixture).await;
     let mut account = fixture.account.clone();
-    account.account_url = Some(AcmeUrl::new("https://ca.example/acct/other").unwrap());
+    account.lifecycle = aster_acme_core::account::AccountLifecycle::Active {
+        url: AcmeUrl::new("https://ca.example/acct/other").unwrap(),
+    };
     let error = store_error(fixture.store.renew_now(&current.name, &account).await.err());
     let journal = fixture
         .store

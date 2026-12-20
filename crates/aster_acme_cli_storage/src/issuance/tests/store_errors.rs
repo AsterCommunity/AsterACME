@@ -7,7 +7,7 @@ use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile};
 async fn inactive_account_is_rejected_before_any_generation_is_written() {
     let fixture = fixture().await;
     let mut account = fixture.account.clone();
-    account.account_url = None;
+    account.lifecycle = aster_acme_core::account::AccountLifecycle::RegistrationPending;
     let error = fixture.store.create(&request(), &account).await.err();
     assert!(
         matches!(

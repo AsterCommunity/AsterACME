@@ -1,13 +1,14 @@
 //! Account registration operations.
 
 use crate::account::{
-    AccountError, AccountRecord, AccountService, AcmeAccount, RegistrationOptions,
-    validate_contacts,
+    AccountError, AccountRecord, AccountService, AcmeAccount, LockedAccount, Recovery,
+    RegistrationOptions, validate_contacts,
 };
 use crate::storage::account::AccountLease;
 use crate::{crypto::JwsSigner, transport::TransportError};
-use aster_acme_core::account::{AccountAction, AccountOperation, AccountRecordState};
-use aster_acme_protocol::url::AcmeUrl;
+use aster_acme_core::account::{
+    AccountAction, AccountEffect, AccountEvent, AccountOperation, AccountStateError,
+};
 use aster_acme_protocol::{
     account::{AccountObject, FindAccountRequest, NewAccountRequest},
     problem::ProblemKind,
@@ -29,96 +30,46 @@ impl AccountService {
         signer: &dyn JwsSigner,
         options: RegistrationOptions,
     ) -> Result<AcmeAccount, AccountError> {
-        let directory = self.client.directory_url().clone();
-        let jwk = signer.jwk()?;
-        let thumbprint = jwk.thumbprint()?;
-        let lease = self.store.lock_account(&directory, &thumbprint).await?;
-        let mut record = self
-            .load_or_prepare(
-                &directory,
-                &thumbprint,
-                &options,
-                signer.algorithm(),
-                &lease,
-            )
-            .await?;
-        match record
-            .action(AccountOperation::Register)
-            .map_err(AccountError::from)?
-        {
-            AccountAction::Inspect => {
-                let account_url = record
-                    .account_url
-                    .clone()
-                    .ok_or(AccountError::InvalidResponse)?;
-                let response = self
-                    .client
-                    .signed(&account_url, signer, Some(&account_url), b"")
-                    .await?;
-                if response.status != reqwest::StatusCode::OK {
-                    return Err(AccountError::InvalidResponse);
-                }
-                let account: AccountObject = serde_json::from_slice(&response.body)
-                    .map_err(|_| AccountError::InvalidResponse)?;
-                record.observe(&account, self.clock.now());
-                self.store.save(&record, &lease).await?;
-                return Ok(AcmeAccount {
-                    key_algorithm: signer.algorithm(),
-                    times: record.times,
-                    account_id: record.account_id,
-                    directory_url: directory,
-                    account_url,
-                    status: account.status,
-                    contacts: account.contact.unwrap_or_default(),
-                    recovered: false,
-                });
-            }
+        let (record, lease) = self.load_or_prepare(signer, &options).await?;
+        match record.action(AccountOperation::Register)? {
+            AccountAction::Inspect => return self.inspect_known(signer, record, &lease).await,
             AccountAction::LookupExisting => {}
-            AccountAction::SendDeactivation
-            | AccountAction::AlreadyDeactivated
-            | AccountAction::Select
-            | AccountAction::Update
-            | AccountAction::SendKeyChange
-            | AccountAction::ReconcileKeyChange
-            | AccountAction::FinalizeKeyChange => return Err(AccountError::InvalidResponse),
+            _ => return Err(AccountStateError::Unexpected.into()),
         }
-
-        let mut recovered = false;
-        let response = match self.new_account(signer, &record, &options, true).await {
-            Ok(response) => {
-                recovered = true;
-                response
-            }
+        let (response, recovery) = match self.new_account(signer, &record, &options, true).await {
+            Ok(response) => (response, Recovery::Recovered),
             Err(AccountError::Transport(error))
                 if error.is_problem(&ProblemKind::AccountDoesNotExist) =>
             {
-                self.new_account(signer, &record, &options, false).await?
+                (
+                    self.new_account(signer, &record, &options, false).await?,
+                    Recovery::NotRecovered,
+                )
             }
             Err(error) => return Err(error),
         };
-        let account_url = self.client.location(&response)?;
+        self.registered(record, &lease, response, recovery).await
+    }
+
+    async fn registered(
+        &self,
+        mut record: AccountRecord,
+        lease: &Arc<dyn AccountLease>,
+        response: crate::transport::AcmeResponse,
+        recovery: Recovery,
+    ) -> Result<AcmeAccount, AccountError> {
+        let url = self.client.location(&response)?;
         if !matches!(
             response.status,
             reqwest::StatusCode::OK | reqwest::StatusCode::CREATED
         ) {
             return Err(AccountError::InvalidResponse);
         }
-        let account: AccountObject =
+        let account =
             serde_json::from_slice(&response.body).map_err(|_| AccountError::InvalidResponse)?;
-        record.account_url = Some(account_url.clone());
-        record.observe(&account, self.clock.now());
-        record.state = AccountRecordState::Registered;
-        self.store.save(&record, &lease).await?;
-        Ok(AcmeAccount {
-            key_algorithm: signer.algorithm(),
-            times: record.times,
-            account_id: record.account_id,
-            directory_url: directory,
-            account_url,
-            status: account.status,
-            contacts: account.contact.unwrap_or_default(),
-            recovered,
-        })
+        record.advance(AccountEvent::Registered { url }, AccountEffect::Persist)?;
+        self.save_observation(record, lease, account, recovery)
+            .await
     }
 
     /// Look up an existing account by key without ever creating one, then persist its identity.
@@ -126,62 +77,41 @@ impl AccountService {
     /// # Errors
     /// Missing remote account, unavailable storage or invalid server responses are errors.
     pub async fn recover(&self, signer: &dyn JwsSigner) -> Result<AcmeAccount, AccountError> {
-        let directory = self.client.directory_url().clone();
-        let thumbprint = signer.jwk()?.thumbprint()?;
-        let lease = self.store.lock_account(&directory, &thumbprint).await?;
-        let previous = self.store.load(&directory, &thumbprint).await?;
-        let mut record = previous.unwrap_or_else(|| {
-            AccountRecord::pending(directory.clone(), signer.algorithm(), thumbprint.clone())
+        let locked = self.locked(signer).await?;
+        self.recover_locked(signer, locked).await
+    }
+
+    pub(super) async fn recover_locked(
+        &self,
+        signer: &dyn JwsSigner,
+        locked: LockedAccount,
+    ) -> Result<AcmeAccount, AccountError> {
+        let record = locked.record.unwrap_or_else(|| {
+            AccountRecord::pending(
+                self.client.directory_url().clone(),
+                signer.algorithm(),
+                locked.thumbprint,
+            )
         });
-        record
-            .action(AccountOperation::Inspect)
-            .map_err(AccountError::from)?;
-        if record.directory_url != directory
-            || record.key_thumbprint != thumbprint
-            || record.key_algorithm != signer.algorithm()
-        {
-            return Err(AccountError::IdentityMismatch);
-        }
+        record.action(AccountOperation::Inspect)?;
         let response = self
             .new_account(signer, &record, &RegistrationOptions::default(), true)
             .await?;
-        if response.status != reqwest::StatusCode::OK {
-            return Err(AccountError::InvalidResponse);
-        }
-        let account_url = self.client.location(&response)?;
-        let account: AccountObject =
-            serde_json::from_slice(&response.body).map_err(|_| AccountError::InvalidResponse)?;
-        record.account_url = Some(account_url.clone());
-        record.observe(&account, self.clock.now());
-        record.state = AccountRecordState::Registered;
-        self.store.save(&record, &lease).await?;
-        Ok(AcmeAccount {
-            key_algorithm: signer.algorithm(),
-            times: record.times,
-            account_id: record.account_id,
-            directory_url: directory,
-            account_url,
-            status: account.status,
-            contacts: account.contact.unwrap_or_default(),
-            recovered: true,
-        })
+        self.registered(record, &locked.lease, response, Recovery::Recovered)
+            .await
     }
 
     pub(super) async fn load_or_prepare(
         &self,
-        directory: &AcmeUrl,
-        thumbprint: &str,
+        signer: &dyn JwsSigner,
         options: &RegistrationOptions,
-        key_algorithm: crate::crypto::key_algorithm::KeyAlgorithm,
-        lease: &Arc<dyn AccountLease>,
-    ) -> Result<AccountRecord, AccountError> {
-        if let Some(mut record) = self.store.load(directory, thumbprint).await? {
-            if &record.directory_url != directory
-                || record.key_thumbprint != thumbprint
-                || record.key_algorithm != key_algorithm
-            {
-                return Err(AccountError::IdentityMismatch);
-            }
+    ) -> Result<(AccountRecord, Arc<dyn AccountLease>), AccountError> {
+        let LockedAccount {
+            record,
+            lease,
+            thumbprint,
+        } = self.locked(signer).await?;
+        if let Some(mut record) = record {
             record
                 .action(AccountOperation::Register)
                 .map_err(AccountError::from)?;
@@ -214,9 +144,9 @@ impl AccountService {
                 changed = true;
             }
             if changed {
-                self.store.save(&record, lease).await?;
+                self.store.save(&record, &lease).await?;
             }
-            return Ok(record);
+            return Ok((record, lease));
         }
         validate_contacts(&options.contacts)?;
         match &self.client.directory().meta.terms_of_service {
@@ -234,10 +164,14 @@ impl AccountService {
             contacts: options.contacts.clone(),
             accepted_terms_url: self.client.directory().meta.terms_of_service.clone(),
             auto_accept_terms_updates: options.auto_accept_terms_updates,
-            ..AccountRecord::pending(directory.clone(), key_algorithm, thumbprint.to_owned())
+            ..AccountRecord::pending(
+                self.client.directory_url().clone(),
+                signer.algorithm(),
+                thumbprint,
+            )
         };
-        self.store.save(&record, lease).await?;
-        Ok(record)
+        self.store.save(&record, &lease).await?;
+        Ok((record, lease))
     }
 
     pub(super) async fn new_account(

@@ -265,7 +265,7 @@ impl RenewalSnapshot {
                 "the in_use selection is inconsistent",
             ));
         }
-        if Some(&current.record.account_url) != account.account_url.as_ref() {
+        if Some(&current.record.account_url) != account.lifecycle.url() {
             return Err(corrupt(
                 data,
                 self.slot

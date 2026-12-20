@@ -27,9 +27,10 @@ async fn failed_cli_requires_confirmation_then_deletes_only_evidenced_failure_of
         .await
         .unwrap();
     let mut account = accounts.metadata().await.unwrap().unwrap();
-    account.state = aster_acme_core::account::AccountRecordState::Registered;
     account.last_status = Some(aster_acme_core::protocol::AccountStatus::Valid);
-    account.account_url = Some(AcmeUrl::new("https://127.0.0.1:1/account/1").unwrap());
+    account.lifecycle = aster_acme_core::account::AccountLifecycle::Active {
+        url: AcmeUrl::new("https://127.0.0.1:1/account/1").unwrap(),
+    };
     let store = CliIssueStore::new(temp.path().into());
     let session = store
         .create(

@@ -45,8 +45,8 @@ impl RevocationAuthority {
             Self::Account { account, signer } => {
                 let thumbprint = signer.jwk()?.thumbprint()?;
                 let url = account
-                    .account_url
-                    .as_ref()
+                    .lifecycle
+                    .url()
                     .ok_or(RevocationError::AccountWithoutUrl)?;
                 if !account.is_usable()
                     || account.directory_url != target.directory

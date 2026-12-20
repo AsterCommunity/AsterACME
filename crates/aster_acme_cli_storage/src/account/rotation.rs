@@ -20,14 +20,14 @@ impl Rotation {
         if record.directory_url != self.record.directory_url
             || record.key_thumbprint != self.record.key_thumbprint
             || record.account_id != self.record.account_id
-            || record.account_url != self.record.account_url
+            || record.lifecycle.url() != self.record.lifecycle.url()
             || record.key_algorithm != self.record.key_algorithm
         {
             return Err(store_error(
                 "rotation cannot change the existing account identity",
             ));
         }
-        if let Some(rotation) = &record.key_rotation
+        if let Some(rotation) = record.lifecycle.rotation()
             && (rotation.new_thumbprint.len() != 43
                 || rotation.new_thumbprint == record.key_thumbprint)
         {
@@ -98,7 +98,7 @@ impl AccountRotationStore for CliAccountStore {
 
 /// Completed metadata and primary key must agree before any obsolete keys are removed.
 pub(super) fn cleanup(slot: &Path, record: &AccountRecord) -> Result<(), AccountStoreError> {
-    if record.key_rotation.is_some() {
+    if record.lifecycle.rotation().is_some() {
         return Ok(());
     }
     let primary = load_key(&slot.join("account-key.pk8"))?;
@@ -141,7 +141,7 @@ impl AccountRotation for Rotation {
         let slot = self.slot.clone();
         let lease = self.lease.clone();
         let io = self.io.clone();
-        let pending = self.record.key_rotation.is_some();
+        let pending = self.record.lifecycle.rotation().is_some();
         let fallback = self.old.algorithm();
         tokio::task::spawn_blocking(move || {
             let _lease = lease;
@@ -201,15 +201,15 @@ impl AccountRotation for Rotation {
         let slot = self.slot.clone();
         let lease = self.lease.clone();
         let io = self.io.clone();
-        let mut record = record.clone();
+        let record = record.clone();
         tokio::task::spawn_blocking(move || {
             let _lease = lease;
             let _io = io
                 .lock()
                 .map_err(|_| store_error("rotation IO state poisoned"))?;
             let rotation = record
-                .key_rotation
-                .as_ref()
+                .lifecycle
+                .rotation()
                 .filter(|rotation| rotation.phase == KeyRotationPhase::Confirmed)
                 .ok_or_else(|| store_error("key rotation is not confirmed"))?;
             let next = slot.join("account-key.next.pk8");
@@ -245,9 +245,9 @@ impl AccountRotation for Rotation {
                 .map_err(|_| store_error("cannot install rotated key"))?;
             // Switch algorithm metadata together with the confirmed primary key,
             // never while the old key still authorizes ordinary ACME requests.
-            record.key_algorithm = new.algorithm();
-            record.key_thumbprint = new_thumbprint;
-            record.key_rotation = None;
+            let record = record
+                .committed_rotation(new.algorithm())
+                .map_err(|_| store_error("key rotation is not confirmed"))?;
             write_record(&slot.join("account.toml"), &record)?;
             // Keep completed key files until the next locked open. Cleanup is separate
             // from commit so a failed unlink cannot make a completed CA mutation fail.

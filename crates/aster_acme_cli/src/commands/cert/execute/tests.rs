@@ -372,9 +372,8 @@ async fn renewal_failure_predecessor(
 }
 fn allocation_account() -> aster_acme::account::AccountRecord {
     serde_json::from_value(serde_json::json!({
-            "key_algorithm":"ecdsa-p256","account_id":"test-account","directory_url":"https://ca.example/directory","account_url":"https://ca.example/account",
-            "key_thumbprint":"test-key","contacts":[],"server_contacts":null,"last_status":"valid","deactivation":"not_requested",
-            "key_rotation":null,"accepted_terms_url":null,"state":"registered"
+            "key_algorithm":"ecdsa-p256","account_id":"test-account","directory_url":"https://ca.example/directory","lifecycle":{"state":"active","url":"https://ca.example/account"},
+            "key_thumbprint":"test-key","contacts":[],"server_contacts":null,"last_status":"valid","accepted_terms_url":null
         })).unwrap()
 }
 
@@ -679,10 +678,10 @@ async fn renew_not_due_uses_saved_definition_and_never_contacts_ca_or_creates_a_
         .unwrap();
     let thumb = signer.jwk().unwrap().thumbprint().unwrap();
     let mut account = accounts.load(&ca, &thumb).await.unwrap().unwrap();
-    account.state = aster_acme_core::account::AccountRecordState::Registered;
     account.last_status = Some(aster_acme_core::protocol::AccountStatus::Valid);
-    account.account_url =
-        Some(aster_acme_protocol::url::AcmeUrl::new("https://127.0.0.1:1/account").unwrap());
+    account.lifecycle = aster_acme_core::account::AccountLifecycle::Active {
+        url: aster_acme_protocol::url::AcmeUrl::new("https://127.0.0.1:1/account").unwrap(),
+    };
     accounts.save(&account).await.unwrap();
     let store = CliIssueStore::new(temp.path().into());
     let request = IssueRequest {

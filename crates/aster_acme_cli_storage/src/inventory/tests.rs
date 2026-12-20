@@ -4,7 +4,7 @@ use aster_acme::storage::{
     account::{AccountKeyStore, AccountStore, KeyAccess},
     query::AccountQuery,
 };
-use aster_acme_core::{account::AccountRecordState, protocol::AccountStatus};
+use aster_acme_core::{account::AccountLifecycle, protocol::AccountStatus};
 use aster_acme_protocol::url::AcmeUrl;
 
 #[tokio::test]
@@ -49,9 +49,10 @@ async fn seed() -> (tempfile::TempDir, AcmeUrl) {
         let thumb = signer.jwk().unwrap().thumbprint().unwrap();
         let mut record = store.load(&ca, &thumb).await.unwrap().unwrap();
         if name == "active" {
-            record.state = AccountRecordState::Registered;
             record.last_status = Some(AccountStatus::Valid);
-            record.account_url = Some(AcmeUrl::new("https://ca.example/account/1").unwrap());
+            record.lifecycle = AccountLifecycle::Active {
+                url: AcmeUrl::new("https://ca.example/account/1").unwrap(),
+            };
             store.save(&record).await.unwrap();
         }
         drop(signer);
@@ -72,10 +73,13 @@ async fn operation_filter_keeps_reconcilable_rotation_but_excludes_other_mutatio
     let (temp, ca) = seed().await;
     let path = temp.path().join("accounts/active/account.toml");
     let mut record = crate::account::read_record(&path).unwrap().unwrap();
-    record.key_rotation = Some(KeyRotation {
-        new_thumbprint: "n".repeat(43),
-        phase: KeyRotationPhase::Pending,
-    });
+    record.lifecycle = AccountLifecycle::Rotating {
+        url: record.lifecycle.url().unwrap().clone(),
+        rotation: KeyRotation {
+            new_thumbprint: "n".repeat(43),
+            phase: KeyRotationPhase::Pending,
+        },
+    };
     let store = CliAccountStore::open(temp.path(), "active").unwrap();
     store.save(&record).await.unwrap();
     for (operation, expected) in [

@@ -477,7 +477,7 @@ async fn update_rejects_terms_delegation_for_an_unregistered_account_before_http
     let server = MockServer::start().await;
     let (context, signer, transport, _handles) = account_fixture(&server).await;
     let mut saved = stored(&context, &signer).await;
-    saved.state = aster_acme_core::account::AccountRecordState::RegistrationPending;
+    saved.lifecycle = aster_acme_core::account::AccountLifecycle::RegistrationPending;
     context.store.save(&saved).await.unwrap();
     let args = crate::commands::account::args::UpdateArgs {
         network: crate::commands::account::args::NetworkArgs {

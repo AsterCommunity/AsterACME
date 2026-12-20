@@ -325,7 +325,9 @@ async fn alpha4_predicates_agree_for_reachable_checkpoints_and_observations() {
                     let mut record = read_journal(&path).unwrap();
                     account.account_id.clone_from(&record.account_id);
                     account.directory_url.clone_from(&record.directory);
-                    account.account_url = Some(record.account_url.clone());
+                    account.lifecycle = aster_acme_core::account::AccountLifecycle::Active {
+                        url: record.account_url.clone(),
+                    };
                     old.compare(&record, obs, &account, now);
                     record.renewal_of = Some(RenewalPredecessor {
                         operation_id: parent.record.operation_id.clone(),

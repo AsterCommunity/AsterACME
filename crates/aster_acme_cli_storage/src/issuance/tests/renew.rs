@@ -889,10 +889,10 @@ async fn a_recreated_account_fails_renewal_and_its_preview_before_the_certificat
         crate::issuance::RenewalPreview::NotDue
     );
     let mut recreated = fixture.account.clone();
-    recreated.account_url = Some(
-        aster_acme_protocol::url::AcmeUrl::new(&format!("{}/account/2", fixture.server.uri()))
+    recreated.lifecycle = aster_acme_core::account::AccountLifecycle::Active {
+        url: aster_acme_protocol::url::AcmeUrl::new(&format!("{}/account/2", fixture.server.uri()))
             .unwrap(),
-    );
+    };
     // Another account URL is not a concurrent change but a definition that
     // no longer matches its account.
     let corrupt_journal = |result: Result<_, IssueError>| {

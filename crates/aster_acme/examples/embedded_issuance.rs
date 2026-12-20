@@ -833,7 +833,7 @@ async fn ensure_registered_account(
         .await?;
     println!(
         "account {} at {}",
-        if account.recovered {
+        if account.recovery == aster_acme::account::Recovery::Recovered {
             "reused"
         } else {
             "registered"
