@@ -225,6 +225,12 @@ impl std::fmt::Display for LeaseKind {
 /// Protocol/service failures without private key material.
 #[derive(Debug, Error)]
 pub enum IssueError {
+    /// An unexpected issuance event is an executor error, not a malformed CA reply.
+    #[error(transparent)]
+    Transition(aster_acme_core::issuance::IssuanceRefusal),
+    /// The challenge executor attempted an out-of-order notification.
+    #[error(transparent)]
+    Acknowledgement(#[from] aster_acme_core::workflow::AckRefusal),
     /// The maintenance operation failed and its latest durable state could not be read.
     #[error("maintenance failed: {operation}; latest saved state could not be read: {readback}")]
     MaintenanceReadback {
@@ -385,6 +391,19 @@ impl From<AccountStoreError> for IssueError {
             AccountStoreErrorKind::KeyMissing | AccountStoreErrorKind::Other => {
                 Self::AccountStore(error)
             }
+        }
+    }
+}
+
+impl From<aster_acme_core::issuance::IssuanceRefusal> for IssueError {
+    fn from(refusal: aster_acme_core::issuance::IssuanceRefusal) -> Self {
+        use aster_acme_core::issuance::IssuanceRefusal;
+        match refusal {
+            IssuanceRefusal::CreationUncertain => Self::CreationUncertain,
+            IssuanceRefusal::FinalizeUncertain => {
+                Self::MutationUncertain("finalize was submitted but the order is still ready")
+            }
+            IssuanceRefusal::Unexpected => Self::Transition(refusal),
         }
     }
 }

@@ -1,6 +1,6 @@
 //! A saved generation together with the certificate definition's view of it.
+use crate::issuance::IssueLifecycle;
 use crate::issuance::IssueRecord;
-use aster_acme_core::workflow::IssuancePhase;
 
 /// Whether the certificate definition currently selects a generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,9 +36,6 @@ impl Generation {
     /// only a recovery candidate: the execution adapter must validate the saved
     /// artifacts and finish publication before admitting another renewal.
     pub(crate) fn publication_recovery_pending(&self) -> bool {
-        self.in_use()
-            && self.record.phase == IssuancePhase::Downloading
-            && self.record.selected_chain.is_some()
-            && self.record.renewal.is_some()
+        self.in_use() && matches!(self.record.lifecycle, IssueLifecycle::Promoting { .. })
     }
 }

@@ -1,6 +1,5 @@
 //! Issuance publication stage.
 
-use crate::challenge::PublicationLifetime;
 use crate::issuance::progress::IssueEvent;
 use crate::issuance::publication::{checkpoint, cleanup_saved, publication};
 use crate::issuance::service::IssueService;
@@ -31,13 +30,7 @@ impl IssueService {
             .authorizations
             .iter()
             .filter(|auth| matches!(auth.resource.status, AuthorizationStatus::Pending))
-            .filter(|auth| {
-                auth.validation_requirement
-                    .as_ref()
-                    .is_some_and(|requirement| {
-                        requirement.kind().publication_lifetime() == PublicationLifetime::Temporary
-                    })
-            })
+            .filter(|auth| auth.publication.cleanup_pending())
             .map(publication)
             .collect::<Result<Vec<_>, _>>()?;
         if !pending.is_empty()

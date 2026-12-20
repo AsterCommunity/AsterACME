@@ -20,7 +20,7 @@ use crate::{
 use aster_acme_core::{
     machine::{ChallengeAction, challenge_action},
     protocol::AuthorizationStatus,
-    workflow::{IssuancePhase, SubmissionState},
+    workflow::{self, AckEffect, AckEvent, AckRefusal, Acknowledgement, SubmissionState},
 };
 use aster_acme_protocol::{
     account::AccountObject,
@@ -88,11 +88,8 @@ impl IssueService {
                 resource,
                 challenge_url: None,
                 validation_requirement: None,
-                publication_id: None,
-                publication_receipt: None,
-                publication_plan: None,
+                publication: aster_acme_core::publication::PublicationState::NotPrepared,
                 publication_retry_at: None,
-                cleanup_pending: false,
                 acknowledgement: SubmissionState::NotSubmitted,
             }),
         }
@@ -106,7 +103,13 @@ impl IssueService {
         solver: &dyn ChallengeSolver,
         execution: &IssueExecution,
     ) -> Result<Option<Vec<ChallengeMaterial>>, IssueError> {
-        record.phase = IssuancePhase::Authorizing;
+        crate::issuance::service::order::advance(
+            session,
+            record,
+            aster_acme_core::issuance::IssuanceMachine::Settled(record.lifecycle.clone()),
+            aster_acme_core::issuance::IssuanceEvent::AuthorizationStarted,
+        )
+        .await?;
         let urls = record
             .order
             .as_ref()
@@ -253,6 +256,13 @@ impl IssueService {
                 .ok_or(IssueError::InvalidInput("missing challenge"))?;
             match challenge_action(&challenge.status, auth.acknowledgement)? {
                 ChallengeAction::PrepareAndAcknowledge => {
+                    let (sending, AckEffect::Submit) = workflow::next(
+                        Acknowledgement::Settled(auth.acknowledgement),
+                        AckEvent::Requested,
+                    )?
+                    else {
+                        return Err(AckRefusal::Unexpected.into());
+                    };
                     let expected = challenge.clone();
                     // Manual publication may have waited past the CA's expiry.
                     let now = time::OffsetDateTime::now_utc();
@@ -269,74 +279,92 @@ impl IssueService {
                     let outcome = execution
                         .context
                         .run(self.submit(&url, &payload, || async {
-                            record.authorizations[index].acknowledgement =
-                                SubmissionState::Submitted;
+                            record.authorizations[index].acknowledgement = sending.persisted();
                             session.save(record).await
                         }))
                         .await??;
-                    let response = match outcome {
-                        SubmissionOutcome::Accepted(response) => response,
+                    let (event, result) = match outcome {
+                        SubmissionOutcome::Accepted(response) => {
+                            let observed = observe_ack(
+                                record, index, &url, &expected, &response, self, execution,
+                            );
+                            (
+                                if observed.is_ok() {
+                                    AckEvent::Accepted
+                                } else {
+                                    AckEvent::Unknown
+                                },
+                                observed,
+                            )
+                        }
                         SubmissionOutcome::NotSent(NotSent::Preparation(error)) => {
-                            return Err(error.into());
+                            (AckEvent::Unsent, Err(error.into()))
                         }
                         SubmissionOutcome::NotSent(NotSent::Intent(error)) => {
-                            record.authorizations[index].acknowledgement =
-                                SubmissionState::NotSubmitted;
-                            session.save(record).await?;
-                            return Err(error);
+                            (AckEvent::IntentFailed, Err(error))
                         }
-                        SubmissionOutcome::Unknown(error) => return Err(error.into()),
-                        // RFC 8555 §6.6 and RFC 9110 §10.2.3: a refused response
-                        // still carries a server wait deadline, which also applies
-                        // before querying the remote resource. Only an explicit
-                        // rejection permits another acknowledgement.
+                        SubmissionOutcome::Unknown(error) => (AckEvent::Unknown, Err(error.into())),
                         SubmissionOutcome::Rejected(error) => {
-                            record.authorizations[index].acknowledgement =
-                                SubmissionState::NotSubmitted;
                             schedule_retry(record, error.retry_after(), execution.poll_interval);
-                            session.save(record).await?;
-                            return Err(error.into());
+                            (AckEvent::Rejected, Err(error.into()))
                         }
                         SubmissionOutcome::Deferred(error) => {
                             schedule_retry(record, error.retry_after(), execution.poll_interval);
-                            session.save(record).await?;
-                            return Err(error.into());
+                            (AckEvent::Deferred, Err(error.into()))
                         }
                     };
-                    require_status(&response, reqwest::StatusCode::OK, ViolationKind::Challenge)?;
-                    let observed: ChallengeObject = serde_json::from_slice(&response.body)
-                        .map_err(|_| {
-                            IssueError::ProtocolViolation(
-                                ViolationKind::Challenge,
-                                "malformed challenge acknowledgement response",
-                            )
-                        })?;
-                    if !record.challenge.matches_response(&expected, &observed) {
-                        return Err(IssueError::ProtocolViolation(
-                            ViolationKind::Challenge,
-                            "challenge acknowledgement identity changed",
-                        ));
+                    let (state, effect) = workflow::next(sending, event)?;
+                    record.authorizations[index].acknowledgement = state.persisted();
+                    match effect {
+                        AckEffect::Nothing => {}
+                        AckEffect::Persist => session.save(record).await?,
+                        AckEffect::Submit => return Err(AckRefusal::Unexpected.into()),
                     }
-                    let selected = record.authorizations[index]
-                        .resource
-                        .challenges
-                        .iter_mut()
-                        .find(|challenge| challenge.url == url)
-                        .ok_or(IssueError::InvalidInput("missing selected challenge"))?;
-                    *selected = observed;
-                    let identifier = authorization_identifier(
-                        record.authorizations[index].resource.identifier.clone(),
-                        record.authorizations[index].resource.wildcard,
-                    )?;
-                    self.observe(&IssueEvent::ValidationSubmitted {
-                        identifier: identifier.value(),
-                    });
-                    schedule(record, &response, execution.poll_interval);
-                    session.save(record).await?;
+                    result?;
                 }
                 ChallengeAction::PollChallenge | ChallengeAction::RefreshAuthorization => {}
             }
         }
         Ok(())
     }
+}
+
+fn observe_ack(
+    record: &mut IssueRecord,
+    index: usize,
+    url: &AcmeUrl,
+    expected: &ChallengeObject,
+    response: &crate::transport::AcmeResponse,
+    service: &IssueService,
+    execution: &IssueExecution,
+) -> Result<(), IssueError> {
+    require_status(response, reqwest::StatusCode::OK, ViolationKind::Challenge)?;
+    let observed: ChallengeObject = serde_json::from_slice(&response.body).map_err(|_| {
+        IssueError::ProtocolViolation(
+            ViolationKind::Challenge,
+            "malformed challenge acknowledgement response",
+        )
+    })?;
+    if !record.challenge.matches_response(expected, &observed) {
+        return Err(IssueError::ProtocolViolation(
+            ViolationKind::Challenge,
+            "challenge acknowledgement identity changed",
+        ));
+    }
+    let selected = record.authorizations[index]
+        .resource
+        .challenges
+        .iter_mut()
+        .find(|challenge| &challenge.url == url)
+        .ok_or(IssueError::InvalidInput("missing selected challenge"))?;
+    *selected = observed;
+    let identifier = authorization_identifier(
+        record.authorizations[index].resource.identifier.clone(),
+        record.authorizations[index].resource.wildcard,
+    )?;
+    service.observe(&IssueEvent::ValidationSubmitted {
+        identifier: identifier.value(),
+    });
+    schedule(record, response, execution.poll_interval);
+    Ok(())
 }

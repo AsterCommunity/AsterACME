@@ -47,7 +47,7 @@ fn authorization_expiry_is_deterministic_at_the_exact_instant_for_every_method()
                 assert_eq!(
                     record.authorizations[0].cleanup_pending,
                     method.publication_lifetime()
-                        == crate::challenge::PublicationLifetime::Temporary
+                        == aster_acme_core::publication::PublicationLifetime::Temporary
                 );
             }
         }

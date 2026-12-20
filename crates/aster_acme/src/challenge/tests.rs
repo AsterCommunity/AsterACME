@@ -1,5 +1,6 @@
 //! Method capability and response-identity contracts, independent of transport.
-use crate::challenge::{ChallengeKind, PublicationAccountProof, PublicationLifetime};
+use crate::challenge::{ChallengeKind, PublicationAccountProof};
+use aster_acme_core::publication::PublicationLifetime;
 use aster_acme_protocol::{directory::DirectoryMeta, order::ChallengeObject};
 use serde_json::json;
 

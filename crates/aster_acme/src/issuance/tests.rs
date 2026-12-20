@@ -296,3 +296,28 @@ fn initial_record_and_identities_follow_the_request_and_account() {
     other.new_order_intent_saved = true;
     assert_eq!(other.generation_identity(), record.generation_identity());
 }
+
+#[test]
+fn checkpoint_enum_spellings() {
+    use aster_acme_core::workflow::SubmissionState;
+    for (value, expected) in [
+        (SubmissionState::NotSubmitted, "not_submitted"),
+        (SubmissionState::Submitted, "submitted"),
+    ] {
+        assert_eq!(serde_json::to_value(value).unwrap(), expected);
+        assert_eq!(
+            toml::Value::try_from(value).unwrap().as_str(),
+            Some(expected)
+        );
+    }
+    for (value, expected) in [
+        (PollWaitSource::RetryAfter, "retry_after"),
+        (PollWaitSource::LocalInterval, "local_interval"),
+    ] {
+        assert_eq!(serde_json::to_value(value).unwrap(), expected);
+        assert_eq!(
+            toml::Value::try_from(value).unwrap().as_str(),
+            Some(expected)
+        );
+    }
+}
