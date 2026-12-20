@@ -187,6 +187,7 @@ fn action<U>(
             KeyRotationPhase::Confirmed => AccountAction::FinalizeKeyChange,
         }),
         (Rotating { .. }, _) => Err(KeyRotationUncertain),
+        (RegistrationPending, Register) if standing == Standing::Inactive => Err(NotActive),
         (RegistrationPending, Inspect | Register) => Ok(AccountAction::LookupExisting),
         (RegistrationPending, _) => Err(NotRegistered),
         (_, Inspect) => Ok(AccountAction::Inspect),

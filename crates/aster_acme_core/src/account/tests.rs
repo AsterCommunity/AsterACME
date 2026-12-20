@@ -277,8 +277,21 @@ fn every_state_event_pair_has_an_exact_result() {
     for state in [prepared, pending, confirmed] {
         assert_eq!(next(state, stage("other", Usable)), Err(Unexpected));
     }
-    assert_eq!(deactivating.persisted(), Ok(Deactivating { url: "kid" }));
-    assert_eq!(changing.persisted(), Ok(rotation(Pending)));
+}
+
+#[test]
+fn only_the_uncertain_intent_is_persisted_in_flight() {
+    let [_, _, _, _, _, _, _, deactivating, changing] = states();
+    assert_eq!(
+        deactivating.persisted(),
+        Ok(Deactivating { url: "kid" }),
+        "deactivation intent"
+    );
+    assert_eq!(
+        changing.persisted(),
+        Ok(rotation(Pending)),
+        "rollover intent"
+    );
 }
 
 #[test]
@@ -310,17 +323,11 @@ fn admission_covers_every_operation_including_inactive_observations() {
     let inactive = Err(NotActive);
     let missing = Err(NotRegistered);
     let reconcile = Err(ReconciliationRequired);
+    let lookup = Ok(LookupExisting);
     for (state, permissions) in [
         (
             RegistrationPending,
-            [
-                Ok(LookupExisting),
-                Ok(LookupExisting),
-                missing,
-                missing,
-                missing,
-                missing,
-            ],
+            [lookup, lookup, missing, missing, missing, missing],
         ),
         (
             Active { url: "kid" },
@@ -384,14 +391,17 @@ fn admission_covers_every_operation_including_inactive_observations() {
                 Some(AccountStatus::Revoked),
                 Some(AccountStatus::Unknown("future".into())),
             ] {
-                let expected = if matches!(state, Active { .. })
-                    && !matches!(operation, AccountOperation::Inspect)
-                    && !matches!(status, None | Some(AccountStatus::Valid))
-                {
-                    inactive
-                } else {
-                    permission
+                let requires_standing = match state {
+                    Active { .. } => !matches!(operation, AccountOperation::Inspect),
+                    RegistrationPending => matches!(operation, AccountOperation::Register),
+                    _ => false,
                 };
+                let expected =
+                    if requires_standing && !matches!(status, None | Some(AccountStatus::Valid)) {
+                        inactive
+                    } else {
+                        permission
+                    };
                 assert_eq!(
                     account_action(operation, &state, status.as_ref()),
                     expected,
