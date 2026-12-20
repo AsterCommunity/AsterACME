@@ -90,7 +90,7 @@ aster-acme cert revoke --operation <FULL-ID> --yes --json
 ## 本地删除
 
 - cert remove [NAME]：选择一个申请及其产物；多候选时交互选择，脚本显式 --operation ID，--yes 不猜目标。
-- cert remove NAME --history [--keep N]：保留最近 N 个已签发版本（按创建时间，in_use 始终计入，缺省 N=1），删除更旧的；未完成申请不占名额也不删除；没有一致的 in_use 时拒绝，不猜应保留哪个。以下旧版本始终保留，预览和结果逐个说明原因（JSON 的 `retained`）：吊销 pending（`revocation_unconfirmed`）、部署检查点的 generation/pending_generation 引用（`deployment`）、未完成申请的 renewal_of 引用（`unfinished_renewal`；有终态失败证据的申请，即 --failed 会删除的那类，既不能恢复也不能晋升，不再保护前任；可恢复与结果未知的仍保护）、DNS provider 记录未清理（`dns_cleanup`，journal 是唯一的清理依据）。已确认吊销的旧版本按普通版本处理。
+- cert remove NAME --history [--keep N]：保留最近 N 个已签发版本（按创建时间，in_use 始终计入，缺省 N=1），删除更旧的；未完成申请不占名额也不删除；没有一致的 in_use 时拒绝，不猜应保留哪个。以下旧版本始终保留，预览和结果逐个说明原因（JSON 的 `retained`）：吊销 pending（`revocation_unconfirmed`）、部署检查点的 generation/pending_generation 引用（`deployment`）、尚未结算的 `.in_use.previous` 副本视图（`previous_view`）、未完成申请的 renewal_of 引用（`unfinished_renewal`；有终态失败证据的申请，即 --failed 会删除的那类，既不能恢复也不能晋升，不再保护前任；可恢复与结果未知的仍保护）、DNS provider 记录未清理（`dns_cleanup`，journal 是唯一的清理依据）。已确认吊销的旧版本按普通版本处理。
 - cert remove NAME --revoked：只删除保存了 CA 吊销确认的版本；pending 不是 revoked。若匹配 in_use，会在确认中说明清空 in_use。
 - cert remove NAME --all：明确删除该名称下全部申请、版本和密钥。
 
@@ -183,4 +183,6 @@ daemon 只对 `renewal_due` 为真的证书执行自动续期：当前 `in_use`�
 
 `cert renew NAME --now` 与 `cert renew --all --now` 可越过本地退避，供管理员提前重试；它们不能绕过 CA `Retry-After`、证书租约、`expected_in_use` 或不确定结果屏障。失败次数在证书租约内持久化，因此后续 cron 不会把同一失败重新当作首次尝试。账户或密钥不可用等签发 session 建立前的失败，通过元数据会话比较原 `in_use` 与重试快照后写入；若已有进程成功换代或记录了新失败，旧结果不再覆盖或重复计数。操作 deadline 耗尽计入失败退避，用户取消与租约竞争不增加失败次数。重试计算保留时间的小数精度，并保留此前更晚的 CA deadline 与不确定屏障。新证书成功提升为 `in_use` 后，旧世代的重试状态不再参与调度。
 
-部署失败按 binding 与 generation 独立退避，使用相同的 1 分钟、10 分钟、100 分钟和每日上限。`daemon run-once` 在续期后扫描到期的 `PublishFailed`、`ReloadFailed` 和已发布但尚未 reload 的状态，只重试部署，不重新签发证书。新 generation 自动部署成功会清除该 binding 的失败计数。`Reloading`/`ReloadUncertain` 表示 reload 可能已影响服务，不进入自动重试；必须先检查服务，再由操作员显式执行 deploy retry。自动执行区分签发后部署与定时重试，两者均在持有证书租约后重新检查当前 generation、不确定状态与期限；定时重试还比较选中的完整 binding 快照，过时任务跳过且不发布文件、不执行 reload、不追加失败记录。只有人工显式执行可请求重试不确定 reload。单个续期或部署失败不阻断其他证书，最终退出状态报告周期内的失败。
+证书租约获取时统一执行世代晋升恢复：未提交视图回到 catalog 选中，已提交但停在 `Downloading` 的世代校验后补写 `Completed`；校验失败或 journal 未完成只让续期准备、打开该世代与 complete 报错，租约本身仍可用于删除等命令。
+
+部署失败按 binding 与 generation 独立退避，使用与续期共享的 1 分钟、10 分钟、100 分钟和每日上限。检查点阶段转换统一由 `aster_acme::deployment::next()` 判定，显式的 `PublishStarted`/`Published`/`ReloadStarted`/`ReloadSucceeded`/`ReloadFailed`/`ReloadSpawnFailed`/`ReloadUnobservable`/`GaveUp`/`NotStarted`/`ReloadDeferred` 事件产生 `Persist` 或 `Nothing`，存储层只在 `Persist` 时按完整绑定快照 CAS 写入。`daemon run-once` 在续期后扫描到期的 `PublishFailed`、`ReloadFailed` 和已发布但尚未 reload 的状态，只重试部署，不重新签发证书。新 generation 自动部署成功会清除该 binding 的失败计数。`Reloading`/`ReloadUncertain` 表示 reload 可能已影响服务，不进入自动重试；必须先检查服务，再由操作员显式执行 deploy retry。自动执行区分签发后部署与定时重试，两者均在持有证书租约后重新检查当前 generation、不确定状态与期限；定时重试还比较选中的完整 binding 快照，过时任务跳过且不发布文件、不执行 reload、不追加失败记录。只有人工显式执行可请求重试不确定 reload。单个续期或部署失败不阻断其他证书，最终退出状态报告周期内的失败。

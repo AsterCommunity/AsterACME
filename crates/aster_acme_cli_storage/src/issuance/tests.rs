@@ -1,4 +1,6 @@
 //! Loopback CA exercises real journals, fixed CSR and restartable foreground execution.
+mod alpha4_deployment_goldens;
+mod alpha4_promotions;
 mod alpha4_receipt;
 mod artifacts;
 mod chain;
@@ -12,6 +14,7 @@ mod history_cleanup;
 mod key_algorithm;
 mod maintenance;
 mod promotion;
+mod promotion_safety;
 mod query;
 mod query_view;
 mod removal_recovery;
@@ -491,7 +494,11 @@ fn selected_view(slot: &Path) -> PathBuf {
         .unwrap();
     let record = read_journal(&slot.join(&target).join("operation.toml")).unwrap();
     assert_eq!(record.generation_name(), target);
-    assert!(publication::NATIVE.matches(slot, &record).unwrap());
+    assert!(
+        publication::NATIVE
+            .matches(slot, &record, &slot.join("in_use"))
+            .unwrap()
+    );
     PathBuf::from(target)
 }
 

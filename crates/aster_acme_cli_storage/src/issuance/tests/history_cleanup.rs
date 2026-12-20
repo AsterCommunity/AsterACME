@@ -83,6 +83,24 @@ async fn refused_renewal(fixture: &Fixture) -> IssueRecord {
     record
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn link_mode_history_ignores_a_previous_directory() {
+    let fixture = fixture().await;
+    let versions = issued(&fixture, 2).await;
+    let slot = fixture.store.slot(&versions[0].name);
+    let previous = slot.join(".in_use.previous");
+    fs::create_dir(&previous).unwrap();
+    fs::write(previous.join("user.txt"), b"keep").unwrap();
+    let removal = cleanup(&fixture, 1).await;
+    assert_eq!(
+        ids(removal.records()),
+        vec![versions[0].operation_id.as_str()]
+    );
+    removal.remove().await.unwrap();
+    assert_eq!(fs::read(previous.join("user.txt")).unwrap(), b"keep");
+}
+
 #[tokio::test]
 async fn the_newest_issued_versions_stay_and_in_use_is_one_of_them() {
     for keep in 1..=5 {
@@ -196,6 +214,10 @@ async fn in_use_stays_even_when_other_issued_versions_are_newer() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one matrix walks each retained reason through the same assertion"
+)]
 async fn versions_something_still_needs_outlive_every_retention_count() {
     for reason in [
         RetainedReason::RevocationUnconfirmed,
@@ -226,7 +248,11 @@ async fn versions_something_still_needs_outlive_every_retention_count() {
                 let mut config = selection(&slot).unwrap();
                 for (id, generation, pending_generation) in [
                     ("published", Some(versions[0].generation_name()), None),
-                    ("waiting", None, Some(versions[1].generation_name())),
+                    (
+                        "waiting",
+                        Some(versions[3].generation_name()),
+                        Some(versions[1].generation_name()),
+                    ),
                 ] {
                     config.cert.deployments.push(DeploymentBinding {
                         permissions: DeploymentPermissions::default(),
@@ -237,16 +263,23 @@ async fn versions_something_still_needs_outlive_every_retention_count() {
                         reload_command: Vec::new(),
                         timeout_seconds: 30,
                         max_retries: 0,
-                        generation,
-                        pending_generation,
-                        phase: DeploymentPhase::PublishFailed,
-                        attempts: 1,
-                        retry_failures: 1,
-                        retry_at: None,
-                        last_error: None,
+                        checkpoint: aster_acme::deployment::DeploymentCheckpoint {
+                            generation,
+                            pending_generation,
+                            phase: DeploymentPhase::PublishFailed,
+                            attempts: 1,
+                            backoff: aster_acme_core::retry::Backoff {
+                                failures: 1,
+                                retry_at: None,
+                            },
+                            last_error: None,
+                        },
                     });
                 }
                 write_selection(&slot, &config).unwrap();
+            }
+            RetainedReason::PreviousView => {
+                unreachable!("covered by the direct selection test")
             }
             RetainedReason::DnsCleanup => {
                 let mut json = serde_json::to_value(&versions[0]).unwrap();
@@ -301,6 +334,46 @@ async fn versions_something_still_needs_outlive_every_retention_count() {
             );
         }
     }
+}
+
+/// A previous copy view protects the generation it names when the selector is
+/// given that surviving state directly; lease reconciliation settles it first.
+#[tokio::test]
+async fn a_previous_copy_view_retains_its_generation_in_selection() {
+    if crate::state_file::VIEW_KIND != crate::state_file::ViewKind::Copy {
+        return;
+    }
+    let fixture = fixture().await;
+    let versions = issued(&fixture, 4).await;
+    let slot = fixture.store.slot(&versions[0].name);
+    let previous = slot.join(".in_use.previous");
+    fs::create_dir(&previous).unwrap();
+    crate::state_file::prepare_directory(&previous).unwrap();
+    atomic_write(
+        &previous.join(".generation"),
+        versions[0].generation_name().as_bytes(),
+    )
+    .unwrap();
+    let config = selection(&slot).unwrap();
+    let selected = crate::issuance::removal::history::select(
+        &slot,
+        &versions,
+        &config,
+        NonZeroUsize::new(3).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ids(&selected.records), Vec::<&str>::new());
+    assert_eq!(
+        selected
+            .retained
+            .iter()
+            .map(|version| (version.operation_id.as_str(), version.reason))
+            .collect::<Vec<_>>(),
+        vec![(
+            versions[0].operation_id.as_str(),
+            RetainedReason::PreviousView
+        )]
+    );
 }
 
 /// How a renewal ended, whether it protects its predecessor, and its record.
@@ -585,23 +658,34 @@ async fn temporary_files_of_an_interrupted_write_are_deleted_with_their_version(
 }
 
 #[tokio::test]
-async fn a_promotion_interrupted_before_its_last_write_is_current_and_stays_resumable() {
+async fn a_promotion_interrupted_before_its_last_write_is_completed_by_the_next_lease() {
     let fixture = fixture().await;
     let mut versions = issued(&fixture, 3).await;
     versions[2].phase = IssuancePhase::Downloading;
     rewrite(&fixture, &versions[2]);
+    // Every command taking the certificate lease finishes the committed journal
+    // before it decides anything, so the finished generation no longer protects
+    // the version it replaced.
     let removal = cleanup(&fixture, 1).await;
-    assert_eq!(ids(removal.records()), [&versions[0].operation_id]);
-    // Still unfinished, so it protects the version it replaced.
-    assert_eq!(removal.retained()[0].operation_id, versions[1].operation_id);
+    let mut removed = ids(removal.records());
+    removed.sort_unstable();
+    let mut expected = vec![
+        versions[0].operation_id.as_str(),
+        versions[1].operation_id.as_str(),
+    ];
+    expected.sort_unstable();
+    assert_eq!(removed, expected);
+    assert_eq!(removal.retained(), []);
     removal.remove().await.unwrap();
     let journal = fixture
         .store
         .slot(&versions[2].name)
         .join(versions[2].generation_name())
         .join("operation.toml");
-    // Resuming it deploys it and cleans up its validation records.
-    assert!(read_journal(&journal).unwrap().unfinished());
+    assert_eq!(
+        read_journal(&journal).unwrap().phase,
+        IssuancePhase::Completed
+    );
 }
 
 #[cfg(unix)]

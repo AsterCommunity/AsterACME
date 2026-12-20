@@ -20,7 +20,7 @@ async fn deploy_and_renewal_publish_current_generation_skip_completed_and_keep_b
     )
     .await
     .unwrap();
-    assert_eq!(first.binding.phase, DeploymentPhase::Deployed);
+    assert_eq!(first.binding.checkpoint.phase, DeploymentPhase::Deployed);
     let initial = std::fs::read(target.join("private-key.pem")).unwrap();
     std::fs::write(target.join("cert.pem"), b"sentinel").unwrap();
     let repeated = fixture.automatic(&fixture.store).await;
@@ -29,12 +29,15 @@ async fn deploy_and_renewal_publish_current_generation_skip_completed_and_keep_b
     let renewal = fixture.complete(true).await;
     let renewed = fixture.automatic(&fixture.store).await;
     assert_eq!(renewed.len(), 1);
-    assert_eq!(renewed[0].phase, DeploymentPhase::Deployed);
+    assert_eq!(renewed[0].checkpoint.phase, DeploymentPhase::Deployed);
     assert_eq!(
-        renewed[0].generation.as_deref(),
+        renewed[0].checkpoint.generation.as_deref(),
         Some(renewal.generation_name().as_str())
     );
-    assert_ne!(renewed[0].generation, first.binding.generation);
+    assert_ne!(
+        renewed[0].checkpoint.generation,
+        first.binding.checkpoint.generation
+    );
     assert_ne!(
         std::fs::read(target.join("private-key.pem")).unwrap(),
         initial
@@ -53,15 +56,59 @@ async fn deploy_and_renewal_publish_current_generation_skip_completed_and_keep_b
 }
 
 #[tokio::test]
+async fn publish_failure_schedules_one_retry_and_emits_its_event_once() {
+    let fixture = Fixture::new().await;
+    let generation = fixture.generation().await;
+    let target = fixture.add("blocked", child_command("success"), 0).await;
+    std::fs::create_dir(target.join("fullchain.pem")).unwrap();
+    let mut events = Vec::new();
+    let mut session = fixture
+        .store
+        .open_deployment(&fixture.name, "blocked", None)
+        .await
+        .unwrap();
+    crate::commands::cert::deployment::publication::prepare_publication(
+        &mut session,
+        &generation,
+        &unbounded(),
+    )
+    .await
+    .unwrap();
+    let outcome = crate::commands::cert::deployment::publication::publish_and_finish(
+        &mut session,
+        &fixture.name,
+        &mut events,
+        Some(&fixture.progress),
+        &unbounded(),
+        aster_acme_cli_storage::issuance::DeploymentSession::publish,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        outcome.binding.checkpoint.phase,
+        DeploymentPhase::PublishFailed
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event
+                .message
+                .starts_with("Automatic deployment retry scheduled at"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn reload_failures_are_bounded_and_other_targets_continue() {
     let fixture = Fixture::new().await;
     fixture.add("bad", child_command("failure"), 2).await;
     fixture.add("good", child_command("success"), 0).await;
     let results = fixture.automatic(&fixture.store).await;
-    assert_eq!(results[0].phase, DeploymentPhase::ReloadFailed);
-    assert_eq!(results[0].attempts, 3);
-    assert_eq!(results[1].phase, DeploymentPhase::Deployed);
-    assert_eq!(results[1].attempts, 1);
+    assert_eq!(results[0].checkpoint.phase, DeploymentPhase::ReloadFailed);
+    assert_eq!(results[0].checkpoint.attempts, 3);
+    assert_eq!(results[1].checkpoint.phase, DeploymentPhase::Deployed);
+    assert_eq!(results[1].checkpoint.attempts, 1);
     assert!(
         fixture
             .store
@@ -93,12 +140,13 @@ async fn timeout_is_uncertain_survives_reopen_and_is_not_automatically_replayed(
         .await
         .unwrap()
         .binding
+        .checkpoint
         .phase,
         DeploymentPhase::Deployed
     );
     let saved = fixture.status("slow").await;
-    assert_eq!(saved.phase, DeploymentPhase::ReloadUncertain);
-    assert_eq!(saved.attempts, 1);
+    assert_eq!(saved.checkpoint.phase, DeploymentPhase::ReloadUncertain);
+    assert_eq!(saved.checkpoint.attempts, 1);
     std::fs::write(target.join("cert.pem"), b"unchanged").unwrap();
     let reopened = CliIssueStore::new(fixture.temp.path().into());
     let result = fixture.automatic(&reopened).await;
@@ -131,7 +179,10 @@ async fn cancelling_reload_preserves_intent_releases_lease_and_prevents_automati
         );
         tokio::pin!(execution);
         tokio::select! {
-            result = &mut execution => panic!("reload finished before cancellation: {}", result.is_ok()),
+            result = &mut execution => {
+                let _ = result;
+                panic!("reload finished before cancellation")
+            }
             () = async {
                 tokio::time::timeout(Duration::from_secs(5), async {
                     loop {
@@ -144,8 +195,8 @@ async fn cancelling_reload_preserves_intent_releases_lease_and_prevents_automati
         }
     }
     let saved = fixture.status("slow").await;
-    assert_eq!(saved.phase, DeploymentPhase::Reloading);
-    assert_eq!(saved.attempts, 1);
+    assert_eq!(saved.checkpoint.phase, DeploymentPhase::Reloading);
+    assert_eq!(saved.checkpoint.attempts, 1);
     assert_eq!(fixture.automatic(&fixture.store).await, [saved]);
 }
 
@@ -167,12 +218,13 @@ async fn publication_failure_does_not_run_reload_and_missing_program_is_saved() 
         .await
         .unwrap()
         .binding
+        .checkpoint
         .phase,
         DeploymentPhase::Deployed
     );
     let entry = fixture.status("badpath").await;
-    assert_eq!(entry.phase, DeploymentPhase::PublishFailed);
-    assert_eq!(entry.attempts, 0);
+    assert_eq!(entry.checkpoint.phase, DeploymentPhase::PublishFailed);
+    assert_eq!(entry.checkpoint.attempts, 0);
     fixture
         .add(
             "missing",
@@ -200,12 +252,13 @@ async fn publication_failure_does_not_run_reload_and_missing_program_is_saved() 
         .await
         .unwrap()
         .binding
+        .checkpoint
         .phase,
         DeploymentPhase::Deployed
     );
     let entry = fixture.status("missing").await;
-    assert_eq!(entry.phase, DeploymentPhase::ReloadFailed);
-    assert_eq!(entry.attempts, 1);
+    assert_eq!(entry.checkpoint.phase, DeploymentPhase::ReloadFailed);
+    assert_eq!(entry.checkpoint.attempts, 1);
 }
 
 #[test]
@@ -244,8 +297,8 @@ async fn optional_reload_publishes_and_renews_without_any_process_attempt() {
         crate::common::session::ExitStatus::Success
     ));
     let saved = fixture.status("files").await;
-    assert_eq!(saved.phase, DeploymentPhase::Deployed);
-    assert_eq!(saved.attempts, 0);
+    assert_eq!(saved.checkpoint.phase, DeploymentPhase::Deployed);
+    assert_eq!(saved.checkpoint.attempts, 0);
     assert_eq!(saved.reload_command, [] as [&str; 0]);
     let old_key = std::fs::read(target.join("private-key.pem")).unwrap();
     let renewal = fixture.complete(true).await;
@@ -262,8 +315,8 @@ async fn optional_reload_publishes_and_renews_without_any_process_attempt() {
         &crate::common::session::OutputSession::new(true),
     )
     .await;
-    assert_eq!(bindings[0].phase, DeploymentPhase::Deployed);
-    assert_eq!(bindings[0].attempts, 0);
+    assert_eq!(bindings[0].checkpoint.phase, DeploymentPhase::Deployed);
+    assert_eq!(bindings[0].checkpoint.attempts, 0);
     assert!(
         events
             .iter()
@@ -308,7 +361,7 @@ async fn scripts_can_publish_exact_paths_without_reload_but_cannot_omit_destinat
     .unwrap();
     assert!(cert.is_file());
     assert!(key.is_file());
-    assert_eq!(fixture.status("files").await.attempts, 0);
+    assert_eq!(fixture.status("files").await.checkpoint.attempts, 0);
     for command in ["", "'unbalanced"] {
         assert!(
             manage_binding(
@@ -411,6 +464,6 @@ async fn every_nonempty_exact_artifact_subset_publishes_only_selected_files_and_
             .await
             .unwrap()
             .iter()
-            .all(|binding| binding.attempts == 0)
+            .all(|binding| binding.checkpoint.attempts == 0)
     );
 }

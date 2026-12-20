@@ -22,6 +22,7 @@ fn retained_output(version: &RetainedGeneration) -> RetainedOutput<'_> {
         reason: match version.reason {
             RetainedReason::RevocationUnconfirmed => "revocation_unconfirmed",
             RetainedReason::Deployment => "deployment",
+            RetainedReason::PreviousView => "previous_view",
             RetainedReason::UnfinishedRenewal => "unfinished_renewal",
             RetainedReason::DnsCleanup => "dns_cleanup",
         },

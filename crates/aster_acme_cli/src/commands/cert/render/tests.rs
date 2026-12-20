@@ -67,20 +67,21 @@ fn deployment_list_uses_shared_alignment_and_semantic_styles_for_every_phase() {
                 reload_command: vec!["secret-command".into()],
                 timeout_seconds: 30,
                 max_retries: 0,
-                generation: None,
-                pending_generation: None,
-                phase: *phase,
-                attempts: 0,
-                retry_failures: 0,
-                retry_at: None,
-                last_error: Some("error\nvalue".into()),
+                checkpoint: aster_acme::deployment::DeploymentCheckpoint {
+                    generation: None,
+                    pending_generation: None,
+                    phase: *phase,
+                    attempts: 0,
+                    backoff: aster_acme_core::retry::Backoff::default(),
+                    last_error: Some("error\nvalue".into()),
+                },
             })
             .collect(),
         attempted: false,
     };
-    report.entries[0].phase = DeploymentPhase::Deployed;
-    report.entries[0].generation = Some("generation-old".into());
-    report.entries[0].pending_generation = Some("generation-next".into());
+    report.entries[0].checkpoint.phase = DeploymentPhase::Deployed;
+    report.entries[0].checkpoint.generation = Some("generation-old".into());
+    report.entries[0].checkpoint.pending_generation = Some("generation-next".into());
     let plain = deployment_report(&report, Format::plain(false)).unwrap();
     let colored = deployment_report(
         &report,
@@ -592,13 +593,14 @@ fn deployment_json_status_never_serializes_reload_command_arguments() {
         reload_command: vec!["systemctl".into(), "--password=secret".into()],
         timeout_seconds: 30,
         max_retries: 3,
-        generation: Some("generation-1".into()),
-        pending_generation: None,
-        phase: aster_acme::deployment::DeploymentPhase::Deployed,
-        attempts: 1,
-        retry_failures: 0,
-        retry_at: None,
-        last_error: None,
+        checkpoint: aster_acme::deployment::DeploymentCheckpoint {
+            generation: Some("generation-1".into()),
+            pending_generation: None,
+            phase: aster_acme::deployment::DeploymentPhase::Deployed,
+            attempts: 1,
+            backoff: aster_acme_core::retry::Backoff::default(),
+            last_error: None,
+        },
     };
     let serialized = serde_json::to_string(&DeploymentStatusView::from(&entry)).unwrap();
     assert!(serialized.contains("generation-1"));
@@ -636,13 +638,14 @@ fn issued_deployment_failure_is_visible_in_single_and_batch_json_and_exit_status
                 reload_command: vec!["secret-command".into()],
                 timeout_seconds: 30,
                 max_retries: 0,
-                generation: Some("generation".into()),
-                pending_generation: pending_generation.map(str::to_owned),
-                phase,
-                attempts: 1,
-                retry_failures: 0,
-                retry_at: None,
-                last_error: None,
+                checkpoint: aster_acme::deployment::DeploymentCheckpoint {
+                    generation: Some("generation".into()),
+                    pending_generation: pending_generation.map(str::to_owned),
+                    phase,
+                    attempts: 1,
+                    backoff: aster_acme_core::retry::Backoff::default(),
+                    last_error: None,
+                },
             }],
         };
         let failed = phase != DeploymentPhase::Deployed || pending_generation.is_some();
@@ -727,7 +730,7 @@ fn issued_deployment_failure_is_visible_in_single_and_batch_json_and_exit_status
 }
 #[test]
 fn automatic_deployment_uses_same_table_and_orders_events_after_certificate_summary() {
-    use crate::commands::cert::report::{DeploymentEvent, DeploymentReport};
+    use crate::commands::cert::report::{DeploymentLogEvent, DeploymentReport};
     use aster_acme::deployment::DeploymentPhase;
     use aster_acme_cli_storage::issuance::{DeploymentBinding, DeploymentTarget};
     let record = detailed_record();
@@ -740,15 +743,16 @@ fn automatic_deployment_uses_same_table_and_orders_events_after_certificate_summ
         reload_command: vec!["private-command".into()],
         timeout_seconds: 30,
         max_retries: 0,
-        generation: Some("generation".into()),
-        pending_generation: None,
-        phase: DeploymentPhase::Deployed,
-        attempts: 1,
-        retry_failures: 0,
-        retry_at: None,
-        last_error: None,
+        checkpoint: aster_acme::deployment::DeploymentCheckpoint {
+            generation: Some("generation".into()),
+            pending_generation: None,
+            phase: DeploymentPhase::Deployed,
+            attempts: 1,
+            backoff: aster_acme_core::retry::Backoff::default(),
+            last_error: None,
+        },
     };
-    let events = vec![DeploymentEvent {
+    let events = vec![DeploymentLogEvent {
         pkcs12_path: None,
         cancelled: false,
         deployment: Some("nginx".into()),

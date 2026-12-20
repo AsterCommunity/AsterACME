@@ -206,13 +206,14 @@ async fn deployment_stage_skips_the_unreadable_certificate_and_retries_the_healt
                 reload_command: Vec::new(),
                 timeout_seconds: 30,
                 max_retries: 0,
-                generation: None,
-                pending_generation: None,
-                phase: aster_acme::deployment::DeploymentPhase::Configured,
-                attempts: 0,
-                retry_failures: 0,
-                retry_at: None,
-                last_error: None,
+                checkpoint: aster_acme::deployment::DeploymentCheckpoint {
+                    generation: None,
+                    pending_generation: None,
+                    phase: aster_acme::deployment::DeploymentPhase::Configured,
+                    attempts: 0,
+                    backoff: aster_acme_core::retry::Backoff::default(),
+                    last_error: None,
+                },
             });
         crate::issuance::write_selection(&slot, &config).unwrap();
         let (_, captured) = cycle_with_tasks(&f).await;

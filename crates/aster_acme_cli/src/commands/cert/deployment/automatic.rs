@@ -4,7 +4,7 @@ use crate::commands::cert::deployment::event;
 use crate::commands::cert::deployment::publication::run_target;
 use crate::commands::cert::{
     progress::Progress,
-    report::{DeploymentEvent, DeploymentReport},
+    report::{DeploymentLogEvent, DeploymentReport},
 };
 use crate::common::output::MessageKind;
 use aster_acme::solver::{Deadline, ExecutionContext};
@@ -63,7 +63,7 @@ pub(crate) async fn retry_due(
         let generation = record.generation_name();
         let selected = definitions
             .into_iter()
-            .filter(|binding| binding.checkpoint().due(&generation, now))
+            .filter(|binding| binding.checkpoint.due(&generation, now))
             .filter(|binding| {
                 !matches!(
                     binding.target,
@@ -114,7 +114,7 @@ pub(super) async fn run_selected(
     selected: Vec<DeploymentBinding>,
     progress: &Progress,
     execution: &ExecutionContext,
-    execution_events: &mut Vec<DeploymentEvent>,
+    execution_events: &mut Vec<DeploymentLogEvent>,
     retry_generation: Option<&str>,
 ) -> Vec<DeploymentBinding> {
     let mut entries = Vec::with_capacity(selected.len());
@@ -129,13 +129,9 @@ pub(super) async fn run_selected(
             entries.extend(selected);
             break;
         }
-        let intent = match retry_generation {
-            Some(generation) => DeploymentIntent::Retry {
-                generation,
-                snapshot: &definition,
-            },
-            None => DeploymentIntent::Explicit,
-        };
+        let intent = retry_generation.map_or(DeploymentIntent::Explicit, |generation| {
+            DeploymentIntent::Retry { generation }
+        });
         let execution = run_target(
             store,
             name,
@@ -161,7 +157,7 @@ pub(in crate::commands::cert) async fn after_issuance(
     generation: &str,
     execution: &aster_acme::solver::ExecutionContext,
     output: &crate::common::session::OutputSession,
-) -> (Vec<DeploymentBinding>, Vec<DeploymentEvent>) {
+) -> (Vec<DeploymentBinding>, Vec<DeploymentLogEvent>) {
     // Do not drop automatic_inner at the operation deadline: a started blocking
     // publication continues under its lease. The worker records the final publish
     // state, then checks the deadline before starting reload or another target.
@@ -174,7 +170,7 @@ pub(super) async fn automatic_inner(
     generation: &str,
     execution: &aster_acme::solver::ExecutionContext,
     output: &crate::common::session::OutputSession,
-) -> (Vec<DeploymentBinding>, Vec<DeploymentEvent>) {
+) -> (Vec<DeploymentBinding>, Vec<DeploymentLogEvent>) {
     let definitions = match store.deployments(name).await {
         Ok(definitions) => definitions,
         Err(error) => {
@@ -191,10 +187,7 @@ pub(super) async fn automatic_inner(
     let mut events = Vec::new();
     let mut definitions = definitions;
     for definition in &mut definitions {
-        if definition.generation.as_deref() == Some(generation)
-            || definition.pending_generation.as_deref() == Some(generation)
-            || definition.phase.reload_uncertain()
-        {
+        if definition.checkpoint.phase.reload_uncertain() {
             continue;
         }
         match store
@@ -219,8 +212,8 @@ pub(super) async fn automatic_inner(
             result.extend(definitions);
             break;
         }
-        let same_generation = definition.generation.as_deref() == Some(generation);
-        if same_generation && definition.phase == DeploymentPhase::Deployed {
+        let same_generation = definition.checkpoint.generation.as_deref() == Some(generation);
+        if same_generation && definition.checkpoint.phase == DeploymentPhase::Deployed {
             result.push(definition);
             continue;
         }

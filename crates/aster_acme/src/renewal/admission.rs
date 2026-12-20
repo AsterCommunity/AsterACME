@@ -386,6 +386,7 @@ impl IssueError {
             | Self::AccountStore(_)
             | Self::Identifier(_)
             | Self::State(_)
+            | Self::Deployment(_)
             | Self::Challenge(_)
             | Self::Crypto(_) => AttemptOutcome::Counted,
         }

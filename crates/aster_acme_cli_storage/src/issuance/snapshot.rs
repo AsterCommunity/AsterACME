@@ -4,7 +4,7 @@
 //! their own.
 use crate::issuance::{
     CertificateConfig, CliIssueStore, IssueError, IssueRecord, corrupt, data_dir, generation,
-    generation_of, publication, read_generations, removal, selection, session, shown,
+    generation_of, promotion, read_generations, removal, selection, shown,
 };
 use aster_acme::account::AccountRecord;
 use aster_acme::issuance::{CertificateName, Generation, Selection};
@@ -86,7 +86,11 @@ impl RenewalSnapshot {
             .map(|record| committed(slot, &config, record.clone()))
             .transpose()?;
         let view_matches = match &current {
-            Some(current) => publication::NATIVE.matches_after_recovery(slot, &current.record)?,
+            Some(current) => promotion::view_matches_after_reconcile(
+                slot,
+                &current.record,
+                &crate::issuance::publication::NATIVE,
+            )?,
             None => false,
         };
         let generations = records
@@ -122,6 +126,14 @@ impl RenewalSnapshot {
         let Some(current) = self.current()? else {
             return Ok(false);
         };
+        if current.record.unfinished() || !self.view_matches {
+            return Err(corrupt(
+                data_dir(&self.slot),
+                self.slot.join("cert.toml"),
+                StoreFile::Configuration,
+                "the in_use selection is inconsistent",
+            ));
+        }
         Ok(matches!(
             self.admission(current, RenewalTiming::Scheduled, None, now),
             Ok(RenewalAdmission::Start | RenewalAdmission::Resume(_))
@@ -275,7 +287,11 @@ pub(super) fn committed(
     mut record: IssueRecord,
 ) -> Result<Generation, IssueError> {
     if record.phase == IssuancePhase::Downloading {
-        session::verify_committed_download(config, &slot.join(record.generation_name()), &record)?;
+        promotion::verify_committed_download(
+            config,
+            &slot.join(record.generation_name()),
+            &record,
+        )?;
         record.phase = IssuancePhase::Completed;
     }
     Ok(Generation {

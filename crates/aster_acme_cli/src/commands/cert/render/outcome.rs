@@ -28,7 +28,7 @@ pub(in crate::commands::cert::render) enum ResultOutput<'a> {
         records: &'a [ChallengeMaterial],
         artifacts: ArtifactPaths,
         deployments: Vec<DeploymentStatusView<'a>>,
-        deployment_events: &'a [crate::commands::cert::report::DeploymentEvent],
+        deployment_events: &'a [crate::commands::cert::report::DeploymentLogEvent],
     },
     NotDue {
         operation: &'a IssueRecord,
@@ -83,7 +83,7 @@ pub(in crate::commands::cert) fn result(
 pub(in crate::commands::cert::render) fn issued_result(
     issued: &IssueOutcome,
     deployments: &[aster_acme_cli_storage::issuance::DeploymentBinding],
-    deployment_events: &[crate::commands::cert::report::DeploymentEvent],
+    deployment_events: &[crate::commands::cert::report::DeploymentLogEvent],
     format: Format,
     data_dir: &std::path::Path,
 ) -> CliResult<String> {
@@ -138,7 +138,10 @@ pub(in crate::commands::cert::render) fn result_output<'a>(
 }
 
 impl<'a> ResultOutput<'a> {
-    fn with_events(mut self, events: &'a [crate::commands::cert::report::DeploymentEvent]) -> Self {
+    fn with_events(
+        mut self,
+        events: &'a [crate::commands::cert::report::DeploymentLogEvent],
+    ) -> Self {
         if let Self::Completed {
             deployment_events,
             deployments,

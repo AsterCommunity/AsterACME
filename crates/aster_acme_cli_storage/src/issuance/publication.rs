@@ -11,51 +11,15 @@
 //! <https://github.com/AsterCommunity/AsterFs/issues/4>
 use crate::issuance::{IssueRecord, read_journal};
 use crate::issuance::{corrupt, file_error, io_error, read_private};
-use crate::issuance::{data_dir, entry_data_dir, shown};
+use crate::issuance::{data_dir, entry_data_dir, selection, shown, slot_name};
 use crate::state_file::{self, ViewKind};
 use aster_acme::issuance::IssueError;
 use aster_acme::storage::issuance::{CertStoreError, StoreFile};
+use aster_acme_core::workflow::IssuancePhase;
 use std::{
     fs,
     path::{Path, PathBuf},
 };
-
-/// Reconcile the visible view against the catalog that actually survived a write.
-pub(super) fn recover_selection(slot: &Path) -> Result<(), IssueError> {
-    let config = crate::issuance::selection(slot)?;
-    if slot.file_name() != Some(std::ffi::OsStr::new(config.cert.name.as_str())) {
-        return Err(corrupt(
-            data_dir(slot),
-            slot.join("cert.toml"),
-            StoreFile::Configuration,
-            "the saved name does not match its directory",
-        ));
-    }
-    let expected = match config.cert.in_use.as_ref() {
-        Some(id) => crate::issuance::query::read(
-            slot.parent().ok_or_else(|| {
-                io_error(
-                    data_dir(slot),
-                    slot,
-                    StoreFile::Catalog,
-                    "the catalog has no parent",
-                )
-            })?,
-            &aster_acme::storage::query::IssueQuery {
-                name: Some(config.cert.name),
-                operation_id: Some(id.clone()),
-                ..aster_acme::storage::query::IssueQuery::default()
-            },
-        )?
-        .into_iter()
-        .find(|generation| &generation.record.operation_id == id)
-        .map(|generation| generation.record.generation_name())
-        .ok_or_else(|| crate::issuance::generation::missing_in_use(slot, id))
-        .map(Some)?,
-        None => None,
-    };
-    NATIVE.recover(slot, expected.as_deref())
-}
 
 const FILES: [&str; 4] = ["fullchain.pem", "cert.pem", "ca.pem", "private-key.pem"];
 const MARKER: &str = ".generation";
@@ -73,23 +37,29 @@ impl Publication {
         let kind = self.kind;
         let data = data_dir(slot);
         let active = slot.join("in_use");
-        if let Some(target) = self.target(&active)? {
-            validate_generation(slot, &target, record)?;
+        self.remove_empty_copy(&active)?;
+        self.remove_empty_copy(&slot.join(PREVIOUS))?;
+        // Replacing the active view is only allowed when it is one this store
+        // wrote for a managed generation; a foreign view is left untouched.
+        let active_record = self.owned_for_removal(slot, &active)?;
+        // Copy publication moves the active view to `.in_use.previous` as the
+        // rollback copy. When that view is the catalog selection, it must be
+        // complete before it is retained: a partial copy still proves removal
+        // ownership but cannot restore the selected generation after a crash.
+        if kind == ViewKind::Copy
+            && let Some(record) = active_record
+            && catalog_selects(slot, &record.operation_id)?
+        {
+            self.owned(slot, &active)?;
         }
         let stage = slot.join(format!(".in_use-{}", record.operation_id));
         self.remove_empty_copy(&stage)?;
-        if kind == ViewKind::Copy {
-            recover_stage(data, &stage, &record.generation_name())?;
-        } else if let Some(target) = self.target(&stage)? {
-            if target != record.generation_name() {
-                return Err(corrupt(
-                    data,
-                    &stage,
-                    StoreFile::Marker,
-                    "the staging marker names another generation",
-                ));
+        match kind {
+            ViewKind::Copy => self.recover_stage(slot, &stage, &record.generation_name())?,
+            ViewKind::Link => {
+                self.validate_stage(slot, &stage, &record.generation_name())?;
+                self.remove(&stage)?;
             }
-            self.remove(&stage)?;
         }
         match kind {
             ViewKind::Link => {
@@ -154,8 +124,6 @@ impl Publication {
             ));
         }
         if self.target(active)?.is_some() {
-            // Reject unknown user content before moving or deleting a managed view.
-            validate_entries(active)?;
             fs::rename(active, &backup).map_err(|_| {
                 io_error(
                     data,
@@ -212,49 +180,302 @@ fn copy_artifacts(data: &Path, generation: &Path, stage: &Path) -> Result<(), Is
     Ok(())
 }
 
-fn recover_stage(data: &Path, stage: &Path, expected: &str) -> Result<(), IssueError> {
-    if !stage.exists() {
-        return Ok(());
+impl Publication {
+    /// Prove `path` is a view this store wrote for a generation of `slot`.
+    ///
+    /// A link names a generation whose journal belongs to this slot. A copy
+    /// additionally holds only managed entries and its bytes equal that
+    /// generation's artifacts. `None` means the entry is absent or an empty
+    /// copy directory. Foreign or inconsistent content is an error.
+    ///
+    /// # Errors
+    /// Rejects a view that is linked, unreadable, names no generation of this
+    /// slot, or whose copy differs from its generation.
+    pub(super) fn owned(
+        &self,
+        slot: &Path,
+        path: &Path,
+    ) -> Result<Option<IssueRecord>, IssueError> {
+        let Some(target) = self.view_target(path)? else {
+            return Ok(None);
+        };
+        let record = validate_generation(slot, &target, &slot_name(slot)?)?;
+        if self.kind == ViewKind::Copy {
+            validate_entries(path)?;
+            if !self.matches(slot, &record, path)? {
+                return Err(corrupt(
+                    data_dir(slot),
+                    path,
+                    StoreFile::View,
+                    "the view does not match its generation",
+                ));
+            }
+        }
+        Ok(Some(record))
     }
-    crate::state_file::ensure_directory(stage).map_err(file_error(data, stage, StoreFile::View))?;
-    validate_entries(stage)?;
-    // Direct stage writes may leave a partial marker. Only a prefix of this
-    // exact operation's generation is recoverable; unknown content stays intact.
-    let marker = read_private(&stage.join(MARKER), 256).map_err(file_error(
-        data,
-        &stage.join(MARKER),
-        StoreFile::Marker,
-    ))?;
-    if !expected.as_bytes().starts_with(&marker) {
-        return Err(corrupt(
+
+    /// Prove `path` is a view this store wrote and may remove, even when an
+    /// interrupted removal left part of a copy behind.
+    ///
+    /// A link names a generation whose journal belongs to this slot. A copy
+    /// holds only managed entries, and every artifact still present equals its
+    /// generation's artifact; missing artifacts are allowed because removal
+    /// deletes them one by one. `None` means the entry is absent or an empty
+    /// copy directory. Foreign or inconsistent content is an error.
+    pub(super) fn owned_for_removal(
+        &self,
+        slot: &Path,
+        path: &Path,
+    ) -> Result<Option<IssueRecord>, IssueError> {
+        let Some(target) = self.view_target(path)? else {
+            return Ok(None);
+        };
+        let record = validate_generation(slot, &target, &slot_name(slot)?)?;
+        if self.kind == ViewKind::Copy {
+            validate_entries(path)?;
+            let generation = slot.join(record.generation_name());
+            for name in FILES {
+                let copied = path.join(name);
+                match fs::symlink_metadata(&copied) {
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) => {
+                        return Err(io_error(
+                            data_dir(slot),
+                            &copied,
+                            StoreFile::View,
+                            "cannot inspect a copied file",
+                        ));
+                    }
+                }
+                let source = generation.join(name);
+                let expected = zeroize::Zeroizing::new(
+                    read_private(&source, 1024 * 1024).map_err(file_error(
+                        data_dir(slot),
+                        &source,
+                        StoreFile::Artifacts,
+                    ))?,
+                );
+                let actual = zeroize::Zeroizing::new(
+                    read_private(&copied, 1024 * 1024).map_err(file_error(
+                        data_dir(slot),
+                        &copied,
+                        StoreFile::View,
+                    ))?,
+                );
+                if *actual != *expected {
+                    return Err(corrupt(
+                        data_dir(slot),
+                        path,
+                        StoreFile::View,
+                        "the view does not match its generation",
+                    ));
+                }
+            }
+        }
+        Ok(Some(record))
+    }
+
+    /// Remove a view after proving it belongs to a generation of this slot.
+    fn remove_owned(&self, slot: &Path, path: &Path) -> Result<(), IssueError> {
+        if self.owned_for_removal(slot, path)?.is_some() {
+            self.remove(path)?;
+        }
+        Ok(())
+    }
+
+    /// Remove an unselected active view only when it is an interrupted promotion.
+    fn remove_interrupted(&self, slot: &Path, path: &Path) -> Result<(), IssueError> {
+        let Some(record) = self.owned_for_removal(slot, path)? else {
+            return Ok(());
+        };
+        if record.phase != IssuancePhase::Downloading {
+            return Err(corrupt(
+                data_dir(slot),
+                path,
+                StoreFile::View,
+                "the unselected view does not name an interrupted promotion",
+            ));
+        }
+        self.remove(path)
+    }
+
+    /// Read-only half of recovering a leftover staging view: `publish` can
+    /// replace it. Renewal previews run the same check before predicting that
+    /// a view can be rebuilt.
+    pub(super) fn validate_stage(
+        &self,
+        slot: &Path,
+        stage: &Path,
+        expected: &str,
+    ) -> Result<(), IssueError> {
+        let data = entry_data_dir(stage);
+        match fs::symlink_metadata(stage) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => {
+                return Err(io_error(
+                    data,
+                    stage,
+                    StoreFile::View,
+                    "cannot inspect the staging view",
+                ));
+            }
+        }
+        if self.kind == ViewKind::Link {
+            return match self.target(stage)? {
+                Some(target) if target != expected => Err(corrupt(
+                    data,
+                    stage,
+                    StoreFile::Marker,
+                    "the staging marker names another generation",
+                )),
+                _ => Ok(()),
+            };
+        }
+        crate::state_file::ensure_directory(stage).map_err(file_error(
             data,
-            stage.join(MARKER),
-            StoreFile::Marker,
-            "the staging marker names another generation",
-        ));
+            stage,
+            StoreFile::View,
+        ))?;
+        validate_stage_copy(data, slot, stage, expected)
     }
-    for name in FILES.into_iter().chain([MARKER]) {
-        match fs::remove_file(stage.join(name)) {
+
+    /// Remove a validated staging directory so this operation can prepare it again.
+    fn recover_stage(&self, slot: &Path, stage: &Path, expected: &str) -> Result<(), IssueError> {
+        self.validate_stage(slot, stage, expected)?;
+        let data = entry_data_dir(stage);
+        for name in FILES.into_iter().chain([MARKER]) {
+            match fs::remove_file(stage.join(name)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    return Err(io_error(
+                        data,
+                        stage.join(name),
+                        StoreFile::Marker,
+                        "cannot remove an incomplete staging file",
+                    ));
+                }
+            }
+        }
+        match fs::remove_dir(stage) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => {
                 return Err(io_error(
                     data,
-                    stage.join(name),
+                    stage,
                     StoreFile::Marker,
-                    "cannot remove an incomplete staging file",
+                    "cannot remove an incomplete staging directory",
                 ));
             }
         }
+        Ok(())
     }
-    fs::remove_dir(stage).map_err(|_| {
+}
+
+/// Validate a non-link staging copy that holds entries. The caller already
+/// ensured the directory exists; an empty directory is recoverable.
+fn validate_stage_copy(
+    data: &Path,
+    slot: &Path,
+    stage: &Path,
+    expected: &str,
+) -> Result<(), IssueError> {
+    // A crash after creating the staging directory leaves it empty; it holds
+    // nothing this store did not create, so it is recoverable like a missing one.
+    let mut entries = fs::read_dir(stage).map_err(|_| {
         io_error(
             data,
             stage,
-            StoreFile::Marker,
-            "cannot remove an incomplete staging directory",
+            StoreFile::View,
+            "cannot inspect an incomplete copy",
         )
-    })
+    })?;
+    if entries.next().is_none() {
+        return Ok(());
+    }
+    validate_entries(stage)?;
+    let marker_path = stage.join(MARKER);
+    let marker = read_private(&marker_path, 256).map_err(file_error(
+        data,
+        &marker_path,
+        StoreFile::Marker,
+    ))?;
+    if !expected.as_bytes().starts_with(&marker) {
+        return Err(corrupt(
+            data,
+            marker_path,
+            StoreFile::Marker,
+            "the staging marker names another generation",
+        ));
+    }
+    if marker != expected.as_bytes() {
+        // A partial marker can only come from an interrupted marker write,
+        // which happens before any artifact is copied. A partial marker
+        // beside artifacts proves nothing about them.
+        if FILES.iter().any(|name| stage.join(name).exists()) {
+            return Err(corrupt(
+                data,
+                marker_path,
+                StoreFile::Marker,
+                "the staging marker names another generation",
+            ));
+        }
+        return Ok(());
+    }
+    let generation = slot.join(expected);
+    for name in FILES {
+        validate_staged_artifact(data, &generation, stage, name)?;
+    }
+    Ok(())
+}
+
+/// A staged artifact, when present, must be a byte prefix of its source: a
+/// direct stage write interrupted mid-file leaves a prefix, and anything else
+/// is not proven to belong here.
+fn validate_staged_artifact(
+    data: &Path,
+    generation: &Path,
+    stage: &Path,
+    name: &str,
+) -> Result<(), IssueError> {
+    let staged = stage.join(name);
+    let actual = match fs::symlink_metadata(&staged) {
+        Ok(_) => {
+            zeroize::Zeroizing::new(read_private(&staged, 1024 * 1024).map_err(file_error(
+                data,
+                &staged,
+                StoreFile::View,
+            ))?)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => {
+            return Err(io_error(
+                data,
+                &staged,
+                StoreFile::View,
+                "cannot inspect a staged artifact",
+            ));
+        }
+    };
+    let source = generation.join(name);
+    let expected =
+        zeroize::Zeroizing::new(read_private(&source, 1024 * 1024).map_err(file_error(
+            data,
+            &source,
+            StoreFile::Artifacts,
+        ))?);
+    if !expected.starts_with(&actual) {
+        return Err(corrupt(
+            data,
+            staged,
+            StoreFile::View,
+            "the staging copy does not match its generation",
+        ));
+    }
+    Ok(())
 }
 
 // The unpublished directory is private and contains only deterministic names.
@@ -273,9 +494,28 @@ fn write_stage(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
-fn validate_generation(slot: &Path, target: &str, record: &IssueRecord) -> Result<(), IssueError> {
-    let previous = read_journal(&slot.join(target).join("operation.toml"))?;
-    if previous.name != record.name || previous.generation_name() != target {
+/// Whether `cert.toml` currently selects `operation_id` as `in_use`.
+fn catalog_selects(slot: &Path, operation_id: &str) -> Result<bool, IssueError> {
+    let config_path = slot.join("cert.toml");
+    match fs::symlink_metadata(&config_path) {
+        Ok(_) => Ok(selection(slot)?.cert.in_use.as_deref() == Some(operation_id)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(io_error(
+            data_dir(slot),
+            &config_path,
+            StoreFile::Configuration,
+            "cannot inspect the certificate configuration",
+        )),
+    }
+}
+
+pub(super) fn validate_generation(
+    slot: &Path,
+    target: &str,
+    name: &aster_acme::issuance::CertificateName,
+) -> Result<IssueRecord, IssueError> {
+    let record = read_journal(&slot.join(target).join("operation.toml"))?;
+    if record.name != *name || record.generation_name() != target {
         return Err(corrupt(
             data_dir(slot),
             slot.join(target),
@@ -283,77 +523,97 @@ fn validate_generation(slot: &Path, target: &str, record: &IssueRecord) -> Resul
             "the view does not match its generation",
         ));
     }
-    Ok(())
+    Ok(record)
 }
 
-/// Repair a copy swap according to the last durable catalog selection. Read-only
-/// inventory does not mutate it; the certificate lease serializes this recovery.
 impl Publication {
-    pub(super) fn recover(&self, slot: &Path, expected: Option<&str>) -> Result<(), IssueError> {
+    /// Restore the visible view to the catalog selection after an interrupted
+    /// promotion. Every removed or replaced view must first prove ownership
+    /// through [`Self::owned`]; refusal cases are classified before this runs.
+    pub(super) fn restore(&self, slot: &Path, expected: Option<&str>) -> Result<(), IssueError> {
+        let data = data_dir(slot);
+        let active = slot.join("in_use");
         if self.kind == ViewKind::Link {
-            let active = slot.join("in_use");
             let actual = self.target(&active)?;
             if actual.as_deref() != expected {
                 match expected {
-                    Some(target) => {
-                        let record = read_journal(&slot.join(target).join("operation.toml"))?;
-                        if record.generation_name() != target {
-                            return Err(corrupt(
-                                data_dir(slot),
-                                slot.join(target).join("operation.toml"),
-                                StoreFile::Configuration,
-                                "the selected generation does not match its journal",
-                            ));
-                        }
-                        self.publish(slot, &record)?;
-                    }
-                    None => self.remove(&active)?,
+                    Some(target) => self.republish_journal(slot, target)?,
+                    None => self.remove_interrupted(slot, &active)?,
                 }
             }
             return Ok(());
         }
+        self.remove_empty_copy(&active)?;
         self.remove_empty_copy(&slot.join(PREVIOUS))?;
-        let active = slot.join("in_use");
         let backup = slot.join(PREVIOUS);
         let current = self.target(&active)?;
         let previous = self.target(&backup)?;
-        match (current.as_deref(), previous.as_deref()) {
-            (Some(current), Some(_)) if expected == Some(current) => self.remove(&backup)?,
-            (current, Some(previous)) if expected == Some(previous) => {
+        match (expected, current.as_deref(), previous.as_deref()) {
+            (Some(selected), None, Some(previous)) if previous != selected => {
+                let record = read_journal(&slot.join(selected).join("operation.toml"))?;
+                let stage = slot.join(format!(".in_use-{}", record.operation_id));
+                if self
+                    .owned(slot, &stage)?
+                    .is_none_or(|staged| staged.generation_name() != selected)
+                {
+                    return Err(corrupt(
+                        data,
+                        &backup,
+                        StoreFile::View,
+                        "the previous view does not match the selection",
+                    ));
+                }
+                fs::rename(&stage, &active).map_err(|_| {
+                    io_error(
+                        data,
+                        &stage,
+                        StoreFile::View,
+                        "cannot finish the staged view repair",
+                    )
+                })?;
+                self.remove_owned(slot, &backup)?;
+            }
+            (Some(selected), Some(current), Some(_)) if current == selected => {
+                self.remove_owned(slot, &backup)?;
+            }
+            (Some(selected), current, Some(previous)) if previous == selected => {
                 if current.is_some() {
-                    self.remove(&active)?;
+                    self.remove_owned(slot, &active)?;
                 }
                 fs::rename(&backup, &active).map_err(|_| {
                     io_error(
-                        data_dir(slot),
+                        data,
                         &backup,
                         StoreFile::View,
                         "cannot recover the previous view",
                     )
                 })?;
             }
-            (None, Some(_)) => {
+            (Some(selected), current, None) if current != Some(selected) => {
+                self.republish_journal(slot, selected)?;
+            }
+            (_, None, Some(_)) => {
                 return Err(corrupt(
-                    data_dir(slot),
+                    data,
                     &backup,
                     StoreFile::View,
                     "the previous view does not match the selection",
                 ));
             }
-            (Some(_), Some(_)) => {
+            (_, Some(_), Some(_)) => {
                 return Err(corrupt(
-                    data_dir(slot),
+                    data,
                     &backup,
                     StoreFile::View,
                     "the view swap does not match the selection",
                 ));
             }
-            (Some(_), None) if expected.is_none() => self.remove(&active)?,
+            (None, Some(_), None) => self.remove_interrupted(slot, &active)?,
             _ => {}
         }
         state_file::sync_directory(slot).map_err(|_| {
             io_error(
-                data_dir(slot),
+                data,
                 slot,
                 StoreFile::View,
                 "cannot sync the recovered view",
@@ -361,32 +621,46 @@ impl Publication {
         })
     }
 
-    /// Whether the view shows `record` once [`Self::recover`] has run for it,
-    /// decided without writing. A crash between publishing a view and
-    /// committing the catalog leaves the view one generation ahead; recovery
-    /// republishes any other link, or restores the retained copy.
-    pub(super) fn matches_after_recovery(
+    fn republish_journal(&self, slot: &Path, expected: &str) -> Result<(), IssueError> {
+        let journal = slot.join(expected).join("operation.toml");
+        let record = read_journal(&journal)?;
+        if record.generation_name() != expected {
+            return Err(corrupt(
+                data_dir(slot),
+                journal,
+                StoreFile::Configuration,
+                "the selected generation does not match its journal",
+            ));
+        }
+        self.publish(slot, &record)
+    }
+
+    /// Remove a retained previous copy view and sync the certificate directory.
+    pub(super) fn remove_previous(&self, slot: &Path) -> Result<(), IssueError> {
+        if self.kind != ViewKind::Copy {
+            return Ok(());
+        }
+        let data = data_dir(slot);
+        let backup = slot.join(PREVIOUS);
+        self.remove_empty_copy(&backup)?;
+        self.remove_owned(slot, &backup)?;
+        state_file::sync_directory(slot).map_err(|_| {
+            io_error(
+                data,
+                slot,
+                StoreFile::View,
+                "cannot sync the recovered view",
+            )
+        })
+    }
+
+    pub(super) fn matches(
         &self,
         slot: &Path,
         record: &IssueRecord,
+        active: &Path,
     ) -> Result<bool, IssueError> {
-        let expected = record.generation_name();
-        let active = self.target(&slot.join("in_use"))?;
-        match self.kind {
-            ViewKind::Link => Ok(true),
-            ViewKind::Copy
-                if active.as_deref() != Some(expected.as_str())
-                    && self.target(&slot.join(PREVIOUS))?.as_deref() == Some(expected.as_str()) =>
-            {
-                Ok(true)
-            }
-            ViewKind::Copy => self.matches(slot, record),
-        }
-    }
-
-    pub(super) fn matches(&self, slot: &Path, record: &IssueRecord) -> Result<bool, IssueError> {
-        let active = slot.join("in_use");
-        if self.target(&active)?.as_deref() != Some(record.generation_name().as_str()) {
+        if self.view_target(active)?.as_deref() != Some(record.generation_name().as_str()) {
             return Ok(false);
         }
         if self.kind == ViewKind::Copy {
@@ -490,7 +764,7 @@ impl Publication {
     }
 }
 
-fn validate_entries(path: &Path) -> Result<(), IssueError> {
+pub(super) fn validate_entries(path: &Path) -> Result<(), IssueError> {
     for entry in fs::read_dir(path).map_err(|_| {
         io_error(
             entry_data_dir(path),
@@ -527,56 +801,86 @@ fn validate_entries(path: &Path) -> Result<(), IssueError> {
 }
 
 impl Publication {
-    // Only an empty, real reserved directory is safe without a generation marker.
-    // Nonempty unmarked paths remain an error and are never recursively deleted.
-    fn remove_empty_copy(&self, path: &Path) -> Result<(), IssueError> {
+    /// Observe a view target, treating an empty copy directory as absent.
+    /// The reconciler removes the empty directory before acting on it.
+    pub(super) fn view_target(&self, path: &Path) -> Result<Option<String>, IssueError> {
+        if self.kind == ViewKind::Copy && self.empty_copy(path)? {
+            return Ok(None);
+        }
+        self.target(path)
+    }
+
+    /// Remove empty active and previous copy directories before reconciliation.
+    pub(super) fn clean_empty_views(&self, slot: &Path) -> Result<(), IssueError> {
+        if self.kind == ViewKind::Copy {
+            self.remove_empty_copy(&slot.join("in_use"))?;
+            self.remove_empty_copy(&slot.join(PREVIOUS))?;
+        }
+        Ok(())
+    }
+
+    fn empty_copy(&self, path: &Path) -> Result<bool, IssueError> {
         if self.kind != ViewKind::Copy {
-            return Ok(());
+            return Ok(false);
         }
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
                 crate::state_file::ensure_directory(path).map_err(file_error(
                     entry_data_dir(path),
-                    &path,
+                    path,
                     StoreFile::View,
                 ))?;
-                if fs::read_dir(path)
-                    .map_err(|_| {
+                let mut entries = fs::read_dir(path).map_err(|_| {
+                    io_error(
+                        entry_data_dir(path),
+                        path,
+                        StoreFile::View,
+                        "cannot inspect an incomplete copy",
+                    )
+                })?;
+                match entries.next() {
+                    None => Ok(true),
+                    Some(entry) => entry.map(|_| false).map_err(|_| {
                         io_error(
                             entry_data_dir(path),
                             path,
                             StoreFile::View,
                             "cannot inspect an incomplete copy",
                         )
-                    })?
-                    .next()
-                    .is_none()
-                {
-                    fs::remove_dir(path).map_err(|_| {
-                        io_error(
-                            entry_data_dir(path),
-                            path,
-                            StoreFile::View,
-                            "cannot remove an empty incomplete copy",
-                        )
-                    })?;
+                    }),
                 }
             }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => {
-                return Err(io_error(
+            Ok(_) => Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err(io_error(
+                entry_data_dir(path),
+                path,
+                StoreFile::View,
+                "cannot inspect an incomplete copy",
+            )),
+        }
+    }
+
+    // Only an empty, real reserved directory is safe without a generation marker.
+    // Nonempty unmarked paths remain an error and are never recursively deleted.
+    fn remove_empty_copy(&self, path: &Path) -> Result<(), IssueError> {
+        if self.empty_copy(path)? {
+            fs::remove_dir(path).map_err(|_| {
+                io_error(
                     entry_data_dir(path),
                     path,
                     StoreFile::View,
-                    "cannot inspect an incomplete copy",
-                ));
-            }
+                    "cannot remove an empty incomplete copy",
+                )
+            })?;
         }
         Ok(())
     }
 
     pub(super) fn remove(&self, path: &Path) -> Result<(), IssueError> {
+        if self.kind == ViewKind::Copy {
+            self.remove_empty_copy(path)?;
+        }
         if self.target(path)?.is_none() {
             return Ok(());
         }

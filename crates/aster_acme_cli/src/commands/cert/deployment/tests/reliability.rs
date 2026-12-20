@@ -1,11 +1,13 @@
 //! Cross-generation barriers, deployment artifact validation and batch cancellation.
 
-use crate::commands::cert::deployment::publication::run_one;
+use crate::commands::cert::deployment::tests::run_one;
 use crate::commands::cert::deployment::tests::{Fixture, child_command, unbounded};
+use crate::commands::cert::deployment::tests::{apply, publishing};
 use aster_acme::deployment::DeploymentPhase;
 use aster_acme::storage::issuance::IssueStore;
 use aster_acme::storage::query::IssueQuery;
 use aster_acme_cli_storage::issuance::DeploymentPatch;
+use std::num::NonZeroU8;
 
 #[tokio::test]
 async fn wrong_certificate_is_rejected_and_private_pem_is_derived_from_the_verified_der() {
@@ -76,10 +78,34 @@ async fn uncertain_reload_survives_configuration_update_and_a_new_generation() {
             .open_deployment(&fixture.name, "barrier", None)
             .await
             .unwrap();
-        session
-            .save_state(phase, 2, Some("unconfirmed command".into()))
+        let generation = fixture.generation().await;
+        apply(&mut session, publishing(&generation)).await.unwrap();
+        apply(
+            &mut session,
+            aster_acme::deployment::DeploymentEvent::Published {
+                reload: aster_acme::deployment::ReloadPlan::Configured,
+            },
+        )
+        .await
+        .unwrap();
+        apply(
+            &mut session,
+            aster_acme::deployment::DeploymentEvent::ReloadStarted {
+                attempt: NonZeroU8::new(1).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+        if phase == DeploymentPhase::ReloadUncertain {
+            apply(
+                &mut session,
+                aster_acme::deployment::DeploymentEvent::ReloadUnobservable {
+                    error: "unconfirmed command".into(),
+                },
+            )
             .await
             .unwrap();
+        }
         let old = session.definition().clone();
         drop(session);
         let patched = fixture
@@ -94,8 +120,8 @@ async fn uncertain_reload_survives_configuration_update_and_a_new_generation() {
             )
             .await
             .unwrap();
-        assert_eq!(patched.phase, old.phase);
-        assert_eq!(patched.generation, old.generation);
+        assert_eq!(patched.checkpoint.phase, old.checkpoint.phase);
+        assert_eq!(patched.checkpoint.generation, old.checkpoint.generation);
         fixture.complete(true).await;
         let automatic = fixture.automatic(&fixture.store).await;
         assert_eq!(automatic[0], patched);
@@ -110,6 +136,6 @@ async fn uncertain_reload_survives_configuration_update_and_a_new_generation() {
         )
         .await
         .unwrap();
-        assert_eq!(explicit.binding.phase, DeploymentPhase::Deployed);
+        assert_eq!(explicit.binding.checkpoint.phase, DeploymentPhase::Deployed);
     }
 }

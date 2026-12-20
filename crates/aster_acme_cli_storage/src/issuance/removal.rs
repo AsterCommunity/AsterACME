@@ -17,7 +17,7 @@ use std::{
     sync::Arc,
 };
 
-mod history;
+pub(super) mod history;
 
 pub use history::{RetainedGeneration, RetainedReason};
 
@@ -653,9 +653,9 @@ fn has_pending_dns_cleanup(record: &IssueRecord) -> bool {
 }
 
 /// What a scope removes, with the old versions a history cleanup leaves.
-struct Selected {
-    records: Vec<IssueRecord>,
-    retained: Vec<RetainedGeneration>,
+pub(super) struct Selected {
+    pub(super) records: Vec<IssueRecord>,
+    pub(super) retained: Vec<RetainedGeneration>,
 }
 
 fn select_records(

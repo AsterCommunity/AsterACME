@@ -63,13 +63,14 @@ impl CliIssueStore {
                 reload_command: definition.reload_command,
                 timeout_seconds: definition.timeout_seconds,
                 max_retries: definition.max_retries,
-                generation: None,
-                pending_generation: None,
-                phase: DeploymentPhase::Configured,
-                attempts: 0,
-                retry_failures: 0,
-                retry_at: None,
-                last_error: None,
+                checkpoint: aster_acme::deployment::DeploymentCheckpoint {
+                    generation: None,
+                    pending_generation: None,
+                    phase: DeploymentPhase::Configured,
+                    attempts: 0,
+                    backoff: aster_acme_core::retry::Backoff::default(),
+                    last_error: None,
+                },
             };
             validate_binding(&binding)?;
             targets::check_conflicts(&root, &name, &binding)?;

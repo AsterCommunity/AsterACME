@@ -28,7 +28,6 @@ impl CliIssueStore {
         let task_slot = slot.clone();
         tokio::task::spawn_blocking(move || {
             let _lease = lease;
-            crate::issuance::session::recover_catalog_download(&slot)?;
             let renewal = RenewalSnapshot::read(&slot, &snapshot.name)?;
             let Some(current) = renewal.current()? else {
                 return Ok(None);

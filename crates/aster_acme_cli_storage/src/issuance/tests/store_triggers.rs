@@ -191,11 +191,13 @@ async fn an_unfinished_in_use_version_is_not_deployable() {
 }
 
 #[tokio::test]
-async fn retained_generations_are_bounded_per_certificate() {
+async fn retained_generations_accept_1024_and_reject_1025() {
     let fixture = fixture().await;
     let current = completed_generation(&fixture).await;
     let slot = fixture.store.slot(&current.name);
-    for index in 1..1024 {
+    // One current plus 1022 historical records leaves exactly one room below
+    // the 1024-generation limit; the next renewal reaches the limit.
+    for index in 1..1023 {
         let mut copy = current.clone();
         copy.operation_id = new_operation_id().unwrap();
         copy.created_at = current.created_at - time::Duration::seconds(index);
@@ -205,6 +207,22 @@ async fn retained_generations_are_bounded_per_certificate() {
         )
         .unwrap();
     }
+    let session = fixture
+        .store
+        .renew_now(&current.name, &fixture.account)
+        .await
+        .unwrap();
+    complete(&fixture, session.as_ref()).await;
+    drop(session);
+    assert_eq!(
+        fixture
+            .store
+            .query(IssueQuery::default())
+            .await
+            .unwrap()
+            .len(),
+        1024
+    );
     let error = store_error(
         fixture
             .store
@@ -230,11 +248,16 @@ async fn bindings_are_bounded_per_certificate() {
     let current = completed_generation(&fixture).await;
     let target = fixture.temp.path().join("deployment");
     fs::create_dir(&target).unwrap();
+    let target_for = |name: &str| {
+        let path = target.join(name);
+        fs::create_dir_all(&path).unwrap();
+        path
+    };
     let definition = |name: &str| DeploymentDefinition {
         permissions: DeploymentPermissions::default(),
         name: Some(name.into()),
         target: DeploymentTarget::Directory {
-            path: target.clone(),
+            path: target_for(name),
         },
         reload_command: vec![],
         timeout_seconds: 1,
@@ -247,12 +270,30 @@ async fn bindings_are_bounded_per_certificate() {
         .unwrap();
     let slot = fixture.store.slot(&current.name);
     let mut config = selection(&slot).unwrap();
-    for index in 1..32 {
+    for index in 1..31 {
         let mut copy = binding.clone();
         copy.id = format!("service-{index}");
+        copy.target = DeploymentTarget::Directory {
+            path: target_for(&copy.id),
+        };
         config.cert.deployments.push(copy);
     }
     write_selection(&slot, &config).unwrap();
+    let accepted = fixture
+        .store
+        .add_deployment(&current.name, definition("service-31"))
+        .await
+        .unwrap();
+    assert_eq!(accepted.id, "service-31");
+    assert_eq!(
+        fixture
+            .store
+            .deployments(&current.name)
+            .await
+            .unwrap()
+            .len(),
+        32
+    );
     let error = store_error(
         fixture
             .store
@@ -273,12 +314,21 @@ async fn bindings_are_bounded_per_certificate() {
 }
 
 #[tokio::test]
-async fn a_catalog_scan_is_bounded() {
+async fn a_catalog_scan_accepts_1024_and_rejects_1025() {
     let fixture = fixture().await;
     let catalog = fixture.temp.path().join("certs");
-    for index in 0..1025 {
+    for index in 0..1024 {
         fs::create_dir_all(catalog.join(format!("entry-{index}"))).unwrap();
     }
+    assert!(
+        fixture
+            .store
+            .query(IssueQuery::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    fs::create_dir_all(catalog.join("entry-1024")).unwrap();
     let error = store_error(fixture.store.query(IssueQuery::default()).await.err());
     assert!(
         matches!(

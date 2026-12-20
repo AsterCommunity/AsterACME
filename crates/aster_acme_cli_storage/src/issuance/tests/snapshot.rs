@@ -233,7 +233,11 @@ async fn the_preview_of_a_view_ahead_of_the_catalog_matches_renew() {
         atomic_write(&slot.join(child.generation_name()).join(file), &bytes).unwrap();
     }
     publication::NATIVE.publish(&slot, &child).unwrap();
-    assert!(!publication::NATIVE.matches(&slot, &current).unwrap());
+    assert!(
+        !publication::NATIVE
+            .matches(&slot, &current, &slot.join("in_use"))
+            .unwrap()
+    );
 
     let now = time::OffsetDateTime::now_utc();
     let request = renewal(&current.operation_id, false, None);
@@ -255,5 +259,113 @@ async fn the_preview_of_a_view_ahead_of_the_catalog_matches_renew() {
         session.generation().await.unwrap().record.operation_id,
         child.operation_id
     );
-    assert!(publication::NATIVE.matches(&slot, &current).unwrap());
+    assert!(
+        publication::NATIVE
+            .matches(&slot, &current, &slot.join("in_use"))
+            .unwrap()
+    );
+}
+
+// A certificate whose snapshot cannot decide due-ness fails only its own
+// candidate: the batch due query still offers it for renew to report the error
+// and continues with the healthy certificates.
+#[tokio::test]
+async fn an_inconsistent_view_fails_only_its_own_due_query_candidate() {
+    let fixture = fixture().await;
+    let broken = named(&fixture, "broken").await;
+    let healthy = named(&fixture, "healthy").await;
+    let slot = fixture.store.slot(&broken.name);
+    let active = slot.join("in_use");
+    publication::NATIVE.remove(&active).unwrap();
+    match crate::state_file::VIEW_KIND {
+        crate::state_file::ViewKind::Link => {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink("missing-generation", &active).unwrap();
+        }
+        crate::state_file::ViewKind::Copy => {
+            fs::create_dir(&active).unwrap();
+            crate::state_file::prepare_directory(&active).unwrap();
+            atomic_write(&active.join(".generation"), b"missing-generation").unwrap();
+        }
+    }
+    let later = [&broken, &healthy]
+        .iter()
+        .map(|record| record.renewal.as_ref().unwrap().renew_at)
+        .max()
+        .unwrap()
+        + time::Duration::seconds(1);
+    let mut selected = fixture
+        .store
+        .query(due_query(later))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|generation| generation.record.operation_id)
+        .collect::<Vec<_>>();
+    selected.sort();
+    let mut expected = vec![broken.operation_id.clone(), healthy.operation_id.clone()];
+    expected.sort();
+    assert_eq!(selected, expected);
+    assert!(matches!(
+        fixture
+            .store
+            .renew(
+                &broken.name,
+                &renewal(&broken.operation_id, true, None),
+                &fixture.account,
+            )
+            .await,
+        Err(IssueError::Store(CertStoreError::Corrupt {
+            file: StoreFile::Configuration,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        fixture
+            .store
+            .renew(
+                &healthy.name,
+                &renewal(&healthy.operation_id, true, None),
+                &fixture.account,
+            )
+            .await,
+        Ok(RenewalPreparation::Ready { .. })
+    ));
+}
+
+#[tokio::test]
+async fn due_reports_an_inconsistent_view_like_admission() {
+    let fixture = fixture().await;
+    let current = completed_generation(&fixture).await;
+    let slot = fixture.store.slot(&current.name);
+    let active = slot.join("in_use");
+    publication::NATIVE.remove(&active).unwrap();
+    match crate::state_file::VIEW_KIND {
+        crate::state_file::ViewKind::Link => {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink("missing-generation", &active).unwrap();
+        }
+        crate::state_file::ViewKind::Copy => {
+            fs::create_dir(&active).unwrap();
+            crate::state_file::prepare_directory(&active).unwrap();
+            atomic_write(&active.join(".generation"), b"missing-generation").unwrap();
+        }
+    }
+    let now = time::OffsetDateTime::now_utc();
+    let snapshot = fixture.store.renewal_snapshot(&current.name).await.unwrap();
+    let request = renewal(&current.operation_id, false, None);
+    let preview_error = snapshot
+        .preview(&request, &fixture.account, now)
+        .unwrap_err();
+    let due_error = snapshot.due(now).unwrap_err();
+    assert!(
+        matches!(
+            &due_error,
+            IssueError::Store(CertStoreError::Corrupt { path, detail, .. })
+                if path == std::path::Path::new("certs/example.com/cert.toml")
+                    && *detail == "the in_use selection is inconsistent"
+        ),
+        "{due_error:?}"
+    );
+    assert_eq!(due_error.to_string(), preview_error.to_string());
 }

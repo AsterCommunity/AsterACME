@@ -176,6 +176,10 @@ fn samples() -> Vec<(IssueError, AttemptOutcome)> {
             Counted,
         ),
         (
+            IssueError::Deployment(crate::deployment::DeploymentRefusal::Unexpected),
+            Counted,
+        ),
+        (
             IssueError::Challenge(crate::challenge::ChallengeError::InvalidToken),
             Counted,
         ),
@@ -219,6 +223,7 @@ fn listed(error: &IssueError) -> bool {
         | IssueError::AccountStore(_)
         | IssueError::Identifier(_)
         | IssueError::State(_)
+        | IssueError::Deployment(_)
         | IssueError::Challenge(_)
         | IssueError::Crypto(_) => true,
     }
@@ -233,7 +238,7 @@ fn only_cancellation_lease_contention_and_key_type_conflicts_are_not_counted() {
         .filter(|(error, _)| listed(error))
         .map(|(error, _)| std::mem::discriminant(error))
         .collect::<std::collections::HashSet<_>>();
-    assert_eq!(variants.len(), 32);
+    assert_eq!(variants.len(), 33);
     for (error, expected) in &samples {
         assert_eq!(error.attempt_outcome(), *expected, "{error}");
     }

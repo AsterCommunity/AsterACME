@@ -330,7 +330,7 @@ async fn file_password_failure_preserves_published_files_and_secret_reference() 
     fixture.complete(true).await;
     let bindings = fixture.automatic(&fixture.store).await;
     assert_eq!(bindings.len(), 1);
-    assert_eq!(bindings[0].phase, DeploymentPhase::Deployed);
+    assert_eq!(bindings[0].checkpoint.phase, DeploymentPhase::Deployed);
     assert_ne!(std::fs::read(&path).unwrap(), previous);
     let previous_certificate = std::fs::read(&certificate).unwrap();
     let old = std::fs::read(&path).unwrap();
@@ -343,12 +343,70 @@ async fn file_password_failure_preserves_published_files_and_secret_reference() 
     assert_eq!(std::fs::read(&path).unwrap(), old);
     assert_eq!(std::fs::read(&certificate).unwrap(), previous_certificate);
     assert_eq!(
-        fixture.status("file").await.phase,
+        fixture.status("file").await.checkpoint.phase,
         DeploymentPhase::Deployed
     );
-    assert!(fixture.status("file").await.retry_at.is_none());
+    assert!(
+        fixture
+            .status("file")
+            .await
+            .checkpoint
+            .backoff
+            .retry_at
+            .is_none()
+    );
     let config = std::fs::read_to_string(root.join("certs/web/cert.toml")).unwrap();
     assert!(!config.contains(secret));
+}
+
+/// A binding whose password file exists and whose publication failure is due.
+async fn due_control_binding(
+    fixture: &Fixture,
+    root: &std::path::Path,
+    generation: &str,
+    due: time::OffsetDateTime,
+) -> std::path::PathBuf {
+    let password_file = root.join("control-password");
+    std::fs::write(&password_file, "control-secret").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&password_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let control = root.join("control.p12");
+    let added = manage_binding(
+        fixture,
+        &[
+            "add",
+            "-n",
+            "control",
+            "--p12-path",
+            control.to_str().unwrap(),
+            "--p12-password-file",
+            password_file.to_str().unwrap(),
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(matches!(added.exit_status(), ExitStatus::Success));
+    let mut session = fixture
+        .store
+        .open_deployment(&fixture.name, "control", None)
+        .await
+        .unwrap();
+    crate::commands::cert::deployment::tests::apply(
+        &mut session,
+        crate::commands::cert::deployment::tests::publishing(generation),
+    )
+    .await
+    .unwrap();
+    crate::commands::cert::deployment::tests::apply(
+        &mut session,
+        crate::commands::cert::deployment::tests::publish_failed("test failure", due),
+    )
+    .await
+    .unwrap();
+    control
 }
 
 #[tokio::test]
@@ -372,9 +430,9 @@ async fn ephemeral_override_does_not_persist_values_or_schedule_automatic_retry(
     assert!(json(&report).contains("no password source"));
     assert!(!ephemeral.exists());
     let binding = fixture.status("ephemeral").await;
-    assert!(binding.retry_at.is_none());
-    assert!(binding.pending_generation.is_none());
-    assert_eq!(binding.phase, DeploymentPhase::Configured);
+    assert!(binding.checkpoint.backoff.retry_at.is_none());
+    assert!(binding.checkpoint.pending_generation.is_none());
+    assert_eq!(binding.checkpoint.phase, DeploymentPhase::Configured);
     let mut session = fixture
         .store
         .open_deployment(
@@ -385,17 +443,26 @@ async fn ephemeral_override_does_not_persist_values_or_schedule_automatic_retry(
         .await
         .unwrap();
     session.publish().await.unwrap();
-    // Even a failed explicit publication cannot cause automatic replay with a prompt-only binding.
-    session
-        .save_state(
-            DeploymentPhase::PublishFailed,
-            0,
-            Some("test failure".into()),
-        )
-        .await
-        .unwrap();
+    // Both failures are old enough that their retry deadline has passed. The
+    // control binding has a password file, so it must be retried; only the
+    // prompt-only binding is filtered out.
+    let generation = fixture.generation().await;
+    let due = time::OffsetDateTime::now_utc() - time::Duration::minutes(30);
+    crate::commands::cert::deployment::tests::apply(
+        &mut session,
+        crate::commands::cert::deployment::tests::publishing(&generation),
+    )
+    .await
+    .unwrap();
+    crate::commands::cert::deployment::tests::apply(
+        &mut session,
+        crate::commands::cert::deployment::tests::publish_failed("test failure", due),
+    )
+    .await
+    .unwrap();
     drop(session);
     check_pfx(&ephemeral);
+    let control = due_control_binding(&fixture, root, &generation, due).await;
     let reports = retry_due(
         &fixture.store,
         Duration::from_secs(1),
@@ -405,7 +472,17 @@ async fn ephemeral_override_does_not_persist_values_or_schedule_automatic_retry(
         Vec::new(),
     )
     .await;
-    assert!(reports.is_empty());
+    let retried = reports
+        .iter()
+        .flat_map(|report| report.entries.iter())
+        .map(|entry| entry.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(retried, ["control"]);
+    check_pfx(&control);
+    assert_eq!(
+        fixture.status("ephemeral").await.checkpoint.phase,
+        DeploymentPhase::PublishFailed
+    );
     let config = std::fs::read_to_string(root.join("certs/web/cert.toml")).unwrap();
     assert!(!config.contains("one-time-secret"));
     let updated = manage_binding(
@@ -527,9 +604,12 @@ async fn missing_password_keeps_renewed_generation_pending_until_source_is_resto
     let renewed = fixture.complete(true).await;
     fixture.automatic(&fixture.store).await;
     let waiting = fixture.status("queued").await;
-    assert_eq!(waiting.generation, original.generation);
     assert_eq!(
-        waiting.pending_generation.as_deref(),
+        waiting.checkpoint.generation,
+        original.checkpoint.generation
+    );
+    assert_eq!(
+        waiting.checkpoint.pending_generation.as_deref(),
         Some(renewed.generation_name().as_str())
     );
     assert_eq!(std::fs::read(&bundle).unwrap(), old_bytes);
@@ -552,11 +632,11 @@ async fn missing_password_keeps_renewed_generation_pending_until_source_is_resto
     assert!(!reports[0].has_failures());
     let deployed = fixture.status("queued").await;
     assert_eq!(
-        deployed.generation.as_deref(),
+        deployed.checkpoint.generation.as_deref(),
         Some(renewed.generation_name().as_str())
     );
-    assert!(deployed.pending_generation.is_none());
-    assert_eq!(deployed.phase, DeploymentPhase::Deployed);
+    assert!(deployed.checkpoint.pending_generation.is_none());
+    assert_eq!(deployed.checkpoint.phase, DeploymentPhase::Deployed);
     assert_ne!(std::fs::read(&bundle).unwrap(), old_bytes);
 }
 
@@ -860,7 +940,7 @@ async fn password_terminal_child() {
         assert!(!path.exists());
         if mode == "add" {
             assert_eq!(
-                fixture.status("interactive").await.phase,
+                fixture.status("interactive").await.checkpoint.phase,
                 DeploymentPhase::Configured
             );
         } else {

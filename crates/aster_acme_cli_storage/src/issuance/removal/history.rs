@@ -29,6 +29,8 @@ pub enum RetainedReason {
     RevocationUnconfirmed,
     /// A deployment last published it, or is waiting to.
     Deployment,
+    /// The retained previous copy view still holds it.
+    PreviousView,
     /// An unfinished request renews it, and nothing proves that request failed.
     UnfinishedRenewal,
     /// Its DNS provider records are not cleaned up, and its journal is the only
@@ -47,7 +49,7 @@ pub struct RetainedGeneration {
 
 /// Select the issued versions older than the newest `keep`. `in_use` is always
 /// one of the kept ones, whatever its age.
-pub(super) fn select(
+pub(in crate::issuance) fn select(
     slot: &Path,
     records: &[IssueRecord],
     config: &CertificateConfig,
@@ -72,7 +74,7 @@ pub(super) fn select(
     // does for renewals. Finishing it belongs to a resumed issuance, which also
     // deploys the new version and cleans up its validation records.
     let current = committed(slot, config, in_use.clone())?.record;
-    if current.unfinished() || !publication::NATIVE.matches(slot, &current)? {
+    if current.unfinished() || !publication::NATIVE.matches(slot, &current, &slot.join("in_use"))? {
         return Err(corrupt(
             data_dir(slot),
             slot.join("cert.toml"),
@@ -90,12 +92,19 @@ pub(super) fn select(
             .then(a.operation_id.cmp(&b.operation_id))
     });
     let now = time::OffsetDateTime::now_utc();
+    // A previous copy view is only settled when reconciliation completes; the
+    // generation it names must survive until then or the view cannot be verified.
+    let previous = if publication::NATIVE.kind == crate::state_file::ViewKind::Copy {
+        publication::NATIVE.view_target(&slot.join(".in_use.previous"))?
+    } else {
+        None
+    };
     let mut selected = Selected {
         records: Vec::new(),
         retained: Vec::new(),
     };
     for record in old.into_iter().skip(keep.get() - 1) {
-        match retained_reason(record, records, definition, now) {
+        match retained_reason(record, records, definition, previous.as_deref(), now) {
             Some(reason) => selected.retained.push(RetainedGeneration {
                 operation_id: record.operation_id.clone(),
                 reason,
@@ -110,17 +119,23 @@ fn retained_reason(
     record: &IssueRecord,
     records: &[IssueRecord],
     definition: &CertificateSelection,
+    previous: Option<&str>,
     now: time::OffsetDateTime,
 ) -> Option<RetainedReason> {
     let generation = record.generation_name();
     if record.revocation.state() == RevocationState::Pending {
         Some(RetainedReason::RevocationUnconfirmed)
     } else if definition.deployments.iter().any(|binding| {
-        [&binding.generation, &binding.pending_generation]
-            .into_iter()
-            .any(|used| used.as_deref() == Some(generation.as_str()))
+        [
+            &binding.checkpoint.generation,
+            &binding.checkpoint.pending_generation,
+        ]
+        .into_iter()
+        .any(|used| used.as_deref() == Some(generation.as_str()))
     }) {
         Some(RetainedReason::Deployment)
+    } else if previous == Some(generation.as_str()) {
+        Some(RetainedReason::PreviousView)
     } else if records.iter().any(|other| {
         // A request with terminal failure evidence needs no predecessor: it is
         // never resumed, and its promotion would be refused as `Stale` because
