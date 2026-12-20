@@ -73,10 +73,10 @@ pub(in crate::commands::cert::render) fn request_lines(
     if let Some(chain) = &record.selected_chain {
         let description = format!("{} (sha256:{})", chain.dn, chain.fingerprint_sha256);
         lines.push(field(
-            if !record.unfinished() {
-                "Published chain:"
-            } else {
+            if record.unfinished() {
                 "Selected chain:"
+            } else {
+                "Published chain:"
             },
             &output::safe(&description),
             color,

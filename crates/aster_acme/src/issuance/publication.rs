@@ -176,7 +176,8 @@ fn pending_publications(record: &IssueRecord) -> Result<Vec<ChallengePublication
     record
         .authorizations
         .iter()
-        .filter(|auth| auth.publication.cleanup_pending())
+        // Incomplete evidence stays pending; never ask a solver to act without material.
+        .filter(|auth| auth.publication.cleanup_pending() && auth.validation_requirement.is_some())
         .map(publication)
         .collect()
 }

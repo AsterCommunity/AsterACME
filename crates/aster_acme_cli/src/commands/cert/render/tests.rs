@@ -529,7 +529,6 @@ fn new_order_errors_have_local_status_without_inventing_a_ca_order() {
         (503, "creation unconfirmed"),
     ] {
         let mut record = detailed_record();
-        record.lifecycle = aster_acme::issuance::IssueLifecycle::Planned;
         record.order = None;
 
         record.authorizations.clear();
@@ -829,4 +828,53 @@ pub(crate) fn revocation_in(
             confirmed_at: at,
         },
     }
+}
+
+#[test]
+fn observation_precedence_and_missing_problem_use_the_recovery_labels() {
+    use aster_acme::issuance::{IssueLifecycle, RequestFailure};
+    use aster_acme_core::protocol::OrderStatus;
+    let mut record = detailed_record();
+    let now = record.created_at;
+    let order_url = record.lifecycle.order_url().unwrap().clone();
+    record.lifecycle = IssueLifecycle::Authorizing { order_url };
+    let mut order = record.order.take().unwrap();
+    assert_eq!(
+        request_status(&record, Selection::Historical, now),
+        "authorizing domains"
+    );
+    order.status = OrderStatus::Invalid;
+    order.expires = Some(now);
+    record.order = Some(order);
+    assert_eq!(
+        request_status(&record, Selection::Historical, now),
+        "order invalid"
+    );
+    assert_eq!(local_status_style(&record, now), Style::Red);
+    record.order.as_mut().unwrap().status = OrderStatus::Pending;
+    assert_eq!(
+        request_status(&record, Selection::Historical, now),
+        "expired locally"
+    );
+    record.authorizations=serde_json::from_value(serde_json::json!([{
+        "url":"https://ca.example/auth", "resource":{"identifier":{"type":"dns","value":"example.com"},"status":"invalid","challenges":[]},
+        "publication":{"state":"not_prepared"},"acknowledgement":"not_submitted"
+    }])).unwrap();
+    assert_eq!(
+        request_status(&record, Selection::Historical, now),
+        "authorization failed"
+    );
+    record.order = None;
+    record.authorizations.clear();
+    record.lifecycle = IssueLifecycle::CreationFailed {
+        failure: RequestFailure {
+            status: 400,
+            problem: None,
+            retry_at: None,
+        },
+    };
+    assert_eq!(
+        request_status(&record, Selection::Historical, now),
+        "creation unconfirmed"
+    );
 }

@@ -148,26 +148,22 @@ async fn external_dns_renewal_uses_the_shared_automatic_deployment_path() {
 
 #[tokio::test]
 async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_count() {
-    // Explicit failures take their maximum; poll Retry-After remains the
-    // fallback only when neither failure has a CA-provided deadline.
-    for (
-        cancelled,
-        creation_minutes,
-        finalize_minutes,
-        poll_minutes,
-        poll_is_ca,
-        expected_minutes,
-    ) in [
-        (false, None, None, None, false, None),
-        (true, None, None, None, false, None),
-        (false, None, Some(60), None, false, Some(60)),
-        (false, Some(90), None, None, false, Some(90)),
-        (false, None, Some(60), Some(90), false, Some(60)),
-        (false, Some(30), None, None, false, Some(30)),
-        (false, None, None, Some(45), true, Some(45)),
-        (false, None, None, Some(45), false, None),
-        (false, None, Some(60), Some(90), true, Some(60)),
-        (true, None, Some(60), None, false, None),
+    use aster_acme::issuance::{
+        IssueLifecycle as L,
+        PollWaitSource::{LocalInterval, RetryAfter},
+    };
+    // A CA poll deadline is a fallback only when no refusal carries its own deadline.
+    for (cancelled, creation, csr, poll, expected_minutes) in [
+        (false, None, None, None, None),
+        (true, None, None, None, None),
+        (false, None, Some(60), None, Some(60)),
+        (false, Some(90), None, None, Some(90)),
+        (false, None, Some(60), Some((90, LocalInterval)), Some(60)),
+        (false, Some(30), None, None, Some(30)),
+        (false, None, None, Some((45, RetryAfter)), Some(45)),
+        (false, None, None, Some((45, LocalInterval)), None),
+        (false, None, Some(60), Some((90, RetryAfter)), Some(60)),
+        (true, None, Some(60), None, None),
     ] {
         let temp = tempfile::tempdir().unwrap();
         let store = CliIssueStore::new(temp.path().into());
@@ -187,25 +183,20 @@ async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_cou
             ),
             retry_at: Some(deadline(minutes)),
         };
-        if let Some(minutes) = creation_minutes {
-            record.lifecycle = aster_acme::issuance::IssueLifecycle::CreationFailed {
-                failure: rejection(minutes),
-            };
-        } else if let Some(minutes) = finalize_minutes {
-            record.lifecycle = aster_acme::issuance::IssueLifecycle::CsrRejected {
+        record.lifecycle = match (creation, csr) {
+            (Some(m), None) => L::CreationFailed {
+                failure: rejection(m),
+            },
+            (None, Some(m)) => L::CsrRejected {
                 order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order")
                     .unwrap(),
-                failure: rejection(minutes),
-            };
-        }
-        record.next_poll_at = poll_minutes.map(deadline);
-        record.poll_wait_source = poll_minutes.map(|_| {
-            if poll_is_ca {
-                aster_acme::issuance::PollWaitSource::RetryAfter
-            } else {
-                aster_acme::issuance::PollWaitSource::LocalInterval
-            }
-        });
+                failure: rejection(m),
+            },
+            (None, None) => L::Planned,
+            (Some(_), Some(_)) => panic!("mutually exclusive failure states"),
+        };
+        record.next_poll_at = poll.map(|(minutes, _)| deadline(minutes));
+        record.poll_wait_source = poll.map(|(_, source)| source);
         attempt.save(&record).await.unwrap();
         let execution = ExecutionContext {
             cancellation: CancellationToken::new(),

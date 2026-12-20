@@ -293,10 +293,10 @@ fn same_generation_identity(saved: &IssueRecord, candidate: &IssueRecord) -> boo
 
 /// One generation per name: once completed it is the selected certificate.
 fn embedded_generation(record: IssueRecord) -> Generation {
-    let selection = if !record.unfinished() {
-        Selection::InUse
-    } else {
+    let selection = if record.unfinished() {
         Selection::Historical
+    } else {
+        Selection::InUse
     };
     Generation {
         record,

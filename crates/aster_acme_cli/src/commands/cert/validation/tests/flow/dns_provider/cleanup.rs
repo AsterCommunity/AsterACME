@@ -62,9 +62,6 @@ async fn deterministic_bad_csr_rejection_allows_dns_cleanup() {
     };
     let session = fixture.session.as_ref().unwrap();
     let mut saved = session.generation().await.unwrap().record;
-    saved.lifecycle = aster_acme::issuance::IssueLifecycle::FinalizeSubmitted {
-        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
-    };
     saved.order.as_mut().unwrap().status = aster_acme_core::protocol::OrderStatus::Ready;
     saved.lifecycle = aster_acme::issuance::IssueLifecycle::CsrRejected {
         order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),

@@ -1,4 +1,4 @@
-//! Byte-for-byte report and exit-status fixtures captured from revision 26ef130.
+//! Byte-for-byte report and exit-status fixtures, including the v2 issuance projection.
 
 use crate::commands::cert::render::tests::detailed_record;
 use crate::commands::cert::render::{self, inspection::DetailView};
@@ -19,7 +19,7 @@ use aster_acme_core::revocation::RevocationState;
     clippy::too_many_lines,
     reason = "One baseline matrix covers every certificate report in text, color and JSON"
 )]
-fn certificate_reports_match_pre_split_bytes_and_exit_statuses() {
+fn certificate_reports_match_saved_bytes_and_exit_statuses() {
     let record = detailed_record();
     let binding = DeploymentBinding {
         permissions: DeploymentPermissions::default(),

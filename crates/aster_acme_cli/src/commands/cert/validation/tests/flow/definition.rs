@@ -302,6 +302,7 @@ async fn similar_order_decision_does_not_allocate_a_key_or_contact_a_ca() {
 
 #[tokio::test]
 async fn matching_includes_every_unfinished_phase_but_unconfirmed_creation_never_reposts() {
+    use aster_acme::issuance::IssueLifecycle as L;
     let mut fixture = Fixture::new(ValidationMethod::ManualHttp).await;
     let mut record = fixture.saved().await;
     let request = IssueRequest {
@@ -315,7 +316,6 @@ async fn matching_includes_every_unfinished_phase_but_unconfirmed_creation_never
         solver_id: record.solver_id.clone(),
         solver_config: record.solver_config.clone(),
     };
-    use aster_acme::issuance::IssueLifecycle as L;
     let order_url = AcmeUrl::new("https://ca.example/order").unwrap();
     for phase in [
         L::Planned,
