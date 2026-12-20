@@ -951,3 +951,5 @@ async fn cancellation_while_fetching_nonce_leaves_prepared_rotation_retryable_wi
 }
 
 mod cancellation;
+
+mod identity;

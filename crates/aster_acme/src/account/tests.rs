@@ -755,3 +755,57 @@ fn stable_account_id_retains_the_existing_directory_key_hash_bytes() {
         "bIHJHv1zk8CzrEg6s-_hP1oLiy_wdMdUxd8CEf2komo"
     );
 }
+
+#[tokio::test]
+async fn locked_identity_refusals_are_specific_and_precede_inspection() {
+    let (server, service, store, key) = deactivation::fixture(local_options()).await;
+    let saved = store.record.lock().await.clone().unwrap();
+    let mut wrong_directory = saved.clone();
+    wrong_directory.directory_url = AcmeUrl::new("https://other.example/directory").unwrap();
+    let mut wrong_key = saved.clone();
+    wrong_key.key_thumbprint = "x".repeat(43);
+    let mut wrong_algorithm = saved;
+    wrong_algorithm.key_algorithm = KeyAlgorithm::Ed25519;
+    for (record, expected) in [
+        (wrong_directory, MismatchKind::Directory),
+        (wrong_key, MismatchKind::KeyThumbprint),
+        (wrong_algorithm, MismatchKind::KeyAlgorithm),
+    ] {
+        *store.record.lock().await = Some(record.clone());
+        let error = service.inspect(&key).await.unwrap_err();
+        assert!(
+            matches!(error, AccountError::IdentityMismatch(kind) if kind == expected),
+            "wrong identity refusal for {expected:?}: {error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "persisted account metadata does not match its directory or key"
+        );
+        assert_eq!(*store.record.lock().await, Some(record));
+    }
+    assert!(
+        !server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|request| request.method == "POST")
+    );
+}
+
+#[test]
+fn impossible_local_result_is_a_transition_error_not_a_ca_response() {
+    let record = AccountRecord::pending(
+        AcmeUrl::new("https://ca.example/directory").unwrap(),
+        KeyAlgorithm::EcdsaP256,
+        "key".into(),
+    );
+    assert!(matches!(
+        AcmeAccount::deactivated(&record),
+        Err(AccountError::Transition(AccountStateError::Unexpected))
+    ));
+    assert_eq!(
+        record.committed_rotation(KeyAlgorithm::Ed25519),
+        Err(AccountStateError::Unexpected)
+    );
+}

@@ -836,3 +836,5 @@ async fn protocol_save_cannot_recreate_a_removed_initialized_identity() {
     assert!(store.save(&record).await.is_err());
     assert!(!store.account_slot().exists());
 }
+
+mod lifecycle;

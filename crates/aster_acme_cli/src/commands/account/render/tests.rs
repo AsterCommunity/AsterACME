@@ -131,7 +131,7 @@ fn list_aligns_marker_name_and_columns_before_applying_highlight() {
 #[test]
 fn write_commands_summarize_success_while_show_retains_details() {
     use crate::commands::account::report::RemoteAction;
-    use aster_acme::account::AcmeAccount;
+    use aster_acme::account::{AcmeAccount, Recovery};
     use aster_acme_core::protocol::AccountStatus;
     let account = AcmeAccount {
         key_algorithm: aster_acme::crypto::key_algorithm::KeyAlgorithm::EcdsaP256,
@@ -143,19 +143,31 @@ fn write_commands_summarize_success_while_show_retains_details() {
         contacts: vec![],
         recovery: aster_acme::account::Recovery::NotRecovered,
     };
-    for (action, expected) in [
-        (RemoteAction::Register, "Registered"),
-        (RemoteAction::Recover, "Recovered"),
+    for (action, recovery, expected) in [
+        (RemoteAction::Register, Recovery::NotRecovered, "Registered"),
+        (
+            RemoteAction::Register,
+            Recovery::Recovered,
+            "Recovered existing",
+        ),
+        (RemoteAction::Recover, Recovery::Recovered, "Recovered"),
     ] {
         let report = AccountReport::Remote {
             name: "work".into(),
-            account: account.clone(),
+            account: AcmeAccount {
+                recovery,
+                ..account.clone()
+            },
             auto_accepted_terms: false,
             reused: false,
             action,
         };
         let text = render(&report, crate::common::session::Format::plain(false)).unwrap();
         assert!(text.contains(expected));
+        assert_eq!(
+            json_value(&report)["recovered"],
+            recovery == Recovery::Recovered
+        );
         assert_eq!(text.lines().count(), 1);
         assert!(!text.contains("https://"));
         assert_eq!(
@@ -207,18 +219,9 @@ fn write_commands_summarize_success_while_show_retains_details() {
         account,
         verified: true,
     };
-    assert_eq!(
-        render(&report, crate::common::session::Format::plain(false))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
-    assert!(
-        render(&report, crate::common::session::Format::plain(false))
-            .unwrap()
-            .contains("Deactivated account work.")
-    );
+    let text = render(&report, crate::common::session::Format::plain(false)).unwrap();
+    assert_eq!(text.lines().count(), 1);
+    assert!(text.contains("Deactivated account work."));
 }
 
 #[test]
@@ -525,4 +528,119 @@ fn terms_delegation_reports_local_consent_without_a_ca_sync() {
     assert!(text(&already_enabled).contains("already accepts"));
     let already_disabled = report(false, false, None, None, false);
     assert!(text(&already_disabled).contains("was already set"));
+}
+
+#[test]
+fn lifecycle_projections_keep_legacy_show_and_list_fields() {
+    use aster_acme::account::AccountRecord;
+    use aster_acme_core::account::{KeyRotation, KeyRotationPhase};
+    use serde_json::json;
+    let url = AcmeUrl::new("https://ca.example/acct/%41?exact=%2f").unwrap();
+    let mut cases = vec![
+        (
+            AccountLifecycle::RegistrationPending,
+            "registration_pending",
+            "not_requested",
+            json!(null),
+        ),
+        (
+            AccountLifecycle::Active { url: url.clone() },
+            "registered",
+            "not_requested",
+            json!(null),
+        ),
+        (
+            AccountLifecycle::Deactivating { url: url.clone() },
+            "registered",
+            "pending",
+            json!(null),
+        ),
+        (
+            AccountLifecycle::Deactivated { url: url.clone() },
+            "registered",
+            "confirmed",
+            json!(null),
+        ),
+    ];
+    for (phase, label) in [
+        (KeyRotationPhase::Prepared, "prepared"),
+        (KeyRotationPhase::Pending, "pending"),
+        (KeyRotationPhase::Confirmed, "confirmed"),
+    ] {
+        cases.push((
+            AccountLifecycle::Rotating {
+                url: url.clone(),
+                rotation: KeyRotation {
+                    new_thumbprint: "next".into(),
+                    phase,
+                },
+            },
+            "registered",
+            "not_requested",
+            json!({"new_thumbprint":"next","phase":label}),
+        ));
+    }
+    for (state, local, deactivation, rotation) in cases {
+        let directory = AcmeUrl::new("https://ca.example/directory").unwrap();
+        let mut record = AccountRecord::pending(
+            directory.clone(),
+            aster_acme::crypto::key_algorithm::KeyAlgorithm::EcdsaP256,
+            "thumb".into(),
+        );
+        record.lifecycle = state;
+        let show = json_value(&AccountReport::Local(LocalAccountReport {
+            verified: false,
+            name: "a".into(),
+            directory,
+            key_thumbprint: "thumb".into(),
+            record: Some(record.clone()),
+        }));
+        let list = json_value(&AccountReport::List {
+            accounts: vec![LocalAccount::from_record("a".into(), record)],
+            default: "a".into(),
+            verification: None,
+        });
+        assert_eq!(
+            show.get("account_url"),
+            Some(&json!((local == "registered").then_some(&url)))
+        );
+        for view in [&show, &list["accounts"][0]] {
+            assert_eq!(view["local_state"], local);
+            assert_eq!(view["deactivation"], deactivation);
+            assert_eq!(view.get("key_rotation"), Some(&rotation));
+            assert!(view.get("lifecycle").is_none());
+        }
+    }
+}
+
+#[test]
+fn account_view_spellings_match_pre_macro_toml_and_json() {
+    #[derive(serde::Serialize)]
+    struct View {
+        state: LocalState,
+        deactivation: Deactivation,
+    }
+    for (state, label) in [
+        (LocalState::RegistrationPending, "registration_pending"),
+        (LocalState::Registered, "registered"),
+    ] {
+        for (deactivation, intent) in [
+            (Deactivation::NotRequested, "not_requested"),
+            (Deactivation::Pending, "pending"),
+            (Deactivation::Confirmed, "confirmed"),
+        ] {
+            let view = View {
+                state,
+                deactivation,
+            };
+            assert_eq!(
+                toml::to_string(&view).unwrap(),
+                format!("state = \"{label}\"\ndeactivation = \"{intent}\"\n")
+            );
+            assert_eq!(
+                serde_json::to_string(&view).unwrap(),
+                format!(r#"{{"state":"{label}","deactivation":"{intent}"}}"#)
+            );
+        }
+    }
 }

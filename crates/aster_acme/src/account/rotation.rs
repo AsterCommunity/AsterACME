@@ -6,7 +6,7 @@ use crate::storage::account::{AccountRotation, AccountRotationStore};
 use crate::transport::TransportError;
 use aster_acme_core::account::{
     AccountAction, AccountEffect, AccountEvent, AccountMachine, AccountOperation,
-    AccountStateError, KeyRotationPhase, next,
+    AccountStateError, next,
 };
 use aster_acme_protocol::{account::AccountObject, url::AcmeUrl};
 use std::sync::Arc;
@@ -15,7 +15,7 @@ async fn staged_key(
     session: &dyn AccountRotation,
     record: &AccountRecord,
     algorithm: Option<KeyAlgorithm>,
-) -> Result<Arc<dyn JwsSigner>, AccountError> {
+) -> Result<(Arc<dyn JwsSigner>, String), AccountError> {
     let staged = session.stage(algorithm).await?;
     let thumbprint = staged.jwk()?.thumbprint()?;
     if thumbprint == record.key_thumbprint
@@ -27,7 +27,7 @@ async fn staged_key(
     {
         return Err(AccountError::IdentityMismatch(MismatchKind::StagedKey));
     }
-    Ok(staged)
+    Ok((staged, thumbprint))
 }
 
 // Confirmation must already be durable. Neither recovery path reacquires the lease.
@@ -55,14 +55,11 @@ impl AccountService {
         let record = session.record();
         if record != *expected
             || record.directory_url != *directory
-            || !record
-                .lifecycle
-                .rotation()
-                .is_some_and(|rotation| rotation.phase == KeyRotationPhase::Confirmed)
+            || record.action(AccountOperation::RotateKey) != Ok(AccountAction::FinalizeKeyChange)
         {
             return Err(AccountError::IdentityMismatch(MismatchKind::Snapshot));
         }
-        let staged = staged_key(session.as_ref(), &record, algorithm).await?;
+        let (staged, _) = staged_key(session.as_ref(), &record, algorithm).await?;
         finalize_confirmed_rotation(session.as_ref(), record, staged.algorithm()).await
     }
 
@@ -97,10 +94,10 @@ impl AccountService {
         if action == AccountAction::SendKeyChange && self.client.directory().key_change.is_none() {
             return Err(AccountError::KeyChangeUnavailable);
         }
-        let new = staged_key(session.as_ref(), &record, algorithm).await?;
+        let (new, new_thumbprint) = staged_key(session.as_ref(), &record, algorithm).await?;
         if action == AccountAction::SendKeyChange {
             let event = AccountEvent::KeyChangeStaged {
-                new_thumbprint: new.jwk()?.thumbprint()?,
+                new_thumbprint,
                 standing: record.last_status.as_ref().into(),
             };
             let (state, effect) = next(AccountMachine::Settled(record.lifecycle), event)?;

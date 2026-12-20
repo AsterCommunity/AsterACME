@@ -29,9 +29,11 @@ pub(super) fn account_v1(table: toml::Table) -> Result<AccountRecord, AccountSto
         key_rotation,
         deactivation.as_str(),
     ) {
-        ("registration_pending", _, _, _) => AccountLifecycle::RegistrationPending,
+        ("registration_pending", _, _, "not_requested" | "pending" | "confirmed") => {
+            AccountLifecycle::RegistrationPending
+        }
         // An outstanding proposal takes precedence even if the file also claims deactivation.
-        ("registered", Some(url), Some(rotation), _) => {
+        ("registered", Some(url), Some(rotation), "not_requested" | "pending" | "confirmed") => {
             AccountLifecycle::Rotating { url, rotation }
         }
         ("registered", Some(url), None, "pending") => AccountLifecycle::Deactivating { url },

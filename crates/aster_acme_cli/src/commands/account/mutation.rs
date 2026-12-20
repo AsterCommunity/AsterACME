@@ -637,7 +637,7 @@ pub(super) async fn rotate_key(
     let old_algorithm = checked.old_signer().algorithm();
     let new_label = match args.key_algorithm {
         Some(algorithm) => algorithm.as_str(),
-        None if checked.record().lifecycle.rotation().is_some() => "saved staged key",
+        None if expected.lifecycle.rotation().is_some() => "saved staged key",
         None => old_algorithm.as_str(),
     };
     drop(checked);
@@ -653,9 +653,9 @@ pub(super) async fn rotate_key(
         args.yes,
         &cli.output,
     )?;
-    if expected.lifecycle.rotation().is_some_and(|rotation| {
-        rotation.phase == aster_acme_core::account::KeyRotationPhase::Confirmed
-    }) {
+    if expected.action(aster_acme_core::account::AccountOperation::RotateKey)
+        == Ok(aster_acme_core::account::AccountAction::FinalizeKeyChange)
+    {
         let record = AccountService::finalize_confirmed_rotation(
             context.store.as_ref(),
             &context.directory,

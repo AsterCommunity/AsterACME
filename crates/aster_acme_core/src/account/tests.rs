@@ -5,6 +5,7 @@ use AccountStateError::{
     KeyRotationUncertain, NotActive, NotRegistered, ReconciliationRequired, Unexpected,
 };
 use KeyRotationPhase::{Confirmed, Pending, Prepared};
+use std::fmt::Write as _;
 
 type Machine = AccountMachine<&'static str>;
 
@@ -15,6 +16,24 @@ fn rotation(phase: KeyRotationPhase) -> AccountLifecycle<&'static str> {
             new_thumbprint: "staged".into(),
             phase,
         },
+    }
+}
+
+fn label(state: &Machine) -> &'static str {
+    match state {
+        Settled(RegistrationPending) => "Unregistered",
+        Settled(Active { .. }) => "Active",
+        Settled(Deactivating { .. }) => "Deactivating",
+        Settled(Deactivated { .. }) => "Deactivated",
+        Settled(Rotating { rotation, .. }) => rotation.phase.as_str(),
+        InFlight {
+            mutation: AccountMutation::Deactivation,
+            ..
+        } => "Sending deactivation",
+        InFlight {
+            mutation: AccountMutation::KeyChange,
+            ..
+        } => "Sending rollover",
     }
 }
 
@@ -39,6 +58,10 @@ fn states() -> [Machine; 9] {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the oracle has one row per event and one column per state"
+)]
 fn every_state_event_pair_has_an_exact_result() {
     use AccountEffect::{Commit, Nothing, Persist, Reconcile, Submit};
     use AccountEvent::{
@@ -62,12 +85,12 @@ fn every_state_event_pair_has_an_exact_result() {
     let inactive = Err(NotActive);
     let reconcile = Err(ReconciliationRequired);
     let busy = Err(KeyRotationUncertain);
-    let a = Ok((&active, Persist));
-    let d = Ok((&stopping, Persist));
-    let c = Ok((&stopped, Persist));
-    let p = Ok((&prepared, Persist));
-    let q = Ok((&pending, Persist));
-    let k = Ok((&confirmed, Persist));
+    let live = Ok((&active, Persist));
+    let stops = Ok((&stopping, Persist));
+    let off = Ok((&stopped, Persist));
+    let ready = Ok((&prepared, Persist));
+    let sent = Ok((&pending, Persist));
+    let saved = Ok((&confirmed, Persist));
     let commit = Ok((&confirmed, Commit));
     let registered = Settled(Active { url: "new" });
     let refreshed = Ok((&registered, Persist));
@@ -98,25 +121,25 @@ fn every_state_event_pair_has_an_exact_result() {
             Observed {
                 status: AccountStatus::Valid,
             },
-            [x, a, a, a, p, q, k, x, x],
+            [x, live, live, live, ready, sent, saved, x, x],
         ),
         (
             Observed {
                 status: AccountStatus::Deactivated,
             },
-            [x, c, c, c, p, q, k, x, x],
+            [x, off, off, off, ready, sent, saved, x, x],
         ),
         (
             Observed {
                 status: AccountStatus::Revoked,
             },
-            [x, a, d, c, p, q, k, x, x],
+            [x, live, stops, off, ready, sent, saved, x, x],
         ),
         (
             Observed {
                 status: AccountStatus::Unknown("future".into()),
             },
-            [x, a, d, c, p, q, k, x, x],
+            [x, live, stops, off, ready, sent, saved, x, x],
         ),
         (
             DeactivationRequested { standing: Usable },
@@ -150,7 +173,7 @@ fn every_state_event_pair_has_an_exact_result() {
             stage("staged", Usable),
             [
                 missing,
-                p,
+                ready,
                 reconcile,
                 inactive,
                 Ok((&prepared, Nothing)),
@@ -202,8 +225,8 @@ fn every_state_event_pair_has_an_exact_result() {
                 Ok((&prepared, Nothing)),
             ],
         ),
-        (IntentFailed, [x, x, x, x, x, x, x, a, p]),
-        (Rejected, [x, x, x, x, x, x, x, a, a]),
+        (IntentFailed, [x, x, x, x, x, x, x, live, ready]),
+        (Rejected, [x, x, x, x, x, x, x, live, live]),
         (
             Unknown,
             [
@@ -220,11 +243,17 @@ fn every_state_event_pair_has_an_exact_result() {
         ),
         (
             AccountEvent::Confirmed,
-            [x, x, x, x, x, commit, x, c, commit],
+            [x, x, x, x, x, commit, x, off, commit],
         ),
         (Committed, [x, x, x, x, x, x, Ok((&active, Nothing)), x, x]),
     ];
+    let mut rows = String::new();
+    for state in states() {
+        write!(rows, "| {} ", label(&state)).unwrap();
+    }
+    let mut doc = format!("| Event {rows}|\n{}|\n", "|---".repeat(10));
     for (event, expected) in table {
+        write!(doc, "| `{event:?}` ").unwrap();
         for (state, result) in states().into_iter().zip(expected) {
             let actual = next(state.clone(), event.clone());
             assert_eq!(
@@ -232,8 +261,19 @@ fn every_state_event_pair_has_an_exact_result() {
                 result.map(|(state, effect)| (state.clone(), effect)),
                 "{state:?} + {event:?}"
             );
+            match actual {
+                Ok((to, effect)) => write!(doc, "| `{} / {effect:?}` ", label(&to)),
+                Err(error) => write!(doc, "| `{error:?}` "),
+            }
+            .unwrap();
         }
+        doc.push_str("|\n");
     }
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/account/transitions.md");
+    if std::env::var_os("ASTER_ACME_UPDATE_ACCOUNT_TABLE").is_some() {
+        std::fs::write(path, &doc).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap(), doc);
     for state in [prepared, pending, confirmed] {
         assert_eq!(next(state, stage("other", Usable)), Err(Unexpected));
     }

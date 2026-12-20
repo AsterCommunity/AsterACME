@@ -223,7 +223,7 @@ async fn local_preferences_recheck_account_state_after_preflight() {
             .unwrap();
         assert!(matches!(
             error.downcast_ref::<AccountError>(),
-            Some(AccountError::DeactivationUncertain | AccountError::AccountNotActive)
+            Some(actual) if std::mem::discriminant(actual) == std::mem::discriminant(&state)
         ));
         assert_eq!(stored(&context, &signer).await, changed);
         let error = save_profile_preference(&context, signer.as_ref(), None, None, true, &cli)
@@ -232,7 +232,7 @@ async fn local_preferences_recheck_account_state_after_preflight() {
             .unwrap();
         assert!(matches!(
             error.downcast_ref::<AccountError>(),
-            Some(AccountError::DeactivationUncertain | AccountError::AccountNotActive)
+            Some(actual) if std::mem::discriminant(actual) == std::mem::discriminant(&state)
         ));
         assert_eq!(stored(&context, &signer).await, changed);
     }

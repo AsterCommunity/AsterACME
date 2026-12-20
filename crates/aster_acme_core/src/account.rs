@@ -312,21 +312,17 @@ pub enum AccountEffect {
 
 /// Advance a local account. Registration and its observation share one write.
 ///
-/// | From | Event | To | Effect |
-/// |---|---|---|---|
-/// | non-rotating | Registered | replace URL; pending becomes active | Persist |
-/// | registered | Observed | valid clears / deactivated confirms, except during rotation | Persist |
-/// | active / deactivated | DeactivationRequested | in flight / unchanged | Submit / Nothing |
-/// | active / same prepared | KeyChangeStaged | prepared | Persist / Nothing |
-/// | prepared / pending / confirmed | KeyChangeRequested | in flight / unchanged / unchanged | Submit / Reconcile / Commit |
-/// | in flight | Unsent / IntentFailed | previous | Nothing / Persist |
-/// | in flight | Rejected / Unknown | active / durable intent | Persist / Nothing |
-/// | deactivation in flight | Confirmed | deactivated | Persist |
-/// | key change in flight or pending | Confirmed | confirmed | Commit |
-/// | confirmed | Committed | active | Nothing |
+/// Cells give the destination and effect, or the refusal. `Prepared`, `Pending`
+/// and `Confirmed` are rotation phases. The staged thumbprint is `staged`.
+///
+#[doc = include_str!("account/transitions.md")]
 ///
 /// # Errors
 /// Returns the operation refusal or [`AccountStateError::Unexpected`] for illegal events.
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the complete transition match together"
+)]
 pub fn next<U: Clone>(
     state: AccountMachine<U>,
     event: AccountEvent<U>,
