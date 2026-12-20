@@ -31,6 +31,8 @@ description: 默认位置、目录布局、config.toml、备份与迁移。
 - 证书的每个世代目录保存自己的订单观察、固定密钥/CSR、产物与续期计划
 - 用户放进 certs/、accounts/ 的额外文件不会被托管删除触碰;不递归清理未证明归属的内容
 
+**账户文件升级不可降级。** 当前版本支持读取 v0.1.0-alpha.4 的 `account.toml`（版本 1）。离线 `account list` 和 `account show` 不改文件。下一次保存账户时写入版本 2，alpha.4 无法读取。升级前停掉 daemon，备份整个数据目录；不要只替换元数据或手改 `version`，尤其在停用或换钥结果未确认时。
+
 ## config.toml
 
 首次使用自动生成。AsterACME 用定点修改(`toml_edit`)写这个文件,**保留你的注释与排版**;未知版本或损坏文件拒绝自动重置。

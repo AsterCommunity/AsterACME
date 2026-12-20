@@ -6,6 +6,8 @@ The data root contains versioned TOML configuration, account metadata and keys, 
 
 Writes use bounded reads, explicit leases, intent checkpoints, atomic file replacement, and restart recovery. Unknown schema versions, corruption, unsafe paths, and missing required key material fail closed. Existing user files are preserved. Private keys and provider custom values are never included in reports or logs.
 
+Account metadata is written as `account.toml` version 2. Reading a v0.1.0-alpha.4 file is side-effect free; the next save writes version 2, which alpha.4 cannot read. Back up the entire data directory before upgrading.
+
 Provider profiles live at `providers/<name>.toml`. The store validates executable paths, zone suffixes, provider schema, custom-value limits, and concurrent updates. Interactive editing belongs to the CLI; this crate only persists the validated profile.
 
 Queries are typed snapshots. Eligibility is rechecked while holding the relevant lease before a write, so stale CLI reads cannot overwrite newer account, certificate, deployment, or retry state.

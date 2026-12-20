@@ -39,6 +39,8 @@ python3 scripts/check-precheck-features.py
 
 ## S1 部署与晋升回归
 
+`cargo test --locked -p aster_acme_core -p aster_acme -p aster_acme_cli_storage -p aster_acme_cli account` 覆盖账户转换、身份比对、CLI 投影和本地文件。`every_state_event_pair_has_an_exact_result` 逐格比较状态、效果和具体拒绝，再核对[转换表](../crates/aster_acme_core/src/account/transitions.md)。修改规则时先更新独立预期，再用 `ASTER_ACME_UPDATE_ACCOUNT_TABLE=1 cargo test --locked -p aster_acme_core every_state_event_pair_has_an_exact_result` 重新生成并审查差异。`account/tests/alpha4` 中的七份字面量由更换宏之前的 v1 写入器生成；`alpha4_rows_are_read_only_until_save_then_round_trip_in_v2` 检查离线读取不回写、首次保存升级、精确 URL 和再次打开。`python3 scripts/test-account-terminal.py` 单独验证真实终端的同意流程。
+
 `cargo test -p aster_acme --locked deployment` 覆盖部署状态与事件矩阵；`cargo test -p aster_acme_cli_storage --locked promotion` 覆盖晋升表、W1–W6 崩溃窗口、copy 视图切换、取消后的租约和只读预览。`alpha4_promotions` 用真正的 alpha.4 存储序列化器输出验证 `cert.toml` 字节不变，以及 catalog 提交两侧的 Downloading journal 和 previous 副本恢复。这里只兼容 alpha.4，不对 alpha.2/alpha.3 放宽完整性验证。
 
 `python3 scripts/generate-promotion-fixtures.py --target-dir <独立构建目录>` 在临时 git archive 中编译 alpha.4 的导出测试，重新生成这些夹具；不会修改发布 tag 或当前源码。夹具中的密钥都是本地测试临时生成的，未连接公网 CA。重新生成会改变随机密钥、时间戳与 loopback 端口，须审查对应差异。
