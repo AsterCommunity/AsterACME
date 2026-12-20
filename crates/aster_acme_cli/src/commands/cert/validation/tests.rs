@@ -634,7 +634,7 @@ fn only_saved_noninteractive_validation_methods_are_eligible_for_automatic_renew
     let mut record: aster_acme::issuance::IssueRecord = serde_json::from_value(serde_json::json!({
         "key_algorithm":"ecdsa-p256","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"example.com",
         "created_at":"2026-01-01T00:00:00Z","account_name":"default","account_id":"id","account_thumbprint":"key",
-        "directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],"phase":"completed","new_order_intent_saved":true,"authorizations":[],"finalize_submitted":"submitted"
+        "directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],"lifecycle":{"state":"completed","order_url":"https://ca.example/order"},"authorizations":[]
     })).unwrap();
     for method in [
         ValidationMethod::Webroot,
@@ -812,7 +812,7 @@ fn unusable_saved_validation_settings_name_the_setting() {
         let record: IssueRecord = serde_json::from_value(serde_json::json!({
             "key_algorithm":"ecdsa-p256","challenge":challenge,"solver_config":config,"solver_id":solver,"operation_id":"a".repeat(43),"name":"example.com",
             "created_at":"2026-01-01T00:00:00Z","account_name":"default","account_id":"id","account_thumbprint":"key",
-            "directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],"phase":"creating_order","new_order_intent_saved":false,"authorizations":[],"finalize_submitted":"not_submitted"
+            "directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],"lifecycle":{"state":"planned"},"authorizations":[]
         })).unwrap();
         let error = adapter(&record, false, false, progress()).err();
         assert!(

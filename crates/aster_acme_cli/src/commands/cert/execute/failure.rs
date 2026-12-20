@@ -32,11 +32,17 @@ pub(super) async fn report_issue_failure(
         Some(IssueError::CreationUncertain)
     ) {
         progress.output.progress(MessageKind::Warning, "Order creation was interrupted before its URL was saved. Inspect the retained request before explicitly starting an independent one; repeating resume cannot recover a missing URL.");
-    } else if saved.creation_failure.is_some() {
+    } else if matches!(
+        saved.lifecycle,
+        aster_acme::issuance::IssueLifecycle::CreationFailed { .. }
+    ) {
         progress.output.progress(MessageKind::Warning, "newOrder error response retained for inspection; no order status was observed. Inspect cert show and the CA problem before explicitly starting a new request; this response cannot be resumed as an order.");
     } else if saved.authorization_failure().is_some() {
         progress.output.progress(MessageKind::Warning, "Failed authorization retained for inspection. Correct validation and start a new cert issue; this authorization cannot be resumed.");
-    } else if saved.finalize_rejection.is_some() {
+    } else if matches!(
+        saved.lifecycle,
+        aster_acme::issuance::IssueLifecycle::CsrRejected { .. }
+    ) {
         // A renewal keeps its managed definition; only an explicit key change
         // tries another algorithm, whereas a first issuance starts a new request.
         let guidance = if saved.renewal_of.is_some() {
@@ -69,7 +75,11 @@ pub(in crate::commands::cert) fn report_renewal_retry(
     match (&retry.blocked_reason, retry.retry_at) {
         (Some(reason), _) => progress.output.progress(
             MessageKind::Warning,
-            &format!("Automatic renewal blocked for {}: {reason}", record.name),
+            &format!(
+                "Automatic renewal blocked for {}: {}",
+                record.name,
+                reason.description()
+            ),
         ),
         (None, Some(at)) => progress.output.progress(
             MessageKind::Info,

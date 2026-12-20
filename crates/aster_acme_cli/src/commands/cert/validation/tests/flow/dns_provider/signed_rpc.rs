@@ -581,10 +581,7 @@ async fn aliyun_persists_record_id_and_effective_ttl_through_issuance_and_cleanu
     else {
         panic!("issuance did not complete");
     };
-    let receipt = record.authorizations[0]
-        .publication_receipt
-        .as_ref()
-        .unwrap();
+    let receipt = record.authorizations[0].publication.receipt().unwrap();
     assert_eq!(receipt.record_id, "23");
     assert_eq!(receipt.effective_ttl_seconds, Some(300));
     assert_eq!(cloud.checkpoint()["state"]["data"]["phase"]["id"], "23");
@@ -759,8 +756,8 @@ async fn huawei_lost_create_reconciles_files_and_validates_then_cleans_exact_rrs
     };
     assert_eq!(
         record.authorizations[0]
-            .publication_receipt
-            .as_ref()
+            .publication
+            .receipt()
             .unwrap()
             .effective_ttl_seconds,
         Some(120)

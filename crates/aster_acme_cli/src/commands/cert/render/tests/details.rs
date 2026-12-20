@@ -40,9 +40,11 @@ fn renewal_details_show_saved_ari_and_effective_retry_without_rescheduling_histo
     let effective = crate::common::time::timestamp(Some(now + Duration::hours(2)));
     assert_eq!(text.matches(&effective).count(), 2);
     record.renewal_retry.as_mut().unwrap().blocked_reason =
-        Some("newOrder outcome unconfirmed".into());
+        Some(aster_acme::issuance::BlockedReason::NewOrderOutcomeUnknown);
     let blocked = renewal_lines(&record, selection, now, false).join("\n");
-    assert!(blocked.contains("blocked: newOrder outcome unconfirmed"));
+    assert!(blocked.contains(
+        "blocked: newOrder response does not establish whether the CA accepted the order"
+    ));
     assert!(!blocked.contains("CA Retry-After:"));
     let selection = Selection::Historical;
     let history = renewal_lines(&record, selection, now, false).join("\n");
@@ -92,7 +94,7 @@ fn authorization_details_escape_materials_and_keep_wildcard_and_status_observati
     ] {
         record.authorizations = vec![serde_json::from_value(serde_json::json!({
             "url":"https://ca.example/auth", "resource":{"identifier":{"type":"dns","value":"example.com"},"status":status,"wildcard":true,"challenges":[]},
-            "challenge_url":null,"validation_requirement":requirement,"cleanup_pending":false,"acknowledgement":"not_submitted"
+            "challenge_url":null,"validation_requirement":requirement,"publication":{"state":"not_prepared"},"acknowledgement":"not_submitted"
         })).unwrap()];
         let lines = authorization_lines(&record, false).join("\n");
         assert!(lines.contains(&format!("*.example.com | {status}")));
@@ -152,7 +154,9 @@ fn request_details_display_the_published_chain_and_preference() {
     let default = request_lines(&record, selection, record.created_at, false).join("\n");
     assert!(default.contains("Chain policy:") && default.contains("CA default"));
 
-    record.phase = aster_acme_core::workflow::IssuancePhase::Downloading;
+    record.lifecycle = aster_acme::issuance::IssueLifecycle::Downloading {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     let selection = Selection::Historical;
     let pending = request_lines(&record, selection, record.created_at, false).join("\n");
     assert!(pending.contains("Selected chain:"));

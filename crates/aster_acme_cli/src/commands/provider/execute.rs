@@ -249,7 +249,7 @@ async fn cleanup_profile(
                 && record
                     .authorizations
                     .iter()
-                    .any(|auth| auth.cleanup_pending)
+                    .any(|auth| auth.publication.cleanup_pending())
                 && record.publication_cleanup_eligible(time::OffsetDateTime::now_utc())
         })
     {
@@ -284,7 +284,7 @@ async fn cleanup_profile(
                 record
                     .authorizations
                     .iter()
-                    .all(|auth| !auth.cleanup_pending)
+                    .all(|auth| !auth.publication.cleanup_pending())
             }),
             error: result
                 .err()

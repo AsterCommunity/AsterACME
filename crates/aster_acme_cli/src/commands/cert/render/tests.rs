@@ -147,7 +147,7 @@ fn detailed_record() -> IssueRecord {
             "key_algorithm":"ecdsa-p256","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"example.com",
             "created_at":"2026-01-01T00:00:00.123456Z","account_name":"default","account_id":"id","account_thumbprint":"key",
             "directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],
-            "phase":"completed","new_order_intent_saved":true,"order_url":"https://ca.example/order","finalize_submitted":"submitted",
+            "lifecycle":{"state":"completed","order_url":"https://ca.example/order"},
             "order":{"status":"valid","expires":"2099-01-01T00:00:00Z","identifiers":[{"type":"dns","value":"example.com"}],"authorizations":[],"finalize":"https://ca.example/finalize"},
             "authorizations":[]
         })).unwrap();
@@ -352,20 +352,23 @@ fn rejected_csr_local_failure_keeps_ready_order_status_and_distinct_colors() {
             "key_algorithm":"ecdsa-p521","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"example.com",
             "created_at":"2026-01-01T00:00:00Z","account_name":"default","account_id":"id","account_thumbprint":"key",
             "directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],
-            "phase":"finalizing","new_order_intent_saved":true,"order_url":"https://ca.example/order","finalize_submitted":"submitted",
+            "lifecycle":{"state":"finalize_submitted","order_url":"https://ca.example/order"},
             "order":{"status":"ready","expires":"2099-01-01T00:00:00Z","identifiers":[{"type":"dns","value":"example.com"}],"authorizations":[],"finalize":"https://ca.example/finalize"},"authorizations":[]
         })).unwrap();
-    record.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
-        status: 400,
-        retry_at: None,
-        problem: Some(Problem {
-            kind: ProblemKind::BadCsr,
-            detail: Some("P-521 not allowed".into()),
-            instance: None,
-            subproblems: vec![],
-            extensions: serde_json::Map::new(),
-        }),
-    });
+    record.lifecycle = aster_acme::issuance::IssueLifecycle::CsrRejected {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+        failure: aster_acme::issuance::RequestFailure {
+            status: 400,
+            retry_at: None,
+            problem: Some(Problem {
+                kind: ProblemKind::BadCsr,
+                detail: Some("P-521 not allowed".into()),
+                instance: None,
+                subproblems: vec![],
+                extensions: serde_json::Map::new(),
+            }),
+        },
+    };
     let now = time::OffsetDateTime::now_utc();
     assert_eq!(
         request_status(&record, Selection::InUse, now),
@@ -403,7 +406,7 @@ fn rejected_csr_local_failure_keeps_ready_order_status_and_distinct_colors() {
 #[test]
 fn final_output_variants_cannot_mix_manual_actions_artifacts_or_not_due_results() {
     let record:IssueRecord=serde_json::from_value(serde_json::json!({
-            "key_algorithm":"ecdsa-p256","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"web","created_at":"2026-01-01T00:00:00Z","account_name":"default","account_id":"id","account_thumbprint":"key","directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],"phase":"authorizing","new_order_intent_saved":true,"authorizations":[],"finalize_submitted":"not_submitted"
+            "key_algorithm":"ecdsa-p256","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"web","created_at":"2026-01-01T00:00:00Z","account_name":"default","account_id":"id","account_thumbprint":"key","directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],"lifecycle":{"state":"authorizing","order_url":"https://ca.example/order"},"authorizations":[]
         })).unwrap();
     let pending = IssueOutcome::ActionRequired {
         record: Box::new(record.clone()),
@@ -434,7 +437,9 @@ fn final_output_variants_cannot_mix_manual_actions_artifacts_or_not_due_results(
     );
     for renewal in [false, true] {
         let mut complete = record.clone();
-        complete.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+        complete.lifecycle = aster_acme::issuance::IssueLifecycle::Completed {
+            order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+        };
         if renewal {
             complete.renewal_of = Some(aster_acme::issuance::RenewalPredecessor {
                 retained_validation: Vec::new(),
@@ -487,7 +492,9 @@ fn final_output_variants_cannot_mix_manual_actions_artifacts_or_not_due_results(
 #[test]
 fn authorizing_status_and_order_status_keep_their_own_aligned_columns_with_or_without_color() {
     let mut record = detailed_record();
-    record.phase = aster_acme_core::workflow::IssuancePhase::Authorizing;
+    record.lifecycle = aster_acme::issuance::IssueLifecycle::Authorizing {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     record.order.as_mut().unwrap().status = aster_acme_core::protocol::OrderStatus::Pending;
     for color in [false, true] {
         let rendered = list(
@@ -522,13 +529,13 @@ fn new_order_errors_have_local_status_without_inventing_a_ca_order() {
         (503, "creation unconfirmed"),
     ] {
         let mut record = detailed_record();
-        record.phase = aster_acme_core::workflow::IssuancePhase::CreatingOrder;
+        record.lifecycle = aster_acme::issuance::IssueLifecycle::Planned;
         record.order = None;
-        record.order_url = None;
+
         record.authorizations.clear();
-        record.creation_failure = Some(aster_acme::issuance::RequestFailure {
+        record.lifecycle=aster_acme::issuance::IssueLifecycle::CreationFailed{failure:aster_acme::issuance::RequestFailure {
                 status, retry_at: None, problem: Some(serde_json::from_value(serde_json::json!({"type":"urn:ietf:params:acme:error:rejectedIdentifier","detail":"forbidden by policy"})).unwrap()),
-            });
+            }};
         assert_eq!(
             request_status(&record, Selection::InUse, time::OffsetDateTime::now_utc()),
             label
@@ -536,15 +543,19 @@ fn new_order_errors_have_local_status_without_inventing_a_ca_order() {
         for (kind, expected) in [
             (
                 aster_acme_protocol::problem::ProblemKind::RateLimited,
-                "creation deferred",
+                "creation rejected",
             ),
             (
                 aster_acme_protocol::problem::ProblemKind::ServerInternal,
-                "creation unconfirmed",
+                "creation rejected",
             ),
         ] {
             let mut atypical = record.clone();
-            let failure = atypical.creation_failure.as_mut().unwrap();
+            let aster_acme::issuance::IssueLifecycle::CreationFailed { failure } =
+                &mut atypical.lifecycle
+            else {
+                panic!("missing creation evidence")
+            };
             failure.status = 400;
             failure.problem.as_mut().unwrap().kind = kind;
             assert_eq!(
@@ -574,9 +585,9 @@ fn new_order_errors_have_local_status_without_inventing_a_ca_order() {
         )
         .unwrap();
         assert!(json[0]["order"].is_null());
-        assert_eq!(json[0]["creation_failure"]["status"], status);
+        assert_eq!(json[0]["lifecycle"]["failure"]["status"], status);
         assert_eq!(
-            json[0]["creation_failure"]["problem"]["detail"],
+            json[0]["lifecycle"]["failure"]["problem"]["detail"],
             "forbidden by policy"
         );
     }

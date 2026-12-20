@@ -30,7 +30,7 @@ async fn dns_persist_initial_setup_restart_and_unattended_renewal_keep_exact_txt
         record
             .authorizations
             .iter()
-            .all(|auth| !auth.cleanup_pending)
+            .all(|auth| !auth.publication.cleanup_pending())
     );
     assert_eq!(fixture.count("/persist-challenge").await, 0);
     assert_eq!(fixture.count("/account/1").await, 1);
@@ -355,7 +355,10 @@ async fn dns_persist_missing_or_invalid_hash_prefix_fails_before_creating_remote
         assert!(fixture.run(true).await.is_err());
         assert_eq!(fixture.count("/orders/create").await, 0);
         assert_eq!(fixture.count("/account/1").await, 0);
-        assert!(!fixture.saved().await.new_order_intent_saved);
+        assert!(matches!(
+            fixture.saved().await.lifecycle,
+            aster_acme::issuance::IssueLifecycle::Planned
+        ));
     }
 }
 

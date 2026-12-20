@@ -194,15 +194,10 @@ fn certificate_profile_names_are_bounded_and_become_resume_identity() {
             selected_chain: None,
             chain_fallback: None,
             identifiers: request.identifiers.clone(),
-            phase: aster_acme_core::workflow::IssuancePhase::Authorizing,
-            new_order_intent_saved: true,
-            creation_failure: None,
+            lifecycle: IssueLifecycle::OrderIntentSaved,
             submitted_replaces: None,
-            order_url: None,
             order: None,
             authorizations: Vec::new(),
-            finalize_submitted: aster_acme_core::workflow::SubmissionState::NotSubmitted,
-            finalize_rejection: None,
             next_poll_at: None,
             poll_wait_source: None,
             revocation: crate::revocation::RevocationRecord::default(),
@@ -269,10 +264,7 @@ fn initial_record_and_identities_follow_the_request_and_account() {
     account.account_url =
         Some(aster_acme_protocol::url::AcmeUrl::new("https://ca.example/a/1").unwrap());
     let record = IssueRecord::initial(request, &account, "op".into(), None, now).unwrap();
-    assert_eq!(
-        record.phase,
-        aster_acme_core::workflow::IssuancePhase::CreatingOrder
-    );
+    assert!(matches!(record.lifecycle, IssueLifecycle::Planned));
     assert_eq!(record.directory, directory);
     assert_eq!(record.account_id, account.account_id);
     assert_eq!(record.created_at, now);
@@ -292,8 +284,10 @@ fn initial_record_and_identities_follow_the_request_and_account() {
     assert_ne!(other.generation_identity(), record.generation_identity());
     // Mutable progress never changes either identity.
     let mut other = record.clone();
-    other.phase = aster_acme_core::workflow::IssuancePhase::Authorizing;
-    other.new_order_intent_saved = true;
+    other.lifecycle = crate::issuance::IssueLifecycle::Authorizing {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
+
     assert_eq!(other.generation_identity(), record.generation_identity());
 }
 

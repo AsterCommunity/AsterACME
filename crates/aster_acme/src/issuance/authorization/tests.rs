@@ -18,10 +18,10 @@ fn record(method: ChallengeKind, expires: time::OffsetDateTime) -> IssueRecord {
         "key_algorithm":"ecdsa-p256","challenge":method,"solver_config":{},"solver_id":"test","operation_id":"a".repeat(43),"name":"web",
         "created_at":"2026-11-14T00:00:00Z","account_name":"default","account_id":"stable","account_thumbprint":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         "directory":"https://ca.example/directory","account_url":"https://ca.example/acct/123","identifiers":["example.com"],
-        "phase":"authorizing","new_order_intent_saved":true,"finalize_submitted":"not_submitted",
+        "lifecycle":{"state":"authorizing","order_url":"https://ca.example/order"},
         "authorizations":[{"url":"https://ca.example/auth","resource":{"identifier":{"type":"dns","value":"example.com"},
             "status":"pending","expires":expires.format(&time::format_description::well_known::Rfc3339).unwrap(),"challenges":[challenge]},
-            "challenge_url":null,"validation_requirement":null,"cleanup_pending":false,"acknowledgement":"not_submitted"}]
+            "challenge_url":null,"validation_requirement":null,"publication":{"state":"not_prepared"},"acknowledgement":"not_submitted"}]
     })).unwrap()
 }
 
@@ -45,7 +45,7 @@ fn authorization_expiry_is_deterministic_at_the_exact_instant_for_every_method()
             } else {
                 assert_eq!(result.unwrap()[0].kind(), method);
                 assert_eq!(
-                    record.authorizations[0].cleanup_pending,
+                    record.authorizations[0].publication.cleanup_pending(),
                     method.publication_lifetime()
                         == aster_acme_core::publication::PublicationLifetime::Temporary
                 );

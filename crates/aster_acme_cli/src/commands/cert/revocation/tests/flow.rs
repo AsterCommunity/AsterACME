@@ -29,7 +29,6 @@ use aster_acme::{
 use aster_acme_cli_storage::{account::CliAccountStore, issuance::CliIssueStore};
 use aster_acme_core::{
     account::AccountRecordState, protocol::AccountStatus, revocation::RevocationState,
-    workflow::IssuancePhase,
 };
 use aster_acme_protocol::{jws::FlattenedJws, url::AcmeUrl};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -89,7 +88,9 @@ impl Fixture {
         let generation = temp.path().join("certs/web").join(record.generation_name());
         let key = std::fs::read(generation.join("private-key.pk8")).unwrap();
         let leaf = certificate(&key, false);
-        record.phase = IssuancePhase::Completed;
+        record.lifecycle = aster_acme::issuance::IssueLifecycle::Promoting {
+            order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+        };
         let record = session.complete(&record, leaf.as_bytes()).await.unwrap();
         drop(session);
         Mock::given(method("GET")).and(path("/directory")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({

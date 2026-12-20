@@ -315,8 +315,8 @@ fn confirmed_snapshot_retains_wildcard_when_only_base_authorization_needs_refres
         "operation_id":"a".repeat(43), "name":"web", "created_at":"2026-11-14T00:00:00Z",
         "account_name":"default", "account_id":"stable", "account_thumbprint":THUMBPRINT,
         "directory":"https://ca.example/directory", "account_url":"https://ca.example/acct/123",
-        "identifiers":["example.com", "*.example.com"], "phase":"completed", "new_order_intent_saved":true,
-        "authorizations":[], "finalize_submitted":"submitted"
+        "identifiers":["example.com", "*.example.com"], "lifecycle":{"state":"completed","order_url":"https://ca.example/order"},
+        "authorizations":[]
     })).unwrap();
     operation.renewal_of = Some(RenewalPredecessor {
         operation_id: "previous".into(),
@@ -334,7 +334,7 @@ fn confirmed_snapshot_retains_wildcard_when_only_base_authorization_needs_refres
         "url":"https://ca.example/authz", "resource":{"identifier":{"type":"dns", "value":"example.com"},
         "status":"valid", "expires":"2099-01-01T00:00:00Z", "challenges":[]},
         "challenge_url":"https://ca.example/challenge", "validation_requirement":{"method":"dns-persist-01", "name":changed.name, "value":changed.value},
-        "cleanup_pending":false, "acknowledgement":"submitted"
+        "publication":{"state":"not_prepared"}, "acknowledgement":"submitted"
     })).unwrap()];
     assert_eq!(
         operation.retained_validation_requirements(),

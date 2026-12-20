@@ -20,7 +20,7 @@ use aster_acme::{
     },
     transport::TransportOptions,
 };
-use aster_acme_core::workflow::IssuancePhase;
+
 use aster_acme_protocol::url::AcmeUrl;
 use rcgen::{CertificateParams, Issuer, KeyPair};
 use std::{
@@ -134,21 +134,17 @@ async fn checkpoints_and_csr_survive_reopening_without_changing_the_definition()
     ));
     let csr = session.csr().await.unwrap();
     let mut record = session.generation().await.unwrap().record;
-    record.new_order_intent_saved = true;
+    record.lifecycle = aster_acme::issuance::IssueLifecycle::OrderIntentSaved;
     session.save(&record).await.unwrap();
     let reopened = store
         .open(&record.name, &record.operation_id)
         .await
         .unwrap();
     assert_eq!(csr, reopened.csr().await.unwrap());
-    assert!(
-        reopened
-            .generation()
-            .await
-            .unwrap()
-            .record
-            .new_order_intent_saved
-    );
+    assert!(matches!(
+        reopened.generation().await.unwrap().record.lifecycle,
+        aster_acme::issuance::IssueLifecycle::OrderIntentSaved
+    ));
     let mut changed = record.clone();
     changed.identifiers = vec![Identifier::new("other.example").unwrap()];
     assert!(reopened.save(&changed).await.is_err());
@@ -166,7 +162,10 @@ async fn checkpoints_and_csr_survive_reopening_without_changing_the_definition()
         .await
         .unwrap();
     assert_eq!(saved.len(), 1);
-    assert!(saved[0].record.new_order_intent_saved);
+    assert!(matches!(
+        saved[0].record.lifecycle,
+        aster_acme::issuance::IssueLifecycle::OrderIntentSaved
+    ));
 }
 
 #[tokio::test]
@@ -177,7 +176,9 @@ async fn promotion_validates_material_and_leaves_checkpoint_on_write_failure() {
     let request = request();
     let session = store.create(&request, &account().await).await.unwrap();
     let mut record = session.generation().await.unwrap().record;
-    record.phase = IssuancePhase::Downloading;
+    record.lifecycle = aster_acme::issuance::IssueLifecycle::Downloading {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     session.save(&record).await.unwrap();
     let (pem, wrong_san) = {
         let generations = store.generations.lock().unwrap();
@@ -186,7 +187,9 @@ async fn promotion_validates_material_and_leaves_checkpoint_on_write_failure() {
             chain(&generations[0].key, "other.example"),
         )
     };
-    record.phase = IssuancePhase::Completed;
+    record.lifecycle = aster_acme::issuance::IssueLifecycle::Promoting {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     let wrong_key = SoftwareSigningKey::generate(KeyAlgorithm::default()).unwrap();
     let wrong_key_pem = chain(&wrong_key.to_pkcs8().unwrap(), "example.com");
     for invalid in [
@@ -196,18 +199,18 @@ async fn promotion_validates_material_and_leaves_checkpoint_on_write_failure() {
     ] {
         assert!(session.complete(&record, invalid).await.is_err());
         assert!(!artifact_paths(temp.path(), &record.name).exists());
-        assert_eq!(
-            session.generation().await.unwrap().record.phase,
-            IssuancePhase::Downloading
-        );
+        assert!(matches!(
+            session.generation().await.unwrap().record.lifecycle,
+            aster_acme::issuance::IssueLifecycle::Downloading { .. }
+        ));
     }
     let blocker = temp.path().join("certs");
     std::fs::write(&blocker, b"prevent directory creation").unwrap();
     assert!(session.complete(&record, pem.as_bytes()).await.is_err());
-    assert_eq!(
-        session.generation().await.unwrap().record.phase,
-        IssuancePhase::Downloading
-    );
+    assert!(matches!(
+        session.generation().await.unwrap().record.lifecycle,
+        aster_acme::issuance::IssueLifecycle::Downloading { .. }
+    ));
     std::fs::remove_file(blocker).unwrap();
     let completed = session.complete(&record, pem.as_bytes()).await.unwrap();
     assert!(session.generation().await.unwrap().in_use());
@@ -368,10 +371,10 @@ async fn loopback_ca_drives_the_real_workflow_and_example_adapters_to_completion
             .replace("\r\n", "\n"),
         pem.replace("\r\n", "\n")
     );
-    assert_eq!(
-        session.generation().await.unwrap().record.phase,
-        IssuancePhase::Completed
-    );
+    assert!(matches!(
+        session.generation().await.unwrap().record.lifecycle,
+        aster_acme::issuance::IssueLifecycle::Completed { .. }
+    ));
 }
 
 #[test]

@@ -42,7 +42,7 @@ async fn expired_invalid_or_csr_rejected_requests_are_not_automatic_recovery_can
     for case in 0..3 {
         let mut other = record.clone();
         if case == 0 {
-            other.finalize_rejection = Some(serde_json::from_value(serde_json::json!({"status":400,"retry_at":null,"problem":{"type":"urn:ietf:params:acme:error:badCSR","detail":"rejected","instance":null}})).unwrap());
+            other.lifecycle=aster_acme::issuance::IssueLifecycle::CsrRejected{order_url:aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),failure:serde_json::from_value(serde_json::json!({"status":400,"retry_at":null,"problem":{"type":"urn:ietf:params:acme:error:badCSR","detail":"rejected","instance":null}})).unwrap()};
         } else {
             other.order = Some(serde_json::from_value(serde_json::json!({"status":if case == 1 { "invalid" } else { "pending" },"expires":"2000-01-01T00:00:00Z","identifiers":[{"type":"dns","value":"example.com"}],"authorizations":[],"finalize":"https://ca.example/finalize"})).unwrap());
         }

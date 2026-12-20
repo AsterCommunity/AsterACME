@@ -11,9 +11,9 @@ async fn lost_present_response_reuses_saved_route_and_id_then_cleans_owned_recor
     assert!(run(&mut fixture, &solver, &controls()).await.is_err());
     assert_eq!(fixture.count("/dns-challenge").await, 0);
     let saved = fixture.saved().await;
-    assert!(saved.authorizations[0].publication_plan.is_some());
-    assert!(saved.authorizations[0].publication_receipt.is_none());
-    let publication_id = saved.authorizations[0].publication_id.clone();
+    assert!(saved.authorizations[0].publication.plan().is_some());
+    assert!(saved.authorizations[0].publication.receipt().is_none());
+    let publication_id = saved.authorizations[0].publication.id().cloned();
     fixture.reopen().await;
     let IssueOutcome::Completed { record, cleanup } =
         run(&mut fixture, &solver, &controls()).await.unwrap()
@@ -21,7 +21,10 @@ async fn lost_present_response_reuses_saved_route_and_id_then_cleans_owned_recor
         panic!("issuance did not complete");
     };
     assert_eq!(cleanup, [] as [aster_acme::challenge::ChallengeMaterial; 0]);
-    assert_eq!(record.authorizations[0].publication_id, publication_id);
+    assert_eq!(
+        record.authorizations[0].publication.id().cloned(),
+        publication_id
+    );
     assert_eq!(dns.writes.load(Ordering::SeqCst), 1);
     assert_eq!(dns.route_queries.load(Ordering::SeqCst), 2);
     assert!(dns.records.lock().unwrap().is_empty());
@@ -43,8 +46,8 @@ async fn cancellation_after_provider_success_persists_receipt_before_waiting() {
             .is_err()
     );
     let saved = fixture.saved().await;
-    assert!(saved.authorizations[0].publication_receipt.is_some());
-    assert!(saved.authorizations[0].cleanup_pending);
+    assert!(saved.authorizations[0].publication.receipt().is_some());
+    assert!(saved.authorizations[0].publication.cleanup_pending());
     assert_eq!(fixture.count("/dns-challenge").await, 0);
     assert_eq!(dns.cleanups.load(Ordering::SeqCst), 0);
     dns.cancel_after_present.store(false, Ordering::SeqCst);
@@ -96,7 +99,7 @@ async fn explicit_target_skips_cname_lookup_survives_restart_and_cleans_saved_ta
         .insert("example.com".into(), "explicit.validation.net.".into());
     assert!(run(&mut fixture, &solver, &controls()).await.is_err());
     let saved = fixture.saved().await;
-    let plan = saved.authorizations[0].publication_plan.as_ref().unwrap();
+    let plan = saved.authorizations[0].publication.plan().unwrap();
     assert_eq!(plan.name, "explicit.validation.net.");
     assert_eq!(plan.cname_chain, [] as [String; 0]);
     assert_eq!(dns.route_queries.load(Ordering::SeqCst), 0);

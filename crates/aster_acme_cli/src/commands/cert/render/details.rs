@@ -73,7 +73,7 @@ pub(in crate::commands::cert::render) fn request_lines(
     if let Some(chain) = &record.selected_chain {
         let description = format!("{} (sha256:{})", chain.dn, chain.fingerprint_sha256);
         lines.push(field(
-            if record.phase == aster_acme_core::workflow::IssuancePhase::Completed {
+            if !record.unfinished() {
                 "Published chain:"
             } else {
                 "Selected chain:"
@@ -267,7 +267,7 @@ pub(in crate::commands::cert::render) fn renewal_retry_lines(
     if let Some(reason) = &retry.blocked_reason {
         lines.push(field(
             "Automatic retry:",
-            &format!("blocked: {reason}"),
+            &format!("blocked: {}", reason.description()),
             color,
         ));
     } else {

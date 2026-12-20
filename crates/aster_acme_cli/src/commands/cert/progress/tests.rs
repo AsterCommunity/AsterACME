@@ -72,7 +72,7 @@ fn json_suppresses_progress_but_every_wait_source_is_visible() {
 fn advertised_capabilities_are_distinct_from_the_selected_renewal_strategy() {
     let mut directory:aster_acme_protocol::directory::Directory=serde_json::from_value(serde_json::json!({"newNonce":"https://ca.example/nonce","newAccount":"https://ca.example/account","newOrder":"https://ca.example/order","keyChange":"https://ca.example/key-change"})).unwrap();
     let mut record:aster_acme::issuance::IssueRecord=serde_json::from_value(serde_json::json!({
-        "key_algorithm":"ecdsa-p256","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"web","created_at":"2026-01-01T00:00:00Z","account_name":"default","account_id":"id","account_thumbprint":"key","directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],"phase":"creating_order","new_order_intent_saved":false,"authorizations":[],"finalize_submitted":"not_submitted"
+        "key_algorithm":"ecdsa-p256","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"web","created_at":"2026-01-01T00:00:00Z","account_name":"default","account_id":"id","account_thumbprint":"key","directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],"lifecycle":{"state":"planned"},"authorizations":[]
     })).unwrap();
     assert!(protocol_messages(&directory, &record)[1].contains("Issuance strategy: RFC 8555"));
     record.renewal_of = Some(aster_acme::issuance::RenewalPredecessor {
@@ -119,9 +119,7 @@ fn advertised_profiles_and_selected_profile_are_surfaced_to_the_operator() {
             "key_algorithm": "ecdsa-p256",
             "identifiers": ["example.com"],
             "profile": "shortlived",
-            "phase": "authorizing",
-            "new_order_intent_saved": true,
-            "finalize_submitted": "not_submitted",
+            "lifecycle":{"state":"authorizing","order_url":"https://ca.example/order"},
             "authorizations": []
         }))
         .unwrap();
@@ -162,9 +160,7 @@ fn advertised_profiles_and_selected_profile_are_surfaced_to_the_operator() {
             "account_url": "https://ca.example/account",
             "key_algorithm": "ecdsa-p256",
             "identifiers": ["example.com"],
-            "phase": "authorizing",
-            "new_order_intent_saved": true,
-            "finalize_submitted": "not_submitted",
+            "lifecycle":{"state":"authorizing","order_url":"https://ca.example/order"},
             "authorizations": []
         }))
         .unwrap();
@@ -206,9 +202,7 @@ fn chain_preference_and_selected_chain_are_surfaced_to_the_operator() {
             "common_name": "Mock Default CA",
             "fingerprint_sha256": "00"
         },
-        "phase": "authorizing",
-        "new_order_intent_saved": true,
-        "finalize_submitted": "not_submitted",
+        "lifecycle":{"state":"authorizing","order_url":"https://ca.example/order"},
         "authorizations": []
     }))
     .unwrap();
@@ -237,8 +231,7 @@ fn chain_preference_and_selected_chain_are_surfaced_to_the_operator() {
             "account_url": "https://ca.example/account", "key_algorithm": "ecdsa-p256",
             "identifiers": ["example.com"],
         "chain_selection": "default",
-            "phase": "authorizing", "new_order_intent_saved": true,
-            "finalize_submitted": "not_submitted", "authorizations": []
+            "lifecycle":{"state":"authorizing","order_url":"https://ca.example/order"}, "authorizations": []
         }))
         .unwrap();
     let lines = protocol_messages(&directory, &default_only);

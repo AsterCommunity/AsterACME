@@ -69,6 +69,7 @@ impl DnsPublication for ReceiptRecovery {
 async fn recovered_receipt_retry_checkpoint_blocks_provider_cleanup() {
     let mut fixture = Fixture::new(ValidationMethod::DnsProvider).await;
     let dns = Arc::new(Dns::default());
+    dns.fail_cleanup.store(true, Ordering::SeqCst);
     let solver = solver(dns.clone());
     let IssueOutcome::Completed { .. } = run(&mut fixture, &solver, &controls()).await.unwrap()
     else {
@@ -77,8 +78,10 @@ async fn recovered_receipt_retry_checkpoint_blocks_provider_cleanup() {
     let session = fixture.session.as_ref().unwrap();
     let mut saved = session.generation().await.unwrap().record;
     let auth = &mut saved.authorizations[0];
-    auth.cleanup_pending = true;
-    auth.publication_receipt = None;
+    auth.publication = aster_acme_core::publication::PublicationState::Routed {
+        id: auth.publication.id().unwrap().clone(),
+        plan: auth.publication.plan().unwrap().clone(),
+    };
     auth.publication_retry_at = None;
     session.save(&saved).await.unwrap();
     let cleanup_calls = Arc::new(AtomicUsize::new(0));
@@ -91,7 +94,8 @@ async fn recovered_receipt_retry_checkpoint_blocks_provider_cleanup() {
     assert_eq!(cleanup_calls.load(Ordering::SeqCst), 0);
     assert!(
         session.generation().await.unwrap().record.authorizations[0]
-            .publication_receipt
+            .publication
+            .receipt()
             .is_some()
     );
 }
@@ -110,9 +114,9 @@ impl aster_acme::storage::issuance::ObservationSession for FailSave<'_> {
     async fn save(&self, record: &aster_acme::issuance::IssueRecord) -> Result<(), IssueError> {
         let reached = record.authorizations.iter().any(|auth| {
             if self.receipt_stage {
-                auth.publication_receipt.is_some()
+                auth.publication.receipt().is_some()
             } else {
-                auth.publication_plan.is_some()
+                auth.publication.plan().is_some()
             }
         });
         if reached && !self.failed.swap(true, Ordering::SeqCst) {

@@ -303,17 +303,16 @@ mod tests {
             "directory":"https://ca.example/directory","account_url":"https://ca.example/account/1",
             "account_thumbprint":"a".repeat(43),"key_algorithm":"ecdsa-p256",
             "identifiers":["example.com"],"solver_id":"provider","solver_config":{},
-            "challenge":"dns-01","phase":"authorizing","new_order_intent_saved":true,
+            "challenge":"dns-01","lifecycle":{"state":"authorizing","order_url":"https://ca.example/order"},
             "authorizations":[{
                 "url":"https://ca.example/auth/1",
                 "resource":{"identifier":{"type":"dns","value":"example.com"},"status":"pending","challenges":[]},
                 "challenge_url":null,
                 "validation_requirement":{"method":"dns-01","name":"_acme-challenge.example.com","value":"expected"},
-                "publication_id":"publication-1",
-                "publication_plan":{"publication_id":"publication-1","challenge_name":"_acme-challenge.example.com.","cname_chain":["_acme-challenge.example.com.","target.example.net."],"name":"target.example.net.","value":"expected","ttl_seconds":120},
-                "publication_receipt":null,"publication_retry_at":null,"cleanup_pending":false,
+                "publication":{"state":"routed","id":"publication-1","plan":{"publication_id":"publication-1","challenge_name":"_acme-challenge.example.com.","cname_chain":["_acme-challenge.example.com.","target.example.net."],"name":"target.example.net.","value":"expected","ttl_seconds":120}
+                },"publication_retry_at":null,
                 "acknowledgement":"not_submitted"
-            }],"finalize_submitted":"not_submitted"
+            }]
         })).unwrap()
     }
 
@@ -333,8 +332,8 @@ mod tests {
         let mut saved = record();
         assert!(apply_receipts(&mut saved, &[update()]).unwrap());
         assert_eq!(
-            saved.authorizations[0].publication_receipt,
-            Some(update().receipt)
+            saved.authorizations[0].publication.receipt(),
+            Some(&update().receipt)
         );
         assert!(!apply_receipts(&mut saved, &[update()]).unwrap());
     }
@@ -362,7 +361,7 @@ mod tests {
         ] {
             let mut saved = baseline.clone();
             assert!(apply_receipts(&mut saved, &batch).is_err());
-            assert_eq!(saved.authorizations[0].publication_receipt, None);
+            assert_eq!(saved.authorizations[0].publication.receipt(), None);
         }
     }
 }

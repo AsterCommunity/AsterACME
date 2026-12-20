@@ -122,7 +122,9 @@ impl LocalFixture {
         params.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
         params.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(89);
         let leaf = params.signed_by(&key, &issuer).unwrap().pem();
-        record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+        record.lifecycle = aster_acme::issuance::IssueLifecycle::Promoting {
+            order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+        };
         session.complete(&record, leaf.as_bytes()).await.unwrap()
     }
 }

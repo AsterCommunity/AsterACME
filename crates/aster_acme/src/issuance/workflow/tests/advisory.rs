@@ -120,14 +120,10 @@ async fn cancellation_in_optional_check_stops_before_order_and_shutdown_is_await
         .await;
     assert!(matches!(result, Err(IssueError::Cancelled)));
     assert_eq!(f.count("/create").await, 0);
-    assert!(
-        !f.session
-            .generation()
-            .await
-            .unwrap()
-            .record
-            .new_order_intent_saved
-    );
+    assert!(matches!(
+        f.session.generation().await.unwrap().record.lifecycle,
+        crate::issuance::IssueLifecycle::Planned
+    ));
     assert_eq!(solver.0.load(Ordering::SeqCst), 1);
 }
 
@@ -219,13 +215,9 @@ async fn uncooperative_advice_is_bounded_by_cancellation_and_operation_deadline(
         ));
         assert_eq!(solver.0.load(Ordering::SeqCst), 1);
         assert_eq!(f.count("/create").await, 0);
-        assert!(
-            !f.session
-                .generation()
-                .await
-                .unwrap()
-                .record
-                .new_order_intent_saved
-        );
+        assert!(matches!(
+            f.session.generation().await.unwrap().record.lifecycle,
+            crate::issuance::IssueLifecycle::Planned
+        ));
     }
 }

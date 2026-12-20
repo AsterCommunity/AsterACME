@@ -172,9 +172,7 @@ mod tests {
             "key_algorithm": "ecdsa-p256",
             "identifiers": ["example.com"],
             "profile": profile,
-            "phase": "authorizing",
-            "new_order_intent_saved": true,
-            "finalize_submitted": "not_submitted",
+            "lifecycle":{"state":"authorizing","order_url":"https://ca.example/order"},
             "authorizations": []
         }))
         .unwrap()

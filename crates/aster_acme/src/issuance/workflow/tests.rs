@@ -91,10 +91,10 @@ impl IssueSession for Session {
         record: &IssueRecord,
         chain: &[u8],
     ) -> Result<IssueRecord, IssueError> {
-        assert_eq!(
-            self.0.lock().unwrap().phase,
-            aster_acme_core::workflow::IssuancePhase::Downloading
-        );
+        assert!(matches!(
+            self.0.lock().unwrap().lifecycle,
+            crate::issuance::IssueLifecycle::Downloading { .. }
+        ));
         if self.3.swap(false, Ordering::SeqCst) {
             return Err(IssueError::InvalidInput("injected completion failure"));
         }
@@ -114,6 +114,7 @@ impl IssueSession for Session {
                 last_query_failed: false,
             });
         }
+        completed.committed()?;
         *self.0.lock().unwrap() = completed.clone();
         *self.1.lock().unwrap() = Some(chain.to_vec());
         Ok(completed)
@@ -302,7 +303,7 @@ impl Fixture {
         let signer = Arc::new(SoftwareSigningKey::generate(KeyAlgorithm::EcdsaP256).unwrap());
         let thumbprint = signer.jwk().unwrap().thumbprint().unwrap();
         let account: AccountRecord = serde_json::from_value(serde_json::json!({"key_algorithm":"ecdsa-p256","account_id":"a".repeat(43),"directory_url":url("/directory"),"key_thumbprint":thumbprint,"account_url":url("/account/1"),"contacts":[],"server_contacts":null,"last_status":"valid","deactivation":"not_requested","key_rotation":null,"accepted_terms_url":null,"state":"registered"})).unwrap();
-        let record: IssueRecord = serde_json::from_value(serde_json::json!({"operation_id":"a".repeat(43),"name":"web","created_at":"2026-11-12T00:00:00Z","account_name":"default","account_id":account.account_id,"directory":url("/directory"),"account_url":url("/account/1"),"account_thumbprint":thumbprint,"key_algorithm":"ecdsa-p256","identifiers":["example.com"],"solver_id":"manual_dns","solver_config":{},"challenge":"dns-01","phase":"creating_order","new_order_intent_saved":false,"authorizations":[],"finalize_submitted":"not_submitted","renewal":{"certificate_id":"aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE","not_before":"2026-11-01T00:00:00Z","not_after":"2099-01-01T00:00:00Z","renew_at":"2099-01-01T00:00:00Z","source":"fallback","suggested_window":null,"explanation_url":null,"last_checked_at":null,"next_check_at":"2099-01-01T00:00:00Z","last_query_failed":false}})).unwrap();
+        let record: IssueRecord = serde_json::from_value(serde_json::json!({"operation_id":"a".repeat(43),"name":"web","created_at":"2026-11-12T00:00:00Z","account_name":"default","account_id":account.account_id,"directory":url("/directory"),"account_url":url("/account/1"),"account_thumbprint":thumbprint,"key_algorithm":"ecdsa-p256","identifiers":["example.com"],"solver_id":"manual_dns","solver_config":{},"challenge":"dns-01","lifecycle":{"state":"planned"},"authorizations":[],"renewal":{"certificate_id":"aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE","not_before":"2026-11-01T00:00:00Z","not_after":"2099-01-01T00:00:00Z","renew_at":"2099-01-01T00:00:00Z","source":"fallback","suggested_window":null,"explanation_url":null,"last_checked_at":null,"next_check_at":"2099-01-01T00:00:00Z","last_query_failed":false}})).unwrap();
         let material = crate::issuance::certificate::generate(
             &[crate::identifier::Identifier::Dns(
                 crate::identifier::DnsIdentifier::new("example.com").unwrap(),

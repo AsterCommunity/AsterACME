@@ -84,7 +84,10 @@ async fn issue_resume_and_show_entrypoints_preserve_fixed_material_on_transport_
         .unwrap()
         .record;
     assert_eq!(record.name.as_str(), "web");
-    assert!(!record.new_order_intent_saved);
+    assert!(matches!(
+        record.lifecycle,
+        aster_acme::issuance::IssueLifecycle::Planned
+    ));
     let generation = temp.path().join("certs/web").join(record.generation_name());
     let before = ["private-key.pk8", "request.der", "operation.toml"]
         .map(|file| std::fs::read(generation.join(file)).unwrap());
@@ -242,11 +245,13 @@ async fn automatic_issue_names_and_similar_recovery_do_not_allocate_duplicate_ge
         .await
         .unwrap();
     let mut rejected = session.generation().await.unwrap().record;
-    rejected.creation_failure = Some(aster_acme::issuance::RequestFailure {
-        status: 400,
-        problem: None,
-        retry_at: None,
-    });
+    rejected.lifecycle = aster_acme::issuance::IssueLifecycle::CreationFailed {
+        failure: aster_acme::issuance::RequestFailure {
+            status: 400,
+            problem: None,
+            retry_at: None,
+        },
+    };
     session.save(&rejected).await.unwrap();
     drop(session);
     assert!(
@@ -276,7 +281,7 @@ async fn automatic_issue_names_and_similar_recovery_do_not_allocate_duplicate_ge
 async fn renew_with_a_different_key_type_issues_immediately_and_keeps_its_own_key_on_resume() {
     use aster_acme::crypto::key_algorithm::KeyAlgorithm;
     use aster_acme::issuance::IssueRequest;
-    use aster_acme_core::workflow::IssuancePhase;
+
     let temp = tempfile::tempdir().unwrap();
     seed_account(temp.path()).await;
     let cli = CommandContext::new(true);
@@ -315,7 +320,9 @@ async fn renew_with_a_different_key_type_issues_immediately_and_keeps_its_own_ke
         .self_signed(&key)
         .unwrap()
         .pem();
-    record.phase = IssuancePhase::Completed;
+    record.lifecycle = aster_acme::issuance::IssueLifecycle::Promoting {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     session.complete(&record, chain.as_bytes()).await.unwrap();
     drop(session);
     // Plain renew is NotDue and creates nothing.

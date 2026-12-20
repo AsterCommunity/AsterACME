@@ -177,17 +177,17 @@ pub(in crate::commands::cert::render) fn local_status_style(
     match record.revocation.state() {
         RevocationState::Confirmed => Style::Red,
         RevocationState::Pending => Style::Yellow,
-        RevocationState::NotRequested
-            if record.finalize_rejection.is_some()
-                || record.creation_failure.is_some()
-                || record.authorization_failure().is_some() =>
-        {
-            Style::Red
+        RevocationState::NotRequested => {
+            use aster_acme::issuance::{IssueStatus, TerminalReason, Uncertainty};
+            match record.status(now) {
+                IssueStatus::Completed => Style::Green,
+                IssueStatus::Active
+                | IssueStatus::Uncertain(Uncertainty::LocationMissing)
+                | IssueStatus::Terminal(TerminalReason::Expired) => Style::Yellow,
+                IssueStatus::Terminal(_)
+                | IssueStatus::Uncertain(Uncertainty::OutcomeUnknown(_)) => Style::Red,
+            }
         }
-        RevocationState::NotRequested if record.expired(now) || record.unfinished() => {
-            Style::Yellow
-        }
-        RevocationState::NotRequested => Style::Green,
     }
 }
 
@@ -289,11 +289,14 @@ pub(in crate::commands::cert::render) fn show_text(
         color,
     ));
     lines.extend(authorization_lines(record, color));
-    if let Some(failure) = &record.creation_failure {
+    if let aster_acme::issuance::IssueLifecycle::CreationFailed { failure } = &record.lifecycle {
         lines.push(field("newOrder HTTP:", &failure.status.to_string(), color));
         lines.push(field("Retry after:", &timestamp(failure.retry_at), color));
     }
-    if let Some(problem) = &record.finalize_rejection {
+    if let aster_acme::issuance::IssueLifecycle::CsrRejected {
+        failure: problem, ..
+    } = &record.lifecycle
+    {
         lines.push(field(
             "CSR rejection:",
             &output::safe(&problem.problem.as_ref().map_or_else(

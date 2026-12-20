@@ -173,7 +173,10 @@ fn protocol_messages(
     }
     let strategy = match (
         &record.renewal_of,
-        record.new_order_intent_saved,
+        !matches!(
+            record.lifecycle,
+            aster_acme::issuance::IssueLifecycle::Planned
+        ),
         record.submitted_replaces.as_ref(),
         directory.renewal_info.as_ref(),
     ) {

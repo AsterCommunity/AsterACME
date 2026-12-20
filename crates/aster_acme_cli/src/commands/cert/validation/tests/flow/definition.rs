@@ -246,10 +246,11 @@ async fn similarity_requires_a_complete_resumable_definition_and_ignores_domain_
             }
             7 => other.key_algorithm = aster_acme::crypto::key_algorithm::KeyAlgorithm::EcdsaP384,
             8 => other.identifiers.pop().map(|_| ()).unwrap(),
-            9 => other.phase = aster_acme_core::workflow::IssuancePhase::Completed,
-            10 => {
-                other.new_order_intent_saved = true;
-                other.order_url = None;
+            9 => {
+                other.lifecycle = aster_acme::issuance::IssueLifecycle::Completed {
+                    order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order")
+                        .unwrap(),
+                }
             }
             11 => {
                 other.revocation = crate::commands::cert::render::tests::revocation_in(
@@ -301,7 +302,6 @@ async fn similar_order_decision_does_not_allocate_a_key_or_contact_a_ca() {
 
 #[tokio::test]
 async fn matching_includes_every_unfinished_phase_but_unconfirmed_creation_never_reposts() {
-    use aster_acme_core::workflow::IssuancePhase;
     let mut fixture = Fixture::new(ValidationMethod::ManualHttp).await;
     let mut record = fixture.saved().await;
     let request = IssueRequest {
@@ -315,15 +315,29 @@ async fn matching_includes_every_unfinished_phase_but_unconfirmed_creation_never
         solver_id: record.solver_id.clone(),
         solver_config: record.solver_config.clone(),
     };
+    use aster_acme::issuance::IssueLifecycle as L;
+    let order_url = AcmeUrl::new("https://ca.example/order").unwrap();
     for phase in [
-        IssuancePhase::CreatingOrder,
-        IssuancePhase::Authorizing,
-        IssuancePhase::AwaitingOrderReady,
-        IssuancePhase::Finalizing,
-        IssuancePhase::AwaitingCertificate,
-        IssuancePhase::Downloading,
+        L::Planned,
+        L::OrderIntentSaved,
+        L::Authorizing {
+            order_url: order_url.clone(),
+        },
+        L::AwaitingOrderReady {
+            order_url: order_url.clone(),
+        },
+        L::FinalizeSubmitted {
+            order_url: order_url.clone(),
+        },
+        L::AwaitingCertificate {
+            order_url: order_url.clone(),
+        },
+        L::Downloading {
+            order_url: order_url.clone(),
+        },
+        L::Promoting { order_url },
     ] {
-        record.phase = phase;
+        record.lifecycle = phase.clone();
         assert!(
             record.matches_unfinished_request(
                 &request,
@@ -333,9 +347,7 @@ async fn matching_includes_every_unfinished_phase_but_unconfirmed_creation_never
             "{phase:?}"
         );
     }
-    record.phase = IssuancePhase::CreatingOrder;
-    record.new_order_intent_saved = true;
-    record.order_url = None;
+    record.lifecycle = L::OrderIntentSaved;
     fixture
         .session
         .as_ref()

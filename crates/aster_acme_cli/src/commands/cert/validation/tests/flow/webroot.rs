@@ -16,7 +16,7 @@ async fn webroot_issues_without_prompt_cleans_only_owned_files_and_preserves_def
         record
             .authorizations
             .iter()
-            .all(|auth| !auth.cleanup_pending)
+            .all(|auth| !auth.publication.cleanup_pending())
     );
     assert!(
         !fixture
@@ -60,7 +60,7 @@ async fn webroot_cleanup_failure_preserves_issued_artifacts_and_durable_cleanup_
         panic!("expected issued certificate");
     };
     assert_eq!(cleanup.len(), 1);
-    assert!(record.authorizations[0].cleanup_pending);
+    assert!(record.authorizations[0].publication.cleanup_pending());
     assert!(
         fixture
             .temp
@@ -79,7 +79,7 @@ async fn webroot_cleanup_failure_preserves_issued_artifacts_and_durable_cleanup_
         b"changed by user"
     );
     let saved = fixture.saved().await;
-    assert!(saved.authorizations[0].cleanup_pending && !saved.unfinished());
+    assert!(saved.authorizations[0].publication.cleanup_pending() && !saved.unfinished());
     fixture.reopen().await;
     assert!(matches!(
         fixture.run(false).await.unwrap(),
@@ -188,7 +188,7 @@ async fn invalid_webroot_order_cleans_only_owned_unchanged_files_and_preserves_c
         let saved = fixture.saved().await;
         assert!(!saved.resume_candidate());
         assert_eq!(
-            saved.authorizations[0].cleanup_pending,
+            saved.authorizations[0].publication.cleanup_pending(),
             scenario == "changed"
         );
         if scenario == "owned" {

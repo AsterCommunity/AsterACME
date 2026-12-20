@@ -51,17 +51,18 @@ async fn failed_cli_requires_confirmation_then_deletes_only_evidenced_failure_of
         .await
         .unwrap();
     let mut saved = session.generation().await.unwrap().record;
-    saved.new_order_intent_saved = true;
-    saved.creation_failure = Some(RequestFailure {
-        status: 400,
-        problem: Some(
-            serde_json::from_value(
-                serde_json::json!({"type": "urn:ietf:params:acme:error:malformed"}),
-            )
-            .unwrap(),
-        ),
-        retry_at: None,
-    });
+    saved.lifecycle = aster_acme::issuance::IssueLifecycle::CreationFailed {
+        failure: RequestFailure {
+            status: 400,
+            problem: Some(
+                serde_json::from_value(
+                    serde_json::json!({"type": "urn:ietf:params:acme:error:malformed"}),
+                )
+                .unwrap(),
+            ),
+            retry_at: None,
+        },
+    };
     session.save(&saved).await.unwrap();
     drop(session);
     let target = || SavedTargetArgs {

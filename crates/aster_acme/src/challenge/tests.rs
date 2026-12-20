@@ -116,7 +116,7 @@ fn retained_snapshots_filter_temporary_wrong_method_and_duplicate_material() {
         "key_algorithm":"ecdsa-p256","challenge":"dns-persist-01","solver_config":{},"solver_id":"dns_persist","operation_id":"a".repeat(43),"name":"web",
         "created_at":"2026-11-14T00:00:00Z","account_name":"default","account_id":"stable","account_thumbprint":"key",
         "directory":"https://ca.example/directory","account_url":"https://ca.example/acct/123","identifiers":["example.com"],
-        "phase":"completed","new_order_intent_saved":true,"authorizations":[],"finalize_submitted":"submitted"
+        "lifecycle":{"state":"completed","order_url":"https://ca.example/order"},"authorizations":[]
     })).unwrap();
     record.renewal_of = Some(RenewalPredecessor {
         operation_id: "previous".into(),

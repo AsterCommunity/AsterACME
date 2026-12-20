@@ -85,7 +85,9 @@ async fn external_dns_renewal_uses_the_shared_automatic_deployment_path() {
             .self_signed(&key)
             .unwrap()
             .pem();
-        record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+        record.lifecycle = aster_acme::issuance::IssueLifecycle::Promoting {
+            order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+        };
         let record = session
             .complete(&record, certificate.as_bytes())
             .await
@@ -159,12 +161,12 @@ async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_cou
         (false, None, None, None, false, None),
         (true, None, None, None, false, None),
         (false, None, Some(60), None, false, Some(60)),
-        (false, Some(90), Some(60), None, false, Some(90)),
-        (false, Some(30), Some(60), None, false, Some(60)),
+        (false, Some(90), None, None, false, Some(90)),
+        (false, None, Some(60), Some(90), false, Some(60)),
         (false, Some(30), None, None, false, Some(30)),
         (false, None, None, Some(45), true, Some(45)),
         (false, None, None, Some(45), false, None),
-        (false, Some(30), Some(60), Some(90), true, Some(60)),
+        (false, None, Some(60), Some(90), true, Some(60)),
         (true, None, Some(60), None, false, None),
     ] {
         let temp = tempfile::tempdir().unwrap();
@@ -185,8 +187,17 @@ async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_cou
             ),
             retry_at: Some(deadline(minutes)),
         };
-        record.creation_failure = creation_minutes.map(rejection);
-        record.finalize_rejection = finalize_minutes.map(rejection);
+        if let Some(minutes) = creation_minutes {
+            record.lifecycle = aster_acme::issuance::IssueLifecycle::CreationFailed {
+                failure: rejection(minutes),
+            };
+        } else if let Some(minutes) = finalize_minutes {
+            record.lifecycle = aster_acme::issuance::IssueLifecycle::CsrRejected {
+                order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order")
+                    .unwrap(),
+                failure: rejection(minutes),
+            };
+        }
         record.next_poll_at = poll_minutes.map(deadline);
         record.poll_wait_source = poll_minutes.map(|_| {
             if poll_is_ca {
@@ -266,7 +277,10 @@ async fn rejected_csr_guidance_names_cert_renew_only_for_renewals() {
     };
     let mut renewal = store.renew_now(&current.name, &account).await.unwrap();
     let mut renewal_record = renewal.generation().await.unwrap().record;
-    renewal_record.finalize_rejection = Some(rejection.clone());
+    renewal_record.lifecycle = aster_acme::issuance::IssueLifecycle::CsrRejected {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+        failure: rejection.clone(),
+    };
     renewal.save(&renewal_record).await.unwrap();
     let (output, _, stderr) = crate::common::session::tests::session(false);
     report_issue_failure(
@@ -299,7 +313,10 @@ async fn rejected_csr_guidance_names_cert_renew_only_for_renewals() {
     };
     let mut first = store.create(&request, &account).await.unwrap();
     let mut first_record = first.generation().await.unwrap().record;
-    first_record.finalize_rejection = Some(rejection);
+    first_record.lifecycle = aster_acme::issuance::IssueLifecycle::CsrRejected {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+        failure: rejection,
+    };
     first.save(&first_record).await.unwrap();
     let (output, _, stderr) = crate::common::session::tests::session(false);
     report_issue_failure(
@@ -357,7 +374,9 @@ async fn renewal_failure_predecessor(
         .signed_by(&key, &issuer)
         .unwrap()
         .pem();
-    current.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    current.lifecycle = aster_acme::issuance::IssueLifecycle::Promoting {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     session.complete(&current, chain.as_bytes()).await.unwrap()
 }
 fn allocation_account() -> aster_acme::account::AccountRecord {
@@ -493,7 +512,9 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
         .self_signed(&key)
         .unwrap()
         .pem();
-    record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    record.lifecycle = aster_acme::issuance::IssueLifecycle::Promoting {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     initial.complete(&record, chain.as_bytes()).await.unwrap();
     drop(initial);
     // Same algorithm: the label keeps the plain form with no previous suffix.
@@ -524,7 +545,9 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
         .self_signed(&same_key)
         .unwrap()
         .pem();
-    same_record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    same_record.lifecycle = aster_acme::issuance::IssueLifecycle::Promoting {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     same.complete(&same_record, same_chain.as_bytes())
         .await
         .unwrap();
@@ -694,7 +717,9 @@ async fn renew_not_due_uses_saved_definition_and_never_contacts_ca_or_creates_a_
     let mut params = CertificateParams::new(vec!["example.com".to_owned()]).unwrap();
     params.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
     params.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(89);
-    record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    record.lifecycle = aster_acme::issuance::IssueLifecycle::Promoting {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     let chain = params.signed_by(&key, &issuer).unwrap().pem();
     session.complete(&record, chain.as_bytes()).await.unwrap();
     drop(session);
