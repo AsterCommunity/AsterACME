@@ -42,7 +42,7 @@ fn empty_unmarked_copy_staging_and_backup_are_recoverable_but_user_content_is_re
     fs::create_dir(&backup).unwrap();
     prepare_directory(&backup).unwrap();
     publication
-        .restore(&slot, Some(&record.generation_name()))
+        .restore(&slot, ViewAction::Settled, Some(&record.generation_name()))
         .unwrap();
     assert!(!backup.exists());
     fs::create_dir(&backup).unwrap();
@@ -50,7 +50,11 @@ fn empty_unmarked_copy_staging_and_backup_are_recoverable_but_user_content_is_re
     fs::write(backup.join("user"), b"retain").unwrap();
     assert!(
         publication
-            .restore(&slot, Some(&record.generation_name()))
+            .restore(
+                &slot,
+                ViewAction::SettlePrevious,
+                Some(&record.generation_name())
+            )
             .is_err()
     );
     assert_eq!(fs::read(backup.join("user")).unwrap(), b"retain");
@@ -70,7 +74,7 @@ fn link_recovery_restores_actual_catalog_selection_after_uncommitted_promotion()
     publication.publish(&slot, &first).unwrap();
     publication.publish(&slot, &second).unwrap();
     publication
-        .restore(&slot, Some(&first.generation_name()))
+        .restore(&slot, ViewAction::Republish, Some(&first.generation_name()))
         .unwrap();
     assert!(
         publication
@@ -84,7 +88,9 @@ fn link_recovery_restores_actual_catalog_selection_after_uncommitted_promotion()
         &interrupted,
     )
     .unwrap();
-    publication.restore(&slot, None).unwrap();
+    publication
+        .restore(&slot, ViewAction::Withdraw, None)
+        .unwrap();
     assert!(!slot.join("in_use").exists());
     assert!(slot.join(second.generation_name()).is_dir());
 }
@@ -106,7 +112,7 @@ fn copy_publication_switches_complete_sets_and_retains_backup_until_catalog_comm
             .unwrap()
     );
     publication
-        .restore(&slot, Some(&first.generation_name()))
+        .restore(&slot, ViewAction::Settled, Some(&first.generation_name()))
         .unwrap();
     publication.publish(&slot, &second).unwrap();
     assert!(
@@ -116,7 +122,11 @@ fn copy_publication_switches_complete_sets_and_retains_backup_until_catalog_comm
     );
     assert!(&slot.join(PREVIOUS).is_dir());
     publication
-        .restore(&slot, Some(&second.generation_name()))
+        .restore(
+            &slot,
+            ViewAction::SettlePrevious,
+            Some(&second.generation_name()),
+        )
         .unwrap();
     assert!(!&slot.join(PREVIOUS).exists());
     for name in FILES {
@@ -154,7 +164,11 @@ fn interrupted_copy_swaps_roll_back_to_catalog_selection_at_each_directory_bound
                 .unwrap()
         );
         publication
-            .restore(&slot, Some(&first.generation_name()))
+            .restore(
+                &slot,
+                ViewAction::RestorePrevious,
+                Some(&first.generation_name()),
+            )
             .unwrap();
         assert!(
             publication
@@ -173,7 +187,11 @@ fn interrupted_copy_swaps_roll_back_to_catalog_selection_at_each_directory_bound
     publication.publish(&slot, &first).unwrap();
     // Without a catalog selection, a changed active view is not ours to remove.
     atomic_write(&slot.join("in_use").join(FILES[0]), b"changed").unwrap();
-    assert!(publication.restore(&slot, None).is_err());
+    assert!(
+        publication
+            .restore(&slot, ViewAction::Withdraw, None)
+            .is_err()
+    );
     assert!(slot.join("in_use").exists());
     // A matching view of an interrupted promotion is withdrawn.
     publication.remove(&slot.join("in_use")).unwrap();
@@ -185,7 +203,9 @@ fn interrupted_copy_swaps_roll_back_to_catalog_selection_at_each_directory_bound
         &interrupted,
     )
     .unwrap();
-    publication.restore(&slot, None).unwrap();
+    publication
+        .restore(&slot, ViewAction::Withdraw, None)
+        .unwrap();
     assert!(!slot.join("in_use").exists());
 }
 
@@ -297,9 +317,10 @@ fn copy_stage_only_accepts_artifacts_a_complete_marker_owns() {
 }
 
 /// Every refusal names the file or view that disagrees, relative to the data
-/// directory, and leaves it in place.
+/// directory, and leaves it in place. Conflicting previous copies refuse at
+/// plan time and are covered with the recovery plan rows.
 #[test]
-fn copy_views_name_the_marker_or_swap_that_disagrees() {
+fn copy_views_name_the_marker_that_disagrees() {
     let publication = Publication {
         kind: ViewKind::Copy,
     };
@@ -316,51 +337,27 @@ fn copy_views_name_the_marker_or_swap_that_disagrees() {
             "in_use",
             "the copy marker is invalid",
         ),
-        (
-            "backup",
-            StoreFile::View,
-            PREVIOUS,
-            "the previous view does not match the selection",
-        ),
-        (
-            "swap",
-            StoreFile::View,
-            PREVIOUS,
-            "the view swap does not match the selection",
-        ),
     ] {
         let temp = tempfile::tempdir().unwrap();
         let slot = temp.path().join("certs/example.com");
         fs::create_dir_all(&slot).unwrap();
         let first = generation(&slot, 'a');
         let second = generation(&slot, 'b');
-        let third = generation(&slot, 'c');
         let stage = format!(".in_use-{}", second.operation_id);
         publication.publish(&slot, &first).unwrap();
         let location = match case {
             "stage" => Path::new(&stage).join(location),
             _ => PathBuf::from(location),
         };
-        let result = match case {
-            "stage" => {
-                fs::create_dir(slot.join(&stage)).unwrap();
-                prepare_directory(&slot.join(&stage)).unwrap();
-                let marker = first.generation_name();
-                atomic_write(&slot.join(&location), marker.as_bytes()).unwrap();
-                publication.publish(&slot, &second)
-            }
-            "marker" => {
-                atomic_write(&slot.join("in_use/.generation"), b"\xff").unwrap();
-                publication.target(&slot.join("in_use")).map(drop)
-            }
-            "backup" => {
-                fs::rename(slot.join("in_use"), slot.join(PREVIOUS)).unwrap();
-                publication.restore(&slot, Some(&third.generation_name()))
-            }
-            _ => {
-                publication.publish(&slot, &second).unwrap();
-                publication.restore(&slot, Some(&third.generation_name()))
-            }
+        let result = if case == "stage" {
+            fs::create_dir(slot.join(&stage)).unwrap();
+            prepare_directory(&slot.join(&stage)).unwrap();
+            let marker = first.generation_name();
+            atomic_write(&slot.join(&location), marker.as_bytes()).unwrap();
+            publication.publish(&slot, &second)
+        } else {
+            atomic_write(&slot.join("in_use/.generation"), b"\xff").unwrap();
+            publication.target(&slot.join("in_use")).map(drop)
         };
         let error = result.unwrap_err();
         assert!(

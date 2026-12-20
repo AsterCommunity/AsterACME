@@ -1,6 +1,6 @@
 //! Restoring the visible view to the catalog selection after an interrupted
 //! promotion, and settling the retained previous copy after a committed one.
-use crate::issuance::publication::{PREVIOUS, Publication};
+use crate::issuance::publication::{PREVIOUS, Publication, ViewAction};
 use crate::issuance::{corrupt, data_dir, io_error, read_journal};
 use crate::state_file::{self, ViewKind};
 use aster_acme::issuance::IssueError;
@@ -8,46 +8,54 @@ use aster_acme::storage::issuance::StoreFile;
 use std::{fs, path::Path};
 
 impl Publication {
-    /// Restore the visible view to the catalog selection after an interrupted
-    /// promotion. Every removed or replaced view must first prove ownership
-    /// through [`Self::owned`]; refusal cases are classified before this runs.
+    /// Execute one recovery view action. The recovery plan refuses conflicting
+    /// topologies and verifies every view it will replace before this runs;
+    /// remove and replace still prove ownership as they write.
     pub(in crate::issuance) fn restore(
         &self,
         slot: &Path,
-        expected: Option<&str>,
+        action: ViewAction,
+        selected: Option<&str>,
     ) -> Result<(), IssueError> {
         let data = data_dir(slot);
         let active = slot.join("in_use");
         if self.kind == ViewKind::Link {
-            let actual = self.target(&active)?;
-            if actual.as_deref() != expected {
-                match expected {
-                    Some(target) => self.republish_journal(slot, target)?,
-                    None => self.remove_interrupted(slot, &active)?,
+            match action {
+                // The link already shows the selection; nothing to sync.
+                ViewAction::Settled => return Ok(()),
+                ViewAction::Withdraw => self.remove_interrupted(slot, &active)?,
+                ViewAction::Republish => {
+                    self.republish_journal(slot, selected.ok_or_else(unexpected_action)?)?;
                 }
+                // Copy-only actions never derive for a link view.
+                ViewAction::SettlePrevious
+                | ViewAction::RestorePrevious
+                | ViewAction::InstallStaged => return Err(unexpected_action()),
             }
             return Ok(());
         }
         self.remove_empty_copy(&active)?;
         self.remove_empty_copy(&slot.join(PREVIOUS))?;
         let backup = slot.join(PREVIOUS);
-        let current = self.target(&active)?;
-        let previous = self.target(&backup)?;
-        match (expected, current.as_deref(), previous.as_deref()) {
-            (Some(selected), None, Some(previous)) if previous != selected => {
-                let record = read_journal(&slot.join(selected).join("operation.toml"))?;
-                let stage = slot.join(format!(".in_use-{}", record.operation_id));
-                if self
-                    .owned(slot, &stage)?
-                    .is_none_or(|staged| staged.generation_name() != selected)
-                {
-                    return Err(corrupt(
+        match action {
+            ViewAction::Settled => {}
+            ViewAction::Withdraw => self.remove_interrupted(slot, &active)?,
+            ViewAction::SettlePrevious => self.remove_owned(slot, &backup)?,
+            ViewAction::RestorePrevious => {
+                self.remove_owned(slot, &active)?;
+                fs::rename(&backup, &active).map_err(|_| {
+                    io_error(
                         data,
                         &backup,
                         StoreFile::View,
-                        "the previous view does not match the selection",
-                    ));
-                }
+                        "cannot recover the previous view",
+                    )
+                })?;
+            }
+            ViewAction::InstallStaged => {
+                let expected = selected.ok_or_else(unexpected_action)?;
+                let record = read_journal(&slot.join(expected).join("operation.toml"))?;
+                let stage = slot.join(format!(".in_use-{}", record.operation_id));
                 fs::rename(&stage, &active).map_err(|_| {
                     io_error(
                         data,
@@ -58,43 +66,9 @@ impl Publication {
                 })?;
                 self.remove_owned(slot, &backup)?;
             }
-            (Some(selected), Some(current), Some(_)) if current == selected => {
-                self.remove_owned(slot, &backup)?;
+            ViewAction::Republish => {
+                self.republish_journal(slot, selected.ok_or_else(unexpected_action)?)?;
             }
-            (Some(selected), current, Some(previous)) if previous == selected => {
-                if current.is_some() {
-                    self.remove_owned(slot, &active)?;
-                }
-                fs::rename(&backup, &active).map_err(|_| {
-                    io_error(
-                        data,
-                        &backup,
-                        StoreFile::View,
-                        "cannot recover the previous view",
-                    )
-                })?;
-            }
-            (Some(selected), current, None) if current != Some(selected) => {
-                self.republish_journal(slot, selected)?;
-            }
-            (_, None, Some(_)) => {
-                return Err(corrupt(
-                    data,
-                    &backup,
-                    StoreFile::View,
-                    "the previous view does not match the selection",
-                ));
-            }
-            (_, Some(_), Some(_)) => {
-                return Err(corrupt(
-                    data,
-                    &backup,
-                    StoreFile::View,
-                    "the view swap does not match the selection",
-                ));
-            }
-            (None, Some(_), None) => self.remove_interrupted(slot, &active)?,
-            _ => {}
         }
         state_file::sync_directory(slot).map_err(|_| {
             io_error(
@@ -138,4 +112,10 @@ impl Publication {
             )
         })
     }
+}
+
+/// The plan never derives this action/argument combination; refuse it loudly
+/// instead of guessing if one ever does.
+fn unexpected_action() -> IssueError {
+    IssueError::InvalidInput("promotion transition does not apply to the current state")
 }

@@ -290,79 +290,99 @@ pub(super) fn observe(
     Ok(SlotObservation { catalog, view })
 }
 
-/// Classify a read-only slot observation into a promotion state.
+/// The recovery decision for one observed slot, derived without writing.
+///
+/// Classification, recovery verification and view restoration all consume
+/// this one plan, so the catalog/view topology is decided in exactly one
+/// place instead of three.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RecoveryPlan {
+    /// Catalog selection observed for the slot, when `cert.toml` selects one.
+    catalog: Option<CatalogObservation>,
+    /// Promotion state the observation classifies to.
+    state: Promotion,
+    /// What recovery does with the visible view.
+    action: publication::ViewAction,
+}
+
+/// Derive the recovery plan for one observed slot without writing.
 ///
 /// # Errors
-/// Returns the refusal row for matching copy-view conflicts or an incomplete
+/// Returns the refusal row for conflicting copy views or an incomplete
 /// catalog-selected generation.
-pub fn classify(
-    observation: &SlotObservation,
-) -> Result<(Option<String>, Promotion), PromotionRefusal> {
-    let settled = |phase: IssuancePhase| match phase {
-        IssuancePhase::Downloading => Ok(Promotion::ViewSettled),
-        IssuancePhase::Completed => Ok(Promotion::Completed),
-        _ => Err(PromotionRefusal::IncompleteSelection),
-    };
-    if let Some(catalog) = &observation.catalog {
-        if !matches!(
+fn plan(observation: &SlotObservation) -> Result<RecoveryPlan, PromotionRefusal> {
+    if let Some(catalog) = &observation.catalog
+        && !matches!(
             catalog.phase,
             IssuancePhase::Downloading | IssuancePhase::Completed
-        ) {
-            return Err(PromotionRefusal::IncompleteSelection);
-        }
-        let selected = &catalog.generation;
-        let state = match &observation.view {
-            ViewObservation::Link { target } => {
-                if target.as_deref() == Some(selected.as_str()) {
-                    settled(catalog.phase)?
-                } else {
-                    Promotion::ViewPublished
-                }
-            }
-            ViewObservation::Copy {
-                active,
-                previous,
-                staged,
-            } => {
-                if active.as_deref() == Some(selected.as_str()) {
-                    if previous.is_some() {
-                        Promotion::CatalogCommitted
-                    } else {
-                        settled(catalog.phase)?
-                    }
-                } else if previous.as_deref() == Some(selected.as_str()) {
-                    Promotion::ViewPublished
-                } else {
-                    match (active.as_deref(), previous.as_deref()) {
-                        (_, None) => Promotion::ViewPublished,
-                        (None, Some(_)) if staged.as_deref() == Some(selected.as_str()) => {
-                            Promotion::ViewPublished
-                        }
-                        (None, Some(_)) => return Err(PromotionRefusal::PreviousViewMismatch),
-                        (Some(_), Some(_)) => return Err(PromotionRefusal::ViewSwapMismatch),
-                    }
-                }
-            }
-        };
-        Ok((Some(selected.clone()), state))
-    } else {
-        match &observation.view {
-            ViewObservation::Link { target } => match target {
-                None => Ok((None, Promotion::Completed)),
-                Some(generation) => Ok((Some(generation.clone()), Promotion::ViewPublished)),
-            },
-            ViewObservation::Copy {
-                active, previous, ..
-            } => match (active, previous) {
-                (None, None) => Ok((None, Promotion::Completed)),
-                (Some(generation), None) => {
-                    Ok((Some(generation.clone()), Promotion::ViewPublished))
-                }
-                (None, Some(_)) => Err(PromotionRefusal::PreviousViewMismatch),
-                (Some(_), Some(_)) => Err(PromotionRefusal::ViewSwapMismatch),
-            },
-        }
+        )
+    {
+        return Err(PromotionRefusal::IncompleteSelection);
     }
+    let (active, previous, staged) = match &observation.view {
+        ViewObservation::Link { target } => (target.as_deref(), None, None),
+        ViewObservation::Copy {
+            active,
+            previous,
+            staged,
+        } => (active.as_deref(), previous.as_deref(), staged.as_deref()),
+    };
+    let action = match observation
+        .catalog
+        .as_ref()
+        .map(|catalog| catalog.generation.as_str())
+    {
+        Some(selected) => match active {
+            // The active view already shows the selection: only a
+            // retained previous copy may remain to settle.
+            Some(active) if active == selected => {
+                if previous.is_some() {
+                    publication::ViewAction::SettlePrevious
+                } else {
+                    publication::ViewAction::Settled
+                }
+            }
+            Some(_) => match previous {
+                Some(previous) if previous == selected => publication::ViewAction::RestorePrevious,
+                Some(_) => return Err(PromotionRefusal::ViewSwapMismatch),
+                None => publication::ViewAction::Republish,
+            },
+            None => match previous {
+                Some(previous) if previous == selected => publication::ViewAction::RestorePrevious,
+                Some(_) if staged == Some(selected) => publication::ViewAction::InstallStaged,
+                Some(_) => return Err(PromotionRefusal::PreviousViewMismatch),
+                None => publication::ViewAction::Republish,
+            },
+        },
+        // Without a selection, only this slot's own interrupted promotion
+        // may be withdrawn; a retained previous copy alone proves nothing.
+        None => match (active, previous) {
+            (None, None) => publication::ViewAction::Settled,
+            (Some(_), None) => publication::ViewAction::Withdraw,
+            (None, Some(_)) => return Err(PromotionRefusal::PreviousViewMismatch),
+            (Some(_), Some(_)) => return Err(PromotionRefusal::ViewSwapMismatch),
+        },
+    };
+    let state = match (&observation.catalog, &action) {
+        (_, publication::ViewAction::Withdraw)
+        | (
+            Some(_),
+            publication::ViewAction::RestorePrevious
+            | publication::ViewAction::InstallStaged
+            | publication::ViewAction::Republish,
+        ) => Promotion::ViewPublished,
+        (None, _) => Promotion::Completed,
+        (Some(catalog), publication::ViewAction::Settled) => match catalog.phase {
+            IssuancePhase::Downloading => Promotion::ViewSettled,
+            _ => Promotion::Completed,
+        },
+        (Some(_), publication::ViewAction::SettlePrevious) => Promotion::CatalogCommitted,
+    };
+    Ok(RecoveryPlan {
+        catalog: observation.catalog.clone(),
+        state,
+        action,
+    })
 }
 
 fn incomplete_cause(slot: &Path, generation: &str) -> IssueError {
@@ -400,8 +420,11 @@ enum Recovery {
     Settled,
     /// Verification failed; nothing was written and the lease stays usable.
     Unverified { cause: IssueError },
-    /// Restore the active view to the catalog selection.
-    Restore { expected: Option<String> },
+    /// Execute one view action, restoring the catalog selection's view.
+    Restore {
+        action: publication::ViewAction,
+        expected: Option<String>,
+    },
     /// Remove the retained previous copy after a committed catalog selection.
     Settle,
     /// Write the selected generation's journal as Completed.
@@ -414,8 +437,8 @@ fn recovery(
     observation: &SlotObservation,
     visible: &publication::Publication,
 ) -> Result<Recovery, IssueError> {
-    let (generation, state) = match classify(observation) {
-        Ok(value) => value,
+    let plan = match plan(observation) {
+        Ok(plan) => plan,
         Err(PromotionRefusal::IncompleteSelection) => {
             let generation = observation
                 .catalog
@@ -427,17 +450,18 @@ fn recovery(
         }
         Err(refusal) => return Err(refusal_error(slot, refusal)),
     };
-    let (_, effects) = next(state, PromotionEvent::Reconcile)
+    let (_, effects) = next(plan.state, PromotionEvent::Reconcile)
         .map_err(|_| refusal_error(slot, PromotionRefusal::Unexpected))?;
     if effects.is_empty() {
         return Ok(Recovery::Settled);
     }
-    if let Err(cause) = verify_recovery(slot, observation, visible, &effects) {
+    if let Err(cause) = verify_plan(slot, observation, visible, &plan) {
         return Ok(Recovery::Unverified { cause });
     }
     match effects.as_slice() {
         [PromotionEffect::RestoreView] => Ok(Recovery::Restore {
-            expected: observation
+            action: plan.action,
+            expected: plan
                 .catalog
                 .as_ref()
                 .map(|catalog| catalog.generation.clone()),
@@ -447,8 +471,11 @@ fn recovery(
             PromotionEffect::VerifyCommitted,
             PromotionEffect::CompleteJournal,
         ] => {
-            let selected =
-                generation.ok_or_else(|| refusal_error(slot, PromotionRefusal::Unexpected))?;
+            let selected = plan
+                .catalog
+                .as_ref()
+                .map(|catalog| catalog.generation.clone())
+                .ok_or_else(|| refusal_error(slot, PromotionRefusal::Unexpected))?;
             match verify_committed(slot, &selected, visible) {
                 Ok(record) => Ok(Recovery::Complete {
                     record: Box::new(record),
@@ -481,7 +508,9 @@ pub(super) fn reconcile(
                 return Ok(Reconciled::Settled);
             }
             Recovery::Unverified { cause } => return Ok(Reconciled::Unverified { cause }),
-            Recovery::Restore { expected } => visible.restore(slot, expected.as_deref())?,
+            Recovery::Restore { action, expected } => {
+                visible.restore(slot, action, expected.as_deref())?;
+            }
             Recovery::Settle => visible.remove_previous(slot)?,
             Recovery::Complete { record } => {
                 let mut record = *record;
@@ -576,39 +605,21 @@ pub(super) fn require_completed(
     Ok(completed)
 }
 
-/// Whether restoring the observed view reads or replaces the staging path:
-/// installing a staged repair or rebuilding the view through `publish`.
-fn restore_uses_stage(observation: &SlotObservation, selected: &str) -> bool {
-    match &observation.view {
-        ViewObservation::Link { target } => target.as_deref() != Some(selected),
-        ViewObservation::Copy {
-            active, previous, ..
-        } => {
-            let staged_repair = active.is_none()
-                && previous
-                    .as_deref()
-                    .is_some_and(|previous| previous != selected);
-            let rebuild = active.as_deref() != Some(selected) && previous.is_none();
-            staged_repair || rebuild
-        }
-    }
-}
-
-fn verify_recovery(
+/// Verify the observed slot against its recovery plan before recovery writes.
+///
+/// A slot recovery could not verify is not a slot a restore may overwrite.
+/// Whether a restore reads or replaces the selected operation's staging path
+/// follows from the plan's action, not from a second topology derivation.
+fn verify_plan(
     slot: &Path,
     observation: &SlotObservation,
     visible: &publication::Publication,
-    effects: &[PromotionEffect],
+    plan: &RecoveryPlan,
 ) -> Result<(), IssueError> {
-    let Some(selected) = &observation.catalog else {
-        // Without a selection, reconciliation only withdraws the active view
-        // when it proves to be this slot's own interrupted promotion.
-        let active = match &observation.view {
-            ViewObservation::Link { target } | ViewObservation::Copy { active: target, .. } => {
-                target.as_ref()
-            }
-        };
-        if active.is_none() {
+    let Some(catalog) = &plan.catalog else {
+        // Without a selection, recovery only withdraws the active view when
+        // it proves to be this slot's own interrupted promotion.
+        if plan.action != publication::ViewAction::Withdraw {
             return Ok(());
         }
         let view = slot.join("in_use");
@@ -627,74 +638,74 @@ fn verify_recovery(
         return Ok(());
     };
     let config = selection(slot)?;
-    let path = slot.join(&selected.generation);
+    let path = slot.join(&catalog.generation);
     let record = read_journal(&path.join("operation.toml"))?;
     if config.cert.identity() != record.definition_identity()
         || config.cert.in_use.as_deref() != Some(record.operation_id.as_str())
-        || record.generation_name() != selected.generation
+        || record.generation_name() != catalog.generation
     {
         return Err(committed_mismatch(&path));
     }
     validate_generation_artifacts(&path, &record)?;
-    // Rebuilding the view or installing a staged repair reads and replaces this
-    // operation's staging path; other restores leave it untouched.
-    if effects.contains(&PromotionEffect::RestoreView)
-        && restore_uses_stage(observation, &selected.generation)
-    {
-        visible.validate_stage(
-            slot,
-            &slot.join(format!(".in_use-{}", record.operation_id)),
-            &selected.generation,
-        )?;
-    }
     let active_view = slot.join("in_use");
     let previous_view = slot.join(".in_use.previous");
-    let selected_generation = Some(selected.generation.as_str());
+    let stage = slot.join(format!(".in_use-{}", record.operation_id));
+    let selected = catalog.generation.as_str();
     match &observation.view {
         ViewObservation::Link { target } => {
-            if target.as_deref() != selected_generation {
-                visible.owned(slot, &active_view)?;
+            // Rebuilding the link reads and replaces this operation's staging
+            // path; the link already showing the selection needs nothing.
+            if plan.action == publication::ViewAction::Republish {
+                if target.as_deref() != Some(selected) {
+                    visible.owned(slot, &active_view)?;
+                }
+                visible.validate_stage(slot, &stage, selected)?;
             }
         }
-        ViewObservation::Copy {
-            active,
-            previous,
-            staged,
-        } => {
-            if active.is_some() && active.as_deref() != selected_generation {
-                visible.owned_for_removal(slot, &active_view)?;
+        ViewObservation::Copy { active, .. } => match plan.action {
+            publication::ViewAction::Settled => {
+                if !visible.matches(slot, &record, &active_view)? {
+                    return Err(corrupt(
+                        data_dir(slot),
+                        &active_view,
+                        StoreFile::View,
+                        "the in_use view does not match its generation",
+                    ));
+                }
             }
-            if previous.as_deref() == selected_generation
-                && active.as_deref() != selected_generation
-            {
-                // The backup becomes the active view, so it must match in full.
-                visible.owned(slot, &previous_view)?;
-            } else if previous.is_some() {
+            publication::ViewAction::SettlePrevious => {
                 // The backup is removed, which a partial earlier removal may finish.
                 visible.owned_for_removal(slot, &previous_view)?;
+                if !visible.matches(slot, &record, &active_view)? {
+                    return Err(corrupt(
+                        data_dir(slot),
+                        &active_view,
+                        StoreFile::View,
+                        "the in_use view does not match its generation",
+                    ));
+                }
             }
-            let candidate = if active.as_deref() == selected_generation {
-                Some(active_view)
-            } else if previous.as_deref() == selected_generation {
-                Some(previous_view)
-            } else if staged.as_deref() == selected_generation {
-                let stage = slot.join(format!(".in_use-{}", record.operation_id));
+            publication::ViewAction::RestorePrevious => {
+                if active.is_some() {
+                    visible.owned_for_removal(slot, &active_view)?;
+                }
+                // The backup becomes the active view, so it must match in full.
+                visible.owned(slot, &previous_view)?;
+            }
+            publication::ViewAction::InstallStaged => {
+                visible.owned_for_removal(slot, &previous_view)?;
                 visible.owned(slot, &stage)?;
-                Some(stage)
-            } else {
-                None
-            };
-            if let Some(candidate) = candidate
-                && !visible.matches(slot, &record, &candidate)?
-            {
-                return Err(corrupt(
-                    data_dir(slot),
-                    candidate,
-                    StoreFile::View,
-                    "the in_use view does not match its generation",
-                ));
             }
-        }
+            publication::ViewAction::Republish => {
+                if active.is_some() {
+                    visible.owned_for_removal(slot, &active_view)?;
+                }
+                // Rebuilding the view reads and replaces the staging path.
+                visible.validate_stage(slot, &stage, selected)?;
+            }
+            // Copy-only actions never derive without a catalog selection.
+            publication::ViewAction::Withdraw => {}
+        },
     }
     Ok(())
 }
@@ -917,17 +928,14 @@ impl<'a> PromotionRun<'a> {
             }
             PromotionEffect::RestoreView => {
                 let observation = observe(self.slot, &publication::NATIVE)?;
-                verify_recovery(
-                    self.slot,
-                    &observation,
-                    &publication::NATIVE,
-                    &[PromotionEffect::RestoreView],
-                )?;
-                let expected = observation
+                let plan =
+                    plan(&observation).map_err(|refusal| refusal_error(self.slot, refusal))?;
+                verify_plan(self.slot, &observation, &publication::NATIVE, &plan)?;
+                let selected = plan
                     .catalog
                     .as_ref()
                     .map(|catalog| catalog.generation.as_str());
-                publication::NATIVE.restore(self.slot, expected)
+                publication::NATIVE.restore(self.slot, plan.action, selected)
             }
             PromotionEffect::VerifyCommitted => verify_committed(
                 self.slot,

@@ -27,5 +27,28 @@ pub(super) const NATIVE: Publication = Publication {
     kind: state_file::VIEW_KIND,
 };
 
+/// What [`Publication::restore`] executes for one observed slot. Promotion's
+/// recovery plan derives it once from the catalog/view topology; restore
+/// consumes it instead of re-deriving that decision from disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ViewAction {
+    /// The visible view already shows the catalog selection, or nothing is
+    /// published and the catalog is empty.
+    Settled,
+    /// Remove the retained previous copy view; the active view already shows
+    /// the selection.
+    SettlePrevious,
+    /// Make the retained previous copy view active again.
+    RestorePrevious,
+    /// Install the fully prepared staging copy as the active view and drop the
+    /// retained backup.
+    InstallStaged,
+    /// Rebuild the active view from the selected generation's journal.
+    Republish,
+    /// Withdraw the active view of an interrupted promotion the catalog does
+    /// not select.
+    Withdraw,
+}
+
 #[cfg(test)]
 mod tests;
