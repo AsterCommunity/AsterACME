@@ -1,7 +1,12 @@
 //! Exercise Windows-style complete-copy publication on every test host.
 use crate::issuance::publication::*;
-use crate::issuance::write_journal;
-use crate::state_file::{atomic_write, prepare_directory};
+use crate::issuance::{IssueError, IssueRecord, write_journal};
+use crate::state_file::{ViewKind, atomic_write, prepare_directory};
+use aster_acme::storage::issuance::{CertStoreError, StoreFile};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 fn generation(slot: &Path, letter: char) -> IssueRecord {
     let record: IssueRecord = serde_json::from_value(serde_json::json!({
@@ -295,7 +300,6 @@ fn copy_stage_only_accepts_artifacts_a_complete_marker_owns() {
 /// directory, and leaves it in place.
 #[test]
 fn copy_views_name_the_marker_or_swap_that_disagrees() {
-    use aster_acme::storage::issuance::{CertStoreError, StoreFile};
     let publication = Publication {
         kind: ViewKind::Copy,
     };
@@ -375,7 +379,6 @@ fn copy_views_name_the_marker_or_swap_that_disagrees() {
 
 #[test]
 fn a_copy_is_not_published_over_an_unfinished_swap() {
-    use aster_acme::storage::issuance::{CertStoreError, StoreFile};
     let temp = tempfile::tempdir().unwrap();
     let slot = temp.path().join("certs/example.com");
     fs::create_dir_all(&slot).unwrap();
