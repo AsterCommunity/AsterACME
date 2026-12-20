@@ -48,12 +48,16 @@ pub struct RetainedGeneration {
 }
 
 /// Select the issued versions older than the newest `keep`. `in_use` is always
-/// one of the kept ones, whatever its age.
-pub(in crate::issuance) fn select(
+/// one of the kept ones, whatever its age. `visible` is the platform's view
+/// implementation: it decides the active-view consistency check and whether a
+/// retained previous copy still holds a version, so tests can drive the copy
+/// rules directly on every platform.
+pub(super) fn select(
     slot: &Path,
     records: &[IssueRecord],
     config: &CertificateConfig,
     keep: NonZeroUsize,
+    visible: &publication::Publication,
 ) -> Result<Selected, IssueError> {
     let definition = &config.cert;
     let Some(in_use) = definition
@@ -74,7 +78,7 @@ pub(in crate::issuance) fn select(
     // does for renewals. Finishing it belongs to a resumed issuance, which also
     // deploys the new version and cleans up its validation records.
     let current = committed(slot, config, in_use.clone())?.record;
-    if current.unfinished() || !publication::NATIVE.matches(slot, &current, &slot.join("in_use"))? {
+    if current.unfinished() || !visible.matches(slot, &current, &slot.join("in_use"))? {
         return Err(corrupt(
             data_dir(slot),
             slot.join("cert.toml"),
@@ -94,8 +98,8 @@ pub(in crate::issuance) fn select(
     let now = time::OffsetDateTime::now_utc();
     // A previous copy view is only settled when reconciliation completes; the
     // generation it names must survive until then or the view cannot be verified.
-    let previous = if publication::NATIVE.kind == crate::state_file::ViewKind::Copy {
-        publication::NATIVE.view_target(&slot.join(".in_use.previous"))?
+    let previous = if visible.kind == crate::state_file::ViewKind::Copy {
+        visible.view_target(&slot.join(".in_use.previous"))?
     } else {
         None
     };
@@ -281,3 +285,6 @@ fn remove_empty(slot: &Path, path: &Path, file: StoreFile) -> Result<bool, Issue
 fn sync(slot: &Path, path: &Path) -> Result<(), IssueError> {
     crate::issuance::removal::sync_directory(data_dir(slot), path)
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,8 +1,13 @@
-//! Promotion machine table, reconciliation rows and crash-window coverage.
-use crate::issuance::promotion::{
-    Promotion, PromotionEffect as F, PromotionEvent as E, PromotionRefusal, SlotObservation,
-    ViewObservation, classify, next,
+//! Promotion machine table, recovery plan rows and crash-window coverage.
+use crate::issuance::promotion::machine::{
+    Promotion, PromotionEffect as F, PromotionEvent as E, PromotionRefusal, next,
 };
+use crate::issuance::promotion::observe::{
+    RecoveryPlan, SlotObservation, ViewObservation, plan, refusal_error,
+};
+use crate::issuance::publication::ViewAction as A;
+use aster_acme::issuance::IssueError;
+use std::{fs, path::Path};
 
 fn all_states() -> [Promotion; 7] {
     [
@@ -182,12 +187,19 @@ fn observation(
     }
 }
 
+/// The recovery plan as one comparable row: selected generation, state, action.
+fn row(plan: Result<RecoveryPlan, PromotionRefusal>) -> (Option<String>, Promotion, A) {
+    let plan = plan.unwrap();
+    (
+        plan.catalog.map(|catalog| catalog.generation),
+        plan.state,
+        plan.action,
+    )
+}
+
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one flat test covers every classification row"
-)]
-fn classify_covers_every_reconcile_table_row() {
+#[expect(clippy::too_many_lines, reason = "one flat test covers every plan row")]
+fn plan_covers_every_reconcile_table_row() {
     use ViewObservation::{Copy, Link};
     use aster_acme_core::workflow::IssuancePhase::{Completed, Downloading, Finalizing};
     let link = |target: Option<&str>| Link {
@@ -200,117 +212,138 @@ fn classify_covers_every_reconcile_table_row() {
     };
     // c=None
     assert_eq!(
-        classify(&observation(None, link(None))),
-        Ok((None, Promotion::Completed))
+        row(plan(&observation(None, link(None)))),
+        (None, Promotion::Completed, A::Settled)
     );
     assert_eq!(
-        classify(&observation(None, link(Some("x")))),
-        Ok((Some("x".into()), Promotion::ViewPublished))
+        row(plan(&observation(None, link(Some("x"))))),
+        (None, Promotion::ViewPublished, A::Withdraw)
     );
     assert_eq!(
-        classify(&observation(None, copy(None, None))),
-        Ok((None, Promotion::Completed))
+        row(plan(&observation(None, copy(None, None)))),
+        (None, Promotion::Completed, A::Settled)
     );
     assert_eq!(
-        classify(&observation(None, copy(Some("x"), None))),
-        Ok((Some("x".into()), Promotion::ViewPublished))
+        row(plan(&observation(None, copy(Some("x"), None)))),
+        (None, Promotion::ViewPublished, A::Withdraw)
     );
     assert_eq!(
-        classify(&observation(None, copy(None, Some("p")))),
+        plan(&observation(None, copy(None, Some("p")))),
         Err(PromotionRefusal::PreviousViewMismatch)
     );
     assert_eq!(
-        classify(&observation(None, copy(Some("x"), Some("p")))),
+        plan(&observation(None, copy(Some("x"), Some("p")))),
         Err(PromotionRefusal::ViewSwapMismatch)
     );
     // c selected
     assert_eq!(
-        classify(&observation(Some(("c", Downloading)), link(Some("c")))),
-        Ok((Some("c".into()), Promotion::ViewSettled))
+        row(plan(&observation(
+            Some(("c", Downloading)),
+            link(Some("c"))
+        ))),
+        (Some("c".into()), Promotion::ViewSettled, A::Settled)
     );
     assert_eq!(
-        classify(&observation(Some(("c", Completed)), link(Some("c")))),
-        Ok((Some("c".into()), Promotion::Completed))
+        row(plan(&observation(Some(("c", Completed)), link(Some("c"))))),
+        (Some("c".into()), Promotion::Completed, A::Settled)
     );
     assert_eq!(
-        classify(&observation(Some(("c", Finalizing)), link(Some("c")))),
+        plan(&observation(Some(("c", Finalizing)), link(Some("c")))),
         Err(PromotionRefusal::IncompleteSelection)
     );
     assert_eq!(
-        classify(&observation(Some(("c", Completed)), link(Some("x")))),
-        Ok((Some("c".into()), Promotion::ViewPublished))
+        row(plan(&observation(Some(("c", Completed)), link(Some("x"))))),
+        (Some("c".into()), Promotion::ViewPublished, A::Republish)
     );
     assert_eq!(
-        classify(&observation(Some(("c", Completed)), link(None))),
-        Ok((Some("c".into()), Promotion::ViewPublished))
+        row(plan(&observation(Some(("c", Completed)), link(None)))),
+        (Some("c".into()), Promotion::ViewPublished, A::Republish)
     );
     assert_eq!(
-        classify(&observation(
+        row(plan(&observation(
             Some(("c", Downloading)),
             copy(Some("c"), Some("old"))
-        )),
-        Ok((Some("c".into()), Promotion::CatalogCommitted))
+        ))),
+        (
+            Some("c".into()),
+            Promotion::CatalogCommitted,
+            A::SettlePrevious
+        )
     );
     assert_eq!(
-        classify(&observation(
+        row(plan(&observation(
             Some(("c", Downloading)),
             copy(None, Some("c"))
-        )),
-        Ok((Some("c".into()), Promotion::ViewPublished))
+        ))),
+        (
+            Some("c".into()),
+            Promotion::ViewPublished,
+            A::RestorePrevious
+        )
     );
     assert_eq!(
-        classify(&observation(Some(("c", Downloading)), copy(None, None))),
-        Ok((Some("c".into()), Promotion::ViewPublished))
+        row(plan(&observation(
+            Some(("c", Downloading)),
+            copy(None, None)
+        ))),
+        (Some("c".into()), Promotion::ViewPublished, A::Republish)
     );
     assert_eq!(
-        classify(&observation(
+        row(plan(&observation(
             Some(("c", Downloading)),
             copy(Some("x"), Some("c"))
-        )),
-        Ok((Some("c".into()), Promotion::ViewPublished))
+        ))),
+        (
+            Some("c".into()),
+            Promotion::ViewPublished,
+            A::RestorePrevious
+        )
     );
     assert_eq!(
-        classify(&observation(
+        row(plan(&observation(
             Some(("c", Downloading)),
             copy(Some("c"), None)
-        )),
-        Ok((Some("c".into()), Promotion::ViewSettled))
+        ))),
+        (Some("c".into()), Promotion::ViewSettled, A::Settled)
     );
     assert_eq!(
-        classify(&observation(Some(("c", Completed)), copy(Some("c"), None))),
-        Ok((Some("c".into()), Promotion::Completed))
+        row(plan(&observation(
+            Some(("c", Completed)),
+            copy(Some("c"), None)
+        ))),
+        (Some("c".into()), Promotion::Completed, A::Settled)
     );
     assert_eq!(
-        classify(&observation(
+        plan(&observation(
             Some(("c", Downloading)),
             copy(None, Some("p"))
         )),
         Err(PromotionRefusal::PreviousViewMismatch)
     );
     assert_eq!(
-        classify(&observation(
+        plan(&observation(
             Some(("c", Downloading)),
             copy(Some("x"), Some("p"))
         )),
         Err(PromotionRefusal::ViewSwapMismatch)
     );
     assert_eq!(
-        classify(&observation(
+        row(plan(&observation(
             Some(("c", Downloading)),
             copy(Some("x"), None)
-        )),
-        Ok((Some("c".into()), Promotion::ViewPublished))
+        ))),
+        (Some("c".into()), Promotion::ViewPublished, A::Republish)
     );
     assert_eq!(
-        classify(&observation(
+        row(plan(&observation(
             Some(("c", Completed)),
             Copy {
                 active: None,
                 previous: Some("x".into()),
                 staged: Some("c".into())
             }
-        )),
-        Ok((Some("c".into()), Promotion::ViewPublished))
+        ))),
+        (Some("c".into()), Promotion::ViewPublished, A::InstallStaged)
     );
     for view in [
         link(None),
@@ -318,9 +351,51 @@ fn classify_covers_every_reconcile_table_row() {
         copy(Some("c"), Some("x")),
     ] {
         assert_eq!(
-            classify(&observation(Some(("c", Finalizing)), view)),
+            plan(&observation(Some(("c", Finalizing)), view)),
             Err(PromotionRefusal::IncompleteSelection)
         );
+    }
+}
+
+/// Every plan row's view action is the one its reconcile effects execute.
+#[test]
+fn every_plan_action_agrees_with_its_reconcile_effects() {
+    use aster_acme_core::workflow::IssuancePhase::{Completed, Downloading};
+    let link = |target: Option<&str>| ViewObservation::Link {
+        target: target.map(str::to_owned),
+    };
+    let copy = |active: Option<&str>, previous: Option<&str>| ViewObservation::Copy {
+        active: active.map(str::to_owned),
+        previous: previous.map(str::to_owned),
+        staged: None,
+    };
+    for (catalog, view) in [
+        (None, link(None)),
+        (None, link(Some("x"))),
+        (None, copy(None, None)),
+        (None, copy(Some("x"), None)),
+        (Some(("c", Downloading)), link(Some("c"))),
+        (Some(("c", Completed)), link(Some("c"))),
+        (Some(("c", Completed)), link(Some("x"))),
+        (Some(("c", Completed)), link(None)),
+        (Some(("c", Downloading)), copy(Some("c"), Some("old"))),
+        (Some(("c", Downloading)), copy(None, Some("c"))),
+        (Some(("c", Downloading)), copy(None, None)),
+        (Some(("c", Downloading)), copy(Some("x"), Some("c"))),
+        (Some(("c", Downloading)), copy(Some("c"), None)),
+        (Some(("c", Completed)), copy(Some("c"), None)),
+        (Some(("c", Downloading)), copy(Some("x"), None)),
+    ] {
+        let plan = plan(&observation(catalog, view)).unwrap();
+        let (_, effects) = next(plan.state, E::Reconcile).unwrap();
+        let agrees = match plan.action {
+            A::Settled => effects.is_empty() || effects == [F::VerifyCommitted, F::CompleteJournal],
+            A::SettlePrevious => effects == [F::SettleView],
+            A::RestorePrevious | A::InstallStaged | A::Republish | A::Withdraw => {
+                effects == [F::RestoreView]
+            }
+        };
+        assert!(agrees, "{plan:?}: {effects:?}");
     }
 }
 
@@ -342,6 +417,49 @@ fn refusals_name_their_contract() {
         PromotionRefusal::Unexpected.to_string(),
         "promotion event does not apply to the current state"
     );
+}
+
+/// Conflicting copy topologies refuse at plan time with the corrupt error the
+/// conflicting view names, relative to the data directory.
+#[test]
+fn conflicting_copy_views_refuse_at_plan_time_with_the_view_error() {
+    use ViewObservation::Copy;
+    use aster_acme::storage::issuance::{CertStoreError, StoreFile};
+    let temp = tempfile::tempdir().unwrap();
+    let slot = temp.path().join("certs/example.com");
+    fs::create_dir_all(&slot).unwrap();
+    for (view, detail) in [
+        (
+            Copy {
+                active: None,
+                previous: Some("x".into()),
+                staged: None,
+            },
+            "the previous view does not match the selection",
+        ),
+        (
+            Copy {
+                active: Some("x".into()),
+                previous: Some("p".into()),
+                staged: None,
+            },
+            "the view swap does not match the selection",
+        ),
+    ] {
+        let error = refusal_error(&slot, plan(&observation(None, view)).unwrap_err());
+        assert!(
+            matches!(
+                &error,
+                IssueError::Store(CertStoreError::Corrupt {
+                    file: StoreFile::View,
+                    path,
+                    detail: failed
+                }) if *path == Path::new("certs/example.com/.in_use.previous")
+                    && *failed == detail
+            ),
+            "{detail}: {error:?}"
+        );
+    }
 }
 
 #[test]

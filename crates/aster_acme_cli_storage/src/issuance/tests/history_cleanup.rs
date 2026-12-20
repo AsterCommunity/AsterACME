@@ -336,46 +336,6 @@ async fn versions_something_still_needs_outlive_every_retention_count() {
     }
 }
 
-/// A previous copy view protects the generation it names when the selector is
-/// given that surviving state directly; lease reconciliation settles it first.
-#[tokio::test]
-async fn a_previous_copy_view_retains_its_generation_in_selection() {
-    if crate::state_file::VIEW_KIND != crate::state_file::ViewKind::Copy {
-        return;
-    }
-    let fixture = fixture().await;
-    let versions = issued(&fixture, 4).await;
-    let slot = fixture.store.slot(&versions[0].name);
-    let previous = slot.join(".in_use.previous");
-    fs::create_dir(&previous).unwrap();
-    crate::state_file::prepare_directory(&previous).unwrap();
-    atomic_write(
-        &previous.join(".generation"),
-        versions[0].generation_name().as_bytes(),
-    )
-    .unwrap();
-    let config = selection(&slot).unwrap();
-    let selected = crate::issuance::removal::history::select(
-        &slot,
-        &versions,
-        &config,
-        NonZeroUsize::new(3).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(ids(&selected.records), Vec::<&str>::new());
-    assert_eq!(
-        selected
-            .retained
-            .iter()
-            .map(|version| (version.operation_id.as_str(), version.reason))
-            .collect::<Vec<_>>(),
-        vec![(
-            versions[0].operation_id.as_str(),
-            RetainedReason::PreviousView
-        )]
-    );
-}
-
 /// How a renewal ended, whether it protects its predecessor, and its record.
 type End<'a> = (&'a str, bool, &'a dyn Fn(&mut IssueRecord));
 
