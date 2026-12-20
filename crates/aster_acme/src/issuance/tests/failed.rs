@@ -58,16 +58,6 @@ fn terminal_order_expiry_authorization_and_csr_failures_are_distinct_from_uncert
         assert_eq!(saved.failed_unresumable(now), status == "invalid");
     }
     let mut saved = base.clone();
-    saved.order = Some(order("valid"));
-    saved.lifecycle = crate::issuance::IssueLifecycle::CreationFailed {
-        failure: RequestFailure {
-            status: 400,
-            problem: None,
-            retry_at: None,
-        },
-    };
-    assert!(!saved.failed_unresumable(now)); // downloadable certificate retained
-    saved = base.clone();
     saved.lifecycle = crate::issuance::IssueLifecycle::CsrRejected {
         order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
         failure: RequestFailure {
@@ -77,18 +67,11 @@ fn terminal_order_expiry_authorization_and_csr_failures_are_distinct_from_uncert
         },
     };
     assert!(saved.failed_unresumable(now));
-    saved.lifecycle = crate::issuance::IssueLifecycle::Completed {
-        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
-    };
-    assert!(!saved.failed_unresumable(now));
-    saved = base.clone();
-    saved.lifecycle = crate::issuance::IssueLifecycle::CreationFailed {
-        failure: RequestFailure {
-            status: 400,
-            problem: None,
-            retry_at: None,
-        },
-    };
+    // Each independent proof of issuance must block removal even in the
+    // presence of conflicting affirmative failure evidence.
+    saved.order = Some(order("valid"));
+    assert!(!saved.failed_unresumable(now), "valid order retained");
+    saved.order = None;
     saved.renewal = Some(crate::renewal::RenewalPlan {
         certificate_id: None,
         not_before: now - time::Duration::days(1),
@@ -101,11 +84,22 @@ fn terminal_order_expiry_authorization_and_csr_failures_are_distinct_from_uncert
         next_check_at: None,
         last_query_failed: false,
     });
-    assert!(!saved.failed_unresumable(now)); // issued even if phase is damaged
+    assert!(!saved.failed_unresumable(now), "verified leaf retained");
+    saved.lifecycle = IssueLifecycle::Completed {
+        order_url: saved.lifecycle.order_url().unwrap().clone(),
+    };
+    assert!(
+        matches!(saved.status(now), IssueStatus::Completed),
+        "catalog selection completed"
+    );
+    assert!(!saved.failed_unresumable(now));
     for status in ["invalid", "expired", "deactivated", "revoked"] {
         let mut saved = base.clone();
         saved.authorizations = serde_json::from_value(serde_json::json!([{"url":"https://ca.example/auth","resource":{"identifier":{"type":"dns","value":"example.com"},"status":status,"challenges":[]},"challenge_url":null,"validation_requirement":null,"publication":{"state":"not_prepared"},"acknowledgement":"not_submitted"}])).unwrap();
-        assert!(saved.failed_unresumable(now), "{status}");
+        assert!(
+            saved.failed_unresumable(now),
+            "terminal authorization: {status}"
+        );
     }
 }
 
