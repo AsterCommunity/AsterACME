@@ -1,8 +1,10 @@
 //! Lease-time reconciliation: the recovery decision, the reconcile loop and
 //! the entry gates storage calls before acting on a certificate.
-use super::machine::{PromotionEffect, PromotionEvent, PromotionRefusal, next};
-use super::observe::{SlotObservation, plan, refusal_error};
-use super::verify::verify_plan;
+use crate::issuance::promotion::machine::{
+    PromotionEffect, PromotionEvent, PromotionRefusal, next,
+};
+use crate::issuance::promotion::observe::{SlotObservation, plan, refusal_error};
+use crate::issuance::promotion::verify::verify_plan;
 use crate::issuance::promotion::verify_committed;
 use crate::issuance::{IssueError, IssueRecord, corrupt, data_dir, publication, write_journal};
 use aster_acme::storage::issuance::StoreFile;
@@ -117,7 +119,7 @@ pub(in crate::issuance) fn reconcile(
     slot: &Path,
     visible: &publication::Publication,
 ) -> Result<Reconciled, IssueError> {
-    let mut observation = super::observe::observe(slot, visible)?;
+    let mut observation = crate::issuance::promotion::observe::observe(slot, visible)?;
     for _ in 0..4 {
         match recovery(slot, &observation, visible)? {
             Recovery::Settled => {
@@ -139,7 +141,7 @@ pub(in crate::issuance) fn reconcile(
                 return Ok(Reconciled::Settled);
             }
         }
-        observation = super::observe::observe(slot, visible)?;
+        observation = crate::issuance::promotion::observe::observe(slot, visible)?;
     }
     Err(refusal_error(slot, PromotionRefusal::Unexpected))
 }

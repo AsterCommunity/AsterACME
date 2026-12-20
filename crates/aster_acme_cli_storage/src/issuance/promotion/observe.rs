@@ -1,5 +1,5 @@
 //! Read-only slot observation and the recovery plan derived from it.
-use super::machine::{Promotion, PromotionRefusal};
+use crate::issuance::promotion::machine::{Promotion, PromotionRefusal};
 use crate::issuance::{
     IssueError, corrupt, data_dir, io_error, publication, read_journal, selection, shown,
 };

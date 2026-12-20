@@ -1,7 +1,7 @@
 //! Forward promotion execution: one durable effect at a time, in table order.
-use super::machine::PromotionEffect;
-use super::observe::{observe, plan, refusal_error};
-use super::verify::verify_plan;
+use crate::issuance::promotion::machine::PromotionEffect;
+use crate::issuance::promotion::observe::{observe, plan, refusal_error};
+use crate::issuance::promotion::verify::verify_plan;
 use crate::issuance::promotion::verify_committed;
 use crate::issuance::{
     IssueError, IssueRecord, atomic_write, certificate, entry_data_dir, file_error, publication,

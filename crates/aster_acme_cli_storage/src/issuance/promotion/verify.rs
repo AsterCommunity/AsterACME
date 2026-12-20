@@ -1,7 +1,9 @@
 //! Read-only verification of committed generations, recovery plans and
 //! persisted artifacts, and the renewal previews built on them.
-use super::observe::{RecoveryPlan, SlotObservation, ViewObservation, observe};
-use super::recovery::{Recovery, recovery};
+use crate::issuance::promotion::observe::{
+    RecoveryPlan, SlotObservation, ViewObservation, observe,
+};
+use crate::issuance::promotion::recovery::{Recovery, recovery};
 use crate::issuance::{
     CertificateConfig, IssueError, IssueRecord, certificate, corrupt, data_dir, entry_data_dir,
     file_error, publication, read_journal, read_private, selection,
@@ -156,7 +158,7 @@ pub(super) fn verify_plan(
 
 /// Read-only prediction of whether the view shows `record` after lease recovery.
 ///
-/// Uses the same recovery decision and verification as [`super::recovery::reconcile`],
+/// Uses the same recovery decision and verification as [`crate::issuance::promotion::recovery::reconcile`],
 /// so a preview never predicts success for a slot recovery reports as unverified.
 ///
 /// # Errors

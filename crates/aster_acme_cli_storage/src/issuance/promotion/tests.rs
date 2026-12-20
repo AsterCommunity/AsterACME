@@ -1,8 +1,10 @@
 //! Promotion machine table, recovery plan rows and crash-window coverage.
-use super::machine::{
+use crate::issuance::promotion::machine::{
     Promotion, PromotionEffect as F, PromotionEvent as E, PromotionRefusal, next,
 };
-use super::observe::{RecoveryPlan, SlotObservation, ViewObservation, plan, refusal_error};
+use crate::issuance::promotion::observe::{
+    RecoveryPlan, SlotObservation, ViewObservation, plan, refusal_error,
+};
 use crate::issuance::publication::ViewAction as A;
 use aster_acme::issuance::IssueError;
 use std::{fs, path::Path};
