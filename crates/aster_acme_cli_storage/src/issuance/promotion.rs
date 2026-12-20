@@ -6,12 +6,10 @@
 //! [`next`] handles the durable promotion states; storage derives crash actions
 //! from its disk observations before applying that same table.
 //!
-//! * [`machine`] owns the transition table.
-//! * [`observe`] reads a slot and derives the one recovery plan every
-//!   consumer shares.
-//! * [`verify`] checks committed generations, recovery plans and artifacts.
-//! * [`recovery`] runs the reconcile loop and the storage entry gates.
-//! * [`execute`] applies forward promotion effects.
+//! Internally the module splits by responsibility: the transition table,
+//! read-only observation with the shared recovery plan, plan-driven
+//! verification, the reconcile loop with the storage entry gates, and the
+//! forward promotion executor.
 mod execute;
 mod machine;
 mod observe;
