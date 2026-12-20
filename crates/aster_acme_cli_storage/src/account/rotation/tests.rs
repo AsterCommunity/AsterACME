@@ -783,17 +783,38 @@ async fn concurrent_stage_calls_return_the_same_durable_key() {
 #[tokio::test]
 async fn stale_rotation_confirmation_never_stages_or_sends_a_request() {
     let fixture = setup(Duration::from_secs(1)).await;
-    let mut expected = fixture.before.clone();
-    expected.account_id = "different".into();
-    assert!(matches!(
-        fixture
-            .service
-            .rotate_key(fixture.store.as_ref(), None, Some(&expected))
-            .await,
-        Err(aster_acme::account::AccountError::IdentityMismatch(
-            aster_acme::account::MismatchKind::Snapshot
-        ))
-    ));
+    let mut identity = fixture.before.clone();
+    identity.account_id = "different".into();
+    let mut directory = fixture.before.clone();
+    directory.directory_url = AcmeUrl::new("https://other.example/directory").unwrap();
+    let mut lifecycle = fixture.before.clone();
+    lifecycle.lifecycle = AccountLifecycle::Active {
+        url: AcmeUrl::new("https://other.example/kid").unwrap(),
+    };
+    let mut algorithm = fixture.before.clone();
+    algorithm.key_algorithm = KeyAlgorithm::Ed25519;
+    let mut key = fixture.before.clone();
+    key.key_thumbprint = "k".repeat(43);
+    for (field, expected) in [
+        ("account_id", identity),
+        ("directory", directory),
+        ("lifecycle", lifecycle),
+        ("algorithm", algorithm),
+        ("thumbprint", key),
+    ] {
+        assert!(
+            matches!(
+                fixture
+                    .service
+                    .rotate_key(fixture.store.as_ref(), None, Some(&expected))
+                    .await,
+                Err(aster_acme::account::AccountError::IdentityMismatch(
+                    aster_acme::account::MismatchKind::Snapshot
+                ))
+            ),
+            "changed snapshot: {field}"
+        );
+    }
     assert!(
         !fixture
             .store

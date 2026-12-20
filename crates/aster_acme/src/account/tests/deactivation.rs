@@ -326,3 +326,20 @@ async fn failure_before_sending_and_explicit_refusal_leave_no_pending_deactivati
         assert_eq!(sent, usize::from(case == "refused"));
     }
 }
+
+#[tokio::test]
+async fn failed_intent_after_replacement_restores_the_original_record_without_sending() {
+    let (server, service, store, key) = fixture(local_options()).await;
+    let before = store.record.lock().await.clone();
+    store.save_then_fail.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        service.deactivate(&key).await,
+        Err(AccountError::Store(_))
+    ));
+    assert_eq!(
+        *store.record.lock().await,
+        before,
+        "post-replacement rollback"
+    );
+    assert!(posts(&server.received_requests().await.unwrap()).is_empty());
+}

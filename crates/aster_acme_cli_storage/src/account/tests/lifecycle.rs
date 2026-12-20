@@ -196,7 +196,8 @@ async fn name_boundaries_apply_to_upgrades_and_fresh_snapshots() {
     }
     for len in [1, 64] {
         let name = "a".repeat(len);
-        let store = CliAccountStore::open(root.path(), &name).unwrap();
+        let store =
+            CliAccountStore::open(root.path(), &name).expect("valid account name at boundary");
         atomic_write(
             &store.account_slot().join("account.toml"),
             ACTIVE.as_bytes(),
