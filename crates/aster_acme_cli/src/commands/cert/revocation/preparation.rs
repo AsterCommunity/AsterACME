@@ -155,7 +155,7 @@ async fn load_account(settings: &CliSettings, selected: &IssueRecord) -> CliResu
         .await?
         .ok_or("Account metadata missing.")?;
     if record.account_id != selected.account_id
-        || record.account_url.as_ref() != Some(&selected.account_url)
+        || record.lifecycle.url() != Some(&selected.account_url)
         || record.directory_url != selected.directory
     {
         return Err("Revocation account does not match the selected certificate.".into());

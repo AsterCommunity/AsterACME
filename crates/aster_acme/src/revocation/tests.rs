@@ -106,9 +106,9 @@ impl Fixture {
         );
         let account_key = Arc::new(SoftwareSigningKey::generate(KeyAlgorithm::EcdsaP256).unwrap());
         let account:AccountRecord=serde_json::from_value(serde_json::json!({"key_algorithm":"ecdsa-p256",
-            "account_id":"stable-account","directory_url":url("/directory"),"account_url":url("/account/1"),
+            "account_id":"stable-account","directory_url":url("/directory"),"lifecycle":{"state":"active","url":url("/account/1")},
             "key_thumbprint":account_key.jwk().unwrap().thumbprint().unwrap(),"contacts":[],"server_contacts":null,
-            "last_status":"valid","deactivation":"not_requested","key_rotation":null,"accepted_terms_url":null,"state":"registered"
+            "last_status":"valid","accepted_terms_url":null
         })).unwrap();
         let key = rcgen::KeyPair::try_from(certificate_key.to_pkcs8().unwrap().as_slice()).unwrap();
         let mut params = rcgen::CertificateParams::new(vec!["example.com".into()]).unwrap();
@@ -122,7 +122,7 @@ impl Fixture {
             certificate_der: certificate.der().to_vec(),
             issuer: Some(RevocationIssuer {
                 account_id: account.account_id.clone(),
-                account_url: account.account_url.clone().unwrap(),
+                account_url: account.lifecycle.url().unwrap().clone(),
             }),
         };
         Self {
@@ -250,10 +250,7 @@ async fn both_authorities_sign_exact_der_reason_nonce_and_exclusive_identity() {
         assert_eq!(header["nonce"], "fresh_nonce");
         match mode {
             RevocationSigningMethod::Account => {
-                assert_eq!(
-                    header["kid"],
-                    f.account.account_url.as_ref().unwrap().as_str()
-                );
+                assert_eq!(header["kid"], f.account.lifecycle.url().unwrap().as_str());
                 assert!(header.get("jwk").is_none());
                 verify(&f.account_key, &jws);
             }
@@ -294,7 +291,7 @@ async fn certificate_mode_accepts_external_expired_target_without_account_or_iss
     )
     .await;
     f.session.target.issuer = None;
-    f.account.account_url = None;
+    f.account.lifecycle = aster_acme_core::account::AccountLifecycle::RegistrationPending;
     f.reply(ResponseTemplate::new(200)).await;
     let service = f.service(RevocationSigningMethod::CertificateKey);
     assert_eq!(

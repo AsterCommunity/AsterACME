@@ -128,7 +128,7 @@ async fn unreachable_directory_blocks_change_without_silent_accept() {
         .unwrap();
     let thumbprint = signer.jwk().unwrap().thumbprint().unwrap();
     let account_url = AcmeUrl::new(&format!("{}/acct/1", server.uri())).unwrap();
-    let record = record(&directory, &thumbprint, Some(account_url));
+    let record = record(&directory, &thumbprint, account_url);
     store.save(&record).await.unwrap();
     let options = AccountArgs {
         selection: crate::common::context::AccountSelection {
@@ -185,7 +185,11 @@ async fn unreachable_directory_blocks_change_without_silent_accept() {
         Ok(_) => panic!("profile change must fail without advertisement"),
     };
     assert!(error.contains("404"), "{error}");
-    assert_eq!(record.preferred_profile, None);
+    assert_eq!(
+        store.metadata().await.unwrap(),
+        Some(record),
+        "a refused change never persists"
+    );
 }
 
 /// The review regression: contacts submission lands CA-observed contacts
@@ -260,7 +264,9 @@ async fn profile_save_rejects_a_mismatched_key_algorithm_without_writing() {
     .unwrap();
     assert!(matches!(
         error.downcast_ref::<AccountError>(),
-        Some(AccountError::IdentityMismatch)
+        Some(AccountError::IdentityMismatch(
+            aster_acme::account::MismatchKind::KeyAlgorithm
+        ))
     ));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }

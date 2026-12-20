@@ -18,6 +18,7 @@ use std::{
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+mod legacy;
 mod removal;
 mod rotation;
 use crate::state_file::{FileError, atomic_write, prepare_directory};
@@ -97,7 +98,7 @@ impl CliAccountStore {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-struct StoredAccount<T = AccountRecord> {
+struct StoredAccount<T> {
     version: u32,
     account: T,
 }
@@ -241,18 +242,26 @@ fn verify_identity(
     Ok(())
 }
 
+fn corrupt_account() -> AccountStoreError {
+    store_error("account.toml: account metadata is corrupt")
+}
+
 pub(crate) fn read_record(path: &Path) -> Result<Option<AccountRecord>, AccountStoreError> {
     match crate::state_file::read_private(path, MAX_ACCOUNT_FILE) {
         Ok(bytes) => {
-            let stored: StoredAccount = toml::from_str(
+            let stored: StoredAccount<toml::Table> = toml::from_str(
                 std::str::from_utf8(&bytes)
-                    .map_err(|_| store_error("account metadata is not UTF-8"))?,
+                    .map_err(|_| store_error("account.toml: account metadata is not UTF-8"))?,
             )
-            .map_err(|_| store_error("account metadata is corrupt"))?;
-            if stored.version != 1 {
-                return Err(store_error("unsupported account metadata version"));
+            .map_err(|_| corrupt_account())?;
+            match stored.version {
+                1 => legacy::account_v1(stored.account),
+                2 => stored.account.try_into().map_err(|_| corrupt_account()),
+                _ => Err(store_error(
+                    "account.toml: unsupported account metadata version",
+                )),
             }
-            Ok(Some(stored.account))
+            .map(Some)
         }
         Err(FileError::NotFound) => Ok(None),
         Err(error) => Err(file_error("account metadata")(error)),
@@ -261,7 +270,7 @@ pub(crate) fn read_record(path: &Path) -> Result<Option<AccountRecord>, AccountS
 
 fn write_record(path: &Path, record: &AccountRecord) -> Result<(), AccountStoreError> {
     let body = toml::to_string_pretty(&StoredAccount {
-        version: 1,
+        version: 2,
         account: record,
     })
     .map_err(|_| store_error("cannot encode account metadata"))?;

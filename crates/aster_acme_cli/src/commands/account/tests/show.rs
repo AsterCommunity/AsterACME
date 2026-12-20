@@ -1,7 +1,7 @@
 use crate::commands::account::args::AccountCommand;
 use aster_acme::crypto::key_algorithm::KeyAlgorithm;
 use aster_acme::storage::account::KeyAccess;
-use aster_acme_core::account::AccountRecordState;
+use aster_acme_core::account::AccountLifecycle;
 use aster_acme_protocol::url::AcmeUrl;
 
 #[tokio::test]
@@ -34,18 +34,17 @@ async fn show_reads_all_local_stages_without_connecting_or_changing_metadata() {
     for (state, expected) in [
         (None, "registration_pending"),
         (
-            Some(AccountRecordState::RegistrationPending),
+            Some(AccountLifecycle::RegistrationPending),
             "registration_pending",
         ),
-        (Some(AccountRecordState::Registered), "registered"),
+        (
+            Some(AccountLifecycle::Active {
+                url: AcmeUrl::new("https://ca.example/account/1").unwrap(),
+            }),
+            "registered",
+        ),
     ] {
         if let Some(state) = state {
-            let account_url = match state {
-                AccountRecordState::Registered => {
-                    Some(AcmeUrl::new("https://ca.example/account/1").unwrap())
-                }
-                AccountRecordState::RegistrationPending => None,
-            };
             store
                 .save(&AccountRecord {
                     key_algorithm: KeyAlgorithm::EcdsaP256,
@@ -54,17 +53,13 @@ async fn show_reads_all_local_stages_without_connecting_or_changing_metadata() {
                     account_id: "a".repeat(43),
                     directory_url: directory.clone(),
                     key_thumbprint: thumbprint.clone(),
-                    account_url,
                     contacts: vec!["mailto:you@example.com".into()],
                     server_contacts: None,
                     last_status: None,
-                    deactivation: aster_acme_core::account::DeactivationState::NotRequested,
-                    key_rotation: None,
                     accepted_terms_url: None,
-                    preferred_profile: (state == AccountRecordState::Registered)
-                        .then(|| "classic".into()),
+                    preferred_profile: state.url().is_some().then(|| "classic".into()),
                     auto_accept_terms_updates: false,
-                    state,
+                    lifecycle: state,
                 })
                 .await
                 .unwrap();

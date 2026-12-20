@@ -1,4 +1,5 @@
 //! Account command results, independent of terminal styling and output side effects.
+use aster_acme_core::account::AccountLifecycle;
 use aster_acme_protocol::url::AcmeUrl;
 
 use aster_acme::account::{AccountRecord, AcmeAccount};
@@ -128,20 +129,54 @@ pub(crate) struct LocalAccountReport {
     pub(crate) record: Option<AccountRecord>,
 }
 
-/// Local lifecycle labels shared by lists, account detail, and selection prompts.
-pub(super) fn state_label(state: aster_acme_core::account::AccountRecordState) -> &'static str {
-    match state {
-        aster_acme_core::account::AccountRecordState::Registered => "registered locally",
-        aster_acme_core::account::AccountRecordState::RegistrationPending => "registration pending",
+// These labels are the CLI contract, independent of the on-disk schema.
+aster_forge_macros::str_enum! {
+    pub(super) enum LocalState {
+        Registered => "registered",
+        RegistrationPending => "registration_pending",
     }
 }
 
-pub(super) fn deactivation_label(
-    state: aster_acme_core::account::DeactivationState,
-) -> &'static str {
+aster_forge_macros::str_enum! {
+    pub(super) enum Deactivation {
+        NotRequested => "not_requested",
+        Pending => "pending",
+        Confirmed => "confirmed",
+    }
+}
+
+impl From<&AccountLifecycle<AcmeUrl>> for LocalState {
+    fn from(state: &AccountLifecycle<AcmeUrl>) -> Self {
+        if state.url().is_some() {
+            Self::Registered
+        } else {
+            Self::RegistrationPending
+        }
+    }
+}
+
+impl From<&AccountLifecycle<AcmeUrl>> for Deactivation {
+    fn from(state: &AccountLifecycle<AcmeUrl>) -> Self {
+        match state {
+            AccountLifecycle::Deactivating { .. } => Self::Pending,
+            AccountLifecycle::Deactivated { .. } => Self::Confirmed,
+            _ => Self::NotRequested,
+        }
+    }
+}
+
+/// Local lifecycle labels shared by lists, account detail, and selection prompts.
+pub(super) fn state_label(state: LocalState) -> &'static str {
     match state {
-        aster_acme_core::account::DeactivationState::NotRequested => "not requested",
-        aster_acme_core::account::DeactivationState::Pending => "pending reconciliation",
-        aster_acme_core::account::DeactivationState::Confirmed => "confirmed deactivated",
+        LocalState::Registered => "registered locally",
+        LocalState::RegistrationPending => "registration pending",
+    }
+}
+
+pub(super) fn deactivation_label(state: Deactivation) -> &'static str {
+    match state {
+        Deactivation::NotRequested => "not requested",
+        Deactivation::Pending => "pending reconciliation",
+        Deactivation::Confirmed => "confirmed deactivated",
     }
 }

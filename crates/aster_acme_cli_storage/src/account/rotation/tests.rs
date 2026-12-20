@@ -8,7 +8,7 @@ use aster_acme::{
     transport::TransportOptions,
 };
 use aster_acme_core::{
-    account::{AccountRecordState, DeactivationState, KeyRotation},
+    account::{AccountLifecycle, KeyRotation},
     protocol::AccountStatus,
 };
 use aster_acme_protocol::{
@@ -66,8 +66,9 @@ async fn setup(timeout: Duration) -> Fixture {
         .unwrap();
     let thumb = thumbprint(key.as_ref()).unwrap();
     let mut before = store.load(&directory, &thumb).await.unwrap().unwrap();
-    before.state = AccountRecordState::Registered;
-    before.account_url = Some(url("/account/%41?exact=%2f"));
+    before.lifecycle = AccountLifecycle::Active {
+        url: url("/account/%41?exact=%2f"),
+    };
     before.last_status = Some(AccountStatus::Valid);
     let at = time::OffsetDateTime::from_unix_timestamp(100).unwrap();
     before.times = AccountTimes {
@@ -78,7 +79,6 @@ async fn setup(timeout: Duration) -> Fixture {
     before.contacts = vec!["mailto:local@example.org".into()];
     before.user_agent = Some("account-custom/1".into());
     before.server_contacts = None;
-    before.deactivation = DeactivationState::NotRequested;
     store.save(&before).await.unwrap();
     let client = aster_acme::transport::HttpPool::default()
         .discover(
@@ -123,7 +123,7 @@ async fn empty_success_commits_both_keys_preserving_account_identity_and_status_
         .unwrap();
     assert_ne!(result.key_thumbprint, fixture.before.key_thumbprint);
     assert_eq!(result.account_id, fixture.before.account_id);
-    assert_eq!(result.account_url, fixture.before.account_url);
+    assert_eq!(result.lifecycle.url(), fixture.before.lifecycle.url());
     assert_eq!(result.contacts, fixture.before.contacts);
     assert_eq!(result.user_agent, fixture.before.user_agent);
     assert_eq!(result.server_contacts, fixture.before.server_contacts);
@@ -136,7 +136,7 @@ async fn empty_success_commits_both_keys_preserving_account_identity_and_status_
         fixture.before.times.last_status_at
     );
     assert!(result.times.last_used_at > fixture.before.times.last_used_at);
-    assert_eq!(result.key_rotation, None);
+    assert_eq!(result.lifecycle.rotation(), None);
     let restarted = CliAccountStore::open(fixture.temp.path(), "work").unwrap();
     let signer = restarted
         .signer(&result.directory_url, "work", KeyAccess::Existing)
@@ -165,7 +165,7 @@ async fn empty_success_commits_both_keys_preserving_account_identity_and_status_
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(inner.protected).unwrap()).unwrap();
     assert_eq!(
         header["kid"],
-        fixture.before.account_url.as_ref().unwrap().as_str()
+        fixture.before.lifecycle.url().unwrap().as_str()
     );
     assert_eq!(header["url"], inner_header["url"]);
     assert!(inner_header.get("nonce").is_none());
@@ -224,7 +224,7 @@ async fn cancelled_request_reconciles_saved_new_key_without_replaying_rollover()
         .unwrap()
         .unwrap();
     assert_eq!(
-        pending.key_rotation.as_ref().unwrap().phase,
+        pending.lifecycle.rotation().unwrap().phase,
         KeyRotationPhase::Pending
     );
     assert!(
@@ -258,7 +258,7 @@ async fn cancelled_request_reconciles_saved_new_key_without_replaying_rollover()
     assert_eq!(result.key_algorithm, KeyAlgorithm::Ed25519);
     assert_eq!(
         result.key_thumbprint,
-        pending.key_rotation.unwrap().new_thumbprint
+        pending.lifecycle.rotation().unwrap().new_thumbprint
     );
     assert_eq!(
         post_count(
@@ -327,10 +327,13 @@ async fn confirmed_partial_local_swap_resumes_without_directory_discovery() {
         .unwrap();
     let new = session.stage(Some(KeyAlgorithm::Ed25519)).await.unwrap();
     let mut confirmed = fixture.before.clone();
-    confirmed.key_rotation = Some(KeyRotation {
-        new_thumbprint: thumbprint(new.as_ref()).unwrap(),
-        phase: KeyRotationPhase::Confirmed,
-    });
+    confirmed.lifecycle = AccountLifecycle::Rotating {
+        url: confirmed.lifecycle.url().unwrap().clone(),
+        rotation: KeyRotation {
+            new_thumbprint: thumbprint(new.as_ref()).unwrap(),
+            phase: KeyRotationPhase::Confirmed,
+        },
+    };
     session.save(&confirmed).await.unwrap();
     let slot = fixture.store.account_slot();
     atomic_write(
@@ -365,10 +368,13 @@ async fn confirmed_partial_local_swap_resumes_without_directory_discovery() {
 async fn missing_stage_and_same_key_fail_before_post() {
     let fixture = setup(Duration::from_secs(30)).await;
     let mut record = fixture.before.clone();
-    record.key_rotation = Some(KeyRotation {
-        new_thumbprint: "x".repeat(43),
-        phase: KeyRotationPhase::Pending,
-    });
+    record.lifecycle = AccountLifecycle::Rotating {
+        url: record.lifecycle.url().unwrap().clone(),
+        rotation: KeyRotation {
+            new_thumbprint: "x".repeat(43),
+            phase: KeyRotationPhase::Pending,
+        },
+    };
     fixture.store.save(&record).await.unwrap();
     assert!(
         fixture
@@ -384,10 +390,13 @@ async fn missing_stage_and_same_key_fail_before_post() {
         ),
         0
     );
-    record.key_rotation = Some(KeyRotation {
-        new_thumbprint: record.key_thumbprint.clone(),
-        phase: KeyRotationPhase::Pending,
-    });
+    record.lifecycle = AccountLifecycle::Rotating {
+        url: record.lifecycle.url().unwrap().clone(),
+        rotation: KeyRotation {
+            new_thumbprint: record.key_thumbprint.clone(),
+            phase: KeyRotationPhase::Pending,
+        },
+    };
     fixture.store.save(&record).await.unwrap();
     let slot = fixture.store.account_slot();
     atomic_write(
@@ -400,7 +409,9 @@ async fn missing_stage_and_same_key_fail_before_post() {
             .service
             .rotate_key(fixture.store.as_ref(), None, None)
             .await,
-        Err(aster_acme::account::AccountError::IdentityMismatch)
+        Err(aster_acme::account::AccountError::IdentityMismatch(
+            aster_acme::account::MismatchKind::StagedKey
+        ))
     ));
     assert_eq!(
         post_count(
@@ -443,7 +454,7 @@ async fn timeout_keeps_both_keys_and_never_automatically_reposts_key_change() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        record.key_rotation.unwrap().phase,
+        record.lifecycle.rotation().unwrap().phase,
         KeyRotationPhase::Pending
     );
     assert_eq!(fs::read(&primary).unwrap(), original);
@@ -594,7 +605,7 @@ async fn a_bare_forbidden_response_keeps_the_rollover_pending() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        record.key_rotation.map(|rotation| rotation.phase),
+        record.lifecycle.rotation().map(|rotation| rotation.phase),
         Some(aster_acme_core::account::KeyRotationPhase::Pending)
     );
 }
@@ -609,10 +620,13 @@ async fn rotation_commit_rejects_changed_identity_and_unconfirmed_journal() {
         .unwrap();
     let new = session.stage(None).await.unwrap();
     let mut record = fixture.before.clone();
-    record.key_rotation = Some(KeyRotation {
-        new_thumbprint: thumbprint(new.as_ref()).unwrap(),
-        phase: KeyRotationPhase::Pending,
-    });
+    record.lifecycle = AccountLifecycle::Rotating {
+        url: record.lifecycle.url().unwrap().clone(),
+        rotation: KeyRotation {
+            new_thumbprint: thumbprint(new.as_ref()).unwrap(),
+            phase: KeyRotationPhase::Pending,
+        },
+    };
     session.save(&record).await.unwrap();
     assert!(session.commit(&record).await.is_err());
     record.account_id = "x".repeat(43);
@@ -710,10 +724,13 @@ async fn staged_algorithm_survives_restart_and_conflicting_choices_are_rejected(
     let path = fixture.store.account_slot().join("account-key.next.pk8");
     let before = fs::read(&path).unwrap();
     let mut pending = session.record();
-    pending.key_rotation = Some(KeyRotation {
-        new_thumbprint: thumbprint.clone(),
-        phase: KeyRotationPhase::Pending,
-    });
+    pending.lifecycle = AccountLifecycle::Rotating {
+        url: pending.lifecycle.url().unwrap().clone(),
+        rotation: KeyRotation {
+            new_thumbprint: thumbprint.clone(),
+            phase: KeyRotationPhase::Pending,
+        },
+    };
     session.save(&pending).await.unwrap();
     drop(session);
     let restarted = CliAccountStore::open(fixture.temp.path(), "work").unwrap();
@@ -773,7 +790,9 @@ async fn stale_rotation_confirmation_never_stages_or_sends_a_request() {
             .service
             .rotate_key(fixture.store.as_ref(), None, Some(&expected))
             .await,
-        Err(aster_acme::account::AccountError::IdentityMismatch)
+        Err(aster_acme::account::AccountError::IdentityMismatch(
+            aster_acme::account::MismatchKind::Snapshot
+        ))
     ));
     assert!(
         !fixture
@@ -831,7 +850,7 @@ async fn nonce_failure_before_sending_rollover_keeps_prepared_intent_retryable()
     );
     let saved = fixture.store.metadata().await.unwrap().unwrap();
     assert_eq!(
-        saved.key_rotation.as_ref().unwrap().phase,
+        saved.lifecycle.rotation().unwrap().phase,
         KeyRotationPhase::Prepared
     );
     assert_eq!(saved.key_thumbprint, fixture.before.key_thumbprint);
@@ -907,7 +926,7 @@ async fn cancellation_while_fetching_nonce_leaves_prepared_rotation_retryable_wi
     }
     let saved = fixture.store.metadata().await.unwrap().unwrap();
     assert_eq!(
-        saved.key_rotation.as_ref().unwrap().phase,
+        saved.lifecycle.rotation().unwrap().phase,
         KeyRotationPhase::Prepared
     );
     // The detached request owns the session lease until its 400ms transport

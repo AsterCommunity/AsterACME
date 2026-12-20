@@ -7,7 +7,7 @@ use crate::{
     crypto::key::SoftwareSigningKey,
     transport::tests::{local_options, server},
 };
-use aster_acme_core::account::KeyRotationPhase;
+use aster_acme_core::account::{KeyRotation, KeyRotationPhase};
 use aster_acme_protocol::jws::FlattenedJws;
 use aster_acme_protocol::problem::ProblemKind;
 use async_trait::async_trait;
@@ -131,16 +131,13 @@ async fn ca_contact_is_optional_and_never_erases_local_registration_input() {
             account_id: AccountRecord::stable_id(&directory, &thumbprint),
             directory_url: directory,
             key_thumbprint: thumbprint,
-            account_url: None,
             contacts: vec![],
             server_contacts: None,
             last_status: None,
-            deactivation: aster_acme_core::account::DeactivationState::NotRequested,
-            key_rotation: None,
             accepted_terms_url: None,
             preferred_profile: None,
             auto_accept_terms_updates: false,
-            state: AccountRecordState::RegistrationPending,
+            lifecycle: AccountLifecycle::RegistrationPending,
         });
         Mock::given(method("POST"))
             .and(path("/account"))
@@ -205,38 +202,17 @@ async fn consent_records_the_current_url_and_changed_terms_require_new_acceptanc
     let first = "https://ca.example/terms/v1".to_owned();
     client.directory.meta.terms_of_service = Some(first.clone());
     let store = Arc::new(MemoryStore::default());
-    let directory = client.directory_url().clone();
     let mut service = AccountService::new(Arc::new(client), store.clone());
-    let thumbprint = SoftwareSigningKey::generate(KeyAlgorithm::EcdsaP256)
-        .unwrap()
-        .jwk()
-        .unwrap()
-        .thumbprint()
-        .unwrap();
+    let key = SoftwareSigningKey::generate(KeyAlgorithm::EcdsaP256).unwrap();
     let accepted = RegistrationOptions {
         terms_accepted: true,
         ..RegistrationOptions::default()
     };
-    let record = service
-        .load_or_prepare(
-            &directory,
-            &thumbprint,
-            &accepted,
-            KeyAlgorithm::EcdsaP256,
-            &(Arc::new(()) as Arc<dyn AccountLease>),
-        )
-        .await
-        .unwrap();
+    let (record, _) = service.load_or_prepare(&key, &accepted).await.unwrap();
     assert_eq!(record.accepted_terms_url, Some(first));
     assert!(
         service
-            .load_or_prepare(
-                &directory,
-                &thumbprint,
-                &RegistrationOptions::default(),
-                KeyAlgorithm::EcdsaP256,
-                &(Arc::new(()) as Arc<dyn AccountLease>)
-            )
+            .load_or_prepare(&key, &RegistrationOptions::default())
             .await
             .is_ok()
     );
@@ -249,13 +225,7 @@ async fn consent_records_the_current_url_and_changed_terms_require_new_acceptanc
     let changed = service;
     assert!(matches!(
         changed
-            .load_or_prepare(
-                &directory,
-                &thumbprint,
-                &RegistrationOptions::default(),
-                KeyAlgorithm::EcdsaP256,
-                &(Arc::new(()) as Arc<dyn AccountLease>)
-            )
+            .load_or_prepare(&key, &RegistrationOptions::default())
             .await,
         Err(AccountError::TermsRequired(_))
     ));
@@ -265,28 +235,11 @@ async fn consent_records_the_current_url_and_changed_terms_require_new_acceptanc
         ..RegistrationOptions::default()
     };
     assert!(matches!(
-        changed
-            .load_or_prepare(
-                &directory,
-                &thumbprint,
-                &rejected_contacts,
-                KeyAlgorithm::EcdsaP256,
-                &(Arc::new(()) as Arc<dyn AccountLease>)
-            )
-            .await,
+        changed.load_or_prepare(&key, &rejected_contacts).await,
         Err(AccountError::TermsRequired(_))
     ));
     assert_eq!(*store.record.lock().await, Some(before_rejected_contacts));
-    let record = changed
-        .load_or_prepare(
-            &directory,
-            &thumbprint,
-            &accepted,
-            KeyAlgorithm::EcdsaP256,
-            &(Arc::new(()) as Arc<dyn AccountLease>),
-        )
-        .await
-        .unwrap();
+    let (record, _) = changed.load_or_prepare(&key, &accepted).await.unwrap();
     assert_eq!(record.accepted_terms_url, Some(second));
     assert_eq!(*store.record.lock().await, Some(record));
 }
@@ -298,20 +251,16 @@ async fn auto_acceptance_updates_terms_url_and_survives_implicit_ensure() {
     let second = "https://ca.example/terms/v2".to_owned();
     client.directory.meta.terms_of_service = Some(first.clone());
     let store = Arc::new(MemoryStore::default());
-    let directory = client.directory_url().clone();
     let mut service = AccountService::new(Arc::new(client), store.clone());
-    let thumbprint = "thumbprint";
-    let record = service
+    let key = SoftwareSigningKey::generate(KeyAlgorithm::EcdsaP256).unwrap();
+    let (record, _) = service
         .load_or_prepare(
-            &directory,
-            thumbprint,
+            &key,
             &RegistrationOptions {
                 terms_accepted: true,
                 auto_accept_terms_updates: true,
                 ..RegistrationOptions::default()
             },
-            KeyAlgorithm::EcdsaP256,
-            &(Arc::new(()) as Arc<dyn AccountLease>),
         )
         .await
         .unwrap();
@@ -321,14 +270,8 @@ async fn auto_acceptance_updates_terms_url_and_survives_implicit_ensure() {
         .directory
         .meta
         .terms_of_service = Some(second.clone());
-    let updated = service
-        .load_or_prepare(
-            &directory,
-            thumbprint,
-            &RegistrationOptions::default(),
-            KeyAlgorithm::EcdsaP256,
-            &(Arc::new(()) as Arc<dyn AccountLease>),
-        )
+    let (updated, _) = service
+        .load_or_prepare(&key, &RegistrationOptions::default())
         .await
         .unwrap();
     assert_eq!(updated.accepted_terms_url, Some(second));
@@ -339,14 +282,8 @@ async fn auto_acceptance_updates_terms_url_and_survives_implicit_ensure() {
         .directory
         .meta
         .terms_of_service = None;
-    let without_terms = service
-        .load_or_prepare(
-            &directory,
-            thumbprint,
-            &RegistrationOptions::default(),
-            KeyAlgorithm::EcdsaP256,
-            &(Arc::new(()) as Arc<dyn AccountLease>),
-        )
+    let (without_terms, _) = service
+        .load_or_prepare(&key, &RegistrationOptions::default())
         .await
         .unwrap();
     assert_eq!(without_terms.accepted_terms_url, updated.accepted_terms_url);
@@ -354,16 +291,13 @@ async fn auto_acceptance_updates_terms_url_and_survives_implicit_ensure() {
 
     let no_terms_service =
         AccountService::new(service.client.clone(), Arc::new(MemoryStore::default()));
-    let no_terms_record = no_terms_service
+    let (no_terms_record, _) = no_terms_service
         .load_or_prepare(
-            &directory,
-            "no-terms-thumbprint",
+            &key,
             &RegistrationOptions {
                 auto_accept_terms_updates: true,
                 ..RegistrationOptions::default()
             },
-            KeyAlgorithm::EcdsaP256,
-            &(Arc::new(()) as Arc<dyn AccountLease>),
         )
         .await
         .unwrap();
@@ -378,19 +312,13 @@ async fn enabling_delegation_on_existing_records_is_durable_and_failed_saves_nev
     let store = Arc::new(MemoryStore::default());
     let service = AccountService::new(Arc::new(client), store.clone());
     let key = SoftwareSigningKey::generate(KeyAlgorithm::EcdsaP256).unwrap();
-    let thumb = key.jwk().unwrap().thumbprint().unwrap();
-    let directory = service.client.directory_url();
-    let lease = Arc::new(()) as Arc<dyn AccountLease>;
-    let before = service
+    let (before, _) = service
         .load_or_prepare(
-            directory,
-            &thumb,
+            &key,
             &RegistrationOptions {
                 terms_accepted: true,
                 ..RegistrationOptions::default()
             },
-            key.algorithm(),
-            &lease,
         )
         .await
         .unwrap();
@@ -420,16 +348,13 @@ async fn enabling_delegation_on_existing_records_is_durable_and_failed_saves_nev
         0
     );
     store.fail_save.store(false, Ordering::SeqCst);
-    let authorized = service
+    let (authorized, _) = service
         .load_or_prepare(
-            directory,
-            &thumb,
+            &key,
             &RegistrationOptions {
                 auto_accept_terms_updates: true,
                 ..RegistrationOptions::default()
             },
-            key.algorithm(),
-            &lease,
         )
         .await
         .unwrap();
@@ -507,13 +432,13 @@ async fn registration_is_recovered_after_lost_response_and_reuses_the_same_ident
         .register_or_recover(&key, RegistrationOptions::default())
         .await
         .unwrap();
-    assert!(!account.recovered);
+    assert_eq!(account.recovery, Recovery::NotRecovered);
     assert_eq!(
         account.status,
         aster_acme_core::protocol::AccountStatus::Valid
     );
     let record = store.record.lock().await.clone().unwrap();
-    assert_eq!(record.state, AccountRecordState::Registered);
+    assert_eq!(record.lifecycle.url(), Some(&account.account_url));
     let requests = server.received_requests().await.unwrap();
     let posts: Vec<_> = requests.iter().filter(|r| r.method == "POST").collect();
     assert_eq!(posts.len(), 2);
@@ -527,8 +452,7 @@ async fn registration_is_recovered_after_lost_response_and_reuses_the_same_ident
     );
     // Simulate persisted intent surviving a crash before the successful response was saved.
     let mut pending = record.clone();
-    pending.account_url = None;
-    pending.state = AccountRecordState::RegistrationPending;
+    pending.lifecycle = AccountLifecycle::RegistrationPending;
     *store.record.lock().await = Some(pending);
     server.reset().await;
     Mock::given(method("POST"))
@@ -546,7 +470,7 @@ async fn registration_is_recovered_after_lost_response_and_reuses_the_same_ident
         .register_or_recover(&key, RegistrationOptions::default())
         .await
         .unwrap();
-    assert!(recovered.recovered);
+    assert_eq!(recovered.recovery, Recovery::Recovered);
     assert_eq!(recovered.account_id, account.account_id);
     assert_eq!(recovered.account_url, account.account_url);
     // Already registered account queries use kid + POST-as-GET and preserve real server status.
@@ -696,8 +620,8 @@ async fn timeout_and_bad_response_preserve_original_key_and_pending_intent() {
         );
         let record = store.record.lock().await.clone().unwrap();
         assert_eq!(record.key_thumbprint, thumb);
-        assert_eq!(record.state, AccountRecordState::RegistrationPending);
-        assert!(record.account_url.is_none());
+        assert_eq!(record.lifecycle, AccountLifecycle::RegistrationPending);
+        assert!(record.lifecycle.url().is_none());
         assert_eq!(
             server
                 .received_requests()
@@ -784,8 +708,8 @@ async fn eab_registration_requires_confirmation_and_exact_payload() {
                 Err(AccountError::ExternalAccountNotConfirmed)
             ));
             assert_eq!(
-                store.record.lock().await.as_ref().unwrap().state,
-                AccountRecordState::RegistrationPending
+                store.record.lock().await.as_ref().unwrap().lifecycle,
+                AccountLifecycle::RegistrationPending
             );
         }
     }
@@ -810,7 +734,7 @@ async fn cancellation_leaves_intent_and_no_retry_and_corrupt_identity_never_post
         .is_err()
     );
     let mut record = store.record.lock().await.clone().unwrap();
-    assert_eq!(record.state, AccountRecordState::RegistrationPending);
+    assert_eq!(record.lifecycle, AccountLifecycle::RegistrationPending);
     record.directory_url = AcmeUrl::new("https://other.example/directory").unwrap();
     *store.record.lock().await = Some(record);
     server.reset().await;
@@ -818,7 +742,7 @@ async fn cancellation_leaves_intent_and_no_retry_and_corrupt_identity_never_post
         service
             .register_or_recover(&key, RegistrationOptions::default())
             .await,
-        Err(AccountError::IdentityMismatch)
+        Err(AccountError::IdentityMismatch(MismatchKind::Directory))
     ));
     assert_eq!(server.received_requests().await.unwrap().len(), 0);
 }

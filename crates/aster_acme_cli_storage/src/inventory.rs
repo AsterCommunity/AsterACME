@@ -9,8 +9,6 @@ use std::{fs, path::PathBuf};
 pub struct LocalAccount {
     /// Saved signing key choice; enumeration does not load private keys.
     pub key_algorithm: aster_acme::crypto::key_algorithm::KeyAlgorithm,
-    /// Outstanding key rollover, retained until durable local commit.
-    pub key_rotation: Option<aster_acme_core::account::KeyRotation>,
     /// Local observation timestamps; enumeration never updates them.
     pub times: aster_acme::account::AccountTimes,
     /// Local unique account name.
@@ -20,11 +18,9 @@ pub struct LocalAccount {
     /// Whether local metadata permits active use; enumeration never verifies current CA validity.
     pub usable: bool,
     /// Persisted local stage, independent of the latest observed remote status.
-    pub state: aster_acme_core::account::AccountRecordState,
+    pub lifecycle: aster_acme_core::account::AccountLifecycle<AcmeUrl>,
     /// Last CA response, never verified by enumeration.
     pub last_status: Option<aster_acme_core::protocol::AccountStatus>,
-    /// Outstanding or confirmed deactivation state.
-    pub deactivation: aster_acme_core::account::DeactivationState,
 }
 
 /// Query bounded local metadata without loading keys or contacting a CA.
@@ -103,13 +99,11 @@ impl LocalAccount {
         let usable = record.is_usable();
         Self {
             key_algorithm: record.key_algorithm,
-            key_rotation: record.key_rotation,
             times: record.times,
             name,
             directory: record.directory_url,
-            state: record.state,
+            lifecycle: record.lifecycle,
             last_status: record.last_status,
-            deactivation: record.deactivation,
             usable,
         }
     }

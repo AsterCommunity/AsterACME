@@ -1,6 +1,6 @@
 use crate::commands::account::render::*;
 use aster_acme_cli_storage::inventory::LocalAccount;
-use aster_acme_core::account::DeactivationState;
+use aster_acme_core::account::AccountLifecycle;
 use aster_acme_protocol::url::AcmeUrl;
 
 pub(in crate::commands::account) fn json_value(report: &AccountReport) -> serde_json::Value {
@@ -24,7 +24,7 @@ fn contact_updates_report_nonvalid_ca_status_and_escape_untrusted_text() {
             account_url: AcmeUrl::new("https://ca.example/account/1").unwrap(),
             status: status.clone(),
             contacts: vec![],
-            recovered: false,
+            recovery: aster_acme::account::Recovery::NotRecovered,
         };
         let report = AccountReport::Updated(crate::commands::account::report::UpdateOutcome {
             name: "work\n".into(),
@@ -67,14 +67,14 @@ fn time_columns_are_utc_unknown_values_are_explicit_and_json_keeps_precision() {
     let report = AccountReport::List {
         accounts: vec![LocalAccount {
             key_algorithm: aster_acme::crypto::key_algorithm::KeyAlgorithm::EcdsaP256,
-            key_rotation: None,
             times,
             name: "work".into(),
             directory: AcmeUrl::new("https://ca.example/directory").unwrap(),
             usable: true,
-            state: AccountRecordState::Registered,
+            lifecycle: AccountLifecycle::Active {
+                url: AcmeUrl::new("https://ca.example/account/1").unwrap(),
+            },
             last_status: None,
-            deactivation: DeactivationState::NotRequested,
         }],
         default: "work".into(),
         verification: None,
@@ -95,25 +95,23 @@ fn list_aligns_marker_name_and_columns_before_applying_highlight() {
     let accounts = [
         LocalAccount {
             key_algorithm: aster_acme::crypto::key_algorithm::KeyAlgorithm::EcdsaP256,
-            key_rotation: None,
             times: aster_acme::account::AccountTimes::default(),
             name: "default".into(),
             directory: AcmeUrl::new("https://ca.example/directory").unwrap(),
             usable: true,
-            state: AccountRecordState::Registered,
+            lifecycle: AccountLifecycle::Active {
+                url: AcmeUrl::new("https://ca.example/account/1").unwrap(),
+            },
             last_status: None,
-            deactivation: DeactivationState::NotRequested,
         },
         LocalAccount {
             key_algorithm: aster_acme::crypto::key_algorithm::KeyAlgorithm::EcdsaP256,
-            key_rotation: None,
             times: aster_acme::account::AccountTimes::default(),
             name: "new-account".into(),
             directory: AcmeUrl::new("https://longer-ca.example/directory").unwrap(),
             usable: false,
-            state: AccountRecordState::RegistrationPending,
+            lifecycle: AccountLifecycle::RegistrationPending,
             last_status: None,
-            deactivation: DeactivationState::NotRequested,
         },
     ];
     let text = list_text(&accounts, "default", None, false);
@@ -143,7 +141,7 @@ fn write_commands_summarize_success_while_show_retains_details() {
         account_url: AcmeUrl::new("https://ca.example/account/1").unwrap(),
         status: AccountStatus::Valid,
         contacts: vec![],
-        recovered: false,
+        recovery: aster_acme::account::Recovery::NotRecovered,
     };
     for (action, expected) in [
         (RemoteAction::Register, "Registered"),
@@ -258,7 +256,7 @@ fn account_details_use_shared_field_colors_and_explicit_unverified_state() {
 #[test]
 fn verified_and_offline_account_details_keep_identical_fields_and_explicit_source() {
     use aster_acme::account::{AccountRecord, AccountTimes};
-    use aster_acme_core::{account::DeactivationState, protocol::AccountStatus};
+    use aster_acme_core::protocol::AccountStatus;
     let directory = aster_acme_protocol::url::AcmeUrl::new("https://ca.example/directory").unwrap();
     let account = AccountRecord {
         key_algorithm: aster_acme::crypto::key_algorithm::KeyAlgorithm::EcdsaP256,
@@ -267,18 +265,15 @@ fn verified_and_offline_account_details_keep_identical_fields_and_explicit_sourc
         account_id: "id".into(),
         directory_url: directory.clone(),
         key_thumbprint: "thumbprint".into(),
-        account_url: Some(
-            aster_acme_protocol::url::AcmeUrl::new("https://ca.example/account").unwrap(),
-        ),
+        lifecycle: AccountLifecycle::Active {
+            url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/account").unwrap(),
+        },
         contacts: vec!["mailto:a@example.com".into()],
         server_contacts: None,
         last_status: Some(AccountStatus::Valid),
-        deactivation: DeactivationState::NotRequested,
-        key_rotation: None,
         accepted_terms_url: None,
         preferred_profile: None,
         auto_accept_terms_updates: false,
-        state: AccountRecordState::Registered,
     };
     let mut labels = Vec::new();
     for profile in [None, Some("shortlived"), Some("custom\n\x1b[2J")] {

@@ -25,16 +25,15 @@ pub(super) async fn fixture(
         account_id: AccountRecord::stable_id(&directory, &thumbprint),
         directory_url: directory,
         key_thumbprint: thumbprint,
-        account_url: Some(AcmeUrl::new(&format!("{}/account/1", server.uri())).unwrap()),
+        lifecycle: AccountLifecycle::Active {
+            url: AcmeUrl::new(&format!("{}/account/1", server.uri())).unwrap(),
+        },
         contacts: vec!["mailto:local@example.com".into()],
         server_contacts: Some(vec![]),
         last_status: Some(AccountStatus::Valid),
-        deactivation: DeactivationState::NotRequested,
-        key_rotation: None,
         accepted_terms_url: None,
         preferred_profile: None,
         auto_accept_terms_updates: false,
-        state: AccountRecordState::Registered,
     });
     (
         server,
@@ -68,7 +67,10 @@ async fn deactivation_signs_exact_status_with_kid_and_retains_local_identity() {
     let result = service.deactivate(&key).await.unwrap();
     assert_eq!(result.status, AccountStatus::Deactivated);
     let record = store.record.lock().await.clone().unwrap();
-    assert_eq!(record.deactivation, DeactivationState::Confirmed);
+    assert!(matches!(
+        record.lifecycle,
+        AccountLifecycle::Deactivated { .. }
+    ));
     assert_eq!(record.last_status, Some(AccountStatus::Deactivated));
     assert_eq!(record.contacts, before.contacts);
     assert_eq!(record.account_id, before.account_id);
@@ -79,8 +81,8 @@ async fn deactivation_signs_exact_status_with_kid_and_retains_local_identity() {
     let jws: FlattenedJws = serde_json::from_slice(&posts[0].body).unwrap();
     let header: serde_json::Value =
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(jws.protected).unwrap()).unwrap();
-    assert_eq!(header["kid"], before.account_url.as_ref().unwrap().as_str());
-    assert_eq!(header["url"], before.account_url.as_ref().unwrap().as_str());
+    assert_eq!(header["kid"], before.lifecycle.url().unwrap().as_str());
+    assert_eq!(header["url"], before.lifecycle.url().unwrap().as_str());
     assert!(header.get("jwk").is_none());
     assert_eq!(
         URL_SAFE_NO_PAD.decode(jws.payload).unwrap(),
@@ -102,10 +104,14 @@ async fn invalid_identity_missing_url_inactive_state_and_failed_intent_never_pos
         let mut record = store.record.lock().await.clone().unwrap();
         match case {
             0 => record.key_thumbprint = "different".into(),
-            1 => record.account_url = None,
+            1 => record.lifecycle = AccountLifecycle::RegistrationPending,
             2 => record.last_status = Some(AccountStatus::Revoked),
             3 => record.last_status = Some(AccountStatus::Unknown("future".into())),
-            4 => record.deactivation = DeactivationState::Pending,
+            4 => {
+                record.lifecycle = AccountLifecycle::Deactivating {
+                    url: record.lifecycle.url().unwrap().clone(),
+                }
+            }
             5 => store.fail_save.store(true, Ordering::SeqCst),
             _ => unreachable!(),
         }
@@ -141,7 +147,10 @@ async fn timeout_rate_limit_malformed_and_unexpected_status_preserve_uncertain_i
             .await;
         assert!(service.deactivate(&key).await.is_err());
         let record = store.record.lock().await.clone().unwrap();
-        assert_eq!(record.deactivation, DeactivationState::Pending);
+        assert!(matches!(
+            record.lifecycle,
+            AccountLifecycle::Deactivating { .. }
+        ));
         assert_eq!(record.last_status, Some(AccountStatus::Valid));
         assert!(matches!(
             service.deactivate(&key).await,
@@ -173,10 +182,10 @@ async fn cancellation_and_failed_confirmation_save_preserve_pending_state() {
     assert_eq!(posts(&server.received_requests().await.unwrap()).len(), 1);
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
-    assert_eq!(
-        store.record.lock().await.as_ref().unwrap().deactivation,
-        DeactivationState::Pending
-    );
+    assert!(matches!(
+        store.record.lock().await.as_ref().unwrap().lifecycle,
+        AccountLifecycle::Deactivating { .. }
+    ));
 
     let (server, service, store, key) = fixture(local_options()).await;
     let fail_store = store.clone();
@@ -194,17 +203,23 @@ async fn cancellation_and_failed_confirmation_save_preserve_pending_state() {
         service.deactivate(&key).await,
         Err(AccountError::Store(_))
     ));
-    assert_eq!(
-        store.record.lock().await.as_ref().unwrap().deactivation,
-        DeactivationState::Pending
-    );
+    assert!(matches!(
+        store.record.lock().await.as_ref().unwrap().lifecycle,
+        AccountLifecycle::Deactivating { .. }
+    ));
 }
 
 #[tokio::test]
 async fn inspection_resolves_pending_only_from_an_authoritative_response() {
     for status in ["valid", "deactivated", "unauthorized"] {
         let (server, service, store, key) = fixture(local_options()).await;
-        store.record.lock().await.as_mut().unwrap().deactivation = DeactivationState::Pending;
+        {
+            let mut locked = store.record.lock().await;
+            let record = locked.as_mut().unwrap();
+            record.lifecycle = AccountLifecycle::Deactivating {
+                url: record.lifecycle.url().unwrap().clone(),
+            };
+        }
         let response = match status {
             "unauthorized" => ResponseTemplate::new(401).set_body_json(
                 serde_json::json!({"type":"urn:ietf:params:acme:error:unauthorized"}),
@@ -222,15 +237,21 @@ async fn inspection_resolves_pending_only_from_an_authoritative_response() {
         match status {
             "valid" => {
                 result.unwrap();
-                assert_eq!(record.deactivation, DeactivationState::NotRequested);
+                assert!(matches!(record.lifecycle, AccountLifecycle::Active { .. }));
             }
             "deactivated" => {
                 result.unwrap();
-                assert_eq!(record.deactivation, DeactivationState::Confirmed);
+                assert!(matches!(
+                    record.lifecycle,
+                    AccountLifecycle::Deactivated { .. }
+                ));
             }
             "unauthorized" => {
                 assert!(result.is_err());
-                assert_eq!(record.deactivation, DeactivationState::Pending);
+                assert!(matches!(
+                    record.lifecycle,
+                    AccountLifecycle::Deactivating { .. }
+                ));
             }
             _ => unreachable!(),
         }
@@ -268,10 +289,10 @@ async fn only_bad_nonce_is_retried_with_a_fresh_signature() {
     let retry: FlattenedJws = serde_json::from_slice(&posts[1].body).unwrap();
     assert_eq!(first.payload, retry.payload);
     assert_ne!(first.signature, retry.signature);
-    assert_eq!(
-        store.record.lock().await.as_ref().unwrap().deactivation,
-        DeactivationState::Confirmed
-    );
+    assert!(matches!(
+        store.record.lock().await.as_ref().unwrap().lifecycle,
+        AccountLifecycle::Deactivated { .. }
+    ));
 }
 
 #[tokio::test]
@@ -297,9 +318,8 @@ async fn failure_before_sending_and_explicit_refusal_leave_no_pending_deactivati
         }
         assert!(service.deactivate(&key).await.is_err());
         let record = store.record.lock().await.clone().unwrap();
-        assert_eq!(
-            record.deactivation,
-            DeactivationState::NotRequested,
+        assert!(
+            matches!(record.lifecycle, AccountLifecycle::Active { .. }),
             "{case}"
         );
         let sent = posts(&server.received_requests().await.unwrap()).len();

@@ -259,8 +259,9 @@ impl IssueService {
                 != self
                     .identity
                     .account
-                    .account_url
-                    .clone()
+                    .lifecycle
+                    .url()
+                    .cloned()
                     .ok_or(IssueError::InvalidInput("missing account URL"))?
         {
             return Err(IssueError::InvalidInput(
@@ -286,7 +287,7 @@ impl IssueService {
             .submit(
                 url,
                 self.identity.signer.as_ref(),
-                self.identity.account.account_url.as_ref(),
+                self.identity.account.lifecycle.url(),
                 payload,
                 persist_intent,
             )
@@ -299,7 +300,7 @@ impl IssueService {
             .signed(
                 url,
                 self.identity.signer.as_ref(),
-                self.identity.account.account_url.as_ref(),
+                self.identity.account.lifecycle.url(),
                 payload,
             )
             .await?)

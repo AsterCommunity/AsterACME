@@ -1,8 +1,8 @@
 //! Typed CLI JSON contracts, distinct from the CA's wire protocol and local storage schema.
 use crate::commands::account::report::AccountReport;
+use crate::commands::account::report::{Deactivation, LocalState};
 use aster_acme::account::AcmeAccount;
 use aster_acme::crypto::key_algorithm::KeyAlgorithm;
-use aster_acme_core::account::{AccountRecordState, DeactivationState};
 use aster_acme_core::protocol::AccountStatus;
 use aster_acme_protocol::url::AcmeUrl;
 use serde::Serialize;
@@ -92,10 +92,10 @@ pub(super) struct SavedAccount<'a> {
     key_thumbprint: &'a str,
     account_id: Option<&'a str>,
     account_url: Option<&'a AcmeUrl>,
-    local_state: Option<AccountRecordState>,
+    local_state: Option<LocalState>,
     status: Option<AccountStatus>,
     last_status: Option<&'a AccountStatus>,
-    deactivation: Option<DeactivationState>,
+    deactivation: Option<Deactivation>,
     contacts: &'a [String],
     server_contacts: Option<&'a [String]>,
     accepted_terms_url: Option<&'a String>,
@@ -202,9 +202,9 @@ struct ListEntry<'a> {
     times: aster_acme::account::AccountTimes,
     name: &'a str,
     directory: &'a AcmeUrl,
-    local_state: AccountRecordState,
+    local_state: LocalState,
     last_status: Option<&'a AccountStatus>,
-    deactivation: DeactivationState,
+    deactivation: Deactivation,
     usable_locally: bool,
     is_default: bool,
 }
@@ -216,7 +216,7 @@ fn saved_account(local: &crate::commands::account::report::LocalAccountReport) -
         key_algorithm: record.map(|record| record.key_algorithm),
         preferred_profile: record.and_then(|record| record.preferred_profile.as_deref()),
         user_agent: record.and_then(|record| record.user_agent.as_deref()),
-        key_rotation: record.and_then(|record| record.key_rotation.as_ref()),
+        key_rotation: record.and_then(|record| record.lifecycle.rotation()),
         times: record.map_or_else(aster_acme::account::AccountTimes::default, |record| {
             record.times
         }),
@@ -227,15 +227,15 @@ fn saved_account(local: &crate::commands::account::report::LocalAccountReport) -
         directory: &local.directory,
         key_thumbprint: &local.key_thumbprint,
         account_id: record.map(|record| record.account_id.as_str()),
-        account_url: record.and_then(|record| record.account_url.as_ref()),
-        local_state: record.map(|record| record.state),
+        account_url: record.and_then(|record| record.lifecycle.url()),
+        local_state: record.map(|record| LocalState::from(&record.lifecycle)),
         status: if local.verified {
             record.and_then(|record| record.last_status.clone())
         } else {
             None
         },
         last_status: record.and_then(|record| record.last_status.as_ref()),
-        deactivation: record.map(|record| record.deactivation),
+        deactivation: record.map(|record| Deactivation::from(&record.lifecycle)),
         contacts: record.map_or(&[], |record| record.contacts.as_slice()),
         server_contacts: record.and_then(|record| record.server_contacts.as_deref()),
         accepted_terms_url: record.and_then(|record| record.accepted_terms_url.as_ref()),
@@ -249,7 +249,7 @@ impl<'a> From<&'a AccountReport> for Output<'a> {
             AccountReport::KeyRotated { name, record } => Self::KeyRotated {
                 key_algorithm: record.key_algorithm,
                 name,
-                account_url: record.account_url.as_ref(),
+                account_url: record.lifecycle.url(),
                 key_thumbprint: &record.key_thumbprint,
                 rotated: true,
             },
@@ -269,7 +269,7 @@ impl<'a> From<&'a AccountReport> for Output<'a> {
             } => Self::Remote(Remote {
                 action: *action,
                 identity: Identity::new(name, account, true),
-                recovered: account.recovered,
+                recovered: account.recovery == aster_acme::account::Recovery::Recovered,
                 reused: *reused,
                 auto_accepted_terms: *auto_accepted_terms,
             }),
@@ -324,13 +324,13 @@ impl<'a> From<&'a AccountReport> for Output<'a> {
                     .iter()
                     .map(|account| ListEntry {
                         key_algorithm: account.key_algorithm,
-                        key_rotation: account.key_rotation.as_ref(),
+                        key_rotation: account.lifecycle.rotation(),
                         times: account.times,
                         name: &account.name,
                         directory: &account.directory,
-                        local_state: account.state,
+                        local_state: LocalState::from(&account.lifecycle),
                         last_status: account.last_status.as_ref(),
-                        deactivation: account.deactivation,
+                        deactivation: Deactivation::from(&account.lifecycle),
                         usable_locally: account.usable,
                         is_default: account.name == *default,
                     })

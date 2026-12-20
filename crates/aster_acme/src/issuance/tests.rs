@@ -219,18 +219,15 @@ fn certificate_profile_names_are_bounded_and_become_resume_identity() {
         directory_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/directory")
             .unwrap(),
         key_thumbprint: "A".repeat(43),
-        account_url: Some(
-            aster_acme_protocol::url::AcmeUrl::new("https://ca.example/acct/1").unwrap(),
-        ),
+        lifecycle: aster_acme_core::account::AccountLifecycle::Active {
+            url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/acct/1").unwrap(),
+        },
         contacts: Vec::new(),
         server_contacts: None,
         last_status: Some(aster_acme_core::protocol::AccountStatus::Valid),
-        deactivation: aster_acme_core::account::DeactivationState::NotRequested,
-        key_rotation: None,
         accepted_terms_url: None,
         preferred_profile: None,
         auto_accept_terms_updates: false,
-        state: aster_acme_core::account::AccountRecordState::Registered,
     };
     assert!(saved.matches_unfinished_request(
         &definition(Some("shortlived")),
@@ -266,8 +263,9 @@ fn initial_record_and_identities_follow_the_request_and_account() {
     let now = time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
     // An unregistered account has no kid to sign the order with.
     assert!(IssueRecord::initial(request.clone(), &account, "op".into(), None, now).is_err());
-    account.account_url =
-        Some(aster_acme_protocol::url::AcmeUrl::new("https://ca.example/a/1").unwrap());
+    account.lifecycle = aster_acme_core::account::AccountLifecycle::Active {
+        url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/a/1").unwrap(),
+    };
     let record = IssueRecord::initial(request, &account, "op".into(), None, now).unwrap();
     assert_eq!(
         record.phase,

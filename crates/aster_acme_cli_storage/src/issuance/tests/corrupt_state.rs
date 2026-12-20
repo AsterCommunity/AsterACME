@@ -462,7 +462,7 @@ async fn renewal_under_an_unusable_account_names_the_saved_account() {
     let fixture = fixture().await;
     let current = completed_generation(&fixture).await;
     let mut account = fixture.account.clone();
-    account.account_url = None;
+    account.lifecycle = aster_acme_core::account::AccountLifecycle::RegistrationPending;
     let error = store_error(fixture.store.renew_now(&current.name, &account).await);
     assert!(
         matches!(

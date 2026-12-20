@@ -28,7 +28,7 @@ use aster_acme::{
 };
 use aster_acme_cli_storage::{account::CliAccountStore, issuance::CliIssueStore};
 use aster_acme_core::{
-    account::AccountRecordState, protocol::AccountStatus, revocation::RevocationState,
+    account::AccountLifecycle, protocol::AccountStatus, revocation::RevocationState,
     workflow::IssuancePhase,
 };
 use aster_acme_protocol::{jws::FlattenedJws, url::AcmeUrl};
@@ -68,9 +68,10 @@ impl Fixture {
             .await
             .unwrap()
             .unwrap();
-        account.state = AccountRecordState::Registered;
         account.last_status = Some(AccountStatus::Valid);
-        account.account_url = Some(AcmeUrl::new(&format!("{}/account/1", server.uri())).unwrap());
+        account.lifecycle = AccountLifecycle::Active {
+            url: AcmeUrl::new(&format!("{}/account/1", server.uri())).unwrap(),
+        };
         accounts.save(&account).await.unwrap();
         let store = CliIssueStore::new(temp.path().into());
         let request = IssueRequest {

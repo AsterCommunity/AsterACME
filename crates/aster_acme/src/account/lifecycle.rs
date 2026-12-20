@@ -1,7 +1,8 @@
 //! Account lifecycle operations.
 
 use crate::account::{
-    AccountError, AccountService, AcmeAccount, ContactUpdateError, validate_contacts,
+    AccountError, AccountService, AcmeAccount, ContactUpdateError, Recovery, submission,
+    validate_contacts,
 };
 use crate::{
     account::AccountRecord,
@@ -10,11 +11,13 @@ use crate::{
     transport::{AcmeResponse, NotSent, SubmissionOutcome, TransportError},
 };
 use aster_acme_core::{
-    account::{AccountAction, AccountOperation, DeactivationState},
+    account::{
+        AccountAction, AccountEffect, AccountEvent, AccountMachine, AccountOperation,
+        AccountStateError, next,
+    },
     protocol::AccountStatus,
 };
 use aster_acme_protocol::account::{AccountObject, AccountStatusRequest, AccountUpdateRequest};
-use aster_acme_protocol::url::AcmeUrl;
 use std::sync::Arc;
 
 impl AccountService {
@@ -30,29 +33,13 @@ impl AccountService {
         signer: &dyn JwsSigner,
         contacts: Vec<String>,
     ) -> Result<AcmeAccount, ContactUpdateError> {
-        let directory = self.client.directory_url();
         let (mut record, account_url, payload, lease) = async {
             validate_contacts(&contacts)?;
-            let thumbprint = signer.jwk()?.thumbprint()?;
-            let lease = self.store.lock_account(directory, &thumbprint).await?;
-            let mut record = self
-                .store
-                .load(directory, &thumbprint)
-                .await?
-                .ok_or(AccountError::AccountDoesNotExist)?;
-            if record.directory_url != *directory
-                || record.key_thumbprint != thumbprint
-                || record.key_algorithm != signer.algorithm()
-            {
-                return Err(AccountError::IdentityMismatch);
-            }
-            record
-                .action(AccountOperation::Update)
-                .map_err(AccountError::from)?;
-            let account_url = record
-                .account_url
-                .clone()
-                .ok_or(AccountError::AccountDoesNotExist)?;
+            let locked = self.locked(signer).await?;
+            let lease = locked.lease;
+            let mut record = locked.record.ok_or(AccountError::AccountDoesNotExist)?;
+            record.action(AccountOperation::Update)?;
+            let account_url = record.url()?.clone();
             record.contacts.clone_from(&contacts);
             self.store.save(&record, &lease).await?;
             let payload = serde_json::to_vec(&AccountUpdateRequest { contact: &contacts })
@@ -88,21 +75,15 @@ impl AccountService {
         let account: AccountObject = serde_json::from_slice(&response.body).map_err(|_| {
             ContactUpdateError::Unconfirmed(Box::new(AccountError::InvalidResponse))
         })?;
-        record.observe(&account, self.clock.now());
+        record
+            .observe(&account, self.clock.now())
+            .map_err(|error| ContactUpdateError::Unconfirmed(Box::new(error)))?;
         self.store
             .save(&record, &lease)
             .await
             .map_err(ContactUpdateError::Persistence)?;
-        Ok(AcmeAccount {
-            key_algorithm: signer.algorithm(),
-            times: record.times,
-            account_id: record.account_id,
-            directory_url: directory.clone(),
-            account_url,
-            status: account.status,
-            contacts: account.contact.unwrap_or_default(),
-            recovered: false,
-        })
+        AcmeAccount::observed(&record, account, Recovery::NotRecovered)
+            .map_err(|error| ContactUpdateError::Unconfirmed(Box::new(error)))
     }
 
     /// Refresh a known account via authenticated POST-as-GET, recovering its URL if absent.
@@ -110,46 +91,31 @@ impl AccountService {
     /// # Errors
     /// Reports storage, missing account, or network/protocol errors; never creates accounts.
     pub async fn inspect(&self, signer: &dyn JwsSigner) -> Result<AcmeAccount, AccountError> {
-        let directory = self.client.directory_url();
-        let thumbprint = signer.jwk()?.thumbprint()?;
-        {
-            let lease = self.store.lock_account(directory, &thumbprint).await?;
-            if let Some(mut record) = self.store.load(directory, &thumbprint).await? {
-                record
-                    .action(AccountOperation::Inspect)
-                    .map_err(AccountError::from)?;
-                if record.directory_url != *directory
-                    || record.key_thumbprint != thumbprint
-                    || record.key_algorithm != signer.algorithm()
-                {
-                    return Err(AccountError::IdentityMismatch);
+        let mut locked = self.locked(signer).await?;
+        if let Some(record) = &locked.record {
+            match record.action(AccountOperation::Inspect)? {
+                AccountAction::Inspect => {
+                    let record = locked.record.take().ok_or(AccountStateError::Unexpected)?;
+                    return self.inspect_known(signer, record, &locked.lease).await;
                 }
-                if let Some(account_url) = record.account_url.clone() {
-                    let response = self
-                        .client
-                        .signed(&account_url, signer, Some(&account_url), b"")
-                        .await?;
-                    if response.status != reqwest::StatusCode::OK {
-                        return Err(AccountError::InvalidResponse);
-                    }
-                    let account: AccountObject = serde_json::from_slice(&response.body)
-                        .map_err(|_| AccountError::InvalidResponse)?;
-                    record.observe(&account, self.clock.now());
-                    self.store.save(&record, &lease).await?;
-                    return Ok(AcmeAccount {
-                        key_algorithm: signer.algorithm(),
-                        times: record.times,
-                        account_id: record.account_id,
-                        directory_url: directory.clone(),
-                        account_url,
-                        status: account.status,
-                        contacts: account.contact.unwrap_or_default(),
-                        recovered: false,
-                    });
-                }
+                AccountAction::LookupExisting => {}
+                _ => return Err(AccountStateError::Unexpected.into()),
             }
         }
-        self.recover(signer).await
+        self.recover_locked(signer, locked).await
+    }
+
+    pub(super) async fn inspect_known(
+        &self,
+        signer: &dyn JwsSigner,
+        record: AccountRecord,
+        lease: &Arc<dyn AccountLease>,
+    ) -> Result<AcmeAccount, AccountError> {
+        let url = record.url()?;
+        let response = self.client.signed(url, signer, Some(url), b"").await?;
+        let account = account_response(&response)?;
+        self.save_observation(record, lease, account, Recovery::NotRecovered)
+            .await
     }
 
     /// Irreversibly deactivate an existing account ([RFC 8555 §7.3.6](https://datatracker.ietf.org/doc/html/rfc8555#section-7.3.6)).
@@ -162,115 +128,59 @@ impl AccountService {
     /// Reports missing/mismatched identity, uncertain intent, non-active status, storage,
     /// cryptography or CA failures. Only HTTP 200 with deactivated status confirms success.
     pub async fn deactivate(&self, signer: &dyn JwsSigner) -> Result<AcmeAccount, AccountError> {
-        let directory = self.client.directory_url();
-        let thumbprint = signer.jwk()?.thumbprint()?;
-        let lease = self.store.lock_account(directory, &thumbprint).await?;
-        let mut record = self
-            .store
-            .load(directory, &thumbprint)
-            .await?
-            .ok_or(AccountError::AccountDoesNotExist)?;
-        if record.directory_url != *directory
-            || record.key_thumbprint != thumbprint
-            || record.key_algorithm != signer.algorithm()
-        {
-            return Err(AccountError::IdentityMismatch);
+        let locked = self.locked(signer).await?;
+        let mut record = locked.record.ok_or(AccountError::AccountDoesNotExist)?;
+        let (flight, effect) = next(
+            AccountMachine::Settled(record.lifecycle.clone()),
+            AccountEvent::DeactivationRequested {
+                standing: record.last_status.as_ref().into(),
+            },
+        )?;
+        match effect {
+            AccountEffect::Nothing => return AcmeAccount::deactivated(&record),
+            AccountEffect::Submit => {}
+            _ => return Err(AccountStateError::Unexpected.into()),
         }
-        let account_url = record
-            .account_url
-            .clone()
-            .ok_or(AccountError::AccountDoesNotExist)?;
-        match record
-            .action(AccountOperation::Deactivate)
-            .map_err(AccountError::from)?
-        {
-            AccountAction::AlreadyDeactivated => {
-                return Ok(AcmeAccount {
-                    key_algorithm: signer.algorithm(),
-                    times: record.times,
-                    account_id: record.account_id,
-                    directory_url: directory.clone(),
-                    account_url,
-                    status: AccountStatus::Deactivated,
-                    contacts: record.server_contacts.unwrap_or_default(),
-                    recovered: false,
-                });
-            }
-            AccountAction::SendDeactivation => {}
-            AccountAction::LookupExisting
-            | AccountAction::Inspect
-            | AccountAction::Select
-            | AccountAction::Update
-            | AccountAction::SendKeyChange
-            | AccountAction::ReconcileKeyChange
-            | AccountAction::FinalizeKeyChange => {
-                return Err(AccountError::InvalidResponse);
-            }
-        }
-        let response = self
-            .send_deactivation(signer, &mut record, &account_url, &lease)
-            .await?;
-        if response.status != reqwest::StatusCode::OK {
-            return Err(AccountError::InvalidResponse);
-        }
-        let account: AccountObject =
-            serde_json::from_slice(&response.body).map_err(|_| AccountError::InvalidResponse)?;
-        if account.status != AccountStatus::Deactivated {
-            return Err(AccountError::InvalidResponse);
-        }
-        record.observe(&account, self.clock.now());
-        self.store.save(&record, &lease).await?;
-        Ok(AcmeAccount {
-            key_algorithm: signer.algorithm(),
-            times: record.times,
-            account_id: record.account_id,
-            directory_url: directory.clone(),
-            account_url,
-            status: account.status,
-            contacts: account.contact.unwrap_or_default(),
-            recovered: false,
-        })
-    }
-
-    /// Submit deactivation with its Pending intent. Nothing sent, or a definitive
-    /// refusal, leaves no pending deactivation; only an uncertain result keeps it.
-    async fn send_deactivation(
-        &self,
-        signer: &dyn JwsSigner,
-        record: &mut AccountRecord,
-        account_url: &AcmeUrl,
-        lease: &Arc<dyn AccountLease>,
-    ) -> Result<AcmeResponse, AccountError> {
+        let url = record.url()?.clone();
         let payload = serde_json::to_vec(&AccountStatusRequest {
             status: AccountStatus::Deactivated,
         })
         .map_err(TransportError::Json)?;
         let outcome = self
             .client
-            .submit(account_url, signer, Some(account_url), &payload, || async {
-                record.deactivation = DeactivationState::Pending;
+            .submit(&url, signer, Some(&url), &payload, || async {
+                record.lifecycle = flight.persisted()?;
                 self.store
-                    .save(record, lease)
+                    .save(&record, &locked.lease)
                     .await
                     .map_err(AccountError::from)
             })
             .await;
-        match outcome {
-            SubmissionOutcome::Accepted(response) => Ok(response),
-            SubmissionOutcome::NotSent(NotSent::Preparation(error)) => Err(error.into()),
-            SubmissionOutcome::NotSent(NotSent::Intent(error)) => {
-                record.deactivation = DeactivationState::NotRequested;
-                self.store.save(record, lease).await?;
+        let (effect, result) = submission(&mut record, flight, outcome, |response| {
+            let account = account_response(&response)?;
+            if account.status != AccountStatus::Deactivated {
+                return Err(AccountError::InvalidResponse);
+            }
+            Ok(account)
+        })?;
+        match (effect, result) {
+            (AccountEffect::Persist, Ok(account)) => {
+                self.save_observation(record, &locked.lease, account, Recovery::NotRecovered)
+                    .await
+            }
+            (AccountEffect::Persist, Err(error)) => {
+                self.store.save(&record, &locked.lease).await?;
                 Err(error)
             }
-            SubmissionOutcome::Rejected(error) => {
-                record.deactivation = DeactivationState::NotRequested;
-                self.store.save(record, lease).await?;
-                Err(error.into())
-            }
-            SubmissionOutcome::Deferred(error) | SubmissionOutcome::Unknown(error) => {
-                Err(error.into())
-            }
+            (AccountEffect::Nothing, Err(error)) => Err(error),
+            _ => Err(AccountStateError::Unexpected.into()),
         }
     }
+}
+
+fn account_response(response: &AcmeResponse) -> Result<AccountObject, AccountError> {
+    if response.status != reqwest::StatusCode::OK {
+        return Err(AccountError::InvalidResponse);
+    }
+    serde_json::from_slice(&response.body).map_err(|_| AccountError::InvalidResponse)
 }

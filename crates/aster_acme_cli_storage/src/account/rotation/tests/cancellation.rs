@@ -58,16 +58,16 @@ impl AccountRotation for PausingRotation {
     async fn save(&self, record: &AccountRecord) -> Result<(), AccountStoreError> {
         self.inner.save(record).await?;
         if record
-            .key_rotation
-            .as_ref()
+            .lifecycle
+            .rotation()
             .is_some_and(|state| state.phase == KeyRotationPhase::Pending)
         {
             self.pending.notify_one();
             self.release.notified().await;
         }
         if record
-            .key_rotation
-            .as_ref()
+            .lifecycle
+            .rotation()
             .is_some_and(|state| state.phase == KeyRotationPhase::Confirmed)
         {
             self.confirmed.notify_one();
@@ -124,7 +124,7 @@ async fn cancelling_after_pending_save_keeps_submission_owned_and_confirmed_reco
         .rotate_key(fixture.store.as_ref(), None, None)
         .await
         .unwrap();
-    assert!(result.key_rotation.is_none());
+    assert!(result.lifecycle.rotation().is_none());
     assert_ne!(result.key_thumbprint, fixture.before.key_thumbprint);
     assert_eq!(
         post_count(
