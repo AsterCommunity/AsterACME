@@ -643,12 +643,12 @@ fn remove_generation_directory(slot: &Path, generation: &Path) -> Result<(), Iss
 }
 
 fn has_pending_dns_cleanup(record: &IssueRecord) -> bool {
+    use aster_acme_core::publication::PublicationState;
     match crate::issuance::SavedSolver::of(&record.solver_id, &record.solver_config) {
         crate::issuance::SavedSolver::DnsProvider(_) => record.authorizations.iter().any(|auth| {
             matches!(
                 auth.publication,
-                aster_acme_core::publication::PublicationState::Routed { .. }
-                    | aster_acme_core::publication::PublicationState::Published { .. }
+                PublicationState::Routed { .. } | PublicationState::Published { .. }
             )
         }),
         crate::issuance::SavedSolver::Other => false,

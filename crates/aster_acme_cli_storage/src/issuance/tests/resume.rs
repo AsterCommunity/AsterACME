@@ -361,11 +361,8 @@ async fn unsafe_material_and_unknown_journal_versions_fail_without_replacing_fil
     atomic_write(&csr, &backup).unwrap();
     let journal = generation.join("operation.toml");
     let version_two = fs::read_to_string(&journal).unwrap();
-    let legacy_fields = version_two.replacen(
-        "[operation.lifecycle]",
-        "creation_submitted = true\n[operation.lifecycle]",
-        1,
-    );
+    let legacy_fields =
+        version_two.replacen("[operation]", "[operation]\ncreation_submitted = true", 1);
     assert_ne!(legacy_fields, version_two);
     atomic_write(&journal, legacy_fields.as_bytes()).unwrap();
     assert!(matches!(

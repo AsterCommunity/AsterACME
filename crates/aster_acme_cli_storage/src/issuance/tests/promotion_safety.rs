@@ -454,9 +454,9 @@ async fn settled_recovery_leaves_an_unused_staging_copy_untouched() {
     let journal = slot.join(current.generation_name()).join("operation.toml");
     publication::NATIVE.remove(&active).unwrap();
     visible.publish(&slot, &current).unwrap();
-    let mut downloading = current.clone();
-    downloading.lifecycle = promoting();
-    write_journal(&journal, &downloading).unwrap();
+    let mut staged = current.clone();
+    staged.lifecycle = promoting();
+    write_journal(&journal, &staged).unwrap();
     let stage = slot.join(format!(".in_use-{}", current.operation_id));
     fs::create_dir(&stage).unwrap();
     crate::state_file::prepare_directory(&stage).unwrap();
@@ -485,9 +485,9 @@ async fn a_staging_link_is_checked_without_following_it() {
         kind: ViewKind::Link,
     };
     let journal = slot.join(current.generation_name()).join("operation.toml");
-    let mut downloading = current.clone();
-    downloading.lifecycle = promoting();
-    write_journal(&journal, &downloading).unwrap();
+    let mut staged = current.clone();
+    staged.lifecycle = promoting();
+    write_journal(&journal, &staged).unwrap();
     let stage = slot.join(format!(".in_use-{}", current.operation_id));
     // Rebuilding the missing active view reads the staging path before
     // replacing it; a dangling link to another name is invisible to
@@ -555,7 +555,7 @@ async fn renewal_preview_matches_the_generation_observed_with_its_link_view() {
 }
 
 #[tokio::test]
-async fn corrupt_source_keeps_previous_copy_and_the_downloading_journal() {
+async fn corrupt_source_keeps_previous_copy_and_the_promoting_journal() {
     let f = fixture().await;
     let current = completed_generation(&f).await;
     let slot = f.store.slot(&current.name);

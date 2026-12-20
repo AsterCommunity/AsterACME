@@ -1,5 +1,7 @@
 //! Loopback CA exercises real journals, fixed CSR and restartable foreground execution.
 mod alpha4_deployment_goldens;
+mod alpha4_journal;
+mod alpha4_predicates;
 mod alpha4_promotions;
 mod alpha4_receipt;
 mod artifacts;
@@ -455,11 +457,11 @@ fn alpha4_snapshot(encoded: &str) -> (tempfile::TempDir, PathBuf) {
     ))
 }
 
-fn order_url() -> AcmeUrl {
+pub(super) fn order_url() -> AcmeUrl {
     AcmeUrl::new("https://ca.example/order/1").unwrap()
 }
 
-fn promoting() -> IssueLifecycle {
+pub(super) fn promoting() -> IssueLifecycle {
     IssueLifecycle::Promoting {
         order_url: order_url(),
     }

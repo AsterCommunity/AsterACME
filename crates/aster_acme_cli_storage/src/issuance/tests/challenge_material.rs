@@ -110,6 +110,72 @@ fn alpha4_material_reads_as_challenge_material_and_serializes_to_the_same_bytes(
 
 #[test]
 fn saved_http01_fields_that_disagree_with_each_other_are_rejected() {
+    let path = format!("/.well-known/acme-challenge/{TOKEN}");
+    let content = format!("{TOKEN}.{THUMBPRINT}");
+    for (url, path, content) in [
+        // URL host and path must be the ones derived from the identifier and token.
+        (
+            format!("http://example.com:8080{path}"),
+            path.clone(),
+            content.clone(),
+        ),
+        (
+            format!("https://example.com{path}"),
+            path.clone(),
+            content.clone(),
+        ),
+        (
+            "http://example.com/other".into(),
+            path.clone(),
+            content.clone(),
+        ),
+        // A non-canonical spelling would not write back byte for byte.
+        (
+            format!("http://EXAMPLE.com{path}"),
+            path.clone(),
+            content.clone(),
+        ),
+        // The key authorization must be bound to the same token.
+        (
+            format!("http://example.com{path}"),
+            path.clone(),
+            format!("other-long-enough-opaque-token.{THUMBPRINT}"),
+        ),
+        (
+            format!("http://example.com{path}"),
+            path.clone(),
+            format!("{TOKEN}.not-a-thumbprint"),
+        ),
+        (
+            "http://example.com/token".into(),
+            "/token".into(),
+            content.clone(),
+        ),
+    ] {
+        let saved = serde_json::json!({
+            "method": "http-01", "url": url, "path": path, "content": content
+        });
+        assert!(
+            serde_json::from_value::<ChallengeMaterial>(saved.clone()).is_err(),
+            "{saved}"
+        );
+    }
+}
+
+#[test]
+fn alpha4_journal_material_survives_a_read_write_cycle_unchanged() {
+    let saved = format!(
+        "[{}]",
+        samples()
+            .into_iter()
+            .enumerate()
+            .map(|(index, (alpha4, _))| format!(
+                r#"{{"url":"https://ca.example/auth/{index}","resource":{{"identifier":{{"type":"dns","value":"example.com"}},"status":"pending","expires":null,"wildcard":false,"challenges":[]}},"challenge_url":null,"validation_requirement":{},"cleanup_pending":false,"acknowledgement":"not_submitted"}}"#,
+                serde_json::to_string(&alpha4).unwrap()
+            ))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
     let (_root, path) = alpha4_snapshot(&saved);
     let read = read_journal(&path).unwrap();
     let expected = samples()

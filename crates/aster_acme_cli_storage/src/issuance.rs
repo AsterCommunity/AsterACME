@@ -423,6 +423,11 @@ fn managed_file_present(data: &Path, path: &Path, file: StoreFile) -> Result<boo
 }
 
 fn read_journal(path: &Path) -> Result<IssueRecord, IssueError> {
+    // Dispatch before decoding the operation: a future schema may have no fields in common.
+    #[derive(Deserialize)]
+    struct Header {
+        version: u32,
+    }
     let bytes = read_private(path, MAX_JOURNAL).map_err(file_error(
         journal_data_dir(path),
         &path,
@@ -430,11 +435,6 @@ fn read_journal(path: &Path) -> Result<IssueRecord, IssueError> {
     ))?;
     let invalid = |detail| corrupt(journal_data_dir(path), path, StoreFile::Journal, detail);
     let text = std::str::from_utf8(&bytes).map_err(|_| invalid("not UTF-8"))?;
-    // Dispatch before decoding the operation: a future schema may have no fields in common.
-    #[derive(Deserialize)]
-    struct Header {
-        version: u32,
-    }
     let header: Header = toml::from_str(text).map_err(|_| invalid("cannot be parsed"))?;
     let mut stored: Journal = match header.version {
         1 => legacy::journal_v1(path, text)?,

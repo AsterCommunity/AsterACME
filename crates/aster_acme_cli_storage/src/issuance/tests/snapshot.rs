@@ -154,7 +154,7 @@ async fn an_unreadable_history_fails_only_its_own_certificate() {
     ));
 }
 
-// A crash after the catalog commit leaves in_use at Downloading. `renew`
+// A crash after the catalog commit leaves in_use at Promoting. `renew`
 // finishes that download before admission; the preview verifies it read-only
 // and reaches the same decision, and a corrupt download fails both.
 #[tokio::test]
@@ -183,6 +183,15 @@ async fn the_preview_of_a_committed_download_matches_renew() {
             .renewal_snapshot(&committed.name)
             .await
             .and_then(|snapshot| snapshot.preview(&request, &fixture.account, now));
+        assert!(
+            matches!(
+                read_journal(&generation.join("operation.toml"))
+                    .unwrap()
+                    .lifecycle,
+                IssueLifecycle::Promoting { .. }
+            ),
+            "preview must not write the committed journal"
+        );
         let renewed = fixture
             .store
             .renew(&committed.name, &request, &fixture.account)

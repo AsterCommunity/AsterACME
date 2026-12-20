@@ -414,8 +414,8 @@ pub(super) fn write_cert_config(slot: &Path, generation: &IssueRecord) {
     atomic_write(&slot.join("cert.toml"), config.as_bytes()).unwrap();
 }
 
-#[tokio::test]
-async fn reconcile_fixture_covers_every_table_row_including_refusal_rows() {
+#[test]
+fn reconciliation_settles_selected_and_withdraws_only_interrupted_views() {
     let temp = tempfile::tempdir().unwrap();
     let slot = temp.path().join("certs/example.com");
     fs::create_dir_all(&slot).unwrap();
@@ -452,9 +452,6 @@ async fn reconcile_fixture_covers_every_table_row_including_refusal_rows() {
     // c selected, link missing (copy equivalent active missing, previous missing) already covered.
     // c=None, view shows x. A finished generation is kept, an interrupted one is withdrawn.
     fs::remove_file(slot.join("cert.toml")).unwrap();
-    let visible = Publication {
-        kind: ViewKind::Copy,
-    };
     let outcome = promotion::reconcile(&slot, &visible).unwrap();
     assert!(matches!(outcome, promotion::Reconciled::Unverified { .. }));
     assert!(
@@ -468,7 +465,10 @@ async fn reconcile_fixture_covers_every_table_row_including_refusal_rows() {
     write_journal(&journal, &interrupted).unwrap();
     promotion::reconcile(&slot, &visible).unwrap();
     assert!(!slot.join("in_use").exists());
+}
 
+#[test]
+fn reconciliation_refuses_conflicting_views_and_does_not_write_incomplete_selections() {
     // Refusal row: only previous remains with catalog None -> previous view mismatch.
     let temp = tempfile::tempdir().unwrap();
     let slot = temp.path().join("certs/example.com");
@@ -704,3 +704,25 @@ async fn failed_catalog_commit_restores_view_and_returns_the_original_error() {
 }
 
 mod copy;
+
+#[tokio::test]
+async fn only_promoting_or_completed_artifacts_can_back_the_catalog() {
+    let f = fixture().await;
+    let mut record = completed_generation(&f).await;
+    let generation = f.store.slot(&record.name).join(record.generation_name());
+    record.lifecycle = IssueLifecycle::Downloading {
+        order_url: order_url(),
+    };
+    assert!(
+        matches!(promotion::validate_generation_artifacts(&generation, &record),
+        Err(IssueError::Store(CertStoreError::Corrupt { file: StoreFile::Journal, path, detail: "in_use names a generation outside publication" }))
+            if path == shown(&f, generation.join("operation.toml")))
+    );
+    record.lifecycle = promoting();
+    record.selected_chain = None;
+    assert!(
+        matches!(promotion::validate_generation_artifacts(&generation, &record),
+        Err(IssueError::Store(CertStoreError::Corrupt { file: StoreFile::Artifacts, path, detail: "the chain does not match the journal" }))
+            if path == shown(&f, generation.join("fullchain.pem")))
+    );
+}

@@ -103,7 +103,15 @@ async fn complete_persists_leaf_ca_fullchain_and_same_pem_key_before_promoting()
     );
     assert!(!generation.join("fullchain.pem").exists());
     record.lifecycle = promoting();
-    session.complete(&record, chain.as_bytes()).await.unwrap();
+    let committed = session.complete(&record, chain.as_bytes()).await.unwrap();
+    assert!(matches!(
+        committed.lifecycle,
+        IssueLifecycle::Completed { .. }
+    ));
+    assert_eq!(
+        committed.lifecycle.order_url(),
+        record.lifecycle.order_url()
+    );
     assert_eq!(
         fs::read_to_string(generation.join("fullchain.pem")).unwrap(),
         chain
