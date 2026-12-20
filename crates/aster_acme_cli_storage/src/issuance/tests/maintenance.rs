@@ -5,7 +5,9 @@ mod renew_due;
 mod renewal_retry;
 use crate::issuance::CliIssueStore;
 use crate::issuance::tests::{Fixture, fixture, leaf_for, request};
+use crate::issuance::tests::{order_url, promoting};
 use crate::issuance::tests::{renewal, run_maintenance};
+use aster_acme::issuance::IssueLifecycle;
 use aster_acme::storage::account::AccountStore;
 use aster_acme::storage::issuance::RenewalPreparation;
 use aster_acme::{
@@ -14,7 +16,7 @@ use aster_acme::{
     storage::{issuance::IssueStore, query::IssueQuery},
     transport::{HttpPool, TransportOptions},
 };
-use aster_acme_core::{revocation::RevocationState, workflow::IssuancePhase};
+use aster_acme_core::revocation::RevocationState;
 use std::{fs, time::Duration};
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
@@ -50,7 +52,7 @@ async fn completed(f: &Fixture, name: &str) -> IssueRecord {
     let mut record = session.generation().await.unwrap().record;
     let generation = f.store.slot(&record.name).join(record.generation_name());
     let chain = leaf_for(&generation, &record.identifiers);
-    record.phase = IssuancePhase::Completed;
+    record.lifecycle = promoting();
     session.complete(&record, chain.as_bytes()).await.unwrap()
 }
 async fn save(f: &Fixture, record: &IssueRecord) {

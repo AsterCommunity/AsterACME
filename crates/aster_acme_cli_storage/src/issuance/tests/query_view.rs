@@ -57,7 +57,7 @@ async fn order_inspection_only_observes_and_preserves_pending_publication_state(
         .await
         .unwrap();
     assert_eq!(observed.operation_id, record.operation_id);
-    assert_eq!(observed.finalize_submitted, SubmissionState::NotSubmitted);
+    assert_eq!(observed.lifecycle.finalize(), SubmissionState::NotSubmitted);
     for authorization in &observed.authorizations {
         assert_eq!(authorization.acknowledgement, SubmissionState::NotSubmitted);
         assert!(authorization.validation_requirement.is_some());

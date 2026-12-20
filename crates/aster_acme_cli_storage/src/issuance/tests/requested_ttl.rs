@@ -1,7 +1,6 @@
 //! Plan TTLs saved by released versions read by type definition, without conversion.
-use crate::issuance::tests::{fixture, request};
-use crate::issuance::{JOURNAL_VERSION, Journal, read_journal, write_journal};
-use aster_acme::storage::issuance::IssueStore as _;
+use crate::issuance::tests::alpha4_snapshot;
+use crate::issuance::{read_journal, write_journal};
 use aster_acme_dns::RequestedTtl;
 
 // Authorization snapshot exactly as v0.1.0-alpha.2 through alpha.4 wrote it.
@@ -11,44 +10,19 @@ fn released_authorizations(ttl: &str) -> String {
     )
 }
 
-async fn released_journal(ttl: &str) -> (crate::issuance::tests::Fixture, std::path::PathBuf) {
-    let f = fixture().await;
-    let session = f.store.create(&request(), &f.account).await.unwrap();
-    let record = session.generation().await.unwrap().record;
-    drop(session);
-    let path = f
-        .temp
-        .path()
-        .join("certs/example.com")
-        .join(record.generation_name())
-        .join("operation.toml");
-    let text = toml::to_string_pretty(&Journal {
-        version: JOURNAL_VERSION,
-        operation: &record,
-        order_json: None,
-        authorizations_json: Some(released_authorizations(ttl)),
-    })
-    .unwrap();
-    std::fs::write(&path, text).unwrap();
-    (f, path)
-}
-
-#[tokio::test]
-async fn released_plan_ttls_read_as_service_default_or_seconds_and_keep_their_integer() {
+#[test]
+fn released_plan_ttls_read_as_service_default_or_seconds_and_keep_their_integer() {
     for (saved, expected) in [
         ("0", RequestedTtl::ServiceDefault),
         ("120", RequestedTtl::from(120)),
     ] {
-        let (_f, path) = released_journal(saved).await;
+        let (_f, path) = alpha4_snapshot(&released_authorizations(saved));
         let record = read_journal(&path).unwrap();
-        let plan = record.authorizations[0].publication_plan.as_ref().unwrap();
+        let plan = record.authorizations[0].publication.plan().unwrap();
         assert_eq!(plan.ttl_seconds, expected);
         write_journal(&path, &record).unwrap();
         let rewritten = read_journal(&path).unwrap();
-        let plan = rewritten.authorizations[0]
-            .publication_plan
-            .as_ref()
-            .unwrap();
+        let plan = rewritten.authorizations[0].publication.plan().unwrap();
         assert_eq!(
             serde_json::to_value(plan).unwrap()["ttl_seconds"],
             serde_json::Value::from(saved.parse::<u32>().unwrap())
@@ -56,16 +30,16 @@ async fn released_plan_ttls_read_as_service_default_or_seconds_and_keep_their_in
     }
 }
 
-#[tokio::test]
-async fn null_plan_ttl_is_rejected_with_the_journal_field_named() {
-    let (f, path) = released_journal("null").await;
+#[test]
+fn null_plan_ttl_is_rejected_with_the_journal_field_named() {
+    let (f, path) = alpha4_snapshot(&released_authorizations("null"));
     let error = read_journal(&path).unwrap_err();
     assert!(
         matches!(
             &error,
             aster_acme::issuance::IssueError::Store(
                 aster_acme::storage::issuance::CertStoreError::NullPublicationTtl { path: saved }
-            ) if *saved == crate::issuance::tests::shown(&f, &path)
+            ) if *saved == path.strip_prefix(f.path()).unwrap()
         ),
         "{error:?}"
     );

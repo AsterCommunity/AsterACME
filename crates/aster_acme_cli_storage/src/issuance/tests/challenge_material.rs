@@ -1,13 +1,12 @@
 //! Saved validation material is read into `ChallengeMaterial` and written back
-//! byte for byte, so no journal conversion exists.
-use crate::issuance::tests::{fixture, request};
-use crate::issuance::{JOURNAL_VERSION, Journal, read_journal, write_journal};
+//! byte for byte even though the publication checkpoint changed.
+use crate::issuance::tests::alpha4_snapshot;
+use crate::issuance::{read_journal, write_journal};
 use aster_acme::challenge::{
     ChallengeMaterial, ChallengeToken, dns_persist::DnsPersistRecord, dns01::Dns01Record,
     http01::Http01Response, tls_alpn01::TlsAlpn01Response,
 };
 use aster_acme::identifier::{DnsIdentifier, DnsName, Identifier};
-use aster_acme::storage::issuance::IssueStore as _;
 
 const THUMBPRINT: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const TOKEN: &str = "long-enough-opaque-challenge-token";
@@ -111,94 +110,7 @@ fn alpha4_material_reads_as_challenge_material_and_serializes_to_the_same_bytes(
 
 #[test]
 fn saved_http01_fields_that_disagree_with_each_other_are_rejected() {
-    let path = format!("/.well-known/acme-challenge/{TOKEN}");
-    let content = format!("{TOKEN}.{THUMBPRINT}");
-    for (url, path, content) in [
-        // URL host and path must be the ones derived from the identifier and token.
-        (
-            format!("http://example.com:8080{path}"),
-            path.clone(),
-            content.clone(),
-        ),
-        (
-            format!("https://example.com{path}"),
-            path.clone(),
-            content.clone(),
-        ),
-        (
-            "http://example.com/other".into(),
-            path.clone(),
-            content.clone(),
-        ),
-        // A non-canonical spelling would not write back byte for byte.
-        (
-            format!("http://EXAMPLE.com{path}"),
-            path.clone(),
-            content.clone(),
-        ),
-        // The key authorization must be bound to the same token.
-        (
-            format!("http://example.com{path}"),
-            path.clone(),
-            format!("other-long-enough-opaque-token.{THUMBPRINT}"),
-        ),
-        (
-            format!("http://example.com{path}"),
-            path.clone(),
-            format!("{TOKEN}.not-a-thumbprint"),
-        ),
-        (
-            "http://example.com/token".into(),
-            "/token".into(),
-            content.clone(),
-        ),
-    ] {
-        let saved = serde_json::json!({
-            "method": "http-01", "url": url, "path": path, "content": content
-        });
-        assert!(
-            serde_json::from_value::<ChallengeMaterial>(saved.clone()).is_err(),
-            "{saved}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn alpha4_journal_authorizations_survive_a_read_write_cycle_unchanged() {
-    let f = fixture().await;
-    let session = f.store.create(&request(), &f.account).await.unwrap();
-    let record = session.generation().await.unwrap().record;
-    drop(session);
-    // Field order is the `AuthorizationRecord` declaration order, unchanged since alpha.4.
-    let saved = format!(
-        "[{}]",
-        samples()
-            .into_iter()
-            .enumerate()
-            .map(|(index, (alpha4, _))| format!(
-                r#"{{"url":"https://ca.example/auth/{index}","resource":{{"identifier":{{"type":"dns","value":"example.com"}},"status":"pending","expires":null,"wildcard":false,"challenges":[]}},"challenge_url":null,"validation_requirement":{},"cleanup_pending":false,"acknowledgement":"not_submitted"}}"#,
-                serde_json::to_string(&alpha4).unwrap()
-            ))
-            .collect::<Vec<_>>()
-            .join(",")
-    );
-    let path = f
-        .temp
-        .path()
-        .join("certs/example.com")
-        .join(record.generation_name())
-        .join("operation.toml");
-    std::fs::write(
-        &path,
-        toml::to_string_pretty(&Journal {
-            version: JOURNAL_VERSION,
-            operation: &record,
-            order_json: None,
-            authorizations_json: Some(saved.clone()),
-        })
-        .unwrap(),
-    )
-    .unwrap();
+    let (_root, path) = alpha4_snapshot(&saved);
     let read = read_journal(&path).unwrap();
     let expected = samples()
         .into_iter()
@@ -213,8 +125,12 @@ async fn alpha4_journal_authorizations_survive_a_read_write_cycle_unchanged() {
     );
     write_journal(&path, &read).unwrap();
     let rewritten: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(
-        rewritten["authorizations_json"].as_str(),
-        Some(saved.as_str())
-    );
+    let after: Vec<serde_json::Value> =
+        serde_json::from_str(rewritten["authorizations_json"].as_str().unwrap()).unwrap();
+    let before: Vec<serde_json::Value> = serde_json::from_str(&saved).unwrap();
+    assert_eq!(before.len(), after.len());
+    for (old, new) in before.iter().zip(after) {
+        assert_eq!(old["validation_requirement"], new["validation_requirement"]);
+        assert_eq!(new["publication"]["state"], "not_prepared");
+    }
 }

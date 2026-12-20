@@ -173,14 +173,14 @@ fn forward_effects_follow_the_six_write_steps_in_order() {
 }
 
 fn observation(
-    catalog: Option<(&str, aster_acme_core::workflow::IssuancePhase)>,
+    catalog: Option<(&str, aster_acme::issuance::IssueLifecycle)>,
     view: ViewObservation,
 ) -> SlotObservation {
     SlotObservation {
-        catalog: catalog.map(|(generation, phase)| {
+        catalog: catalog.map(|(generation, lifecycle)| {
             crate::issuance::promotion::CatalogObservation {
                 generation: generation.into(),
-                phase,
+                lifecycle,
             }
         }),
         view,
@@ -200,8 +200,12 @@ fn row(plan: Result<RecoveryPlan, PromotionRefusal>) -> (Option<String>, Promoti
 #[test]
 #[expect(clippy::too_many_lines, reason = "one flat test covers every plan row")]
 fn plan_covers_every_reconcile_table_row() {
+    use crate::issuance::tests::{order_url, promoting};
     use ViewObservation::{Copy, Link};
-    use aster_acme_core::workflow::IssuancePhase::{Completed, Downloading, Finalizing};
+    use aster_acme::issuance::IssueLifecycle;
+    let completed = || IssueLifecycle::Completed {
+        order_url: order_url(),
+    };
     let link = |target: Option<&str>| Link {
         target: target.map(str::to_owned),
     };
@@ -228,40 +232,55 @@ fn plan_covers_every_reconcile_table_row() {
         (None, Promotion::ViewPublished, A::Withdraw)
     );
     assert_eq!(
-        plan(&observation(None, copy(None, Some("p")))),
-        Err(PromotionRefusal::PreviousViewMismatch)
+        plan(&observation(None, copy(None, Some("p")))).unwrap_err(),
+        PromotionRefusal::PreviousViewMismatch
     );
     assert_eq!(
-        plan(&observation(None, copy(Some("x"), Some("p")))),
-        Err(PromotionRefusal::ViewSwapMismatch)
+        plan(&observation(None, copy(Some("x"), Some("p")))).unwrap_err(),
+        PromotionRefusal::ViewSwapMismatch
     );
     // c selected
     assert_eq!(
         row(plan(&observation(
-            Some(("c", Downloading)),
+            Some(("c", promoting())),
             link(Some("c"))
         ))),
         (Some("c".into()), Promotion::ViewSettled, A::Settled)
     );
     assert_eq!(
-        row(plan(&observation(Some(("c", Completed)), link(Some("c"))))),
+        row(plan(&observation(
+            Some(("c", completed())),
+            link(Some("c"))
+        ))),
         (Some("c".into()), Promotion::Completed, A::Settled)
     );
     assert_eq!(
-        plan(&observation(Some(("c", Finalizing)), link(Some("c")))),
-        Err(PromotionRefusal::IncompleteSelection)
+        plan(&observation(
+            Some((
+                "c",
+                IssueLifecycle::FinalizeSubmitted {
+                    order_url: order_url()
+                }
+            )),
+            link(Some("c"))
+        ))
+        .unwrap_err(),
+        PromotionRefusal::IncompleteSelection
     );
     assert_eq!(
-        row(plan(&observation(Some(("c", Completed)), link(Some("x"))))),
+        row(plan(&observation(
+            Some(("c", completed())),
+            link(Some("x"))
+        ))),
         (Some("c".into()), Promotion::ViewPublished, A::Republish)
     );
     assert_eq!(
-        row(plan(&observation(Some(("c", Completed)), link(None)))),
+        row(plan(&observation(Some(("c", completed())), link(None)))),
         (Some("c".into()), Promotion::ViewPublished, A::Republish)
     );
     assert_eq!(
         row(plan(&observation(
-            Some(("c", Downloading)),
+            Some(("c", promoting())),
             copy(Some("c"), Some("old"))
         ))),
         (
@@ -272,7 +291,7 @@ fn plan_covers_every_reconcile_table_row() {
     );
     assert_eq!(
         row(plan(&observation(
-            Some(("c", Downloading)),
+            Some(("c", promoting())),
             copy(None, Some("c"))
         ))),
         (
@@ -283,14 +302,14 @@ fn plan_covers_every_reconcile_table_row() {
     );
     assert_eq!(
         row(plan(&observation(
-            Some(("c", Downloading)),
+            Some(("c", promoting())),
             copy(None, None)
         ))),
         (Some("c".into()), Promotion::ViewPublished, A::Republish)
     );
     assert_eq!(
         row(plan(&observation(
-            Some(("c", Downloading)),
+            Some(("c", promoting())),
             copy(Some("x"), Some("c"))
         ))),
         (
@@ -301,42 +320,44 @@ fn plan_covers_every_reconcile_table_row() {
     );
     assert_eq!(
         row(plan(&observation(
-            Some(("c", Downloading)),
+            Some(("c", promoting())),
             copy(Some("c"), None)
         ))),
         (Some("c".into()), Promotion::ViewSettled, A::Settled)
     );
     assert_eq!(
         row(plan(&observation(
-            Some(("c", Completed)),
+            Some(("c", completed())),
             copy(Some("c"), None)
         ))),
         (Some("c".into()), Promotion::Completed, A::Settled)
     );
     assert_eq!(
         plan(&observation(
-            Some(("c", Downloading)),
+            Some(("c", promoting())),
             copy(None, Some("p"))
-        )),
-        Err(PromotionRefusal::PreviousViewMismatch)
+        ))
+        .unwrap_err(),
+        PromotionRefusal::PreviousViewMismatch
     );
     assert_eq!(
         plan(&observation(
-            Some(("c", Downloading)),
+            Some(("c", promoting())),
             copy(Some("x"), Some("p"))
-        )),
-        Err(PromotionRefusal::ViewSwapMismatch)
+        ))
+        .unwrap_err(),
+        PromotionRefusal::ViewSwapMismatch
     );
     assert_eq!(
         row(plan(&observation(
-            Some(("c", Downloading)),
+            Some(("c", promoting())),
             copy(Some("x"), None)
         ))),
         (Some("c".into()), Promotion::ViewPublished, A::Republish)
     );
     assert_eq!(
         row(plan(&observation(
-            Some(("c", Completed)),
+            Some(("c", completed())),
             Copy {
                 active: None,
                 previous: Some("x".into()),
@@ -351,8 +372,17 @@ fn plan_covers_every_reconcile_table_row() {
         copy(Some("c"), Some("x")),
     ] {
         assert_eq!(
-            plan(&observation(Some(("c", Finalizing)), view)),
-            Err(PromotionRefusal::IncompleteSelection)
+            plan(&observation(
+                Some((
+                    "c",
+                    IssueLifecycle::FinalizeSubmitted {
+                        order_url: order_url()
+                    }
+                )),
+                view
+            ))
+            .unwrap_err(),
+            PromotionRefusal::IncompleteSelection
         );
     }
 }
@@ -360,7 +390,11 @@ fn plan_covers_every_reconcile_table_row() {
 /// Every plan row's view action is the one its reconcile effects execute.
 #[test]
 fn every_plan_action_agrees_with_its_reconcile_effects() {
-    use aster_acme_core::workflow::IssuancePhase::{Completed, Downloading};
+    use crate::issuance::tests::{order_url, promoting};
+    use aster_acme::issuance::IssueLifecycle;
+    let completed = || IssueLifecycle::Completed {
+        order_url: order_url(),
+    };
     let link = |target: Option<&str>| ViewObservation::Link {
         target: target.map(str::to_owned),
     };
@@ -374,17 +408,17 @@ fn every_plan_action_agrees_with_its_reconcile_effects() {
         (None, link(Some("x"))),
         (None, copy(None, None)),
         (None, copy(Some("x"), None)),
-        (Some(("c", Downloading)), link(Some("c"))),
-        (Some(("c", Completed)), link(Some("c"))),
-        (Some(("c", Completed)), link(Some("x"))),
-        (Some(("c", Completed)), link(None)),
-        (Some(("c", Downloading)), copy(Some("c"), Some("old"))),
-        (Some(("c", Downloading)), copy(None, Some("c"))),
-        (Some(("c", Downloading)), copy(None, None)),
-        (Some(("c", Downloading)), copy(Some("x"), Some("c"))),
-        (Some(("c", Downloading)), copy(Some("c"), None)),
-        (Some(("c", Completed)), copy(Some("c"), None)),
-        (Some(("c", Downloading)), copy(Some("x"), None)),
+        (Some(("c", promoting())), link(Some("c"))),
+        (Some(("c", completed())), link(Some("c"))),
+        (Some(("c", completed())), link(Some("x"))),
+        (Some(("c", completed())), link(None)),
+        (Some(("c", promoting())), copy(Some("c"), Some("old"))),
+        (Some(("c", promoting())), copy(None, Some("c"))),
+        (Some(("c", promoting())), copy(None, None)),
+        (Some(("c", promoting())), copy(Some("x"), Some("c"))),
+        (Some(("c", promoting())), copy(Some("c"), None)),
+        (Some(("c", completed())), copy(Some("c"), None)),
+        (Some(("c", promoting())), copy(Some("x"), None)),
     ] {
         let plan = plan(&observation(catalog, view)).unwrap();
         let (_, effects) = next(plan.state, E::Reconcile).unwrap();

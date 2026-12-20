@@ -7,11 +7,11 @@ use crate::issuance::{
     generation_of, promotion, read_generations, removal, selection, shown,
 };
 use aster_acme::account::AccountRecord;
+use aster_acme::issuance::IssueLifecycle;
 use aster_acme::issuance::{CertificateName, Generation, Selection};
 use aster_acme::renewal::admission::{RenewalAdmission, RenewalRequest, evaluate};
 use aster_acme::storage::issuance::{CertStoreError, RemovalMarker, StaleState, StoreFile};
 use aster_acme_core::renewal::RenewalTiming;
-use aster_acme_core::workflow::IssuancePhase;
 use std::path::{Path, PathBuf};
 use time::OffsetDateTime;
 
@@ -286,13 +286,13 @@ pub(super) fn committed(
     config: &CertificateConfig,
     mut record: IssueRecord,
 ) -> Result<Generation, IssueError> {
-    if record.phase == IssuancePhase::Downloading {
+    if matches!(record.lifecycle, IssueLifecycle::Promoting { .. }) {
         promotion::verify_committed_download(
             config,
             &slot.join(record.generation_name()),
             &record,
         )?;
-        record.phase = IssuancePhase::Completed;
+        record.committed()?;
     }
     Ok(Generation {
         record,

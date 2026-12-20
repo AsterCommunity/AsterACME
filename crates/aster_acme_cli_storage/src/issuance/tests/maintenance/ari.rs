@@ -13,7 +13,9 @@ async fn ari_due_query_has_exact_boundaries_and_excludes_noneligible_states() {
     assert!(!aster_acme::renewal::refresh_due(&in_use(at.clone()), now));
     let mut variants = vec![historical(base.clone())];
     let mut r = base.clone();
-    r.phase = IssuancePhase::Authorizing;
+    r.lifecycle = IssueLifecycle::Authorizing {
+        order_url: order_url(),
+    };
     variants.push(in_use(r));
     let mut r = base.clone();
     r.renewal = None;

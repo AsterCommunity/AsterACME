@@ -4,6 +4,7 @@ use crate::issuance::{
 };
 use crate::issuance::{corrupt, file_error};
 use crate::issuance::{data_dir, entry_data_dir, shown};
+use aster_acme::issuance::IssueLifecycle;
 use aster_acme::storage::issuance::{CertStoreError, StaleState, StoreFile};
 use aster_acme::{
     crypto::{JwsSigner, key::SoftwareSigningKey},
@@ -11,7 +12,7 @@ use aster_acme::{
     revocation::{RevocationIssuer, RevocationRecord, RevocationTarget},
     storage::{issuance::ObservationSession, revocation::RevocationSession},
 };
-use aster_acme_core::{revocation::RevocationState, workflow::IssuancePhase};
+use aster_acme_core::revocation::RevocationState;
 use async_trait::async_trait;
 use std::sync::Arc;
 
@@ -33,7 +34,7 @@ impl CliIssueStore {
         let session = self
             .open_session(name, operation_id, OpenMode::Observation)
             .await?;
-        if session.initial.phase != IssuancePhase::Completed {
+        if !matches!(session.initial.lifecycle, IssueLifecycle::Completed { .. }) {
             return Err(corrupt(
                 data_dir(&session.slot),
                 session.generation.join("operation.toml"),
@@ -91,7 +92,7 @@ impl ManagedRevocationSession {
 
 fn target(session: &Session, record: &IssueRecord) -> Result<RevocationTarget, IssueError> {
     session.verify_identity(record)?;
-    if record.phase != IssuancePhase::Completed {
+    if !matches!(record.lifecycle, IssueLifecycle::Completed { .. }) {
         return Err(corrupt(
             data_dir(&session.slot),
             session.generation.join("operation.toml"),

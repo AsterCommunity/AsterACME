@@ -32,7 +32,7 @@ async fn in_use_link_atomically_selects_readable_generations_and_preserves_histo
         assert_eq!(directory_name.as_bytes()[8], b'T');
         assert_eq!(directory_name.as_bytes()[15], b'Z');
         let chain = leaf_for(&generation, &record.identifiers);
-        record.phase = IssuancePhase::Completed;
+        record.lifecycle = promoting();
         // Exercise restart after temporary symlink creation but before atomic promotion.
         symlink(
             record.generation_name(),
@@ -79,7 +79,7 @@ async fn in_use_promotion_refuses_foreign_targets_and_keeps_user_entries() {
     let mut record = session.generation().await.unwrap().record;
     let slot = fixture.store.slot(&record.name);
     let chain = leaf_for(&slot.join(record.generation_name()), &record.identifiers);
-    record.phase = IssuancePhase::Completed;
+    record.lifecycle = promoting();
     fs::write(slot.join("in_use"), b"user file").unwrap();
     assert!(session.complete(&record, chain.as_bytes()).await.is_err());
     assert_eq!(fs::read(slot.join("in_use")).unwrap(), b"user file");
@@ -128,7 +128,7 @@ async fn failed_renewal_cannot_promote_an_old_result_after_in_use_changes() {
         .unwrap();
     let generation = slot.join(pending.generation_name());
     let chain = leaf_for(&generation, &pending.identifiers);
-    pending.phase = IssuancePhase::Completed;
+    pending.lifecycle = promoting();
     assert!(session.complete(&pending, chain.as_bytes()).await.is_err());
     assert!(!generation.join("fullchain.pem").exists());
     assert!(selection(&slot).unwrap().cert.in_use.is_none());
@@ -156,7 +156,7 @@ async fn no_predecessor_generation_cannot_promote_over_a_corrupted_selection() {
     let before = fs::read(slot.join("cert.toml")).unwrap();
     let generation = slot.join(pending.generation_name());
     let chain = leaf_for(&generation, &pending.identifiers);
-    pending.phase = IssuancePhase::Completed;
+    pending.lifecycle = promoting();
     assert!(matches!(
         session.complete(&pending, chain.as_bytes()).await,
         Err(IssueError::Store(CertStoreError::Stale {
@@ -185,7 +185,7 @@ async fn forward_promotion_refuses_a_slot_recovery_could_not_verify() {
     publication::NATIVE.publish(&slot, &visible).unwrap();
     let generation = slot.join(pending.generation_name());
     let chain = leaf_for(&generation, &pending.identifiers);
-    pending.phase = IssuancePhase::Completed;
+    pending.lifecycle = promoting();
     let error = session
         .complete(&pending, chain.as_bytes())
         .await
@@ -218,7 +218,7 @@ fn setup_record(record: &mut IssueRecord, chain: &str) {
         Some(aster_acme::issuance::chain::chain_identity(chain.as_bytes()).unwrap());
     record.renewal =
         Some(aster_acme::renewal::RenewalPlan::from_certificate(chain.as_bytes()).unwrap());
-    record.phase = IssuancePhase::Completed;
+    record.lifecycle = promoting();
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,10 +301,39 @@ async fn promotion_crash_at_each_write_step_recovers_catalog_view_and_journal() 
         let slot = fixture.store.slot(&record.name);
         run_to_crash(&fixture, &mut record, crash);
         let journal_path = slot.join(record.generation_name()).join("operation.toml");
+        // Prove the actual crash window on disk before letting recovery run.
+        if matches!(crash, CrashPoint::Publish | CrashPoint::Catalog) {
+            let staged = read_journal(&journal_path).unwrap();
+            assert!(matches!(staged.lifecycle, IssueLifecycle::Promoting { .. }));
+            assert_eq!(staged.lifecycle.order_url(), Some(&order_url()));
+            assert_eq!(
+                selection(&slot).unwrap().cert.in_use.as_deref(),
+                Some(if crash == CrashPoint::Publish {
+                    current.operation_id.as_str()
+                } else {
+                    record.operation_id.as_str()
+                })
+            );
+            assert!(
+                publication::NATIVE
+                    .matches(&slot, &staged, &slot.join("in_use"))
+                    .unwrap()
+            );
+        }
         // Drop all handles and acquire a fresh lease through a public read.
         fixture.store.deployments(&record.name).await.unwrap();
         let selected = selection(&slot).unwrap().cert.in_use;
         let journal = read_journal(&journal_path).unwrap();
+        assert!(!slot.join(".in_use.previous").exists(), "{crash:?}");
+        if crash == CrashPoint::Artifacts {
+            assert!(matches!(journal.lifecycle, IssueLifecycle::Planned));
+        } else {
+            assert_eq!(
+                journal.lifecycle.order_url(),
+                Some(&order_url()),
+                "{crash:?}"
+            );
+        }
         match crash {
             CrashPoint::Artifacts | CrashPoint::Journal | CrashPoint::Publish => {
                 assert_eq!(
@@ -313,7 +342,10 @@ async fn promotion_crash_at_each_write_step_recovers_catalog_view_and_journal() 
                     "{crash:?}"
                 );
                 if crash != CrashPoint::Artifacts {
-                    assert_eq!(journal.phase, IssuancePhase::Downloading, "{crash:?}");
+                    assert!(
+                        matches!(journal.lifecycle, IssueLifecycle::Promoting { .. }),
+                        "{crash:?}"
+                    );
                 }
                 assert!(
                     publication::NATIVE
@@ -328,7 +360,10 @@ async fn promotion_crash_at_each_write_step_recovers_catalog_view_and_journal() 
                     Some(record.operation_id.as_str()),
                     "{crash:?}"
                 );
-                assert_eq!(journal.phase, IssuancePhase::Completed, "{crash:?}");
+                assert!(
+                    matches!(journal.lifecycle, IssueLifecycle::Completed { .. }),
+                    "{crash:?}"
+                );
                 assert!(
                     publication::NATIVE
                         .matches(&slot, &journal, &slot.join("in_use"))
@@ -345,7 +380,7 @@ pub(super) fn copy_generation(slot: &Path, letter: char) -> IssueRecord {
         "key_algorithm":"ecdsa-p256","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","operation_id":letter.to_string().repeat(43),"name":"example.com",
         "created_at":"2026-01-01T00:00:00Z","account_name":"default","account_id":"id","account_thumbprint":"key",
         "directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],
-        "phase":"completed","new_order_intent_saved":true,"authorizations":[],"finalize_submitted":"submitted"
+        "lifecycle":{"state":"completed","order_url":"https://ca.example/order/1"},"authorizations":[]
     })).unwrap();
     let path = slot.join(record.generation_name());
     fs::create_dir_all(&path).unwrap();
@@ -363,6 +398,7 @@ pub(super) fn copy_generation(slot: &Path, letter: char) -> IssueRecord {
     }
     let chain = leaf_for(&path, &record.identifiers);
     setup_record(&mut record, &chain);
+    record.committed().unwrap();
     promotion::PromotionRun::new(slot, &path, &mut record, chain.as_bytes(), &material.key)
         .apply_effect(promotion::PromotionEffect::WriteArtifacts)
         .unwrap();
@@ -428,7 +464,7 @@ async fn reconcile_fixture_covers_every_table_row_including_refusal_rows() {
     );
     let journal = slot.join(record.generation_name()).join("operation.toml");
     let mut interrupted = read_journal(&journal).unwrap();
-    interrupted.phase = IssuancePhase::Downloading;
+    interrupted.lifecycle = promoting();
     write_journal(&journal, &interrupted).unwrap();
     promotion::reconcile(&slot, &visible).unwrap();
     assert!(!slot.join("in_use").exists());
@@ -480,17 +516,19 @@ async fn reconcile_fixture_covers_every_table_row_including_refusal_rows() {
     visible.publish(&slot, &record).unwrap();
     let journal = slot.join(record.generation_name()).join("operation.toml");
     let mut saved = read_journal(&journal).unwrap();
-    saved.phase = IssuancePhase::Finalizing;
+    saved.lifecycle = IssueLifecycle::FinalizeSubmitted {
+        order_url: order_url(),
+    };
     write_journal(&journal, &saved).unwrap();
     let outcome = promotion::reconcile(&slot, &visible).unwrap();
     assert!(
         matches!(&outcome, promotion::Reconciled::Unverified { cause } if matches!(&cause, IssueError::Store(CertStoreError::Corrupt { file: StoreFile::Journal, detail, .. }) if *detail == "catalog selects an incomplete certificate generation")),
         "{outcome:?}"
     );
-    assert_eq!(
-        read_journal(&journal).unwrap().phase,
-        IssuancePhase::Finalizing
-    );
+    assert!(matches!(
+        read_journal(&journal).unwrap().lifecycle,
+        IssueLifecycle::FinalizeSubmitted { .. }
+    ));
 }
 
 #[tokio::test]
@@ -503,7 +541,7 @@ async fn unverified_committed_generation_keeps_lease_usable_and_only_blocks_comp
     // Simulate a crash after catalog commit but before the Completed journal write,
     // with a corrupt artifact reserved for verification.
     let mut saved = read_journal(&journal).unwrap();
-    saved.phase = IssuancePhase::Downloading;
+    saved.lifecycle = promoting();
     write_journal(&journal, &saved).unwrap();
     atomic_write(&generation.join("ca.pem"), b"corrupt chain").unwrap();
     // Removing the certificate or listing deployments still gets the lease.
@@ -527,7 +565,7 @@ async fn unverified_committed_generation_blocks_renewal_and_open_without_failing
     let generation = slot.join(current.generation_name());
     let journal = generation.join("operation.toml");
     let mut saved = read_journal(&journal).unwrap();
-    saved.phase = IssuancePhase::Downloading;
+    saved.lifecycle = promoting();
     write_journal(&journal, &saved).unwrap();
     // The corruption is caught (not silently repaired) by both readers.
     atomic_write(&generation.join("ca.pem"), b"corrupt chain").unwrap();
@@ -560,10 +598,10 @@ async fn unverified_committed_generation_blocks_renewal_and_open_without_failing
             ..
         })
     ));
-    assert_eq!(
-        read_journal(&journal).unwrap().phase,
-        IssuancePhase::Downloading
-    );
+    assert!(matches!(
+        read_journal(&journal).unwrap().lifecycle,
+        IssueLifecycle::Promoting { .. }
+    ));
 }
 
 #[tokio::test]
@@ -579,12 +617,12 @@ async fn complete_returns_unverified_cause_for_a_corrupt_committed_generation() 
         .await
         .unwrap();
     let mut saved = read_journal(&journal).unwrap();
-    saved.phase = IssuancePhase::Downloading;
+    saved.lifecycle = promoting();
     write_journal(&journal, &saved).unwrap();
     atomic_write(&generation.join("ca.pem"), b"corrupt chain").unwrap();
     let chain = leaf_for(&generation, &current.identifiers);
     let mut attempted = current.clone();
-    attempted.phase = IssuancePhase::Completed;
+    attempted.lifecycle = promoting();
     let error = session
         .complete(&attempted, chain.as_bytes())
         .await
@@ -602,10 +640,10 @@ async fn complete_returns_unverified_cause_for_a_corrupt_committed_generation() 
         "{error:?}"
     );
     drop(session);
-    assert_eq!(
-        read_journal(&journal).unwrap().phase,
-        IssuancePhase::Downloading
-    );
+    assert!(matches!(
+        read_journal(&journal).unwrap().lifecycle,
+        IssueLifecycle::Promoting { .. }
+    ));
 }
 
 #[tokio::test]
@@ -620,7 +658,7 @@ async fn failed_catalog_commit_restores_view_and_returns_the_original_error() {
     let slot = fixture.store.slot(&record.name);
     let generation = slot.join(record.generation_name());
     let chain = leaf_for(&generation, &record.identifiers);
-    record.phase = IssuancePhase::Completed;
+    record.lifecycle = promoting();
     // Make cert.toml just below its 64 KiB limit so the CommitCatalog write
     // overflows only after adding `in_use`, failing after the view is published.
     let header = "# Managed by aster-acme. DO NOT EDIT this file.\n";
@@ -657,12 +695,12 @@ async fn failed_catalog_commit_restores_view_and_returns_the_original_error() {
             .is_none()
     );
     assert_eq!(selection(&slot).unwrap().cert.in_use, None);
-    assert_eq!(
+    assert!(matches!(
         read_journal(&generation.join("operation.toml"))
             .unwrap()
-            .phase,
-        IssuancePhase::Downloading
-    );
+            .lifecycle,
+        IssueLifecycle::Promoting { .. }
+    ));
 }
 
 mod copy;

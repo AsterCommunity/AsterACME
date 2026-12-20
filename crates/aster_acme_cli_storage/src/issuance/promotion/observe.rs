@@ -4,18 +4,18 @@ use crate::issuance::{
     IssueError, corrupt, data_dir, io_error, publication, read_journal, selection, shown,
 };
 use crate::state_file::ViewKind;
+use aster_acme::issuance::IssueLifecycle;
 use aster_acme::storage::issuance::{CertStoreError, StoreFile};
 use aster_acme::storage::query::IssueQuery;
-use aster_acme_core::workflow::IssuancePhase;
 use std::path::Path;
 
 /// Catalog selection observed without writing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct CatalogObservation {
     /// Generation directory name selected by `cert.toml`.
     pub generation: String,
-    /// Persisted journal phase of that generation.
-    pub phase: IssuancePhase,
+    /// Persisted journal lifecycle of that generation.
+    pub lifecycle: IssueLifecycle,
 }
 
 /// Visible view targets observed without writing.
@@ -38,9 +38,9 @@ pub enum ViewObservation {
 }
 
 /// Read-only observation of one certificate slot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct SlotObservation {
-    /// Catalog selection and journal phase.
+    /// Catalog selection and journal lifecycle.
     pub catalog: Option<CatalogObservation>,
     /// Current visible view.
     pub view: ViewObservation,
@@ -51,7 +51,7 @@ pub struct SlotObservation {
 /// Classification, recovery verification and view restoration all consume
 /// this one plan, so the catalog/view topology is decided in exactly one
 /// place instead of three.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(super) struct RecoveryPlan {
     /// Catalog selection observed for the slot, when `cert.toml` selects one.
     pub(super) catalog: Option<CatalogObservation>,
@@ -61,7 +61,7 @@ pub(super) struct RecoveryPlan {
     pub(super) action: publication::ViewAction,
 }
 
-/// Read the catalog selection, journal phase and visible view without writing.
+/// Read the catalog selection, journal lifecycle and visible view without writing.
 ///
 /// # Errors
 /// Reports lease-independent catalog, selection, journal or view inspection failures.
@@ -117,7 +117,7 @@ pub(super) fn observe(
                     .ok_or_else(|| crate::issuance::generation::missing_in_use(slot, id))?;
                     Some(CatalogObservation {
                         generation: generation.record.generation_name(),
-                        phase: generation.record.phase,
+                        lifecycle: generation.record.lifecycle,
                     })
                 }
                 None => None,
@@ -169,8 +169,8 @@ pub(super) fn observe(
 pub(super) fn plan(observation: &SlotObservation) -> Result<RecoveryPlan, PromotionRefusal> {
     if let Some(catalog) = &observation.catalog
         && !matches!(
-            catalog.phase,
-            IssuancePhase::Downloading | IssuancePhase::Completed
+            catalog.lifecycle,
+            IssueLifecycle::Promoting { .. } | IssueLifecycle::Completed { .. }
         )
     {
         return Err(PromotionRefusal::IncompleteSelection);
@@ -228,8 +228,8 @@ pub(super) fn plan(observation: &SlotObservation) -> Result<RecoveryPlan, Promot
             | publication::ViewAction::Republish,
         ) => Promotion::ViewPublished,
         (None, _) => Promotion::Completed,
-        (Some(catalog), publication::ViewAction::Settled) => match catalog.phase {
-            IssuancePhase::Downloading => Promotion::ViewSettled,
+        (Some(catalog), publication::ViewAction::Settled) => match catalog.lifecycle {
+            IssueLifecycle::Promoting { .. } => Promotion::ViewSettled,
             _ => Promotion::Completed,
         },
         (Some(_), publication::ViewAction::SettlePrevious) => Promotion::CatalogCommitted,

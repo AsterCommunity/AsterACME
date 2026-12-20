@@ -37,8 +37,7 @@ async fn failed_scope_selects_definitive_failures_but_preserves_unknown_outcomes
         let current = completed_generation(&f).await;
         let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
         let mut record = session.generation().await.unwrap().record;
-        record.new_order_intent_saved = true;
-        record.creation_failure = Some(failure);
+        record.lifecycle = IssueLifecycle::CreationFailed { failure };
         session.save(&record).await.unwrap();
         drop(session);
         let records = f
@@ -83,8 +82,9 @@ async fn failed_renewal_cleanup_retains_current_history_user_files_and_lock_iden
     let current = completed_generation(&f).await;
     let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
     let mut failed = session.generation().await.unwrap().record;
-    failed.creation_failure = Some(rejection(400));
-    failed.new_order_intent_saved = true;
+    failed.lifecycle = IssueLifecycle::CreationFailed {
+        failure: rejection(400),
+    };
     session.save(&failed).await.unwrap();
     drop(session);
     let slot = f.store.slot(&current.name);
@@ -128,7 +128,9 @@ async fn failed_selection_is_rechecked_under_lease_instead_of_trusting_inventory
     let f = fixture().await;
     let session = f.store.create(&request(), &f.account).await.unwrap();
     let mut saved = session.generation().await.unwrap().record;
-    saved.creation_failure = Some(rejection(400));
+    saved.lifecycle = IssueLifecycle::CreationFailed {
+        failure: rejection(400),
+    };
     session.save(&saved).await.unwrap();
     drop(session);
     assert_eq!(
@@ -147,7 +149,9 @@ async fn failed_selection_is_rechecked_under_lease_instead_of_trusting_inventory
         .open(&saved.name, &saved.operation_id)
         .await
         .unwrap();
-    saved.creation_failure = Some(rejection(503));
+    saved.lifecycle = IssueLifecycle::CreationFailed {
+        failure: rejection(503),
+    };
     session.save(&saved).await.unwrap();
     drop(session);
     let removal = f
@@ -171,10 +175,9 @@ async fn failed_cleanup_keeps_expired_unconfirmed_finalize_key_csr_and_journal()
     let f = fixture().await;
     let session = f.store.create(&request(), &f.account).await.unwrap();
     let mut saved = session.generation().await.unwrap().record;
-    saved.new_order_intent_saved = true;
-    saved.finalize_submitted = SubmissionState::Submitted;
-    saved.order_url =
-        Some(aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order/1").unwrap());
+    saved.lifecycle = IssueLifecycle::FinalizeSubmitted {
+        order_url: order_url(),
+    };
     saved.order=Some(serde_json::from_value(serde_json::json!({"status":"ready","expires":"2000-01-01T00:00:00Z","identifiers":[{"type":"dns","value":"example.com"}],"authorizations":[],"finalize":"https://ca.example/finalize"})).unwrap());
     session.save(&saved).await.unwrap();
     drop(session);
@@ -206,22 +209,23 @@ async fn bad_csr_external_publication_must_be_cleaned_before_certificate_removal
     });
     let session = f.store.create(&external_request, &f.account).await.unwrap();
     let mut saved = session.generation().await.unwrap().record;
-    saved.phase = aster_acme_core::workflow::IssuancePhase::Finalizing;
-    saved.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
-        status: 400,
-        problem: None,
-        retry_at: None,
-    });
+    saved.lifecycle = IssueLifecycle::CsrRejected {
+        order_url: order_url(),
+        failure: aster_acme::issuance::RequestFailure {
+            status: 400,
+            problem: None,
+            retry_at: None,
+        },
+    };
     let mut json = serde_json::to_value(&saved).unwrap();
     json["authorizations"] = serde_json::json!([{
         "url":"https://ca.example/auth/1",
         "resource":{"identifier":{"type":"dns","value":"example.com"},"status":"pending","challenges":[]},
         "challenge_url":null,
         "validation_requirement":{"method":"dns-01","name":"_acme-challenge.example.com","value":"expected"},
-        "publication_id":"publication-1",
-        "publication_plan":{"publication_id":"publication-1","challenge_name":"_acme-challenge.example.com.","cname_chain":["_acme-challenge.example.com."],"name":"_acme-challenge.example.com.","value":"expected","ttl_seconds":120},
-        "publication_receipt":{"record_id":"receipt-1","ownership":"created"},
-        "cleanup_pending":true,
+        "publication":{"state":"published","id":"publication-1",
+        "plan":{"publication_id":"publication-1","challenge_name":"_acme-challenge.example.com.","cname_chain":["_acme-challenge.example.com."],"name":"_acme-challenge.example.com.","value":"expected","ttl_seconds":120},
+        "receipt":{"record_id":"receipt-1","ownership":"created"}},
         "acknowledgement":"not_submitted"
     }]);
     saved = serde_json::from_value(json).unwrap();
@@ -250,7 +254,10 @@ async fn bad_csr_external_publication_must_be_cleaned_before_certificate_removal
         .unwrap();
     let mut cleaned = session.generation().await.unwrap().record;
     for auth in &mut cleaned.authorizations {
-        auth.cleanup_pending = false;
+        auth.publication = aster_acme_core::publication::PublicationState::Cleaned {
+            id: auth.publication.id().unwrap().clone(),
+            receipt: auth.publication.receipt().cloned(),
+        };
     }
     session.save(&cleaned).await.unwrap();
     drop(session);
@@ -275,22 +282,23 @@ async fn non_provider_cleanup_checkpoint_does_not_block_removal() {
     other_request.solver_id = "retired_solver".into();
     let session = f.store.create(&other_request, &f.account).await.unwrap();
     let mut saved = session.generation().await.unwrap().record;
-    saved.phase = aster_acme_core::workflow::IssuancePhase::Finalizing;
-    saved.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
-        status: 400,
-        problem: None,
-        retry_at: None,
-    });
+    saved.lifecycle = IssueLifecycle::CsrRejected {
+        order_url: order_url(),
+        failure: aster_acme::issuance::RequestFailure {
+            status: 400,
+            problem: None,
+            retry_at: None,
+        },
+    };
     let mut json = serde_json::to_value(&saved).unwrap();
     json["authorizations"] = serde_json::json!([{
         "url":"https://ca.example/auth/1",
         "resource":{"identifier":{"type":"dns","value":"example.com"},"status":"pending","challenges":[]},
         "challenge_url":null,
         "validation_requirement":{"method":"dns-01","name":"_acme-challenge.example.com","value":"expected"},
-        "publication_id":"publication-1",
-        "publication_plan":{"publication_id":"publication-1","challenge_name":"_acme-challenge.example.com.","cname_chain":["_acme-challenge.example.com."],"name":"_acme-challenge.example.com.","value":"expected","ttl_seconds":120},
-        "publication_receipt":{"record_id":"receipt-1","ownership":"created"},
-        "cleanup_pending":true,
+        "publication":{"state":"published","id":"publication-1",
+        "plan":{"publication_id":"publication-1","challenge_name":"_acme-challenge.example.com.","cname_chain":["_acme-challenge.example.com."],"name":"_acme-challenge.example.com.","value":"expected","ttl_seconds":120},
+        "receipt":{"record_id":"receipt-1","ownership":"created"}},
         "acknowledgement":"not_submitted"
     }]);
     saved = serde_json::from_value(json).unwrap();
@@ -321,8 +329,9 @@ async fn preview_query_selects_exactly_what_prepared_removal_deletes() {
     let current = completed_generation(&f).await;
     let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
     let mut failed = session.generation().await.unwrap().record;
-    failed.creation_failure = Some(rejection(400));
-    failed.new_order_intent_saved = true;
+    failed.lifecycle = IssueLifecycle::CreationFailed {
+        failure: rejection(400),
+    };
     session.save(&failed).await.unwrap();
     drop(session);
     for (scope, expected) in [

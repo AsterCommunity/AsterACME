@@ -17,7 +17,7 @@ async fn copy_view_crash_gaps_reconcile_back_to_the_catalog_selection() {
         let first = copy_generation(&slot, 'a');
         let second = copy_generation(&slot, 'b');
         let mut staged = second.clone();
-        staged.phase = IssuancePhase::Downloading;
+        staged.lifecycle = promoting();
         write_journal(
             &slot.join(second.generation_name()).join("operation.toml"),
             &staged,
@@ -64,18 +64,22 @@ async fn copy_view_crash_gaps_reconcile_back_to_the_catalog_selection() {
             "gap {gap}"
         );
         assert!(!slot.join(".in_use.previous").exists(), "gap {gap}");
-        assert_eq!(
-            read_journal(&slot.join(first.generation_name()).join("operation.toml"))
-                .unwrap()
-                .phase,
-            IssuancePhase::Completed,
+        assert!(
+            matches!(
+                read_journal(&slot.join(first.generation_name()).join("operation.toml"))
+                    .unwrap()
+                    .lifecycle,
+                IssueLifecycle::Completed { .. }
+            ),
             "gap {gap}"
         );
-        assert_eq!(
-            read_journal(&slot.join(second.generation_name()).join("operation.toml"))
-                .unwrap()
-                .phase,
-            IssuancePhase::Downloading,
+        assert!(
+            matches!(
+                read_journal(&slot.join(second.generation_name()).join("operation.toml"))
+                    .unwrap()
+                    .lifecycle,
+                IssueLifecycle::Promoting { .. }
+            ),
             "gap {gap}"
         );
     }
@@ -362,7 +366,7 @@ async fn copy_backup_partial_deletion_is_preserved_if_selected_artifacts_are_cor
     let first = copy_generation(&slot, 'a');
     let second = copy_generation(&slot, 'b');
     let mut pending = second.clone();
-    pending.phase = IssuancePhase::Downloading;
+    pending.lifecycle = promoting();
     write_journal(
         &slot.join(second.generation_name()).join("operation.toml"),
         &pending,
@@ -401,10 +405,10 @@ async fn copy_backup_partial_deletion_is_preserved_if_selected_artifacts_are_cor
         ),
         "{cause:?}"
     );
-    assert_eq!(
+    assert!(matches!(
         read_journal(&slot.join(second.generation_name()).join("operation.toml"))
             .unwrap()
-            .phase,
-        IssuancePhase::Downloading
-    );
+            .lifecycle,
+        IssueLifecycle::Promoting { .. }
+    ));
 }

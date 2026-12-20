@@ -166,7 +166,7 @@ async fn the_preview_of_a_committed_download_matches_renew() {
             .store
             .slot(&committed.name)
             .join(committed.generation_name());
-        committed.phase = IssuancePhase::Downloading;
+        committed.lifecycle = promoting();
         let now = time::OffsetDateTime::now_utc();
         committed.renewal.as_mut().unwrap().renew_at = if due {
             now - time::Duration::seconds(1)

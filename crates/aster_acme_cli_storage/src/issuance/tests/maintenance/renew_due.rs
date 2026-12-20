@@ -173,7 +173,7 @@ async fn renewal_due_inventory_query_prunes_history_revocation_and_time_boundari
     let mut current = session.generation().await.unwrap().record;
     let generation = f.store.slot(&current.name).join(current.generation_name());
     let chain = leaf_for(&generation, &current.identifiers);
-    current.phase = IssuancePhase::Completed;
+    current.lifecycle = promoting();
     session.complete(&current, chain.as_bytes()).await.unwrap();
     assert!(session.generation().await.unwrap().in_use());
     drop(session);
@@ -230,12 +230,13 @@ async fn due_query_follows_unfinished_renewals_like_admission() {
     let mut parent = read(&f, &current).await;
     parent.renewal.as_mut().unwrap().renew_at = now;
     save(&f, &parent).await;
-    child.new_order_intent_saved = true;
-    child.creation_failure = Some(aster_acme::issuance::RequestFailure {
-        status: 500,
-        problem: None,
-        retry_at: None,
-    });
+    child.lifecycle = IssueLifecycle::CreationFailed {
+        failure: aster_acme::issuance::RequestFailure {
+            status: 500,
+            problem: None,
+            retry_at: None,
+        },
+    };
     f.store
         .open(&child.name, &child.operation_id)
         .await

@@ -163,7 +163,9 @@ async fn an_unfinished_in_use_version_is_not_deployable() {
     let slot = fixture.store.slot(&current.name);
     let journal = slot.join(current.generation_name()).join("operation.toml");
     let mut saved = read_journal(&journal).unwrap();
-    saved.phase = IssuancePhase::Finalizing;
+    saved.lifecycle = IssueLifecycle::FinalizeSubmitted {
+        order_url: order_url(),
+    };
     write_journal(&journal, &saved).unwrap();
     let target = fixture.temp.path().join("deployment");
     fs::create_dir(&target).unwrap();

@@ -5,7 +5,8 @@ use crate::issuance::{
 };
 use crate::state_file::{ViewKind, atomic_write, prepare_directory};
 use aster_acme::deployment::{DeploymentPhase, DeploymentRefusal};
-use aster_acme_core::workflow::IssuancePhase;
+use aster_acme::issuance::{IssueError, IssueLifecycle};
+use aster_acme::storage::issuance::{CertStoreError, StoreFile};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{
     fs,
@@ -63,7 +64,26 @@ fn fixture() -> (tempfile::TempDir, PathBuf, IssueRecord, IssueRecord) {
             };
             atomic_write(&directory.join(file), &bytes).unwrap();
         }
-        let record = read_journal(&directory.join("operation.toml")).unwrap();
+        // The release exporter signed locally without an order. Those synthetic
+        // fields are unreachable in a CA issuance; keep the original bytes and
+        // supply the missing Location and intents only in this test directory.
+        let path = directory.join("operation.toml");
+        assert!(
+            matches!(read_journal(&path), Err(IssueError::Store(CertStoreError::Corrupt {
+            file: StoreFile::Journal, path, detail: "inconsistent issuance state",
+        })) if path == Path::new("certs/example.com").join(name).join("operation.toml"))
+        );
+        let text = fs::read_to_string(&path)
+            .unwrap()
+            .replace(
+                "new_order_intent_saved = false",
+                &format!(
+                    "new_order_intent_saved = true\norder_url = \"https://ca.example/order/{name}\""
+                ),
+            )
+            .replace("not_submitted", "submitted");
+        atomic_write(&path, text.as_bytes()).unwrap();
+        let record = read_journal(&path).unwrap();
         fs::rename(&directory, slot.join(record.generation_name())).unwrap();
         records.push(record);
     }
@@ -142,14 +162,19 @@ fn released_downloading_journals_and_previous_copy_views_reconcile_at_both_commi
             assert!(!slot.join(".in_use.previous").exists());
             let journal =
                 read_journal(&slot.join(current.generation_name()).join("operation.toml")).unwrap();
-            assert_eq!(
-                journal.phase,
-                if committed {
-                    IssuancePhase::Completed
-                } else {
-                    IssuancePhase::Downloading
-                }
-            );
+            assert!(matches!(
+                (committed, journal.lifecycle),
+                (true, IssueLifecycle::Completed { .. })
+                    | (false, IssueLifecycle::Promoting { .. })
+            ));
+            let text =
+                fs::read_to_string(slot.join(current.generation_name()).join("operation.toml"))
+                    .unwrap();
+            assert!(text.contains(if committed {
+                "version = 2"
+            } else {
+                "version = 1"
+            }));
             assert_eq!(journal.key_algorithm, current.key_algorithm);
         }
     }

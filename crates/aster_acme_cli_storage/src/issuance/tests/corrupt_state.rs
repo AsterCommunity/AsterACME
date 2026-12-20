@@ -67,7 +67,7 @@ async fn listing_names_the_damaged_journal() {
         .join(current.generation_name())
         .join("operation.toml");
     let saved = fs::read_to_string(&journal).unwrap();
-    let order = saved.replacen("version = 1\n", "version = 1\norder_json = \"{\"\n", 1);
+    let order = saved.replacen("version = 2\n", "version = 2\norder_json = \"{\"\n", 1);
     assert_ne!(order, saved);
     for (bytes, detail) in [
         ([saved.as_bytes(), b"# \xff\n"].concat(), "not UTF-8"),
@@ -187,7 +187,7 @@ async fn links_to_the_wrong_generation_are_refused_where_they_are() {
     let stage = slot.join(format!(".in_use-{}", pending.operation_id));
     symlink(current.generation_name(), &stage).unwrap();
     let chain = leaf_for(&slot.join(pending.generation_name()), &pending.identifiers);
-    pending.phase = IssuancePhase::Completed;
+    pending.lifecycle = promoting();
     assert_eq!(
         corruption(session.complete(&pending, chain.as_bytes()).await),
         (
@@ -224,7 +224,9 @@ async fn an_unfinished_in_use_generation_is_not_treated_as_issued() {
     let generation = slot.join(current.generation_name());
     let journal = generation.join("operation.toml");
     let mut saved = read_journal(&journal).unwrap();
-    saved.phase = IssuancePhase::Finalizing;
+    saved.lifecycle = IssueLifecycle::FinalizeSubmitted {
+        order_url: order_url(),
+    };
     write_journal(&journal, &saved).unwrap();
     let inconsistent = (
         StoreFile::Configuration,
@@ -325,22 +327,24 @@ async fn renewal_refuses_a_definition_edited_after_issuance() {
     let mut config = selection(&slot).unwrap();
     config.cert.profile = Some("edited".into());
     write_selection(&slot, &config).unwrap();
-    for (phase, file, path, detail) in [
+    for (lifecycle, file, path, detail) in [
         (
-            IssuancePhase::Completed,
+            IssueLifecycle::Completed {
+                order_url: order_url(),
+            },
             StoreFile::Configuration,
             slot.join("cert.toml"),
             "saved generations do not match the certificate definition",
         ),
         (
-            IssuancePhase::Downloading,
+            promoting(),
             StoreFile::Journal,
             journal.clone(),
             "the committed generation does not match its journal",
         ),
     ] {
         let mut saved = read_journal(&journal).unwrap();
-        saved.phase = phase;
+        saved.lifecycle = lifecycle;
         write_journal(&journal, &saved).unwrap();
         assert_eq!(
             corruption(
@@ -368,10 +372,18 @@ async fn a_chain_that_disagrees_with_its_request_is_not_promoted() {
     let chain = leaf_for(&generation, &record.identifiers);
     let other = leaf_for(&generation, &record.identifiers);
     let mut reselected = record.clone();
-    reselected.phase = IssuancePhase::Completed;
+    reselected.lifecycle = promoting();
     reselected.selected_chain =
         Some(aster_acme::issuance::chain::chain_identity(other.as_bytes()).unwrap());
+    let mut already_completed = record.clone();
+    already_completed.lifecycle = IssueLifecycle::Completed {
+        order_url: order_url(),
+    };
     for (attempt, detail) in [
+        (
+            already_completed,
+            "an incomplete generation cannot be promoted",
+        ),
         (
             reselected,
             "the selected chain does not match the certificate",

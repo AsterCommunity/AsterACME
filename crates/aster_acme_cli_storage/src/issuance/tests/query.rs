@@ -1,5 +1,6 @@
 //! Storage predicates, projection order and bounded path pruning.
 use crate::issuance::tests::{completed_generation, fixture, request};
+use aster_acme::issuance::IssueLifecycle;
 use aster_acme::storage::{
     issuance::IssueStore,
     query::{IssueQuery, IssueView},
@@ -177,11 +178,13 @@ async fn resume_queries_exclude_terminal_observations_but_leave_them_inspectable
     let f = fixture().await;
     let session = f.store.create(&request(), &f.account).await.unwrap();
     let mut saved = session.generation().await.unwrap().record;
-    saved.creation_failure = Some(aster_acme::issuance::RequestFailure {
-        status: 400,
-        retry_at: None,
-        problem: None,
-    });
+    saved.lifecycle = IssueLifecycle::CreationFailed {
+        failure: aster_acme::issuance::RequestFailure {
+            status: 400,
+            retry_at: None,
+            problem: None,
+        },
+    };
     session.save(&saved).await.unwrap();
     drop(session);
     assert_eq!(

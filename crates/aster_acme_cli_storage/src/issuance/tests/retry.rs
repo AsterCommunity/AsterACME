@@ -1,5 +1,7 @@
 //! Metadata-only retry checkpoints protect against stale workers and duplicate accounting.
+use crate::issuance::tests::order_url;
 use crate::issuance::tests::{completed_generation, fixture, renewal};
+use aster_acme::issuance::IssueLifecycle;
 use aster_acme::storage::issuance::IssueStore;
 use time::OffsetDateTime;
 
@@ -11,12 +13,16 @@ async fn child_submission_evidence_blocks_new_orders_even_without_parent_retry_c
         let current = completed_generation(&f).await;
         let child = f.store.renew_now(&current.name, &f.account).await.unwrap();
         let mut pending = child.generation().await.unwrap().record;
-        pending.new_order_intent_saved = true;
-        pending.creation_failure = status.map(|status| RequestFailure {
-            status,
-            problem: None,
-            retry_at: Some(OffsetDateTime::now_utc() + time::Duration::hours(1)),
-        });
+        pending.lifecycle = match status {
+            None => IssueLifecycle::OrderIntentSaved,
+            Some(status) => IssueLifecycle::CreationFailed {
+                failure: RequestFailure {
+                    status,
+                    problem: None,
+                    retry_at: Some(OffsetDateTime::now_utc() + time::Duration::hours(1)),
+                },
+            },
+        };
         child.save(&pending).await.unwrap();
         drop(child);
         let error = f
@@ -52,17 +58,18 @@ async fn definitive_creation_rejection_keeps_history_and_allows_a_fresh_renewal(
     let current = completed_generation(&f).await;
     let child = f.store.renew_now(&current.name, &f.account).await.unwrap();
     let mut rejected = child.generation().await.unwrap().record;
-    rejected.new_order_intent_saved = true;
-    rejected.creation_failure = Some(aster_acme::issuance::RequestFailure {
-        status: 400,
-        problem: Some(
-            serde_json::from_value(
-                serde_json::json!({"type": "urn:ietf:params:acme:error:malformed"}),
-            )
-            .unwrap(),
-        ),
-        retry_at: None,
-    });
+    rejected.lifecycle = IssueLifecycle::CreationFailed {
+        failure: aster_acme::issuance::RequestFailure {
+            status: 400,
+            problem: Some(
+                serde_json::from_value(
+                    serde_json::json!({"type": "urn:ietf:params:acme:error:malformed"}),
+                )
+                .unwrap(),
+            ),
+            retry_at: None,
+        },
+    };
     child.save(&rejected).await.unwrap();
     drop(child);
     let next = f.store.renew_now(&current.name, &f.account).await.unwrap();
@@ -250,8 +257,10 @@ async fn expired_early_renewal_does_not_override_future_renewal_schedule() {
     let current = completed_generation(&f).await;
     let child = f.store.renew_now(&current.name, &f.account).await.unwrap();
     let mut saved = child.generation().await.unwrap().record;
-    saved.order_url =
-        Some(aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order/early").unwrap());
+    saved.lifecycle = IssueLifecycle::Authorizing {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order/early")
+            .unwrap(),
+    };
     saved.order=Some(serde_json::from_value(serde_json::json!({"status":"pending","expires":"2000-01-01T00:00:00Z","identifiers":[{"type":"dns","value":"example.com"}],"authorizations":[],"finalize":"https://ca.example/finalize"})).unwrap());
     child.save(&saved).await.unwrap();
     drop(child);
@@ -284,11 +293,14 @@ async fn finalize_rejection_retry_after_blocks_new_generation_even_with_now() {
     let current = completed_generation(&f).await;
     let child = f.store.renew_now(&current.name, &f.account).await.unwrap();
     let mut saved = child.generation().await.unwrap().record;
-    saved.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
-        status: 429,
-        problem: None,
-        retry_at: Some(OffsetDateTime::now_utc() + time::Duration::hours(1)),
-    });
+    saved.lifecycle = IssueLifecycle::CsrRejected {
+        order_url: order_url(),
+        failure: aster_acme::issuance::RequestFailure {
+            status: 429,
+            problem: None,
+            retry_at: Some(OffsetDateTime::now_utc() + time::Duration::hours(1)),
+        },
+    };
     child.save(&saved).await.unwrap();
     drop(child);
     assert!(matches!(
