@@ -27,10 +27,9 @@ impl IssueRecord {
         self.lifecycle
             .failure()
             .and_then(|failure| failure.retry_at)
-            .or(
-                self.next_poll_at
-                    .filter(|_| self.poll_wait_source == Some(PollWaitSource::RetryAfter)),
-            )
+            .or(self
+                .next_poll_at
+                .filter(|_| self.poll_wait_source == Some(PollWaitSource::RetryAfter)))
     }
 
     /// Classify a failed foreground attempt from its saved protocol evidence.
