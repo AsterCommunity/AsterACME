@@ -306,14 +306,14 @@ fn child_evidence_matches_the_written_table_for_admission_and_checkpoint() {
     let mut saved = child(&current, 'b');
     saved.poll_wait_source = Some(PollWaitSource::RetryAfter);
     saved.next_poll_at = Some(later);
-    // Polling later is not a refusal: it never blocks, but backoff keeps it.
+    // An active child can resume: its poll loop enforces the saved deadline.
     cases.push(("poll retry-after", saved, Barrier::None, Some(later), None));
     let mut saved = child(&current, 'b');
     saved.poll_wait_source = Some(PollWaitSource::LocalInterval);
     saved.next_poll_at = Some(later);
     cases.push(("local poll interval", saved, Barrier::None, None, None));
     for (name, saved, barrier, ca_retry_at, blocked) in cases {
-        let observed = match admission::barrier(saved.status(now), now) {
+        let observed = match admission::barrier(&saved, now) {
             None => Barrier::None,
             Some(IssueError::CreationUncertain) => Barrier::CreationUncertain,
             Some(IssueError::MutationUncertain(_)) => Barrier::MutationUncertain,

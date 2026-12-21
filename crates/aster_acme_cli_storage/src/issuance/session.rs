@@ -112,12 +112,7 @@ impl IssueSession for Session {
                     ),
                 }));
             }
-            let state = RenewalRetryState::after_failure(
-                previous.renewal_retry.as_ref(),
-                retry_evidence.occurred_at,
-                retry_evidence.ca_retry_at,
-                retry_evidence.blocked_reason,
-            );
+            let state = RenewalRetryState::next(previous.renewal_retry.as_ref(), retry_evidence);
             previous.renewal_retry = Some(state.clone());
             write_journal(&generation.join("operation.toml"), &previous)?;
             Ok(state)

@@ -128,6 +128,14 @@ fn dns_methods_reject_ip_identifiers_and_http_methods_accept_mixed_sans_before_a
 #[test]
 fn only_complete_error_responses_become_durable_failure_evidence() {
     use crate::transport::{RetryAfter, TransportError};
+    let overflow = TransportError::HttpStatus {
+        status: 429,
+        retry_after: Some(RetryAfter::Delay(std::time::Duration::MAX)),
+    };
+    assert_eq!(
+        RequestFailure::from_error(&overflow).unwrap().retry_at,
+        Some(time::PrimitiveDateTime::MAX.assume_utc())
+    );
     assert!(RequestFailure::from_error(&TransportError::MissingNonce).is_none());
     assert!(RequestFailure::from_error(&TransportError::BodyTooLarge).is_none());
     let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(42);

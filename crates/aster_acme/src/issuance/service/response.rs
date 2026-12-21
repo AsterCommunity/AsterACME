@@ -120,17 +120,16 @@ pub(super) fn schedule_retry(
     } else {
         crate::issuance::PollWaitSource::LocalInterval
     };
-    let delay = retry
-        .map_or(fallback, |hint| match hint {
-            crate::transport::RetryAfter::Delay(delay) => *delay,
-            crate::transport::RetryAfter::At(at) => at
-                .duration_since(std::time::SystemTime::from(now))
-                .unwrap_or(Duration::ZERO),
-        })
-        .max(Duration::from_millis(100));
-    let next = now
-        .checked_add(time::Duration::try_from(delay).unwrap_or(time::Duration::MAX))
-        .unwrap_or_else(|| time::Date::MAX.midnight().assume_utc());
+    let next = retry
+        .map_or_else(
+            || {
+                now.saturating_add(
+                    time::Duration::try_from(fallback).unwrap_or(time::Duration::MAX),
+                )
+            },
+            |hint| hint.deadline(now),
+        )
+        .max(now.saturating_add(time::Duration::milliseconds(100)));
     if record.next_poll_at.is_none_or(|previous| next >= previous) {
         record.next_poll_at = Some(next);
         record.poll_wait_source = Some(source);

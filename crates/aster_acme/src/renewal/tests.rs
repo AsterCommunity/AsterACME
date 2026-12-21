@@ -837,3 +837,69 @@ fn historical(record: IssueRecord) -> Generation {
         ..in_use(record)
     }
 }
+
+#[tokio::test]
+async fn retry_after_on_ari_failure_survives_restart_and_stops_immediate_retries() {
+    for status in [429, 503, 200] {
+        let (server, service, mut session) = fixture(true, Duration::from_secs(5)).await;
+        let before = session.record.lock().await.renewal.clone().unwrap();
+        Mock::given(method("GET"))
+            .and(path("/custom/renewal/aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .insert_header("Retry-After", "43200")
+                    .set_body_string("{}"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let result = service.refresh(&mut session, &execution(10)).await.unwrap();
+        let plan = result.renewal.unwrap();
+        let deadline = plan.last_checked_at.unwrap() + time::Duration::hours(12);
+        assert!(
+            plan.next_check_at.unwrap() >= deadline,
+            "lost ARI deadline on HTTP {status}"
+        );
+        assert!(plan.last_query_failed);
+        assert_eq!(plan.renew_at, before.renew_at);
+        assert_eq!(session.record.lock().await.renewal.as_ref(), Some(&plan));
+        let reopened = session.generation().await.unwrap();
+        assert!(!refresh_due(
+            &reopened,
+            deadline - time::Duration::nanoseconds(1)
+        ));
+        assert!(refresh_due(&reopened, plan.next_check_at.unwrap()));
+    }
+}
+
+#[tokio::test]
+async fn directory_retry_hint_delays_discovery_without_claiming_an_ari_get() {
+    use crate::renewal::refresh::{RefreshCycle, RefreshStatus};
+    let (server, _, session) = fixture(true, Duration::from_secs(5)).await;
+    server.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/directory"))
+        .respond_with(ResponseTemplate::new(503).insert_header("Retry-After", "43200"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let pool = crate::transport::HttpPool::default();
+    let mut cycle = RefreshCycle::new(
+        &pool,
+        TransportOptions {
+            allow_loopback_http: true,
+            ..TransportOptions::default()
+        },
+    );
+    let before = OffsetDateTime::now_utc();
+    assert!(matches!(
+        cycle.refresh(&session, &execution(3)).await,
+        Err(IssueError::Transport(_))
+    ));
+    let result = cycle.refresh(&session, &execution(3)).await.unwrap();
+    assert_eq!(result.status, RefreshStatus::Skipped);
+    let p = result.generation.record.renewal.unwrap();
+    assert!(p.next_check_at.unwrap() >= before + time::Duration::hours(12));
+    assert_eq!(p.last_checked_at, None);
+    assert!(p.last_query_failed);
+}
