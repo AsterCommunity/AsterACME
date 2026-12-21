@@ -156,7 +156,7 @@ DNSO 已不作为直接依赖。按需迁入 provider 源码并保留原 MIT 版
 | newOrder完整4xx problem或非problem | 保存 `lifecycle.failure` 的实际 status、problem、绝对 retry_at；408/429 显示 creation deferred，其他 4xx 有 Problem 显示 creation rejected，无 Problem 显示 creation unconfirmed，Order仍not observed；不推荐resume或重复POST |
 | newOrder完整5xx/其他非成功HTTP响应 | 保留错误证据，显示creation unconfirmed，不声称永久拒绝；无Location不自动重新创建 |
 | newOrder断网、取消、超时、未完整读到响应 | 保留提交意图，CreationUncertain；不能由本地重建Location |
-| finalize badCSR（4xx，不限定400） | 保存完整失败证据，拒绝恢复固定CSR；Order可仍ready，不伪造invalid或HTTP400 |
+| finalize badCSR（带 Problem 的 4xx，排除 408/429） | 保存完整失败证据，拒绝恢复固定CSR；Order可仍ready，不伪造invalid或HTTP400 |
 | finalize orderNotReady（RFC要求403） | 保存 Retry-After；无先前延期才视作明确未提交，按max_polls/总期限先查询Order；仅再次观察ready才提交相同CSR |
 | finalize 408/429 | 保存 `FinalizeDeferred` 和 Retry-After，按原轮询预算等待并查询，仅再次观察 ready 后重提固定 CSR；本地过期不足以证明未签发（#121） |
 | finalize其他明确4xx Problem（不含408/429） | 保留先前延期，否则重置为未提交。保存Retry-After；显式恢复先查询Order，保留固定CSR/key |
@@ -169,7 +169,7 @@ DNSO 已不作为直接依赖。按需迁入 provider 源码并保留原 MIT 版
 | alreadyReplaced | RFC9773 §5明确409，newOrder错误证据保留；不移除replaces绕过，不建议恢复不存在的Order |
 | CAA、签名/公钥、联系人、EAB、用户操作、compound等 | 原type/detail/instance/子问题及现有专项提示；不为每种problem虚构一个CA资源状态，也不设置通用自动重放 |
 
-newOrder收到明确错误后，当前策略要求用户检查原因并显式新建，不实现同操作重发或自动等待429后重下单。未发布的finalize_rejection改为带HTTP证据的结构；旧JSON/TOML字段形状不兼容、不迁移。本次不操作用户已有失败记录，也不从旧日志猜测补写证据。
+newOrder收到明确错误后，当前策略要求用户检查原因并显式新建，不实现同操作重发或自动等待429后重下单。`badCSR` 的 HTTP 证据保存在 `lifecycle.failure`，不用于自动重试。本次不操作用户已有失败记录，也不从旧日志猜测补写证据。
 
 CAA本地观察已接入issue/renew的新订单前预检：RFC8555 §7.1.1读取caaIdentities（任一身份可匹配）；RFC8659 §3首个非空CAA集合与别名解析、§4.1 critical位、§4.2/4.3 issue/issuewild；RFC8657 §3/4账户与验证方式参数。CA扩展支持、DNSSEC及CA多视角检查不由客户端替代，结果始终建议性。系统解析器配置和DNS视角可能与CA不同，CAA并未添加强制拒绝或DNS写入能力。
 
