@@ -15,7 +15,7 @@ async fn start_nonce_rejecting() -> Option<harness::Pebble> {
 /// The first signed request must be rejected with the CA's badNonce problem
 /// when the transport is not allowed to retry.
 #[tokio::test]
-async fn forced_nonce_rejection_without_retries_yields_badnonce_problem() {
+async fn pebble_nonce_rejection_without_retries_yields_badnonce_problem() {
     let Some(pebble) = start_nonce_rejecting().await else {
         return;
     };
@@ -60,7 +60,7 @@ async fn forced_nonce_rejection_without_retries_yields_badnonce_problem() {
 /// retry-then-succeed path stays covered by the in-process transport tests,
 /// because Pebble has no "reject once" mode.
 #[tokio::test]
-async fn forced_nonce_rejection_terminates_after_bounded_retries() {
+async fn pebble_nonce_rejection_terminates_after_bounded_retries() {
     let Some(pebble) = start_nonce_rejecting().await else {
         return;
     };

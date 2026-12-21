@@ -31,7 +31,7 @@ python3 scripts/check-precheck-features.py
 
 共享开发机资源紧张或计时测试受调度干扰时可用 `-- --test-threads=2`；记录实际失败和复测，不能把首次失败抹掉。CI矩阵以.github/workflows/ci.yml为准：仅 `main` 的 push 和目标为 `main` 的 PR 触发；同一 PR 或同一分支的新运行取消旧运行，避免功能分支同时运行 push/PR 两套检查。
 
-Pebble 端到端层需要 Docker，默认测试集不编译它：`cargo test -p aster_acme --features integration-testing --locked --test pebble` 起 Pebble 容器走真实 TLS 与 ACME 协议（场景与边界见[签发测试](issuance-testing.md#pebble-端到端集成层2026-12-22)）；macOS 本机 Docker 的 socket 不在默认路径时以 `DOCKER_HOST=unix://$(docker context inspect --format '{{.Endpoints.docker.Host}}' | head -1)` 运行，无 Docker 的环境自动跳过。CI 由独立 `e2e-pebble` workflow 可选执行，不进合并闸门。
+Pebble 端到端层需要 Docker，默认测试集不编译它：`cargo test -p aster_acme --features test-support --locked --test pebble` 起 Pebble 容器走真实 TLS 与 ACME 协议（场景与边界见[签发测试](issuance-testing.md#pebble-端到端集成层2026-12-22)）；macOS 本机 Docker 的 socket 不在默认路径时以 `DOCKER_HOST=$(docker context inspect --format '{{.Endpoints.docker.Host}}' | head -1)` 运行(context 输出自带 `unix://` 前缀)，无 Docker 的环境自动跳过。CI 由独立 `e2e-pebble` workflow 可选执行，不进合并闸门。
 
 容器镜像在本地实际构建运行：`docker build -f docker/Dockerfile --build-arg ASTER_BUILD_REVISION=$(git rev-parse HEAD) -t aster-acme:dev .` 后，`docker run --rm aster-acme:dev version` 应报告该 revision；`docker run -d --name aster-acme-check aster-acme:dev` 后用 `docker exec aster-acme-check version`、`docker exec aster-acme-check cert --help` 验证子命令 shim，结束后 `docker rm -f aster-acme-check`。compose 示例用 `docker compose -f docker/docker-compose.yml config` 校验 schema。发布流水线的 cosign/SBOM/manifest 组合由 AsterDrive 规范约束，本地不重放。
 

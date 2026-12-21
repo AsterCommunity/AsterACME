@@ -16,7 +16,7 @@ use crate::transport::TransportError;
 /// System proxy policy is retained.
 ///
 /// `roots` adds server trust anchors without weakening certificate or hostname
-/// verification. It is supplied only by the `integration-testing` pool constructor
+/// verification. It is supplied only by the `test-support` pool constructor
 /// for local ACME servers such as Pebble and stays empty on every production path.
 ///
 /// # Errors
@@ -82,7 +82,7 @@ mod tests {
         assert!(build(&[]).is_ok());
     }
 
-    #[cfg(feature = "integration-testing")]
+    #[cfg(feature = "test-support")]
     #[test]
     fn testing_roots_are_accepted_without_weakening_configuration() {
         // A self-signed throwaway certificate; only its parse/acceptance matters here.

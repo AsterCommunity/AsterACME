@@ -7,7 +7,7 @@
 //! finalization, certificate download and failure paths such as badNonce
 //! rejection and authorization reuse.
 //!
-//! They compile only under the `integration-testing` feature and need Docker.
+//! They compile only under the `test-support` feature and need Docker.
 //! The transport trusts Pebble's TLS certificate through
 //! [`HttpPool::testing_with_trusted_certificates`]; certificate and hostname
 //! verification stays fully enabled.

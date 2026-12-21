@@ -22,9 +22,9 @@ CLI 解析/选择测试验证 -d/-a/-n/-c/-f、resume 与新申请参数互斥�
 
 ## Pebble 端到端集成层（2026-12-22）
 
-`cargo test -p aster_acme --features integration-testing --locked --test pebble` 在 Docker 中起 `ghcr.io/letsencrypt/pebble`（`PEBBLE_VA_ALWAYS_VALID=1`），覆盖协议交互与失败路径的第三层证据：
+`cargo test -p aster_acme --features test-support --locked --test pebble` 在 Docker 中起 `ghcr.io/letsencrypt/pebble`（`PEBBLE_VA_ALWAYS_VALID=1`），覆盖协议交互与失败路径的第三层证据：
 
-- 完整签发链路走真实 TLS 与真实 ACME 协议序列：directory、注册、newOrder、challenge 触发、finalize、证书下载；transport 通过 `HttpPool::testing_with_trusted_certificates`（`integration-testing` feature，非默认）信任测试自签的 Pebble TLS 根，证书与主机名校验全程开启。断言签发叶证书 SAN 精确匹配请求标识、issuer 属于 Pebble 签发链、有效期已生效。
+- 完整签发链路走真实 TLS 与真实 ACME 协议序列：directory、注册、newOrder、challenge 触发、finalize、证书下载；transport 通过 `HttpPool::testing_with_trusted_certificates`（`test-support` feature，非默认）信任测试自签的 Pebble TLS 根，证书与主机名校验全程开启。断言签发叶证书 SAN 精确匹配请求标识、issuer 属于 Pebble 签发链、有效期已生效。
 - badNonce 失败路径：`PEBBLE_WFE_NONCEREJECT=100` 时 Pebble 拒绝每个 POST。`bad_nonce_retries: 0` 断言首次拒绝以 `badNonce` problem 分类上报；`bad_nonce_retries: 3` 断言重试循环逐个消耗响应 nonce 并在有界次数内以同类拒绝终止，不悬挂、不无界循环。"拒绝后重试成功"的正路径仍由进程内 transport 测试覆盖——Pebble 没有"只拒一次"模式。
 - authz 复用：`PEBBLE_AUTHZREUSE=100` 下第二个 order 的授权观察不得出现 pending 态（复用的授权在 order 响应中已 valid，工作流直接跳过轮询），首个 order 的 pending→valid 观察作为对照保留在主场景。
 

@@ -337,8 +337,8 @@ impl Default for TransportOptions {
 /// and request policy remain per ACME client.
 ///
 /// Production pools use the platform trust roots exclusively. The only way to add
-/// server trust roots is the test-scoped [`HttpPool::testing_with_trusted_certificates`]
-/// constructor behind the `integration-testing` feature, which production builds
+/// server trust roots is the test-scoped `testing_with_trusted_certificates`
+/// constructor behind the `test-support` feature, which production builds
 /// never enable.
 #[derive(Clone, Default)]
 pub struct HttpPool {
@@ -362,9 +362,9 @@ impl HttpPool {
     /// Certificate and hostname verification stays fully enabled: the roots extend
     /// the trust anchor set, and there is no API to disable validation or to send
     /// plain HTTP where the transport policy forbids it. The constructor exists only
-    /// under the `integration-testing` feature; production code must keep
+    /// under the `test-support` feature; production code must keep
     /// [`HttpPool::default`] with its platform roots.
-    #[cfg(feature = "integration-testing")]
+    #[cfg(feature = "test-support")]
     #[must_use]
     pub fn testing_with_trusted_certificates(
         roots: impl IntoIterator<Item = reqwest::Certificate>,

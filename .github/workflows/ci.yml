@@ -81,7 +81,9 @@ jobs:
           tool: cargo-llvm-cov
       - run: mkdir -p coverage/rust
       - name: Collect Rust coverage
-        run: cargo llvm-cov --workspace --all-features --locked --no-fail-fast --no-report
+        # --all-features includes test-support; the Pebble scenarios are
+        # e2e evidence (e2e-pebble workflow), not a coverage target.
+        run: cargo llvm-cov --workspace --all-features --locked --no-fail-fast --no-report -- --skip pebble_
       - name: Collect terminal coverage
         run: |
           eval "$(cargo llvm-cov show-env --sh)"

@@ -36,13 +36,16 @@ pub struct Pebble {
 /// Returns a human-readable skip/failure reason when Docker is unavailable or
 /// the container does not become ready.
 pub async fn start(extra_envs: &[(&str, &str)]) -> Result<Pebble, String> {
-    if !docker_available() {
+    if !docker_installed() {
         return Err("Docker is not available; Pebble end-to-end tests are skipped".to_owned());
     }
     let (ca_pem, certs_dir) = generate_tls_material().map_err(|error| error.clone())?;
+    // Deterministic success paths: Pebble rejects a random 5% of nonces by
+    // default, which would only ever exercise the retry loop implicitly.
     let mut request = GenericImage::new("ghcr.io/letsencrypt/pebble", "latest")
         .with_exposed_port(IntoContainerPort::tcp(14000))
-        .with_env_var("PEBBLE_VA_ALWAYS_VALID", "1");
+        .with_env_var("PEBBLE_VA_ALWAYS_VALID", "1")
+        .with_env_var("PEBBLE_WFE_NONCEREJECT", "0");
     for &(name, value) in extra_envs {
         request = request.with_env_var(name, value);
     }
@@ -86,8 +89,12 @@ pub async fn start(extra_envs: &[(&str, &str)]) -> Result<Pebble, String> {
 /// Starts Pebble or reports why the scenario cannot run, so environments
 /// without Docker skip instead of failing.
 pub async fn start_or_skip(extra_envs: &[(&str, &str)]) -> Option<Pebble> {
+    let in_ci = std::env::var_os("CI").is_some_and(|value| value == "true");
     match start(extra_envs).await {
         Ok(pebble) => Some(pebble),
+        Err(reason) if in_ci => {
+            panic!("Pebble scenario cannot run in CI (skips hide regressions): {reason}")
+        }
         Err(reason) => {
             eprintln!("skipping Pebble scenario: {reason}");
             None
@@ -95,14 +102,21 @@ pub async fn start_or_skip(extra_envs: &[(&str, &str)]) -> Option<Pebble> {
     }
 }
 
-fn docker_available() -> bool {
-    std::process::Command::new("docker")
-        .arg("info")
+/// True when the Docker CLI is installed. A present CLI with a broken daemon
+/// or context is a real failure, not a skip: only a missing installation
+/// (nothing to test with) and a missing default socket are environmental.
+fn docker_installed() -> bool {
+    match std::process::Command::new("docker")
+        .arg("--version")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-        .is_ok_and(|status| status.success())
+    {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => panic!("docker CLI probe failed unexpectedly: {error}"),
+    }
 }
 
 /// Generates the Pebble TLS certificate pair and its CA in a temporary
