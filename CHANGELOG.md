@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Cloudflare ADPP example 0.2.0 (breaking receipt change)** — TXT claims use the full publication identity and return a zone-bound opaque receipt. Competing claims are refused. Cleanup verifies the current record and comment, and refuses unscoped legacy receipts. [Review outstanding publications before upgrading](examples/dns-providers/README.md). The built-in backend and ADPP v1 fields are unchanged.
+
 - **Renewal retry API (breaking)** — Replace `RenewalRetryState::after_failure` with `RenewalRetryState::next(previous, RenewalFailure { occurred_at, ca_retry_at, blocked_reason })`. The saved journal shape is unchanged.
 
 - **Issuance lifecycle (breaking, #86)** — Back up the data directory before upgrading. The CLI reads v0.1.0-alpha.4 `operation.toml` journals without rewriting them on read. The next save writes version 2, which alpha.4 cannot open. Do not run both versions against one directory.
