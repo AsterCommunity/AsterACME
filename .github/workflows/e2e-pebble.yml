@@ -1,0 +1,43 @@
+name: E2E Pebble
+
+# Optional evidence layer (issue #53): real ACME protocol interactions against
+# the Pebble test CA in Docker. This workflow is deliberately separate from CI:
+# it does not gate merges, and the platform acceptance boundary stays unchanged.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/aster_acme/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/e2e-pebble.yml'
+  pull_request:
+    paths:
+      - 'crates/aster_acme/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/e2e-pebble.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pebble:
+    name: Pebble end-to-end (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - name: Run Pebble end-to-end scenarios
+        run: cargo test -p aster_acme --features integration-testing --locked --test pebble
+      - name: Default build stays Pebble-free
+        # The integration-testing feature must stay opt-in: the default test
+        # target set compiles no container-dependent code.
+        run: cargo test -p aster_acme --locked --no-default-features --lib

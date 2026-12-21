@@ -75,6 +75,12 @@ aster_forge_process = { git = "https://github.com/AsterCommunity/AsterForge", re
 tempfile = "3"
 rustix = { version = "1.1", features = ["fs", "process"] }
 wiremock = "0.6"
+# Pebble end-to-end tests (aster_acme `integration-testing` feature) reuse the shared
+# Forge container/readiness helpers. The version follows the pinned Forge revision's
+# `aster_forge_test`. aws-lc-rs keeps one TLS provider per RFC 0003; testcontainers'
+# default `ring` feature is deliberately not selected.
+testcontainers = { version = "0.28", default-features = false, features = ["aws-lc-rs", "reusable-containers"] }
+aster_forge_test = { git = "https://github.com/AsterCommunity/AsterForge", rev = "9be6817a11340386c2e7e14457060807c705dcc9", default-features = false, features = ["containers"] }
 winapi-util = "0.1.11"
 
 [workspace.lints.rust]

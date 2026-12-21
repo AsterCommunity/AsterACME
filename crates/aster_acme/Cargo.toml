@@ -16,6 +16,9 @@ readme = "README.md"
 default = []
 precheck = []
 precheck-http = ["precheck"]
+# Compile-only switch for local ACME-server integration tests (tests/pebble).
+# Never enabled by production builds; see `HttpPool::testing_with_trusted_certificates`.
+integration-testing = []
 
 [dependencies]
 tracing.workspace = true
@@ -50,6 +53,12 @@ toml.workspace = true
 wiremock.workspace = true
 clap.workspace = true
 tempfile.workspace = true
+aster_forge_test.workspace = true
+testcontainers.workspace = true
+
+[[test]]
+name = "pebble"
+required-features = ["integration-testing"]
 
 [lints]
 workspace = true

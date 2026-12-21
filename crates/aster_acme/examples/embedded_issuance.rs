@@ -11,8 +11,10 @@
 //! and a temporary data directory that is removed on exit. `--directory`
 //! accepts another ACME CA; plain `http://` loopback URLs are allowed through
 //! the transport options for non-TLS test CAs. TLS-only test CAs such as
-//! Pebble additionally require trusting their test root in the platform trust
-//! store, which this example does not set up. An embedding application must
+//! Pebble additionally require trusting their test root: enable the
+//! `integration-testing` feature and construct the pool with
+//! `HttpPool::testing_with_trusted_certificates` (see `tests/pebble`), or
+//! import the test root into the platform trust store. An embedding application must
 //! replace the in-memory stores with durable, concurrency-safe adapters for
 //! restart recovery.
 //!
