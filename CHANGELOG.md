@@ -120,7 +120,7 @@
 
 ### Fixed
 
-- **CA retry deadlines** — Failed ARI discovery or unusable advice keeps the later of the six-hour retry schedule and the bounded server hint. A server error with a valid `Retry-After` stops short retries. A replacement renewal now honors the CA deadline saved on an expired child even if the predecessor checkpoint was interrupted.
+- **CA retry deadlines** — Failed ARI discovery or unusable advice keeps the later of the six-hour retry schedule and the bounded server hint. A server error with a valid `Retry-After` stops short retries. A zero or elapsed poll hint records the 100 ms anti-spin delay as local, not a CA renewal barrier. A replacement renewal now honors the CA deadline saved on an expired child even if the predecessor checkpoint was interrupted.
 
 - **Deferred certificate finalization (#121)** — After HTTP 408 or 429 the client honors `Retry-After`, queries the same order and submits the same CSR again only if the CA reports `ready`. The existing deadline and poll limit still apply. Local expiry after deferral does not authorize `cert remove --failed` or validation material cleanup. A network timeout, a lost response or a 5xx never authorizes replay.
 - **Order refusal during nonce replacement (#122)** — If the CA rejected `newOrder` with `badNonce` and no replacement request could be prepared, the journal retains the rejection and its retry deadline. Renewal can plan a fresh attempt after backoff, and `cert remove --failed` can remove the failed request. Previously uncertain journals are not reclassified.

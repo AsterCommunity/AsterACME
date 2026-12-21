@@ -1,2 +1,2 @@
 # Generated transition tables are compared byte-for-byte with LF output.
-crates/aster_acme_core/src/*/transitions.md text eol=lf
+crates/*/src/**/transitions.md text eol=lf
