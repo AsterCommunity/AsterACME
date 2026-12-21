@@ -5,12 +5,13 @@ description: 项目定位、协议支持、CA 边界与许可。
 
 AsterACME 是 AsterCommunity 的证书基础设施项目:一个可嵌入的 Rust ACME 客户端与 CLI。它不代理流量、不终止 TLS,只管理证书生命周期,并把产物发布为普通文件。
 
-## 设计立场
+## 如何判断一次操作的结果
 
-- **可恢复优先**:每次远端操作先持久化意图;中断从检查点继续;结果不确定的操作不自动重放
-- **每个世代固定材料**:恢复不生成替代密钥或 CSR;审计记录保留双钥与日志
-- **显式边界**:本地观察不冒充远端现状;建议性预检不冒充 CA 验证;部署状态不冒充服务健康
-- **纯库内核**:core 无网络/文件/runtime 依赖,protocol 拥有具名 wire 类型,嵌入者可替换存储、签名器与 solver
+- **CA 已收到请求吗？** 订单、挑战通知、换钥和吊销在发送前保存意图。响应丢失不证明失败；本地快照也不等于 CA 的当前状态。
+- **哪份证书正在使用？** 同一名称可以有多个世代。每个世代固定密钥和 CSR；`cert.toml` 选择当前世代，`in_use` 提供文件视图。
+- **服务已经加载了吗？** 签发、文件部署、reload 分别记账。部署完成不等于服务健康，reload 结果未知时应先检查服务。
+
+使用时查[签发恢复](/using/issuance/)和[数据目录](/admin/data-dir/)。设计依据及批准状态见 [AsterACME RFC](/rfcs/)。
 
 ## 协议支持
 
@@ -39,15 +40,9 @@ AsterACME 是 AsterCommunity 的证书基础设施项目:一个可嵌入的 Rust
 
 ## Crate 布局
 
-```text
-crates/
-├── aster_acme_core/          # 纯决策:状态机、准入、无 IO
-├── aster_acme_protocol/      # 具名 ACME wire 类型与编解码
-├── aster_acme/               # 协议编排:账户/签发/续期/吊销服务,maintenance
-├── aster_acme_cli_storage/   # 文件布局、租约、原子 IO、类型化查询
-├── aster_acme_cli/           # 交互、输出会话、进程边界
-└── aster_acme_dns_*          # DNS solver、内置 Cloudflare、ADPP 传输
-```
+`aster_acme` 提供嵌入入口，调用 `aster_acme_core` 的纯决策和 `aster_acme_protocol` 的协议模型。`aster_acme_cli` 负责交互和宿主执行，`aster_acme_cli_storage` 提供文件、租约与恢复。`aster_acme_validation` 提供可选的 CAA 和 DNS 预检。
+
+`aster_acme_dns` 定义记录、回执和宿主派发。`aster_acme_dns_builtin` 提供 Cloudflare、阿里云、腾讯云和华为云后端，`aster_acme_dns_http` 执行 HTTP，`aster_acme_dns_resolver` 负责解析，`aster_acme_dns_adpp` 连接外部可执行文件。见 [RFC 0002 的依赖图](/rfcs/0002-crate-boundaries/)。
 
 HTTP 栈复用 AsterForge/rustls/AWS-LC;无 OpenSSL 依赖。嵌入入口与 crate 边界见仓库[架构概览](https://github.com/AsterCommunity/AsterACME/blob/main/developer-docs/architecture.md)。
 

@@ -10,7 +10,7 @@ AsterACME 使用组织共享的 [`AsterCommunity/aster-automation`](https://gith
 - CI 事实：`CI: Failure` / `CI: Infrastructure` / `CI: Flaky` 只用于故障 Issue，`CI: Running` / `CI: Passed` 只用于 PR
 - 路径证明：`Rust`、`Python`、`Documentation`、`Dependencies`、`Scope: Core|Protocol|Client|Crypto|Challenges|Storage|CLI|Deployment` 按 changed files 维护，`Risk: High` 覆盖 crypto/transport/storage 模块入口及目录、revocation、换钥、部署发布/reload 和 workflow 变更
 
-自动化只维护可由文件路径或 GitHub API 事实证明的标签；人工添加的非托管标签保留。新建 Issue 由 `.github/ISSUE_TEMPLATE/*` 预置初始标签（`Bug`/`Enhancement`/`Documentation`/`Question` + `Wait For More Info`）。
+自动化只维护可由文件路径或 GitHub API 事实证明的标签；人工添加的非托管标签保留。[RFC 提案](rfc/README.md)使用 `rfc.yml`，初始标签为 `Documentation` 和 `Status: Needs Decision`，标签不等于 RFC 批准状态。其他新建 Issue 由 `.github/ISSUE_TEMPLATE/*` 预置初始标签（`Bug`/`Enhancement`/`Documentation`/`Question` + `Wait For More Info`）。
 
 ## Workflow 入口
 

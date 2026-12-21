@@ -7,8 +7,8 @@
 - 容器运行与compose：[容器镜像](docker.md)。
 - 修改代码：[项目契约](project-contract.md) → [任务路由](task-routing.md) → 对应owner文档及crate README。
 - 理解结构：[架构概览](architecture.md)、[Rust与依赖约定](rust-guidelines.md)。
-- 查协议：[RFC参考与接入边界](rfc-reference.md)。
-- 查架构与协议提案：[RFC索引](rfc/README.md)、[RFC参考与接入边界](rfc-reference.md)。
+- 查互联网协议：[IETF 规范与接入边界](rfc-reference.md)。
+- 查项目决策：[AsterACME RFC 目录与流程](../docs/src/content/docs/rfcs/index.md)、[编写模板与变更路由](rfc/README.md)。
 - 查验证：[测试入口](testing.md)。
 
 ## 文档职责
@@ -16,7 +16,7 @@
 | 文档 | 唯一负责内容 |
 | --- | --- |
 | 根AGENTS.md | 加载顺序、任务入口及少量硬约束 |
-| ../docs/ | 面向用户/运维的对外文档站（Astro Starlight，中英双语）；构建与侧边栏见其 astro.config.mts |
+| ../docs/ | 使用与运维指南、AsterACME RFC 目录和双语设计正文（Astro Starlight）；构建与侧边栏见其 astro.config.mts |
 | project-contract.md | 长期产品/可靠性不变量 |
 | architecture.md | crate归属、依赖方向及当前调用链 |
 | task-routing.md | 按任务定位文档、代码、验证范围 |
@@ -30,8 +30,8 @@
 | design/issuance.md | 签发、验证材料及solver生命周期 |
 | design/storage.md | 文件、查询、平台发布与恢复 |
 | design/runtime.md | 输出会话、HTTP池及panic |
-| rfc/README.md | AsterACME架构与协议RFC索引、状态词汇和设计证据边界 |
-| rfc/dns-provider-protocol/0001-asteracme-dns-provider-protocol.md | AsterACME DNS Provider Protocol（ADPP）RFC草案 |
+| rfc/README.md | 贡献者 RFC 变更路由、模板和校验入口 |
+| rfc/dns-provider-protocol/0001-asteracme-dns-provider-protocol.md | 已接受的 AsterACME DNS Provider Protocol（ADPP）规范原文 |
 | rfc-reference.md | 权威来源、扩展实现与缺口 |
 | testing.md | 按风险选择检查和执行命令 |
 | github-automation.md | GitHub 标签体系、自动化 workflow 入口及权限边界 |
@@ -43,4 +43,6 @@
 
 当前契约、未来设计和历史记录要明确区分。代码示例应对应当前API；无法执行的设想标为设计草案，不冒充现有用法。旧验收不能证明当前checkout，规范性结论链接RFC/供应商原文。
 
-README.md/README.zh.md与CHANGELOG.md/CHANGELOG.zh.md配对；开发者文档目前使用中文，不为文件数对称制造英文空页。对外文档站（docs/）承担用户/运维文档，本目录不复制其内容。新增/移动文档同时更新索引、任务路由和引用。链接校验：`python3 scripts/check-doc-links.py`（只检查本地路径，不联网）。
+README.md/README.zh.md与CHANGELOG.md/CHANGELOG.zh.md配对；开发者文档目前使用中文，不为文件数对称制造英文空页。对外文档站（docs/）承担用户/运维指南和双语架构 RFC，本目录不复制其正文。新增/移动文档同时更新索引、任务路由和引用。链接校验：`python3 scripts/check-doc-links.py`（只检查本地路径，不联网）。
+
+更新日志沿用 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 和 [SemVer](https://semver.org/spec/v2.0.0.html)。两种语言使用同一组英文分类 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security`，只列非空分类。破坏性变更在对应条目中标明。`[Unreleased]` 对比最近发布标签与 `HEAD`；发布章节用 `## [X.Y.Z] - YYYY-MM-DD`（可带预发布后缀），标题不带 Git 标签的 `v`，与[发版摘要提取](../.github/workflows/release.yml)一致。

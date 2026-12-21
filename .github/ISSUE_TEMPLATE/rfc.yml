@@ -1,0 +1,34 @@
+name: AsterACME RFC
+description: Propose a cross-crate architecture decision or a protocol change
+title: "RFC NNNN: "
+labels: ["Documentation", "Status: Needs Decision"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [AsterACME index](https://github.com/AsterCommunity/AsterACME/blob/main/docs/src/content/docs/en/rfcs/index.md) and open issues before reserving a number. Replace NNNN in the title. For an amendment, name the existing RFC and the affected rule.
+  - type: textarea
+    id: decision
+    attributes:
+      label: Decision requested
+      description: Which callers and crates are affected? What is the current behavior, proposed rule and alternative?
+    validations:
+      required: true
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility and recovery
+      description: Describe API, persisted state, CLI, upgrade and interruption behavior, or explain why they are unchanged.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Acceptance checklist
+      description: List testable conditions. Link the bilingual proposal, approval and implementation evidence as they become available.
+      value: |
+        - [ ] Review the proposal in both languages.
+        - [ ] Record the maintainer decision and update the RFC status.
+        - [ ] Verify implementation and compatibility against the agreed criteria.
+    validations:
+      required: true

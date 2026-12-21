@@ -2,6 +2,10 @@
 
 AsterACME 提供可嵌入的 Rust ACME 客户端与 CLI。本文只说明层次、调用链和模块归属；长期约束见[项目契约](project-contract.md)，按任务找代码见[任务路由](task-routing.md)。
 
+## 从决策到实现
+
+本页记录 `main` 中可查的实现路径。设计约束和替代方案见 [AsterACME RFC 目录](../docs/src/content/docs/rfcs/index.md)。[0002](../docs/src/content/docs/rfcs/0002-crate-boundaries.md) 解释依赖方向，[0003](../docs/src/content/docs/rfcs/0003-workflow-evidence.md) 解释重试与清理证据，[0004](../docs/src/content/docs/rfcs/0004-durable-recovery.md) 解释持久化与恢复，[0005](../docs/src/content/docs/rfcs/0005-renewal-scheduling.md) 解释调度。通过[编写入口](rfc/README.md)跟踪提案；代码合并不替代规范批准。
+
 ## Crate 所有权
 
 | Crate | 负责 | 不负责 |
@@ -24,9 +28,10 @@ AsterACME 提供可嵌入的 Rust ACME 客户端与 CLI。本文只说明层次�
 
 ```text
 CLI app / dispatch
-  → commands/<account|cert|daemon>/{args,execute,report,render}
-  → AccountService / Workflow / RefreshCycle / RevocationService
-  → core动作 + protocol模型 + transport / signer / store / solver
+  → commands/{account,cert,provider,daemon} 解析输入并构造适配器
+  → AccountService / Workflow / RevocationService / maintenance::run_cycle
+  → 领域决策与协议模型 → transport / signer / store / solver
+  → 类型化结果 → CLI render（不执行副作用）
 ```
 
 执行返回类型化报告，render不执行存储、HTTP或进程。`CommandContext`拥有本次输出与共享HTTP池；`ExecutionContext`显式携带取消令牌与期限`Deadline`（`At`单调时刻或`Unbounded`），CA发现、签发和自动部署共用剩余预算；只有手动部署使用`Unbounded`，仅靠取消结束。DNS provider solver拒绝无期限上下文。
@@ -39,7 +44,7 @@ CLI app / dispatch
 
 CLI 的 `cert::execute` 负责命令分发，`execute/{issuance,transaction,foreground,inspection,failure}` 分别负责输入准备、持锁事务、solver/工作流适配、查询与失败报告。`cert::render` 负责报告分发，按 inspection、details、materials、outcome、batch、maintenance、lifecycle 和 deployment 划分纯呈现。部署的 command、configuration、automatic、publication、reload_state 分别拥有命令、配置、自动调度、文件发布和 reload 检查点；CLI reload adapter只负责将Forge进程结果转换为部署事件和状态。
 
-续期的 `renewal::admission` 拥有前台准入、失败记账资格与未完成世代选择；`core::renewal` 拥有可覆写本地退避／不可覆写 CA 期限和未知结果的纯决策，时间比较保留原精度。`deployment::DeploymentCheckpoint` 拥有 pending-generation、重试准入、阶段转换与退避期限，宿主和存储使用同一份规则。CLI 的工作量统计也调用库的续期准入，不重新解释重试字段。
+续期的 `renewal::admission` 拥有前台准入、失败记账资格与未完成世代选择；`core::renewal` 拥有本地退避、CA 期限和不确定结果的优先级决策，时间比较保留原精度。`deployment::next` 由状态和事件推导效果，`DeploymentCheckpoint` 保存阶段、待部署世代和退避期限，宿主和存储使用同一份规则。CLI 的工作量统计也调用库的续期准入，不重新解释重试字段。
 
 `cli_storage::issuance::deployment` 保存文件 schema 与库检查点的显式转换；其 `configuration`、`session`、`checkpoint` 分别负责绑定配置、材料读取／发布和条件持久化。适配器持锁读取实际 `in_use`、完整绑定及前一检查点，调用库策略后再次比较快照并落盘；这些身份比较与文件约束属于存储，不是另一套业务准入。
 
@@ -62,6 +67,12 @@ CLI 的 `cert::execute` 负责命令分发，`execute/{issuance,transaction,fore
 
 不要把所有 `match` 都当作缺失的状态机。`IssueRecord::status` 和 `renewal::admission::evaluate` 是对同一时刻快照的分类，不自行写入；`core::machine` 从新观察选择订单、授权与挑战动作。CLI 的常驻清理范围 `CleanupScope::after` 是上轮报告的内存投影，重启即全量扫描；Webroot 的文件归属判断、监听器退避和交互确认属于适配器，不能证明 CA 已处理请求。吊销、部署、晋升和供应商内部决策有独立矩阵测试，未共用签发的 Markdown 表生成器。
 
+### 一次重启如何判断下一步
+
+`Workflow::run` 先离线检查恢复资格、solver 方法和标识符；发现 CA 后由 `IssueService::check_execution` 核对账户身份与执行参数。`IssueService` 只用新订单观察决定是否提交固定 CSR。`IssueRecord::failed_unresumable` 与 `publication_cleanup_eligible` 分别决定删除和材料清理；`resume_candidate` 不替代其中任何一条规则。`RenewalSnapshot` 在租约下读取真实选择，`renewal::admission::evaluate` 同时检查前任和子申请。前台失败和准备失败通过 `RenewalRetryState::next` 算出同一种检查点，再由 `issuance::retry::persist` 写到前任。
+
+`ValidationMethod` 和 `SavedSolver` 属于 `aster_acme_cli_storage::issuance`。CLI 通过可选 `clap` feature 复用 ID，按 `ChallengeKind` 选方法，构造 solver。厂商后端负责 DNS 决策，宿主执行器负责写许可；[ADPP 原文](rfc/dns-provider-protocol/0001-asteracme-dns-provider-protocol.md)仅定义外部进程边界。
+
 ## Challenge边界
 
 `challenge::{dns01,dns_persist,http01,tls_alpn01}`分别拥有响应材料及派生约束，`ChallengeMaterial`只聚合具名类型。方法元数据准入、发布生命周期、账户证明要求和响应身份由`ChallengeKind`集中穷尽分发；纯`issuance::authorization`准备材料与检查点，`IssueService`负责持久化顺序和协议副作用。`create`保持方法无关；存储和CLI续期通过通用`retained_validation`快照携带长期材料，材料所有者判断发布范围，通用层不解析TXT。具体流程见[签发设计](design/issuance.md)。
@@ -82,7 +93,7 @@ CLI 的 `cert::execute` 负责命令分发，`execute/{issuance,transaction,fore
 | 输出会话、HTTP池、panic与依赖策略 | [运行时设计](design/runtime.md) |
 | 续期时间、ARI、吊销、删除与批量结果 | [证书生命周期](certificate-lifecycle.md) |
 | 命令、交互、配置优先级与退出码 | [CLI契约](cli-contract.md) |
-| 规范出处与尚未实现的扩展 | [RFC索引](rfc-reference.md) |
+| 规范出处与尚未实现的扩展 | [IETF 规范索引](rfc-reference.md) |
 
 开发者文档组织规则和验证入口统一见[文档索引](README.md)，不在本文追加每轮修改日记或复制测试结果。
 

@@ -94,6 +94,19 @@ const sidebar = assertUniqueSidebarLinks([
 			{ label: '常见问题', translations: { en: 'FAQ' }, link: '/reference/faq/' },
 			{ label: '关于 AsterACME', translations: { en: 'About AsterACME' }, link: '/reference/about/' }
 		]
+	},
+	{
+		label: 'AsterACME RFC',
+		translations: { en: 'AsterACME RFCs' },
+		collapsed: true,
+		items: [
+			{ label: 'RFC 流程与列表', translations: { en: 'Process and Index' }, link: '/rfcs/' },
+			{ label: '0001 DNS Provider 协议（ADPP）', translations: { en: '0001 DNS Provider Protocol (ADPP)' }, link: '/rfcs/0001-dns-provider-protocol/' },
+			{ label: '0002 Crate 边界与公共契约', translations: { en: '0002 Crate boundaries and public contracts' }, link: '/rfcs/0002-crate-boundaries/' },
+			{ label: '0003 状态机与副作用证据', translations: { en: '0003 State machines and evidence for side effects' }, link: '/rfcs/0003-workflow-evidence/' },
+			{ label: '0004 日志、世代晋升与删除', translations: { en: '0004 Journals, promotion and removal' }, link: '/rfcs/0004-durable-recovery/' },
+			{ label: '0005 续期准入与重试期限', translations: { en: '0005 Renewal admission and retry deadlines' }, link: '/rfcs/0005-renewal-scheduling/' }
+		]
 	}
 ])
 

@@ -22,7 +22,8 @@ description: 默认位置、目录布局、config.toml、备份与迁移。
 ├── config.toml          # 唯一配置文件
 ├── accounts/<name>/     # account.toml + account-key.pk8
 ├── certs/<name>/        # cert.toml + 各签发世代(operation)
-├── providers/<name>.toml    # DNS Provider Profile
+├── providers/
+│   ├── <name>.toml      # DNS Provider Profile
 │   └── .publications/   # 内置后端发布检查点(不含凭据)
 └── .locks/              # 跨进程锁(账户/证书/daemon/registry)
 ```
@@ -42,6 +43,8 @@ description: 默认位置、目录布局、config.toml、备份与迁移。
 - 批量续期的记录位于 `results[].result.operation`。跳过或失败的条目可能没有签发记录，先检查 `result` 和 `operation` 是否存在，再读取相同字段。
 
 签发记录中的 `renewal_retry.blocked_reason` 若存在，值为稳定标识，不再是英文句子。
+
+`cert.toml` 中的 `in_use` 选择与同名文件视图用途不同。不要手动改链接、删 `.removing` 或从多个备份拼接世代；恢复前先保留完整目录。删除中断时按[本地删除说明](/using/revocation/)处理。
 
 ## config.toml
 

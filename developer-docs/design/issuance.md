@@ -2,9 +2,9 @@
 
 长期边界见[项目契约](../project-contract.md)，命令与参数见[CLI契约](../cli-contract.md)，证据见[签发测试](../issuance-testing.md)。本页描述当前实现，不提供尚未接入的builder或provider示例。
 
-## 一个状态机，多种发布方式
+## 签发主流程与独立的发布、通知状态机
 
-`Workflow::run`接收IssueIdentity、dyn IssueSession、dyn ChallengeSolver、IssueExecution和可选的OrderAdvice，是唯一的签发入口。core决定下一步动作，protocol提供wire模型，服务推导材料、保存检查点、通知CA和轮询。CLI实现manual_dns、dns_persist、dns_provider、manual_http、webroot、standalone、tls_alpn，不再维护第二套协议流程。
+`Workflow::run`接收IssueIdentity、dyn IssueSession、dyn ChallengeSolver、IssueExecution和可选的OrderAdvice，是唯一的签发入口。core决定下一步动作，protocol提供wire模型，服务推导材料、保存检查点、通知CA和轮询。`issuance::next` 处理签发阶段，`workflow::next` 处理挑战通知，`publication::next` 处理验证材料的发布、回执和清理。三者不共享一个提交标志，见 [RFC 0003](../../docs/src/content/docs/rfcs/0003-workflow-evidence.md)。CLI实现manual_dns、dns_persist、dns_provider、manual_http、webroot、standalone、tls_alpn，不再维护第二套协议流程。
 
 四种`ChallengeMaterial`均为具名子模块类型：`dns01::Dns01Record`、`dns_persist::DnsPersistRecord`、`http01::Http01Response`和`tls_alpn01::TlsAlpn01Response`；各模块拥有材料定义、派生和方法约束（含IP标识符的HTTP Host括号形式与TLS反向名SNI），公共`KeyAuthorization`只拥有token与账户绑定及共享摘要。DNS Persist的`issuer`与`account_uri`子模块分别拥有issuer集合规则和哈希URI规则，记录本身拥有TXT格式及复用范围。
 

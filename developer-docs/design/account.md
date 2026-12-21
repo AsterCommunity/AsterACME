@@ -2,6 +2,8 @@
 
 本文描述当前实现；长期边界见[项目契约](../project-contract.md)，验证记录见[测试入口](../testing.md)。
 
+关于已保存意图、明确拒绝与未知结果的区别，参见 [RFC 0003](../../docs/src/content/docs/rfcs/0003-workflow-evidence.md) 和[账户转换表](../../crates/aster_acme_core/src/account/transitions.md)。
+
 ## 账户注册实现
 
 账户能力已形成纵向链路：CLI → AccountService → JWS/transport → CA；文件实现由 `aster_acme_cli_storage` 提供。`AccountStore`、`AccountKeyStore`、`JwsSigner` 均对象安全并支持 dyn 注入；嵌入服务可直接使用自己的存储和签名器。core 未增加网络或文件依赖。

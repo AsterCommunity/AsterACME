@@ -22,7 +22,8 @@ State lives in the platform directory for `com.astercosm.acme` by default:
 ├── config.toml          # the only configuration file
 ├── accounts/<name>/     # account.toml + account-key.pk8
 ├── certs/<name>/        # cert.toml + per-issuance generations (operations)
-├── providers/<name>.toml    # DNS Provider Profile
+├── providers/
+│   ├── <name>.toml      # DNS Provider Profile
 │   └── .publications/   # built-in backend publication checkpoints (no credentials)
 └── .locks/              # cross-process locks (accounts/certs/daemon/registry)
 ```
@@ -42,6 +43,8 @@ For scripts that consume certificate JSON, locate the operation before reading i
 - For batch renewal, look under `results[].result.operation`. Check that `result` and `operation` exist before reading the same fields; skipped or failed entries may not have an operation.
 
 Within the operation, `renewal_retry.blocked_reason`, when present, is a stable identifier rather than an English sentence.
+
+The `in_use` selection in `cert.toml` and the file view with the same name serve different purposes. Keep a complete backup. Do not edit links, delete `.removing` or combine generations from separate backups. See [local removal](/en/using/revocation/) after an interruption.
 
 ## config.toml
 

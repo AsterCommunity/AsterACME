@@ -37,6 +37,10 @@ python3 scripts/check-precheck-features.py
 
 覆盖率由 CI 的 Linux `coverage` 任务收集：先用 `cargo llvm-cov --workspace --all-features --locked --no-fail-fast --no-report` 运行普通测试，再在相同 `CARGO_TARGET_DIR` / `CARGO_LLVM_COV_TARGET_DIR` 中追加账户、PKCS#12 与证书链 PTY 数据，最后以独立步骤运行 `cargo llvm-cov report --lcov --output-path coverage/rust/lcov.info` 导出合并报告，发布摘要并上传 Codecov（flag `rust`）。本地复现需先`rustup component add llvm-tools-preview`并安装`cargo-llvm-cov`；`coverage/`输出不入库。
 
+## AsterACME RFC 与双语文档
+
+`python3 scripts/check-doc-links.py` 同时检查 [RFC 登记](rfc/README.md)与中英文页元数据。`python3 -m unittest discover -s scripts/tests` 覆盖缺页、登记错误和状态漂移。在 `docs/` 运行 `bun install --frozen-lockfile`、`bun run docs:build` 检查实际页面和站内链接。外部引用、提案批准与实施证据仍需评审。
+
 ## S2 签发与账户状态机
 
 `cargo test --locked -p aster_acme_core -p aster_acme -p aster_acme_cli_storage -p aster_acme_dns --lib -- every_refresh_attempt every_predecessor_barrier every_confirmation_consumes every_dispatch_preserves` 覆盖 ARI 45 格、续期退避 20 格、删除确认 24 格、DNS 派发 20 格。先修改独立预期，再加 `ASTER_ACME_UPDATE_ISSUANCE_TABLES=1` 运行同一命令并审查生成表。文件回归见 `issuance/tests/{retry,removal_recovery}.rs`，HTTP 失败重查与取消边界见 `renewal/tests.rs`。

@@ -45,7 +45,7 @@ aster-acme cert issue --resume example-cert --operation FULL-OPERATION-ID
 - Manual validations (manual_dns/manual_http) re-display the pending material on resume; `--yes` only confirms after the material has been shown — unseen material is never accepted as published
 - Orders that reached terminal failure (invalid) no longer participate in recovery; inspect the error details with `cert show`
 
-**Uncertain outcomes are not replayed**: for example, if the response to order creation is lost, AsterACME keeps the "creation uncertain" state rather than blindly placing another order; recovery reconciles against the saved evidence.
+**Check the saved evidence first.** If the `newOrder` response was lost without a usable Location, `--resume` cannot safely repeat it. If the CA explicitly rejected it with `badNonce` and no replacement could be prepared, the journal retains the refusal and deadline. Those are different outcomes. Resume starts a new invocation budget but keeps the key, CSR and saved CA lower bound.
 
 ## Inspecting certificates
 

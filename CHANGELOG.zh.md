@@ -1,11 +1,17 @@
-# 更新日志
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 [English](CHANGELOG.md)
 
 ## [Unreleased]
 
-### 新增
-- **世代晋升状态机与租约内恢复（#85）** — `aster_acme_cli_storage::issuance::promotion` 现在由一张显式转换表（`Promotion`、`PromotionEvent`、`PromotionEffect`、`next()`）推导每次晋升与崩溃恢复动作，配合只读的 `observe()`/`classify()` 与执行器 `reconcile()`。所有证书租约获取都会先做恢复：把未提交的视图还原为 catalog 所选、清理残留的 `.in_use.previous` 副本视图，并把 catalog 已选中但仍停在 `Downloading` 的世代校验后补写 `Completed` journal；此前只取租约的命令（如 deploy add/run、revoke 或失败前的续期准备）都会看到已完成 journal；已提交代的产物损坏或 journal 处于其他未完成阶段时租约仍可用（`Unverified`），只有续期准备、打开该世代与 `complete()` 报原有校验错误。copy 视图在 active 与 previous 都缺失，或 active 与 catalog 不一致且没有可恢复 previous 时，改为按 catalog 选中世代重建（与 link 缺失时一致）。相互冲突的 copy 视图（只剩与 catalog 不一致的 previous，或 active 与 previous 都指向其他世代）仍以原有报错让租约失败；完整且匹配的暂存副本可以继续中断的修复。替换视图或删除备份前先校验源产物与将保留的副本；视图归属只有一个判据 `Publication::owned()`：链接必须指向本槽位 journal 所属的世代，副本必须只含受管条目且字节等于该世代产物；publish、restore、previous 副本清理与恢复校验都经过它，非本工具写入或不一致的视图保留并报错而不再删除。空暂存副本可恢复，暂存链接不跟随检查，只读的 `ViewSettled` 预览与 `reconcile()` 使用同一恢复决定。正向晋升要求该槽位恢复为已结算，新世代不会覆盖恢复无法验证的视图。删除中途中断的副本仍可证明归属：现存产物必须等于该世代，允许文件缺失，因此部分删除的 previous 备份或错误 active 副本在下次租约即可结算。暂存目录仅在没有制品时接受部分 `.generation` 标记；完整标记下暂存制品必须是源文件的字节前缀。历史清理保留仍被 `.in_use.previous` 引用的世代（`previous_view`）。取消等待不会提前释放阻塞恢复任务持有的证书租约。`cert.toml`、journal 与视图格式及写入顺序不变；仅支持 alpha.4 落盘状态。alpha.2/alpha.3 遗留的未完成签发需先删除再重签。
+### Added
+
+- **世代晋升与恢复（#85）** — `aster_acme_cli_storage::issuance::promotion` 的预览和执行使用同一份恢复计划。`cert.toml` 决定选中的世代。恢复先核验制品与视图归属，再修复链接或副本并补完已提交世代的 `Promoting` 日志。新世代不得覆盖无法验证的视图。历史清理保留仍被 `.in_use.previous` 引用的世代。调用方取消等待不提前释放阻塞恢复任务的租约。平台及 alpha.4 兼容边界见[存储恢复](developer-docs/design/storage.md)。
 - **部署检查点状态机 (#84)** — `aster_acme::deployment` 现在拥有单一显式转换函数 `next(DeploymentMachine, DeploymentEvent) -> Result<(DeploymentMachine, DeploymentEffect), DeploymentRefusal>` 与公开 `DeploymentMachine`（提供 `idle(checkpoint)` 与 `persisted()`；瞬态变体为 crate 私有，调用方无法构造已发布或重载中状态），`ReloadStarted::attempt` 为 `NonZeroU8`，进程启动前取消重载会恢复为已发布状态，从而重试退避只记录一次。`DeploymentCheckpoint` 以共享的 `backoff: aster_acme_core::retry::Backoff` 取代分开的 `retry_failures`/`retry_at`；`aster_acme_core::retry::retry_delay` 取代 `renewal_retry_delay_seconds`。`DeploymentIntent` 不再携带泛型快照，存储层改为比较观测绑定（`DeploymentSession::admits` 接收 `observed: &DeploymentBinding`）。新增 `DeploymentRefusal::{UncertainReload, RetryOverflow, Unexpected}` 与 `IssueError::Deployment(#[from] DeploymentRefusal)`；非法转换以 `deployment event does not apply to the current state` 失败。`aster_acme_cli_storage` 的 `DeploymentBinding` 持有 `checkpoint: DeploymentCheckpoint`，而 cert.toml 平铺格式与 JSON 形状保持逐字节不变（alpha.4 文件读入再写回字节不变；alpha.4 中无 generation 的非 configured 阶段会被判为损坏并指出 `generation`）。`DeploymentSession` 暴露统一的 `apply(DeploymentEvent)` 持久化入口，取代 `save_state`、`save_pending_generation`、`restore_checkpoint`、`schedule_retry`、`record_failure`、`check_attempted_generation`、`DeploymentBinding::checkpoint()` 与 `apply_checkpoint()`。CLI 报告类型 `DeploymentEvent` 更名为 `DeploymentLogEvent`；库的 `DeploymentEvent` 是状态机事件。`DeploymentEvent::GaveUp` 的兜底诊断由执行器传入；存储拒绝与会话世代或 reload 配置不一致的事件。`DeploymentPhase` 改用共享字符串枚举宏，JSON/TOML 取值不变。`queue_deployment` 在 reload 结果不确定时报 `IssueError::Deployment(DeploymentRefusal::UncertainReload)` 且不写盘；发布后取消的 reload 重试记录合并为一次写入。尝试进程启动前取消的 reload 现在会记录重试退避，而不是报错且不记录。reload 尝试编号按轮校验（新一轮或 reload 屏障后从 1 开始，已知失败后连续递增），取消的尝试恢复为已发布状态从而退避只记录一次，重复的 `GaveUp` 被拒绝。
 
 - **清理旧的证书版本（#100）** — 每次续期都会新建一个版本，此前不会自动删除，同名证书到 1024 个后无法再续期。
@@ -17,7 +23,7 @@
 
 - **续期更换证书密钥算法（#72）** — `cert renew NAME -k/--key-type` 显式更换托管证书的密钥算法。算法不同时像 `--now` 一样立即签发新世代；指定当前算法时仍按已保存续期时间判断，除非同时给出 `--now`。未确认的吊销、CA Retry-After 和结果未知的上次尝试仍会拒绝请求。新世代按所选算法生成，旧 `in_use` 世代保留各自记录的算法、key/CSR 与产物。`cert.toml` 只在新证书完整校验并晋升为 `in_use` 时（同一次写入）采用新算法；中断的换算法续期即使不带 `-k` 也按其自身算法恢复（失败尝试的本地退避期内需加 `--now`；daemon 在证书到期后恢复）；若其订单先过期，这次更换作废，续期继续沿用原算法。续期启动日志显示新算法，算法变化时同时显示上一代算法。存在不同算法的未完成续期时拒绝换算法请求（同算法则恢复该未完成续期），该拒绝不计为续期失败；`--all`、daemon 和普通到期续期仍沿用已保存定义。`badCSR` 拒绝按原样保留在该世代上且不再恢复；由于 `cert.toml` 从未改变，之后的自动续期无需干预即沿用原算法。其他明确 4xx 的 finalize 拒绝会在同一订单上重试，直到订单失效或过期，之后同样回到原算法。续期 CSR 被拒时提示改为 `cert renew NAME -k`，首次签发仍提示新建 `cert issue`。库 API 破坏性变更：`renewal::admission::request` 与 `renewal::admission::existing` 增加显式算法参数（`Option<KeyAlgorithm>`），由库统一判定“换算法视为提前请求”和 `AdmissionError::KeyAlgorithmConflict`。
 
-### 变更
+### Changed
 
 - **续期重试 API（破坏性变更）** — `RenewalRetryState::after_failure` 改为 `RenewalRetryState::next(previous, RenewalFailure { occurred_at, ca_retry_at, blocked_reason })`，不改变签发日志格式。
 
@@ -106,7 +112,7 @@
 
   Profile 与签发 journal 仍保存整数 TTL；旧版本以 0 冻结的发布计划恢复时使用 DNS 服务的默认值。计划 TTL 为 `null` 的 journal（没有任何发布版本写出过）会被拒绝，错误信息指出 `certs/<name>/<generation>/operation.toml` 中的 `authorizations_json[].publication_plan.ttl_seconds`。`provider show` 显示 `0 (DNS service default)`，JSON 输出仍为 `0`。库 API 破坏性变更：`aster_acme_dns::DnsRecord::ttl_seconds` 由 `Option<u32>` 改为新类型 `aster_acme_dns::RequestedTtl`（`ServiceDefault` 或 `Seconds(NonZeroU32)`，序列化为整数，0 即 `ServiceDefault`）；`aster_acme_cli_storage::provider::ProviderProfile::ttl_seconds` 由 `u32` 改为 `RequestedTtl`。
 
-### 移除
+### Removed
 
 - **删除没有调用方的公开库项（#90）** — 删除没有生产代码使用的公开项。对嵌入者是库 API 破坏性变更：
   - `aster_acme_dns_builtin::rrset`（`ConditionalRrsetFactory`、`RrsetProtocol`、`RrsetSnapshot`、`ConditionalWrite`）。`aster_acme_dns::backend::MutationModel::ConditionalRrsets` 保留至 #96 删除。
@@ -118,7 +124,7 @@
 
   CLI 行为与落盘格式不变。
 
-### 修复
+### Fixed
 
 - **CA 重试期限** — ARI 发现失败或建议不可用时，取六小时重查计划与限幅后的 CA 期限中较晚者。服务器错误带有效 `Retry-After` 时不立即重试。轮询提示为零或已过期时，100 毫秒防忙循环延迟记为本地等待，不阻塞续期。续期前任退避写入中断后，新订单仍遵守已过期子申请保存的 CA 期限。
 
@@ -134,7 +140,7 @@
 
 ## [0.1.0-alpha.4] - 2026-11-29
 
-### 新增
+### Added
 
 - **候选证书链（#13）** — 从证书下载响应的 `Link; rel="alternate"` 发现并验证同叶子备用链。`cert issue --chain CHAIN` 仅选择本次签发链，`--preferred-chain CHAIN` 选择并保存链名作为后续续期的软偏好，`--default-chain` 跟随 CA 当次默认且不改变已保存偏好。交互把预选的“跟随 CA 默认”策略与全部具体链分开展示，当前默认链也可单独选择并以默认否确认是否保存为软偏好；只有一条链时同样可选。未来名称缺失或歧义时告警并回退 CA 默认；一次性链不可用或歧义时保留已签发 operation 供恢复，不重新下单。每个世代记录实际发布链身份及回退默认链的原因，最终 JSON 结果同步携带；alternate URL 不落盘。选链提示空闲时仍响应取消/期限；恢复校验已提交产物完整性，不把证书过期视为损坏。
 
@@ -143,7 +149,7 @@
 - **库嵌入签发适配器（#48）** — `aster_acme` 示例使用库内自带的账户与签发适配器，并增加针对内存存储边界的测试。
 - **注册后修改未来条款授权** — `account update --auto-accept-new-terms` 接受 CA 当前条款并持久化自动接受未来条款 URL 更新；`--clear-auto-accept-new-terms` 在本地撤销授权并保留已接受 URL。开启前读取在线 directory，无法确认当前条款时失败关闭（CA 未公布条款时仍保存授权并在报告中明确说明）；撤销不发送任何请求。两者都不向 CA 发送账户更新，`--yes`/JSON 不会隐含同意。`account show` 继续展示授权状态与精确已接受 URL。
 
-### 变更
+### Changed
 
 - **`account update` 组合 scope 报告（#58）** — `account update` 逐 scope 报告结果：CA 已提交的联系人证据与 profile、条款变更保留在同一次结果里，本地保存失败时错误列明已生效的 scope；联系人失败区分未提交、明确拒绝、远端结果未知，以及 CA 已接受但本地保存未确认（嵌入者使用 `ContactUpdateError`）。条款授权可与联系人/profile 同次组合；全部 directory 校验（profile 广告、当前条款值）仍先于第一个 mutation，CA 不一致时整个调用零副作用。update 的 JSON 输出形状随之调整：单个 `{name, contacts, profile, terms}` 对象按已应用 scope 分段，替代原先的扁平单 scope 对象。`--auto-accept-new-terms` 与 `--clear-auto-accept-new-terms` 彼此仍互斥，只有显式条款 flag 与 `--yes` 同时给出才跳过独立条款确认。交互组合调用逐 scope 确认，文本 `account show` 显示已保存默认 profile 或未设置状态；badNonce 拒绝后重签准备失败保留拒绝与失败原因。组合撤销仍保留原已接受 URL，清除 profile 与撤销授权可纯离线完成；profile 菜单复用预检广告，并发条款同意冲突时停止覆盖，持久化失败明确报告保存结果未确认；拒绝或取消确认退出 130，并保留此前已生效 scope 的说明。
 
@@ -151,12 +157,7 @@
 
 ## [0.1.0-alpha.3] - 2026-11-20
 
-### 破坏性
-
-- **默认 data-dir 统一为反向域名路径** — 修复 Linux 默认目录回落为 `~/.config/acme` 的缺陷：三平台统一使用 `com.astercosm.acme`（macOS `~/Library/Application Support/com.astercosm.acme`，Linux `~/.config/com.astercosm.acme`，Windows `%APPDATA%\com.astercosm.acme\config`）。不做自动迁移；Linux 默认路径从 `~/.config/acme` 变为 `~/.config/com.astercosm.acme`，迁移步骤（含目标已存在、`XDG_CONFIG_HOME` 与非空目录的处理）见[数据目录文档](docs/src/content/docs/admin/data-dir.mdx)。macOS 路径不变。
-
-
-### 新增
+### Added
 
 - **双语文档站点** — 发布中英文双语 Starlight 文档站点 [acme.docs.astercosm.com](https://acme.docs.astercosm.com/)，覆盖安装、快速开始、账户、challenge 方法、签发与续期、部署、DNS provider、守护进程和 CLI 参考，由 CI 链接检查并自动部署；开发者契约文档迁移至 `developer-docs/`。新增 `CODE_OF_CONDUCT.md`、`CONTRIBUTING.md` 与 `SECURITY.md`。
 
@@ -173,7 +174,9 @@
 - **DNS 发布 TTL** — 通过 `provider add/update --ttl-seconds` 配置 TXT 请求 TTL（默认 120，RFC 2181 范围 0–2147483647），恢复和 Profile 修改不改变已有发布计划中的 TTL。厂商限制仍归各 backend，本地传播观察保留现有建议性行为。
 - **自动接受 CA 条款更新** — `account register --auto-accept-new-terms` 同意当前 directory 条款，并持久化授权未来条款 URL 更新，供无人值守账户 ensure 和续期使用。`account show` 展示精确已接受 URL 及授权状态；`--yes`、JSON 模式和隐式 ensure 不会开启授权。
 
-### 变更
+### Changed
+
+- **破坏性变更：默认 data-dir 统一为反向域名路径** — 修复 Linux 默认目录回落为 `~/.config/acme` 的缺陷：三平台统一使用 `com.astercosm.acme`（macOS `~/Library/Application Support/com.astercosm.acme`，Linux `~/.config/com.astercosm.acme`，Windows `%APPDATA%\com.astercosm.acme\config`）。不做自动迁移；Linux 默认路径从 `~/.config/acme` 变为 `~/.config/com.astercosm.acme`，迁移步骤（含目标已存在、`XDG_CONFIG_HOME` 与非空目录的处理）见[数据目录文档](docs/src/content/docs/admin/data-dir.mdx)。macOS 路径不变。
 
 - **账户子命令重构（8 个）** — `switch`→`default`，`update-contact` 与 `set-profile` 合并为 `update`（联系人 + 默认 profile 一处），`profiles` 并入 `show --profiles`，`deactivate` 并入 `remove --deactivate`（先 CA 停用、后本地删除）。终端上无参数的 `account update` 打开 scope 菜单，用方向键在 CA 广告 profiles 中选择。
 
@@ -190,7 +193,7 @@
 
 - **签发与发布核验** — 增加 loopback HTTP 的 finalize、证书下载和 storage completion 闭环测试，并直接覆盖发布回执身份、重复 ID、控制字符和批次原子性边界。
 
-### 修复
+### Fixed
 
 - **已保存请求选择** — issue 恢复、show、remove 和 revoke 接受以 `-` 开头的合法 operation ID，不再误作命令行选项。
 - **ACME mutation 恢复** — 408/429 保留吊销 Pending、challenge/finalize Submitted 证据，不作为明确拒绝；保留 ack/finalize 等待下限、已有不确定吊销状态和显式重试边界。
@@ -199,13 +202,13 @@
 
 ## [0.1.0-alpha.2] - 2026-11-18
 
-### 新增
+### Added
 
 - **发布流水线** — 版本 tag 自动发布：带变更日志摘录的 draft GitHub release，linux amd64+arm64（musl 静态）、macos amd64+arm64 与 windows amd64+arm64 的 `aster-acme` 二进制，各自附按版本归档的符号文件（macOS `dwarfdump` UUID 配对、Linux GNU build-id 调试文件、Windows PDB sidecar），支持离线 backtrace 反推（#9）；GHCR 与 Docker Hub 的 Alpine 多架构签名镜像，`latest` 仅跟随正式版 tag；每个 release 同步更新 Homebrew tap formula。附带 cargo-binstall 元数据按 target 映射 release 资产。
 
 - **内置 DNS 后端** — 通过同一校验注册表发现后端配置与工厂。新增按厂商 feature 选择的 Cloudflare（嵌入式 `cloudflare`，CLI `dns-cloudflare`），可选固定 zone 或按 CNAME 最终目标自动发现并持久化 zone 身份、publication comment 对账、私有 token 文件与精确所有权清理。Provider 产生版本化 HTTP/checkpoint 动作，由宿主通过有界 Forge 传输和持久化 publication/RRset 租约执行。提供条件 RRset 状态机，保留无关值与字段，只对明确版本冲突重新合并，不确定所有权时保留记录；真实 DNS/公网 CA 验收另计。
 
-### 变更
+### Changed
 
 - **DNS 配置** — 内置与 ADPP 共用 `dns_provider`，新增 `provider backends` 和私有 `--settings-file` 输入，Profile 列表展示后端 ID，交互验证菜单优先列出 `dns_provider`，并支持按申请域名显式指定 DNS 发布目标。Profile 要求 `backend_id` 与 `backend_config_version`，证书定义固定后端/配置版本及非秘密远端 binding。旧 `dns_external` 定义与旧 Profile 布局保留但不自动读取或迁移；ADPP v1 请求仅传最终记录名，不再传 CNAME 路由字段；外部 provider 需适配此预发布协议变更。
 
@@ -217,7 +220,7 @@
 
 首次预发布。Rust API 与本地格式仍可能直接变化，不提供旧格式兼容读取或自动迁移。
 
-### 新增
+### Added
 
 - **Cloudflare ADPP 示例 Provider** — 新增`examples/dns-providers/cloudflare_adpp.py`：仅用标准库的 Python 3.9 外部 provider，实现 ADPP v1 `present`/`cleanup` 对接 Cloudflare。按最长后缀发现 zone（可用`zone_id`固定）；record `comment`记录`publication_id`实现幂等重发布；同值预存记录标为`preexisting`且永不删除；清理按 record ID 与精确值核对后才删除，不一致时失败关闭保留记录；错误映射`authentication_failed`/`authorization_denied`/`rate_limited`/`provider_unavailable`。凭据经`provider_custom`传入（`api_token`或`token_file`，可选`zone_id`与仅测试用的`api_base`）；本地 mock 测试不联网，已接入 CI。
 
@@ -237,7 +240,7 @@
 - **嵌入与文档**：对象安全的 signer/store/solver/observer 契约、按方法划分的具名材料模块、集中方法准入与发布策略、类型化长期验证快照，项目及 CLI 契约、任务路由、模块设计、RFC 索引，以及分开的本地／staging 验证记录。
 - **仓库治理自动化**：采用组织共享、固定 SHA 的 `AsterCommunity/aster-automation` Action 与仓库自有的 `.github/aster-automation.json`：按变更文件确定性维护路径标签（`Rust`、`Python`、`Documentation`、`Dependencies`、`Scope: Core|Protocol|Client|Crypto|Challenges|Storage|CLI|Deployment`、`Risk: High`覆盖`crypto.rs`、`transport.rs`、`storage.rs`入口及对应目录），维护关联 Issue 生命周期（`Priority:*`、`Status:*`、`Wait For PR`、`Merged`），聚合 `PR Gate` 与 CI 生命周期标签并原地更新诊断评论，为默认分支及定时任务失败维护带 fingerprint 的故障 Issue（含 flaky 与基础设施分类），每小时 reconcile 并同步标签定义，issue 模板预置新报告标签，维护 release readiness dashboard。多个全量写入标签的 workflow 共享 FIFO 队列；同 SHA 的不同CI workflow run分别处理。`Repository Automation`校验配置、路径规则和并发契约。
 
-### 变更
+### Changed
 
 - **DNS 清理与传播**：保存 Provider 回执后等 5 秒，对每个 TXT owner 做一次本地建议性检查（默认预算 5 秒），同名的全部预期值须在同一应答中匹配；匹配立即请求 CA，缺值、解析错误或检查超时额外等 10 秒后交给 CA。显示 DNS 清理进度，清理失败不将已签发证书判为失败。Profile 传播配置现在分别控制检查前等待和单次检查预算，显式旧值保留。外部 Provider 清理保留逐条成功结果；receipt 恢复后仍遵守持久化重试下限。仅在 CA 结果已确定终结，或已过期且从未提交 finalize 的 pending/ready 订单下清理；确定性 CSR 拒绝也可清理。finalize 结果未知时继续禁止 DNS 清理和 journal 删除。
 - **恢复与并发**：账户写入显式携带共享租约到阻塞任务结束，signer阶段和执行阶段的账户锁竞争采用相同分类，不增加续期失败退避；换钥 IO 串行，提交任务保留租约并完成取消后的结果分类，确认绑定已检查身份；Confirmed 换钥恢复统一由账户服务本地提交。账户换钥保留旧挑战材料，证书视图按持久化 catalog 恢复，拒绝过时提升。稳定账户 ID 由库生成，provider profile zone 与 DNS routing 共用 owner 语法。可选下单前预检受取消信号和操作期限约束。保留finalize结果未确认的过期请求，创建与finalize拒绝的较晚Retry-After同步保留到前任的重试报告，创建新续期世代前仍须遵守该下限。前台续期准入、历史子请求提交屏障、pending-generation部署准入、检查点转换和重试期限统一归库策略，保留时间精度；storage在租约内比较完整绑定后条件写入，续期准入拒绝与文件故障分开诊断。ARI、到期续期和部署重试由库级维护协调器按阶段运行；文件租约留在storage，reload执行留在宿主。CA发现与自动部署共用取消／期限；两次reload之间取消仍保存已知失败的重试退避；批次保留已提交结果。

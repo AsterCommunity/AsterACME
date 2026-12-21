@@ -181,7 +181,7 @@ The user and operations documentation is published with Astro Starlight at [acme
 - [Running the container](https://acme.docs.astercosm.com/admin/docker/)
 - [CLI reference](https://acme.docs.astercosm.com/reference/cli/)
 - [Developer guide](developer-docs/README.md): project contract, task routing, architecture, crate ownership, and tests
-- [RFC reference](developer-docs/rfc-reference.md) and [changelog](CHANGELOG.md)
+- [AsterACME architecture RFCs](https://acme.docs.astercosm.com/en/rfcs/) · [IETF protocol reference](developer-docs/rfc-reference.md) · [Changelog](CHANGELOG.md)
 
 State is stored in the platform directory for `com.astercosm.acme`; use `--data-dir PATH` or `ASTER_ACME_DATA_DIR` to select another root (`--data-dir` takes precedence). `list` and `show` are offline by default. `--json` disables prompts and emits one structured result.
 
