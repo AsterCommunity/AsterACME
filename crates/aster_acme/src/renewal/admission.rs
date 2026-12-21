@@ -10,7 +10,7 @@ use aster_acme_core::renewal::{
 use time::OffsetDateTime;
 
 /// Failure evidence the execution host asks the storage session to checkpoint.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RenewalFailure {
     /// When the failed foreground attempt was classified.
     pub occurred_at: OffsetDateTime,
@@ -21,24 +21,27 @@ pub struct RenewalFailure {
 }
 
 impl IssueRecord {
+    // A refusal speaks for the request itself. A CA poll hint is fallback
+    // evidence only; a local poll interval never blocks a new generation.
+    fn ca_deadline(&self) -> Option<OffsetDateTime> {
+        self.lifecycle
+            .failure()
+            .and_then(|failure| failure.retry_at)
+            .or(self
+                .next_poll_at
+                .filter(|_| self.poll_wait_source == Some(PollWaitSource::RetryAfter)))
+    }
+
     /// Classify a failed foreground attempt from its saved protocol evidence.
-    /// Returns None for initial issuance or terminal/completed records.
+    /// Returns None for initial issuance or a completed renewal.
     #[must_use]
     pub fn renewal_failure(&self, occurred_at: OffsetDateTime) -> Option<RenewalFailure> {
         if self.renewal_of.is_none() || !self.unfinished() {
             return None;
         }
-        let ca_retry_at = self
-            .lifecycle
-            .failure()
-            .and_then(|failure| failure.retry_at)
-            .or_else(|| {
-                self.next_poll_at
-                    .filter(|_| self.poll_wait_source == Some(PollWaitSource::RetryAfter))
-            });
         Some(RenewalFailure {
             occurred_at,
-            ca_retry_at,
+            ca_retry_at: self.ca_deadline(),
             blocked_reason: match self.status(occurred_at) {
                 IssueStatus::Uncertain(reason) => Some(reason.blocked_reason()),
                 _ => None,
@@ -47,10 +50,9 @@ impl IssueRecord {
     }
 }
 
-// A poll deadline delays a query, not admission. A refusal or uncertain creation
-// blocks both resumption and starting another order against this predecessor.
-fn barrier(status: IssueStatus<'_>, now: OffsetDateTime) -> Option<IssueError> {
-    match status {
+// Active orders enforce their own poll deadlines. Terminal children cannot do so.
+fn barrier(child: &IssueRecord, now: OffsetDateTime) -> Option<IssueError> {
+    match child.status(now) {
         IssueStatus::Uncertain(Uncertainty::LocationMissing) => Some(IssueError::CreationUncertain),
         IssueStatus::Uncertain(Uncertainty::OutcomeUnknown(_)) => Some(
             IssueError::MutationUncertain("previous newOrder outcome is unconfirmed"),
@@ -60,6 +62,11 @@ fn barrier(status: IssueStatus<'_>, now: OffsetDateTime) -> Option<IssueError> {
             | TerminalReason::CreationRefused(f)
             | TerminalReason::CreationDeferred(f),
         ) if f.retry_at.is_some_and(|at| at > now) => Some(f.error()),
+        // A crash can leave the child as the only evidence. Its own poll loop
+        // enforces the deadline while active; a replacement has no such loop.
+        IssueStatus::Terminal(_) if child.ca_deadline().is_some_and(|at| at > now) => {
+            Some(AdmissionError::CaBackoff.into())
+        }
         _ => None,
     }
 }
@@ -210,10 +217,7 @@ pub fn evaluate<'a>(
     }
     // A child that may already have reached the CA blocks both resuming and
     // starting over until its outcome or deadline is known.
-    if let Some(barrier) = children
-        .iter()
-        .find_map(|child| barrier(child.status(now), now))
-    {
+    if let Some(barrier) = children.iter().find_map(|child| barrier(child, now)) {
         return Err(barrier);
     }
     if pending.next().is_some() {
@@ -248,12 +252,19 @@ pub fn preparation_failure(
     admission: &RenewalAdmission<'_>,
     now: OffsetDateTime,
 ) -> Option<RenewalRetryState> {
-    match admission {
-        RenewalAdmission::NotDue => None,
-        RenewalAdmission::Start | RenewalAdmission::Resume(_) => Some(
-            RenewalRetryState::after_failure(current.renewal_retry.as_ref(), now, None, None),
-        ),
-    }
+    let ca_retry_at = match admission {
+        RenewalAdmission::NotDue => return None,
+        RenewalAdmission::Start => None,
+        RenewalAdmission::Resume(child) => child.ca_deadline(),
+    };
+    Some(RenewalRetryState::next(
+        current.renewal_retry.as_ref(),
+        RenewalFailure {
+            occurred_at: now,
+            ca_retry_at,
+            blocked_reason: None,
+        },
+    ))
 }
 
 /// Whether a failed renewal attempt advances the certificate's retry backoff.

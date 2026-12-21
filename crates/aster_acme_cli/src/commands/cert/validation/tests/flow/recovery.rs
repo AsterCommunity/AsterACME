@@ -86,9 +86,10 @@ async fn poll_budget_is_exact_preserves_checkpoint_and_resume_does_not_create_an
     assert_eq!(fixture.count("/order/1").await - before, 2);
     assert_eq!(fixture.count("/orders/create").await, 1);
     let record = fixture.saved().await;
+    // Retry-After: 0 leaves only the local anti-spin delay.
     assert_eq!(
         record.poll_wait_source,
-        Some(aster_acme::issuance::PollWaitSource::RetryAfter)
+        Some(aster_acme::issuance::PollWaitSource::LocalInterval)
     );
     fixture.reopen().await;
     for invalid in [0, 1001] {

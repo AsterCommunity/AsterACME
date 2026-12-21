@@ -281,8 +281,12 @@ fn failed_foreground_renewal_evidence_is_classified_by_the_library() {
     let failure = saved.renewal_failure(now).unwrap();
     assert_eq!(failure.ca_retry_at, Some(now + Duration::hours(2)));
     assert_eq!(failure.blocked_reason, None);
-    saved.lifecycle = crate::issuance::IssueLifecycle::Planned;
     saved.poll_wait_source = Some(crate::issuance::PollWaitSource::RetryAfter);
+    assert_eq!(
+        saved.renewal_failure(now).unwrap().ca_retry_at,
+        Some(now + Duration::hours(2))
+    );
+    saved.lifecycle = crate::issuance::IssueLifecycle::Planned;
     let failure = saved.renewal_failure(now).unwrap();
     assert_eq!(failure.ca_retry_at, saved.next_poll_at);
     saved.lifecycle = crate::issuance::IssueLifecycle::Completed {
@@ -370,3 +374,75 @@ fn explicit_key_algorithm_is_an_early_request_that_never_resumes_other_material(
 
 mod attempt;
 mod consistency;
+
+#[test]
+fn expired_child_retains_ca_deadline_before_parent_checkpoint() {
+    use crate::issuance::{IssueLifecycle, PollWaitSource};
+    let current = record();
+    let now = current.renewal.as_ref().unwrap().renew_at;
+    let deadline = now + Duration::hours(1);
+    let mut child = current.clone();
+    child.operation_id = "b".repeat(43);
+    child.renewal_of = Some(RenewalPredecessor {
+        operation_id: current.operation_id.clone(),
+        certificate_id: None,
+        retained_validation: vec![],
+    });
+    child.renewal = None;
+    child.lifecycle = IssueLifecycle::FinalizeDeferred {
+        order_url: current.lifecycle.order_url().unwrap().clone(),
+    };
+    child.order = Some(
+        serde_json::from_value(serde_json::json!({
+            "status":"ready", "expires":"1970-01-01T00:00:00Z",
+            "identifiers":[{"type":"dns","value":"example.com"}],
+            "authorizations":[], "finalize":"https://ca.example/finalize"
+        }))
+        .unwrap(),
+    );
+    child.poll_wait_source = Some(PollWaitSource::RetryAfter);
+    child.next_poll_at = Some(deadline);
+    for timing in [Now, Scheduled] {
+        assert!(
+            matches!(
+                request(
+                    &current,
+                    std::slice::from_ref(&child),
+                    timing,
+                    None,
+                    deadline - Duration::nanoseconds(1)
+                ),
+                Err(IssueError::RenewalAdmission(AdmissionError::CaBackoff))
+            ),
+            "new order bypassed the saved CA deadline"
+        );
+        assert_eq!(
+            request(
+                &current,
+                std::slice::from_ref(&child),
+                timing,
+                None,
+                deadline
+            )
+            .unwrap(),
+            Admitted::Start
+        );
+    }
+    let mut active = child.clone();
+    active.order.as_mut().unwrap().expires = Some(deadline + Duration::days(1));
+    assert_eq!(
+        request(&current, std::slice::from_ref(&active), Now, None, now).unwrap(),
+        Admitted::Resume(active.operation_id.clone())
+    );
+    assert_eq!(
+        checkpoint(&current, &[active], Now, None, now)
+            .unwrap()
+            .ca_retry_at,
+        Some(deadline)
+    );
+    child.poll_wait_source = Some(PollWaitSource::LocalInterval);
+    assert_eq!(
+        request(&current, &[child], Now, None, now).unwrap(),
+        Admitted::Start
+    );
+}

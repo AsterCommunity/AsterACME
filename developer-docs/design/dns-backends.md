@@ -14,6 +14,8 @@
 
 `aster_acme_cli_storage::provider_publication` 保存固定 backend/binding/record、版本化非秘密状态，以及同一 data-dir 的进程租约。锁不因 async 等待取消而提前释放。ACME 服务仍拥有材料、CA 推进和回执落盘顺序；DNS solver 共用 CNAME/传播/清理流程，不解释厂商 API。
 
+宿主通过 `operation::dispatch::next` 区分上次调用留下的副作用证据和本次的写许可。读取旧检查点从 `Unarmed(Unknown)` 开始；本次 `save` 成功后才可派发一次写请求。读请求不消耗许可，过期的写请求消耗许可但不派发，也不清除既有不确定性。厂商返回的明确证据与宿主本地失败分别处理，详见[派发表](../../crates/aster_acme_dns/src/operation/dispatch/transitions.md)。
+
 ## 身份与格式
 
 - 后端类型：`com.astercosm.acme.dns.cloudflare`、`com.astercosm.acme.dns.aliyun`、`com.astercosm.acme.dns.tencent-cloud`、`com.astercosm.acme.dns.huawei-cloud`、`com.astercosm.acme.adpp`。

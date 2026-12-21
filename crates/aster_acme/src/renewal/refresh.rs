@@ -3,11 +3,12 @@
 //! after issuance alike.
 use crate::{
     issuance::{Generation, IssueError},
-    renewal::{RefreshAttempt, refresh_due},
+    renewal::{RenewalPlan, refresh_due},
     solver::ExecutionContext,
     storage::issuance::ObservationSession,
     transport::{AcmeClient, HttpPool, RetryAfter, TransportError, TransportOptions, retry_after},
 };
+use aster_acme_core::renewal::refresh::{Effect, Event, State, next};
 use aster_acme_protocol::renewal::{RenewalInfo, information_url};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use time::OffsetDateTime;
@@ -89,10 +90,18 @@ impl<'a> RefreshCycle<'a> {
             let client = match result {
                 Ok(client) => Arc::new(client),
                 Err(error) => {
-                    defer(
+                    let hint = match &error {
+                        IssueError::Transport(error) => error
+                            .retry_after()
+                            .map(|hint| next_check(hint, OffsetDateTime::now_utc())),
+                        _ => None,
+                    };
+                    execute(
                         session,
-                        &mut generation,
-                        RefreshAttempt::Discovery { failed: true },
+                        &mut generation.record,
+                        execution,
+                        None,
+                        Event::DiscoveryFailed(hint),
                     )
                     .await?;
                     return Err(error);
@@ -126,103 +135,137 @@ pub(crate) async fn refresh_discovered(
         });
     }
     let Some(endpoint) = client.directory().renewal_info.as_ref() else {
-        defer(
+        let status = execute(
             session,
-            &mut generation,
-            RefreshAttempt::Discovery { failed: false },
+            &mut generation.record,
+            execution,
+            None,
+            Event::Unavailable,
         )
         .await?;
-        return Ok(RefreshResult {
-            status: RefreshStatus::Unavailable,
-            generation,
-        });
+        return Ok(RefreshResult { status, generation });
     };
     execution.check().map_err(IssueError::from)?;
-    let record = &mut generation.record;
-    let plan = record
+    let id = generation
+        .record
         .renewal
-        .as_mut()
-        .ok_or(IssueError::InvalidInput("missing renewal plan"))?;
-    let id = plan
-        .certificate_id
-        .as_deref()
+        .as_ref()
+        .and_then(|plan| plan.certificate_id.as_deref())
         .ok_or(IssueError::InvalidInput(
             "missing ARI certificate identifier",
         ))?;
     let url = information_url(endpoint, id).map_err(TransportError::from)?;
-    // Persist the retry deadline before I/O so cancellation/restart cannot create
-    // a request storm. A successful query replaces it with the server's hint.
-    plan.defer(OffsetDateTime::now_utc(), RefreshAttempt::Query);
-    session.save(record).await?;
-    let response = query(client, &url, execution).await;
-    let plan = record
-        .renewal
-        .as_mut()
-        .ok_or(IssueError::InvalidInput("missing renewal plan"))?;
-    match response {
-        Ok(response) => {
-            let info = serde_json::from_slice::<RenewalInfo>(&response.body);
-            let before = plan.clone();
-            if let Ok(info) = info
-                && plan.apply(info).is_ok()
-            {
-                // Missing/invalid Retry-After does not erase a valid CA window.
-                // Keep the six-hour long-term-error query schedule in that case.
-                if let Some(retry) = retry_after(&response.headers) {
-                    plan.next_check_at = Some(next_check(&retry, OffsetDateTime::now_utc()));
-                    plan.last_query_failed = false;
-                }
-                // A valid response is the only new durable information.
-                // Failures already have their retry intent saved before GET.
-                if *plan != before {
-                    session.save(record).await?;
-                }
-            }
-        }
-        Err(error @ (IssueError::Cancelled | IssueError::TimedOut)) => return Err(error),
-        Err(_) => {}
-    }
-    let status = if record
-        .renewal
-        .as_ref()
-        .is_some_and(|plan| plan.last_query_failed)
-    {
-        RefreshStatus::RetryScheduled
-    } else {
-        RefreshStatus::Refreshed
-    };
+    let status = execute(
+        session,
+        &mut generation.record,
+        execution,
+        Some((client, &url)),
+        Event::Begin,
+    )
+    .await?;
     Ok(RefreshResult { status, generation })
 }
 
-async fn defer(
+async fn execute(
     session: &dyn ObservationSession,
-    generation: &mut Generation,
-    attempt: RefreshAttempt,
-) -> Result<(), IssueError> {
-    if let Some(plan) = &mut generation.record.renewal {
-        plan.defer(OffsetDateTime::now_utc(), attempt);
-    }
-    session.save(&generation.record).await
-}
-
-async fn query(
-    client: &AcmeClient,
-    url: &aster_acme_protocol::url::AcmeUrl,
+    record: &mut crate::issuance::IssueRecord,
     execution: &ExecutionContext,
-) -> Result<crate::transport::AcmeResponse, IssueError> {
-    for attempt in 0..3u32 {
-        let response = execution.run(client.get(url)).await?;
-        match response {
-            Ok(response) => return Ok(response),
-            Err(error) if attempt < 2 && temporary(&error) => {
+    query: Option<(&AcmeClient, &aster_acme_protocol::url::AcmeUrl)>,
+    mut event: Event<RenewalPlan>,
+) -> Result<RefreshStatus, IssueError> {
+    let mut state = State::Due;
+    let status = loop {
+        let (advanced, effect) =
+            next(state, event).map_err(|_| IssueError::InvalidInput("invalid ARI transition"))?;
+        state = advanced;
+        let now = OffsetDateTime::now_utc();
+        let plan = record
+            .renewal
+            .as_mut()
+            .ok_or(IssueError::InvalidInput("missing renewal plan"))?;
+        match effect {
+            Effect::Unavailable | Effect::DiscoveryFailed(_) => {
+                let fallback = now.saturating_add(time::Duration::hours(6));
+                let status = if let Effect::DiscoveryFailed(hint) = effect {
+                    plan.next_check_at = Some(hint.map_or(fallback, |at| at.max(fallback)));
+                    plan.last_query_failed = true;
+                    RefreshStatus::RetryScheduled
+                } else {
+                    plan.next_check_at = Some(fallback);
+                    plan.last_query_failed = false;
+                    RefreshStatus::Unavailable
+                };
+                session.save(record).await?;
+                break status;
+            }
+            Effect::SaveIntent => {
+                plan.last_checked_at = Some(now);
+                plan.next_check_at = Some(now.saturating_add(time::Duration::hours(6)));
+                plan.last_query_failed = true;
+                session.save(record).await?;
+            }
+            Effect::RetryIn(seconds) => {
                 execution
-                    .run(tokio::time::sleep(Duration::from_secs(1 << attempt)))
+                    .run(tokio::time::sleep(Duration::from_secs(seconds.into())))
                     .await?;
             }
-            Err(error) => return Err(error.into()),
+            Effect::Retain(hint) => {
+                if hint > plan.next_check_at {
+                    plan.next_check_at = hint;
+                    session.save(record).await?;
+                }
+                break RefreshStatus::RetryScheduled;
+            }
+            Effect::Apply(mut updated, hint) => {
+                if let Some(at) = hint {
+                    updated.next_check_at = Some(at);
+                    updated.last_query_failed = false;
+                }
+                if *plan != updated {
+                    *plan = updated;
+                    session.save(record).await?;
+                }
+                break if hint.is_some() {
+                    RefreshStatus::Refreshed
+                } else {
+                    RefreshStatus::RetryScheduled
+                };
+            }
         }
+        let (client, url) = query.ok_or(IssueError::InvalidInput("missing ARI endpoint"))?;
+        let result = execution.run(client.get(url)).await?;
+        let plan = record
+            .renewal
+            .as_mut()
+            .ok_or(IssueError::InvalidInput("missing renewal plan"))?;
+        event = observe(plan, result, OffsetDateTime::now_utc());
+    };
+    Ok(status)
+}
+
+fn observe(
+    plan: &RenewalPlan,
+    result: Result<crate::transport::AcmeResponse, TransportError>,
+    now: OffsetDateTime,
+) -> Event<RenewalPlan> {
+    match result {
+        Ok(response) => {
+            let hint = retry_after(&response.headers).map(|hint| next_check(&hint, now));
+            let mut updated = plan.clone();
+            if let Ok(info) = serde_json::from_slice::<RenewalInfo>(&response.body)
+                && updated.apply(info).is_ok()
+            {
+                Event::Advice(updated, hint)
+            } else {
+                Event::Failed(hint)
+            }
+        }
+        Err(error) => match error.retry_after() {
+            Some(hint) => Event::Failed(Some(next_check(hint, now))),
+            None if temporary(&error) => Event::Transient,
+            None => Event::Failed(None),
+        },
     }
-    Err(IssueError::InvalidInput("ARI retry budget exhausted"))
 }
 
 fn temporary(error: &TransportError) -> bool {
@@ -239,11 +282,8 @@ fn temporary(error: &TransportError) -> bool {
 
 // RFC 9773 section 4.3.2 permits reasonable limits; clamp to one minute .. one day.
 pub(crate) fn next_check(retry: &RetryAfter, now: OffsetDateTime) -> OffsetDateTime {
-    let seconds = match retry {
-        RetryAfter::Delay(delay) => delay.as_secs().clamp(60, 86400),
-        RetryAfter::At(at) => at
-            .duration_since(std::time::SystemTime::from(now))
-            .map_or(60, |delay| delay.as_secs().clamp(60, 86400)),
-    };
-    now + time::Duration::seconds(i64::try_from(seconds).unwrap_or(86400))
+    retry.deadline(now).clamp(
+        now.saturating_add(time::Duration::minutes(1)),
+        now.saturating_add(time::Duration::days(1)),
+    )
 }

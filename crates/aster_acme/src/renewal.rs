@@ -99,26 +99,7 @@ pub struct RenewalPlan {
     pub last_query_failed: bool,
 }
 
-// Distinguish directory observations from an actual ARI GET. Only a GET
-// updates last_checked_at; both paths share the conservative retry interval.
-#[derive(Clone, Copy)]
-pub(crate) enum RefreshAttempt {
-    Query,
-    Discovery { failed: bool },
-}
-
 impl RenewalPlan {
-    pub(crate) fn defer(&mut self, now: OffsetDateTime, attempt: RefreshAttempt) {
-        self.next_check_at = Some(now + time::Duration::hours(6));
-        match attempt {
-            RefreshAttempt::Query => {
-                self.last_checked_at = Some(now);
-                self.last_query_failed = true;
-            }
-            RefreshAttempt::Discovery { failed } => self.last_query_failed = failed,
-        }
-    }
-
     /// Derive fallback and ARI identity from an already validated leaf certificate.
     ///
     /// # Errors

@@ -18,6 +18,8 @@ use std::{
 };
 
 mod history;
+pub mod recovery;
+use crate::issuance::removal::recovery::{Effect, Event, State};
 
 pub use history::{RetainedGeneration, RetainedReason};
 
@@ -241,7 +243,7 @@ pub struct CertificateRemoval {
     effect: CatalogEffect,
     removes_in_use: bool,
     scope: RemovalScope,
-    resuming: bool,
+    state: State,
     lease: Arc<FileLease>,
 }
 
@@ -287,37 +289,29 @@ fn prepare_slot(
         slot,
         StoreFile::Catalog,
     ))?;
-    let current_marker = check_markers(slot, &scope)?;
+    let current_marker = marker(slot)?;
+    if let Some(found) = current_marker
+        && !(found == RemovalMarker::All && matches!(scope, RemovalScope::All))
+    {
+        return Err(removal_incomplete(slot, found));
+    }
     let config_path = slot.join("cert.toml");
-    let config_present = match fs::symlink_metadata(&config_path) {
-        Ok(_) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(_) => {
-            return Err(io_error(
-                data_dir(slot),
-                &config_path,
-                StoreFile::Configuration,
-                "cannot inspect the certificate configuration",
-            ));
-        }
-    };
-    let resuming =
-        matches!(scope, RemovalScope::All) && (current_marker.is_some() || !config_present);
-    let config = if resuming {
-        None
-    } else {
-        let config = selection(slot)?;
-        if config.cert.name != *name {
-            return Err(corrupt(
-                data_dir(slot),
-                &config_path,
-                StoreFile::Configuration,
-                "the saved name does not match its directory",
-            ));
-        }
-        Some(config)
-    };
     let inventory = read_generations(slot, name)?;
+    let config = match checked_catalog(slot, name) {
+        Ok(config) => Some(config),
+        Err(IssueError::Store(CertStoreError::Missing { .. }))
+            if matches!(scope, RemovalScope::All)
+                && (current_marker == Some(RemovalMarker::All) || inventory.is_empty()) =>
+        {
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    let state = match (current_marker, &config) {
+        (Some(_), _) => State::Resuming,
+        (None, None) => State::DirectoryOnly,
+        (None, Some(_)) => State::Fresh,
+    };
     let Selected { records, retained } = if matches!(scope, RemovalScope::All) {
         Selected {
             records: inventory.clone(),
@@ -333,7 +327,7 @@ fn prepare_slot(
         };
         select_records(slot, &inventory, config, &scope)?
     };
-    let links = managed_links(slot, &inventory, &records, resuming)?;
+    let links = managed_links(slot, &inventory, &records, state)?;
     let removes_in_use = config.as_ref().is_some_and(|config| {
         config
             .cert
@@ -352,9 +346,6 @@ fn prepare_slot(
     } else {
         CatalogEffect::Retain
     };
-    if !resuming {
-        validate_file(&config_path)?;
-    }
     // A history cleanup takes whole directories away, so one unexpected
     // file must not refuse the other versions; deleting it reports it.
     let files = if matches!(scope, RemovalScope::History { .. }) {
@@ -372,25 +363,22 @@ fn prepare_slot(
         effect,
         removes_in_use,
         scope,
-        resuming,
+        state,
         lease,
     })
 }
 
-/// Check whether the requested scope may proceed past the current marker.
-fn check_markers(slot: &Path, scope: &RemovalScope) -> Result<Option<RemovalMarker>, IssueError> {
-    let current = marker(slot)?;
-    if matches!(scope, RemovalScope::All) {
-        if let Some(RemovalMarker::Other) = current {
-            return Err(removal_incomplete(slot, RemovalMarker::Other));
-        }
-        Ok(current)
-    } else {
-        if let Some(current) = current {
-            return Err(removal_incomplete(slot, current));
-        }
-        Ok(None)
+fn checked_catalog(slot: &Path, name: &CertificateName) -> Result<CertificateConfig, IssueError> {
+    let config = selection(slot)?;
+    if config.cert.name != *name {
+        return Err(corrupt(
+            data_dir(slot),
+            slot.join("cert.toml"),
+            StoreFile::Configuration,
+            "the saved name does not match its directory",
+        ));
     }
+    Ok(config)
 }
 
 impl CertificateRemoval {
@@ -440,6 +428,24 @@ impl CertificateRemoval {
         self.removes_in_use
     }
 
+    fn confirm(&self) -> Result<Effect, IssueError> {
+        let observed = marker(&self.slot)?;
+        let event = match self.scope {
+            RemovalScope::History { .. } => Event::History(observed),
+            _ => Event::Confirm(observed),
+        };
+        recovery::next(self.state, event)
+            .map(|(_, action)| action)
+            .map_err(|_| {
+                io_error(
+                    data_dir(&self.slot),
+                    self.slot.join(REMOVING),
+                    StoreFile::Marker,
+                    "the removal marker changed after preparation",
+                )
+            })
+    }
+
     /// Delete the prepared scope. No network, account mutation or DNS cleanup.
     ///
     /// # Errors
@@ -461,46 +467,49 @@ impl CertificateRemoval {
         }
         let task_slot = self.slot.clone();
         tokio::task::spawn_blocking(move || {
-            let _lease = self.lease;
             let data = data_dir(&self.slot);
-            if matches!(self.scope, RemovalScope::History { .. }) {
-                for link in self.links {
-                    publication::NATIVE.remove(&link)?;
+            let action = self.confirm()?;
+            let _lease = self.lease;
+            match action {
+                Effect::MoveHistory => {
+                    for link in self.links {
+                        publication::NATIVE.remove(&link)?;
+                    }
+                    return history::remove(&self.slot, &self.records);
                 }
-                return history::remove(&self.slot, &self.records);
-            }
-            if self.records.is_empty() && self.effect != CatalogEffect::RemoveCatalog {
-                return Ok(());
+                Effect::FinishDirectory => return remove_catalog_directory(&self.slot),
+                Effect::CreateMarker
+                    if self.records.is_empty() && self.effect != CatalogEffect::RemoveCatalog =>
+                {
+                    return Ok(());
+                }
+                Effect::ContinueAll => match checked_catalog(&self.slot, &self.name) {
+                    Ok(_) | Err(IssueError::Store(CertStoreError::Missing { .. })) => {}
+                    Err(error) => return Err(error),
+                },
+                Effect::CreateMarker => {}
             }
             if self.effect == CatalogEffect::RemoveCatalog {
-                // An interrupted history cleanup may still hold private keys.
-                // They go first, while a failure leaves everything else as it
-                // was and the same removal can simply run again.
                 history::finish(&self.slot)?;
             }
-            if self.resuming {
-                match marker(&self.slot)? {
-                    Some(RemovalMarker::All) => {}
-                    Some(RemovalMarker::Other) => {
-                        return Err(io_error(
-                            data,
-                            self.slot.join(REMOVING),
-                            StoreFile::Marker,
-                            "cannot create the removal marker",
-                        ));
-                    }
-                    None => create_marker(&self.slot, &self.scope)?,
-                }
-            } else {
+            if action == Effect::CreateMarker {
                 create_marker(&self.slot, &self.scope)?;
             }
             if self.effect == CatalogEffect::ClearInUse {
-                let mut config = selection(&self.slot)?;
+                let mut config = checked_catalog(&self.slot, &self.name)?;
                 config.cert.in_use = None;
                 write_selection(&self.slot, &config)?;
             }
-            if self.effect == CatalogEffect::RemoveCatalog {
-                ensure_configuration(&self.slot, self.resuming)?;
+            if self.effect == CatalogEffect::RemoveCatalog && action == Effect::CreateMarker {
+                if fs::symlink_metadata(self.slot.join("cert.toml")).is_err() {
+                    return Err(io_error(
+                        data,
+                        self.slot.join("cert.toml"),
+                        StoreFile::Configuration,
+                        "cannot remove the configuration; the .removing marker is retained",
+                    ));
+                }
+                checked_catalog(&self.slot, &self.name)?;
             }
             for link in self.links {
                 publication::NATIVE.remove(&link)?;
@@ -514,8 +523,9 @@ impl CertificateRemoval {
                 let config_path = self.slot.join("cert.toml");
                 match fs::remove_file(&config_path) {
                     Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound && self.resuming => {
-                    }
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::NotFound
+                            && action == Effect::ContinueAll => {}
                     Err(_) => {
                         return Err(io_error(
                             data,
@@ -535,30 +545,6 @@ impl CertificateRemoval {
         })
         .await
         .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
-    }
-}
-
-fn ensure_configuration(slot: &Path, resuming: bool) -> Result<(), IssueError> {
-    let data = data_dir(slot);
-    let path = slot.join("cert.toml");
-    match fs::symlink_metadata(&path) {
-        Ok(_) if resuming => Ok(()),
-        Ok(_) => {
-            let _bytes =
-                zeroize::Zeroizing::new(read_private(&path, 64 * 1024).map_err(file_error(
-                    data,
-                    &path,
-                    StoreFile::Configuration,
-                ))?);
-            Ok(())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound && resuming => Ok(()),
-        Err(_) => Err(io_error(
-            data,
-            &path,
-            StoreFile::Configuration,
-            "cannot remove the configuration; the .removing marker is retained",
-        )),
     }
 }
 
@@ -781,7 +767,7 @@ fn managed_links(
     slot: &Path,
     inventory: &[IssueRecord],
     selected: &[IssueRecord],
-    allow_removed_generation: bool,
+    state: State,
 ) -> Result<Vec<PathBuf>, IssueError> {
     let mut links = Vec::new();
     for filename in std::iter::once("in_use".to_owned()).chain(
@@ -799,7 +785,7 @@ fn managed_links(
             if !tracked {
                 // A resumed `--all` may find the view already pointing at a
                 // generation removed by an earlier interrupted run.
-                if allow_removed_generation && generation_like(&target) {
+                if state == State::Resuming && generation_like(&target) {
                     links.push(path);
                     continue;
                 }

@@ -115,25 +115,30 @@ pub(super) fn schedule_retry(
 ) {
     let now = time::OffsetDateTime::now_utc();
     tracing::debug!(retry_after = ?retry, local_interval_ms = fallback.as_millis(), "Scheduling next CA poll");
-    let source = if retry.is_some() {
-        crate::issuance::PollWaitSource::RetryAfter
-    } else {
-        crate::issuance::PollWaitSource::LocalInterval
-    };
-    let delay = retry
-        .map_or(fallback, |hint| match hint {
-            crate::transport::RetryAfter::Delay(delay) => *delay,
-            crate::transport::RetryAfter::At(at) => at
-                .duration_since(std::time::SystemTime::from(now))
-                .unwrap_or(Duration::ZERO),
-        })
-        .max(Duration::from_millis(100));
-    let next = now
-        .checked_add(time::Duration::try_from(delay).unwrap_or(time::Duration::MAX))
-        .unwrap_or_else(|| time::Date::MAX.midnight().assume_utc());
+    let (next, source) = poll_deadline(now, retry, fallback);
     if record.next_poll_at.is_none_or(|previous| next >= previous) {
         record.next_poll_at = Some(next);
         record.poll_wait_source = Some(source);
+    }
+}
+
+// A zero or elapsed hint is not authority to delay a different order. Only
+// the local anti-spin floor keeps this order from polling immediately.
+fn poll_deadline(
+    now: time::OffsetDateTime,
+    retry: Option<&crate::transport::RetryAfter>,
+    fallback: Duration,
+) -> (time::OffsetDateTime, crate::issuance::PollWaitSource) {
+    use crate::issuance::PollWaitSource::{LocalInterval, RetryAfter};
+    let minimum = now.saturating_add(time::Duration::milliseconds(100));
+    match retry.map(|hint| hint.deadline(now)) {
+        Some(at) if at >= minimum => (at, RetryAfter),
+        Some(_) => (minimum, LocalInterval),
+        None => (
+            now.saturating_add(time::Duration::try_from(fallback).unwrap_or(time::Duration::MAX))
+                .max(minimum),
+            LocalInterval,
+        ),
     }
 }
 
@@ -152,7 +157,7 @@ pub(super) fn completed(record: IssueRecord) -> IssueOutcome {
 
 #[cfg(test)]
 mod tests {
-    use crate::issuance::service::response::parse_order;
+    use crate::issuance::service::response::{parse_order, poll_deadline};
     use crate::transport::AcmeResponse;
     use serde_json::json;
 
@@ -194,6 +199,40 @@ mod tests {
             headers: reqwest::header::HeaderMap::new(),
             body: serde_json::to_vec(&body).unwrap(),
         }
+    }
+
+    #[test]
+    fn poll_floor_is_local_even_when_a_zero_or_elapsed_hint_was_supplied() {
+        use crate::issuance::PollWaitSource::{LocalInterval, RetryAfter as Server};
+        use crate::transport::RetryAfter;
+        use std::time::Duration;
+        let now = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+        let floor = now + time::Duration::milliseconds(100);
+        let fallback = Duration::from_secs(5);
+        // Vary the local clock, not the HTTP-date: Windows SystemTime has 100 ns ticks.
+        let hint = RetryAfter::At(floor.into());
+        for (observed, source) in [
+            (floor, LocalInterval),
+            (now + time::Duration::nanoseconds(1), LocalInterval),
+            (now, Server),
+            (now - time::Duration::nanoseconds(1), Server),
+        ] {
+            assert_eq!(
+                poll_deadline(observed, Some(&hint), fallback),
+                (
+                    floor.max(observed + time::Duration::milliseconds(100)),
+                    source
+                )
+            );
+        }
+        assert_eq!(
+            poll_deadline(now, Some(&RetryAfter::Delay(Duration::ZERO)), fallback),
+            (floor, LocalInterval)
+        );
+        assert_eq!(
+            poll_deadline(now, None, fallback),
+            (now + time::Duration::seconds(5), LocalInterval)
+        );
     }
 
     #[test]

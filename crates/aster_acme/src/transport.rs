@@ -107,6 +107,18 @@ pub enum RetryAfter {
     At(SystemTime),
 }
 
+impl RetryAfter {
+    // An unrepresentable wait is still a lower bound, never permission to retry now.
+    pub(crate) fn deadline(&self, now: time::OffsetDateTime) -> time::OffsetDateTime {
+        match self {
+            Self::Delay(delay) => {
+                now.saturating_add(time::Duration::try_from(*delay).unwrap_or(time::Duration::MAX))
+            }
+            Self::At(at) => (*at).into(),
+        }
+    }
+}
+
 /// Network failure below HTTP, classified where the HTTP client reported it.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{kind}: {detail}")]

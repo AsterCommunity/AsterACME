@@ -102,7 +102,7 @@ impl IssueSession for Session {
                     })
                 })?;
             let generation = slot.join(predecessor.generation_name());
-            let mut previous = read_journal(&generation.join("operation.toml"))?;
+            let previous = read_journal(&generation.join("operation.toml"))?;
             if previous.operation_id != expected_in_use || previous.name != name {
                 return Err(IssueError::from(CertStoreError::Stale {
                     state: StaleState::RenewalPredecessor,
@@ -112,15 +112,8 @@ impl IssueSession for Session {
                     ),
                 }));
             }
-            let state = RenewalRetryState::after_failure(
-                previous.renewal_retry.as_ref(),
-                retry_evidence.occurred_at,
-                retry_evidence.ca_retry_at,
-                retry_evidence.blocked_reason,
-            );
-            previous.renewal_retry = Some(state.clone());
-            write_journal(&generation.join("operation.toml"), &previous)?;
-            Ok(state)
+            let state = RenewalRetryState::next(previous.renewal_retry.as_ref(), retry_evidence);
+            crate::issuance::retry::persist(&slot, previous, state)
         })
         .await
         .map_err(|_| crate::issuance::worker(entry_data_dir(&self.generation), &self.generation))?

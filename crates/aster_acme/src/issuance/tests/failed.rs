@@ -1,5 +1,6 @@
 //! Terminal evidence drives failed cleanup; resume exclusion alone is insufficient.
 use crate::issuance::*;
+use crate::renewal::admission::RenewalFailure;
 use aster_acme_protocol::order::OrderObject;
 
 fn record() -> IssueRecord {
@@ -9,18 +10,34 @@ fn record() -> IssueRecord {
 #[test]
 fn retry_preserves_precision_ca_deadline_and_uncertainty_at_extremes() {
     let now = time::OffsetDateTime::UNIX_EPOCH + time::Duration::nanoseconds(123_456_789);
-    let mut state =
-        RenewalRetryState::after_failure(None, now, Some(now + time::Duration::hours(1)), None);
+    let failure = RenewalFailure {
+        occurred_at: now,
+        ca_retry_at: None,
+        blocked_reason: None,
+    };
+    let mut state = RenewalRetryState::next(
+        None,
+        RenewalFailure {
+            ca_retry_at: Some(now + time::Duration::hours(1)),
+            ..failure
+        },
+    );
     assert_eq!(state.retry_at, Some(now + time::Duration::minutes(1)));
     for (failures, seconds) in [(2, 600), (3, 6000), (4, 86400), (5, 86400)] {
-        state = RenewalRetryState::after_failure(Some(&state), now, None, None);
+        state = RenewalRetryState::next(Some(&state), failure);
         assert_eq!(state.failures, failures);
         assert_eq!(state.retry_at, Some(now + time::Duration::seconds(seconds)));
         assert_eq!(state.ca_retry_at, Some(now + time::Duration::hours(1)));
     }
     state.failures = u32::MAX;
     state.blocked_reason = Some(crate::issuance::BlockedReason::NewOrderOutcomeUnknown);
-    let blocked = RenewalRetryState::after_failure(Some(&state), now, Some(now), None);
+    let blocked = RenewalRetryState::next(
+        Some(&state),
+        RenewalFailure {
+            ca_retry_at: Some(now),
+            ..failure
+        },
+    );
     assert_eq!(blocked.failures, u32::MAX);
     assert_eq!(
         blocked.blocked_reason,
@@ -28,7 +45,13 @@ fn retry_preserves_precision_ca_deadline_and_uncertainty_at_extremes() {
     );
     assert!(blocked.retry_at.is_none());
     let max = time::PrimitiveDateTime::MAX.assume_utc();
-    let overflow = RenewalRetryState::after_failure(None, max, None, None);
+    let overflow = RenewalRetryState::next(
+        None,
+        RenewalFailure {
+            occurred_at: max,
+            ..failure
+        },
+    );
     assert!(overflow.retry_at.is_none());
     assert_eq!(
         overflow.blocked_reason,
@@ -157,4 +180,62 @@ fn reasons_name_the_evidence_and_only_proof_allows_deletion() {
         };
         check(&saved, Some(reason), deletable);
     }
+}
+
+#[test]
+fn every_predecessor_barrier_is_sticky_across_counted_renewal_failures() {
+    use BlockedReason::{NewOrderLocationMissing, NewOrderOutcomeUnknown, RetryDeadlineOverflow};
+    use std::fmt::Write as _;
+    let reasons = [
+        None,
+        Some(NewOrderLocationMissing),
+        Some(NewOrderOutcomeUnknown),
+        Some(RetryDeadlineOverflow),
+    ];
+    let now = time::OffsetDateTime::UNIX_EPOCH;
+    let later = now + time::Duration::hours(1);
+    let mut table =
+        String::from("| Previous | Failure barrier | Persisted barrier |\n|---|---|---|\n");
+    for old in std::iter::once(None).chain(reasons.map(|blocked_reason| {
+        Some(RenewalRetryState {
+            failures: 1,
+            retry_at: blocked_reason.is_none().then_some(now),
+            ca_retry_at: Some(later),
+            blocked_reason,
+        })
+    })) {
+        for reason in reasons {
+            let event = RenewalFailure {
+                occurred_at: now,
+                ca_retry_at: Some(now),
+                blocked_reason: reason,
+            };
+            let after = RenewalRetryState::next(old.as_ref(), event);
+            let expected = match old.as_ref().and_then(|s| s.blocked_reason) {
+                Some(earlier) => Some(earlier),
+                None => reason,
+            };
+            assert_eq!(after.blocked_reason, expected);
+            assert_eq!(after.retry_at.is_some(), expected.is_none());
+            assert_eq!(
+                after.ca_retry_at,
+                Some(if old.is_some() { later } else { now })
+            );
+            let label = old.as_ref().map_or("initial", |s| {
+                s.blocked_reason.map_or("backoff", |r| r.as_str())
+            });
+            writeln!(
+                table,
+                "| `{label}` | `{reason:?}` | `{:?}` |",
+                after.blocked_reason
+            )
+            .unwrap();
+        }
+    }
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/issuance/retry/transitions.md");
+    if std::env::var_os("ASTER_ACME_UPDATE_ISSUANCE_TABLES").is_some() {
+        std::fs::write(&path, &table).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap(), table);
 }

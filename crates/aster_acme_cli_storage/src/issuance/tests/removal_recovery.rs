@@ -497,3 +497,76 @@ async fn all_refuses_empty_and_foreign_markers_and_other_scopes_refuse_all_marke
             .is_file()
     );
 }
+
+#[tokio::test]
+async fn missing_catalog_is_not_authority_to_resume_deletion_of_live_generations() {
+    let f = fixture().await;
+    let target = named(&f, "no-catalog.example", false).await;
+    let slot = f.store.slot(&target.name);
+    fs::remove_file(slot.join("cert.toml")).unwrap();
+    let prepared = f
+        .store
+        .prepare_removal(&target.name, RemovalScope::All)
+        .await;
+    assert!(
+        matches!(
+            prepared,
+            Err(IssueError::Store(CertStoreError::Missing {
+                file: StoreFile::Configuration,
+                ..
+            }))
+        ),
+        "missing catalog is not an all marker"
+    );
+    assert!(
+        slot.join(target.generation_name())
+            .join("private-key.pk8")
+            .is_file()
+    );
+    assert!(!slot.join(".removing").exists());
+}
+
+#[tokio::test]
+async fn resumed_removal_revalidates_the_marker_and_catalog_before_deleting_material() {
+    for change in ["lost marker", "replaced catalog"] {
+        let f = fixture().await;
+        let target = named(&f, "resuming.example", false).await;
+        let slot = f.store.slot(&target.name);
+        let marker = slot.join(".removing");
+        crate::state_file::atomic_write(&marker, b"all\n").unwrap();
+        let prepared = f
+            .store
+            .prepare_removal(&target.name, RemovalScope::All)
+            .await
+            .unwrap();
+        if change == "lost marker" {
+            fs::remove_file(&marker).unwrap();
+        } else {
+            let config = slot.join("cert.toml");
+            fs::remove_file(&config).unwrap();
+            fs::create_dir(&config).unwrap();
+        }
+        let result = prepared.remove().await;
+        assert!(
+            matches!(
+                result,
+                Err(IssueError::Store(
+                    CertStoreError::Unsafe {
+                        file: StoreFile::Configuration,
+                        ..
+                    } | CertStoreError::Io {
+                        file: StoreFile::Marker,
+                        ..
+                    }
+                ))
+            ),
+            "{change}: {result:?}"
+        );
+        assert!(
+            slot.join(target.generation_name())
+                .join("private-key.pk8")
+                .is_file(),
+            "{change}"
+        );
+    }
+}

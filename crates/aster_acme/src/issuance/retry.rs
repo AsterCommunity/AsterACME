@@ -97,14 +97,10 @@ pub struct RequestFailure {
 impl RequestFailure {
     /// Retain complete HTTP failures only; dropped/malformed responses remain uncertain.
     pub(crate) fn from_error(error: &crate::transport::TransportError) -> Option<Self> {
-        use crate::transport::RetryAfter;
         let response = error.response_evidence()?;
-        let retry_at = response.retry_after.and_then(|retry| match retry {
-            RetryAfter::Delay(delay) => time::Duration::try_from(*delay)
-                .ok()
-                .and_then(|delay| time::OffsetDateTime::now_utc().checked_add(delay)),
-            RetryAfter::At(at) => Some(time::OffsetDateTime::from(*at)),
-        });
+        let retry_at = response
+            .retry_after
+            .map(|retry| retry.deadline(time::OffsetDateTime::now_utc()));
         Some(Self {
             status: response.status,
             problem: response.problem.cloned(),
@@ -177,26 +173,25 @@ impl RenewalRetryState {
         )
     }
 
-    /// Advance one failed invocation without erasing earlier CA deadlines or
-    /// uncertainty. All callers persist this while owning the certificate lease.
+    /// The only effect of a counted failure is to persist this replacement on
+    /// the still-selected predecessor. Rejected admissions emit no event.
+    #[doc = include_str!("retry/transitions.md")]
     #[must_use]
-    pub fn after_failure(
+    pub fn next(
         previous: Option<&Self>,
-        now: time::OffsetDateTime,
-        ca_retry_at: Option<time::OffsetDateTime>,
-        blocked_reason: Option<BlockedReason>,
+        failure: crate::renewal::admission::RenewalFailure,
     ) -> Self {
         let base = aster_acme_core::retry::Backoff {
             failures: previous.map_or(0, |state| state.failures),
             retry_at: None,
         };
-        let (failures, retry_at) = match base.after_failure(now) {
+        let (failures, retry_at) = match base.after_failure(failure.occurred_at) {
             Ok(next) => (next.failures, next.retry_at),
             Err(_) => (base.failures.saturating_add(1), None),
         };
         let blocked_reason = previous
             .and_then(|state| state.blocked_reason)
-            .or(blocked_reason)
+            .or(failure.blocked_reason)
             .or_else(|| {
                 retry_at
                     .is_none()
@@ -207,9 +202,7 @@ impl RenewalRetryState {
             retry_at: blocked_reason.is_none().then_some(retry_at).flatten(),
             ca_retry_at: previous
                 .and_then(|state| state.ca_retry_at)
-                .into_iter()
-                .chain(ca_retry_at)
-                .max(),
+                .max(failure.ca_retry_at),
             blocked_reason,
         }
     }

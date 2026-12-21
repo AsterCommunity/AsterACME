@@ -361,3 +361,41 @@ async fn an_unsafe_provider_registry_is_a_storage_failure_that_creates_no_genera
         "the failure must not create a renewal generation"
     );
 }
+
+#[tokio::test]
+async fn expired_finalize_does_not_bypass_the_journaled_ca_deadline_after_restart() {
+    use aster_acme::issuance::{IssueError, PollWaitSource};
+    use aster_acme::renewal::admission::AdmissionError;
+    let f = fixture().await;
+    let selected = completed_generation(&f).await;
+    let session = f.store.renew_now(&selected.name, &f.account).await.unwrap();
+    let mut child = session.generation().await.unwrap().record;
+    child.lifecycle = IssueLifecycle::FinalizeDeferred {
+        order_url: order_url(),
+    };
+    child.order = Some(
+        serde_json::from_value(crate::issuance::tests::order(
+            &f.server,
+            "ready",
+            Some("1970-01-01T00:00:00Z"),
+        ))
+        .unwrap(),
+    );
+    child.poll_wait_source = Some(PollWaitSource::RetryAfter);
+    child.next_poll_at = Some(OffsetDateTime::now_utc() + time::Duration::hours(1));
+    session.save(&child).await.unwrap();
+    drop(session);
+    let result = f.store.renew_now(&selected.name, &f.account).await;
+    assert!(matches!(
+        result,
+        Err(IssueError::RenewalAdmission(AdmissionError::CaBackoff))
+    ));
+    assert_eq!(
+        f.store
+            .query(aster_acme::storage::query::IssueQuery::default())
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+}

@@ -1,5 +1,7 @@
 //! Pure renewal-information scheduling decisions; clocks and I/O remain caller-owned.
 
+pub mod refresh;
+
 /// Whether a caller should perform an ARI query, independently of certificate renewal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenewalAction {

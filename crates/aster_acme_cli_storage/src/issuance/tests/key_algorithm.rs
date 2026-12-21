@@ -527,6 +527,10 @@ async fn ca_rejected_key_change_leaves_automatic_renewal_on_the_saved_algorithm(
     let failure = rejected
         .renewal_failure(time::OffsetDateTime::now_utc())
         .expect("a rejected renewal is classified as a failed attempt");
+    assert_eq!(
+        failure.ca_retry_at, None,
+        "the local 100 ms minimum is not a CA renewal barrier"
+    );
     session.record_renewal_failure(failure).await.unwrap();
     drop(session);
     let config = selection(&slot).unwrap();
@@ -571,8 +575,7 @@ async fn ca_rejected_key_change_leaves_automatic_renewal_on_the_saved_algorithm(
     KeyAlgorithm::EcdsaP256.validate_key(&key).unwrap();
 }
 
-// Move in_use past its renewal time and past both retry deadlines (local
-// backoff and the fixture's Retry-After: 0), as time passing would.
+// Move in_use past its renewal time and local backoff. The zero CA hint is elapsed.
 async fn elapse_backoff_and_make_due(
     fixture: &Fixture,
     current: &aster_acme::issuance::IssueRecord,
@@ -592,7 +595,7 @@ async fn elapse_backoff_and_make_due(
     // A definitive rejection is not an uncertain result.
     assert!(retry.blocked_reason.is_none());
     retry.retry_at = Some(past);
-    retry.ca_retry_at = retry.ca_retry_at.map(|_| past);
+    assert_eq!(retry.ca_retry_at, None);
     in_use.save(&due).await.unwrap();
     drop(in_use);
 }

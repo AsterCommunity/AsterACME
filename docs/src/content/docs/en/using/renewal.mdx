@@ -10,7 +10,7 @@ After issuance completes, AsterACME builds a renewal plan for the current genera
 1. When the CA directory advertises `renewalInfo` and the certificate carries an AKI identifier, AsterACME queries the CA's suggested renewal window and picks `renew_at` **uniformly at random** within it; refreshing within the same window keeps the chosen time
 2. Without ARI support, a local fallback applies: certificates valid for 10+ days renew at 2/3 of their lifetime, shorter ones at 1/2, randomly advanced within the last day before the target
 
-`cert show` and `cert list` derive NEXT RENEWAL from this plan, including its source (ARI / fallback). ARI queries are unsigned GETs; failures keep the previous plan and schedule a re-check in six hours, never touching the issued certificate.
+`cert show` and `cert list` derive NEXT RENEWAL from this plan, including its source (ARI / fallback). ARI queries are unsigned GETs; failures keep the previous plan and schedule a re-check in six hours or later if the CA requests a longer wait (up to one day). A valid `Retry-After` on a server error stops immediate retries.
 
 ## Single renewal
 

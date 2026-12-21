@@ -39,6 +39,8 @@ python3 scripts/check-precheck-features.py
 
 ## S2 签发与账户状态机
 
+`cargo test --locked -p aster_acme_core -p aster_acme -p aster_acme_cli_storage -p aster_acme_dns --lib -- every_refresh_attempt every_predecessor_barrier every_confirmation_consumes every_dispatch_preserves` 覆盖 ARI 45 格、续期退避 20 格、删除确认 24 格、DNS 派发 20 格。先修改独立预期，再加 `ASTER_ACME_UPDATE_ISSUANCE_TABLES=1` 运行同一命令并审查生成表。文件回归见 `issuance/tests/{retry,removal_recovery}.rs`，HTTP 失败重查与取消边界见 `renewal/tests.rs`。
+
 `cargo test --locked -p aster_acme_core --lib every_` 对照独立迁移矩阵及文档。确认改动后，用 `ASTER_ACME_UPDATE_ISSUANCE_TABLES=1` 重跑更新签发、挑战确认和发布表。`cargo test --locked -p aster_acme_cli_storage alpha4` 检查旧文件的状态、谓词对照与首次保存升级；`cargo test --locked -p aster_acme_cli certificate_reports_match_saved_bytes` 核对完整报告。
 
 `cargo test --locked -p aster_acme_core -p aster_acme -p aster_acme_cli_storage -p aster_acme_cli account` 覆盖账户转换、身份比对、CLI 投影和本地文件。`every_state_event_pair_has_an_exact_result` 逐格比较状态、效果和具体拒绝，再核对[转换表](../crates/aster_acme_core/src/account/transitions.md)。修改规则时先更新独立预期，再用 `ASTER_ACME_UPDATE_ACCOUNT_TABLE=1 cargo test --locked -p aster_acme_core every_state_event_pair_has_an_exact_result` 重新生成并审查差异。`account/tests/alpha4` 中的七份字面量由更换宏之前的 v1 写入器生成；`alpha4_rows_are_read_only_until_save_then_round_trip_in_v2` 检查离线读取不回写、首次保存升级、精确 URL 和再次打开。`python3 scripts/test-account-terminal.py` 单独验证真实终端的同意流程。
