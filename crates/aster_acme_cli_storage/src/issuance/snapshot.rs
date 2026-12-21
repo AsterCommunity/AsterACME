@@ -286,7 +286,12 @@ pub(super) fn committed(
     config: &CertificateConfig,
     mut record: IssueRecord,
 ) -> Result<Generation, IssueError> {
-    if matches!(record.lifecycle, IssueLifecycle::Promoting { .. }) {
+    // A catalog-selected download without promotion evidence is corrupt, not
+    // a usable in-use generation. Verify before projecting the catalog commit.
+    if matches!(
+        record.lifecycle,
+        IssueLifecycle::Downloading { .. } | IssueLifecycle::Promoting { .. }
+    ) {
         promotion::verify_committed_download(
             config,
             &slot.join(record.generation_name()),

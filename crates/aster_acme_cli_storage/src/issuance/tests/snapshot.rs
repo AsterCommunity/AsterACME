@@ -378,3 +378,58 @@ async fn due_reports_an_inconsistent_view_like_admission() {
     );
     assert_eq!(due_error.to_string(), preview_error.to_string());
 }
+
+#[tokio::test]
+async fn a_selected_download_without_promotion_evidence_is_not_a_committed_snapshot() {
+    let fixture = fixture().await;
+    let mut record = completed_generation(&fixture).await;
+    let path = fixture
+        .store
+        .slot(&record.name)
+        .join(record.generation_name())
+        .join("operation.toml");
+    record.lifecycle = IssueLifecycle::Downloading {
+        order_url: order_url(),
+    };
+    for version in [1, 2] {
+        for missing in ["selected_chain", "renewal"] {
+            let mut incomplete = record.clone();
+            if missing == "renewal" {
+                incomplete.renewal = None;
+            } else {
+                incomplete.selected_chain = None;
+            }
+            write_journal(&path, &incomplete).unwrap();
+            if version == 1 {
+                let mut legacy: toml::Table =
+                    std::fs::read_to_string(&path).unwrap().parse().unwrap();
+                legacy.insert("version".into(), 1.into());
+                let operation = legacy["operation"].as_table_mut().unwrap();
+                let lifecycle = operation.remove("lifecycle").unwrap();
+                operation.insert("phase".into(), "downloading".into());
+                operation.insert("order_url".into(), lifecycle["order_url"].clone());
+                operation.insert("new_order_intent_saved".into(), true.into());
+                operation.insert("finalize_submitted".into(), "submitted".into());
+                atomic_write(&path, toml::to_string(&legacy).unwrap().as_bytes()).unwrap();
+            }
+            assert!(matches!(
+                read_journal(&path).unwrap().lifecycle,
+                IssueLifecycle::Downloading { .. }
+            ));
+            let before = std::fs::read(&path).unwrap();
+            let result = fixture.store.renewal_snapshot(&record.name).await;
+            assert!(
+                matches!(
+                    result,
+                    Err(IssueError::Store(CertStoreError::Corrupt {
+                        file: StoreFile::Journal,
+                        detail: "in_use names a generation outside publication",
+                        ..
+                    }))
+                ),
+                "selected v{version} download missing {missing}: {result:?}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+}
