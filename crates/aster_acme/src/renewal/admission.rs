@@ -21,13 +21,13 @@ pub struct RenewalFailure {
 }
 
 impl IssueRecord {
-    // A query delay and a request failure may both carry CA evidence. A local
-    // poll interval is never a barrier to creating another generation.
+    // A refusal speaks for the request itself. A CA poll hint is fallback
+    // evidence only; a local poll interval never blocks a new generation.
     fn ca_deadline(&self) -> Option<OffsetDateTime> {
         self.lifecycle
             .failure()
             .and_then(|failure| failure.retry_at)
-            .max(
+            .or(
                 self.next_poll_at
                     .filter(|_| self.poll_wait_source == Some(PollWaitSource::RetryAfter)),
             )

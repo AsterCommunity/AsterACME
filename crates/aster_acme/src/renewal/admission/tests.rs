@@ -284,7 +284,7 @@ fn failed_foreground_renewal_evidence_is_classified_by_the_library() {
     saved.poll_wait_source = Some(crate::issuance::PollWaitSource::RetryAfter);
     assert_eq!(
         saved.renewal_failure(now).unwrap().ca_retry_at,
-        saved.next_poll_at
+        Some(now + Duration::hours(2))
     );
     saved.lifecycle = crate::issuance::IssueLifecycle::Planned;
     let failure = saved.renewal_failure(now).unwrap();
