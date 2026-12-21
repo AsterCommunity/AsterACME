@@ -68,7 +68,7 @@ impl<'a> RefreshCycle<'a> {
         execution: &ExecutionContext,
     ) -> Result<RefreshResult, IssueError> {
         execution.check().map_err(IssueError::from)?;
-        let generation = session.generation().await?;
+        let mut generation = session.generation().await?;
         if !refresh_due(&generation, OffsetDateTime::now_utc()) {
             return Ok(RefreshResult {
                 status: RefreshStatus::Skipped,
@@ -98,7 +98,7 @@ impl<'a> RefreshCycle<'a> {
                     };
                     execute(
                         session,
-                        generation,
+                        &mut generation.record,
                         execution,
                         None,
                         Event::DiscoveryFailed(hint),
@@ -120,7 +120,7 @@ impl<'a> RefreshCycle<'a> {
 pub(crate) async fn refresh_discovered(
     client: &AcmeClient,
     session: &dyn ObservationSession,
-    generation: Generation,
+    mut generation: Generation,
     execution: &ExecutionContext,
 ) -> Result<RefreshResult, IssueError> {
     if generation.record.directory != *client.directory_url() {
@@ -135,7 +135,15 @@ pub(crate) async fn refresh_discovered(
         });
     }
     let Some(endpoint) = client.directory().renewal_info.as_ref() else {
-        return execute(session, generation, execution, None, Event::Unavailable).await;
+        let status = execute(
+            session,
+            &mut generation.record,
+            execution,
+            None,
+            Event::Unavailable,
+        )
+        .await?;
+        return Ok(RefreshResult { status, generation });
     };
     execution.check().map_err(IssueError::from)?;
     let id = generation
@@ -147,25 +155,25 @@ pub(crate) async fn refresh_discovered(
             "missing ARI certificate identifier",
         ))?;
     let url = information_url(endpoint, id).map_err(TransportError::from)?;
-    execute(
+    let status = execute(
         session,
-        generation,
+        &mut generation.record,
         execution,
         Some((client, &url)),
         Event::Begin,
     )
-    .await
+    .await?;
+    Ok(RefreshResult { status, generation })
 }
 
 async fn execute(
     session: &dyn ObservationSession,
-    mut generation: Generation,
+    record: &mut crate::issuance::IssueRecord,
     execution: &ExecutionContext,
     query: Option<(&AcmeClient, &aster_acme_protocol::url::AcmeUrl)>,
     mut event: Event<RenewalPlan>,
-) -> Result<RefreshResult, IssueError> {
+) -> Result<RefreshStatus, IssueError> {
     let mut state = State::Due;
-    let record = &mut generation.record;
     let status = loop {
         let (advanced, effect) =
             next(state, event).map_err(|_| IssueError::InvalidInput("invalid ARI transition"))?;
@@ -232,7 +240,7 @@ async fn execute(
             .ok_or(IssueError::InvalidInput("missing renewal plan"))?;
         event = observe(plan, result, OffsetDateTime::now_utc());
     };
-    Ok(RefreshResult { status, generation })
+    Ok(status)
 }
 
 fn observe(

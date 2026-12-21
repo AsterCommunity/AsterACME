@@ -1,4 +1,4 @@
-//! Compare-and-update renewal failure checkpoints for errors before a generation opens.
+//! Write renewal failure checkpoints only after the lease owner verifies the predecessor.
 use crate::issuance::data_dir;
 use crate::issuance::snapshot::RenewalSnapshot;
 use crate::issuance::{CliIssueStore, IssueError, IssueRecord, write_journal};
@@ -46,15 +46,25 @@ impl CliIssueStore {
             else {
                 return Ok(None);
             };
-            let mut record = current.record.clone();
-            record.renewal_retry = Some(state.clone());
-            write_journal(
-                &slot.join(record.generation_name()).join("operation.toml"),
-                &record,
-            )?;
-            Ok(Some(state))
+            persist(&slot, current.record.clone(), state).map(Some)
         })
         .await
         .map_err(|_| crate::issuance::worker(data_dir(&task_slot), &task_slot))?
     }
+}
+
+// Both failure paths replace the checkpoint in the same journal, never in the child.
+pub(super) fn persist(
+    slot: &std::path::Path,
+    mut predecessor: IssueRecord,
+    state: RenewalRetryState,
+) -> Result<RenewalRetryState, IssueError> {
+    predecessor.renewal_retry = Some(state.clone());
+    write_journal(
+        &slot
+            .join(predecessor.generation_name())
+            .join("operation.toml"),
+        &predecessor,
+    )?;
+    Ok(state)
 }

@@ -392,7 +392,14 @@ fn expired_child_retains_ca_deadline_before_parent_checkpoint() {
     child.lifecycle = IssueLifecycle::FinalizeDeferred {
         order_url: current.lifecycle.order_url().unwrap().clone(),
     };
-    child.order = Some(serde_json::from_value(serde_json::json!({"status":"ready","expires":"1970-01-01T00:00:00Z","identifiers":[{"type":"dns","value":"example.com"}],"authorizations":[],"finalize":"https://ca.example/finalize"})).unwrap());
+    child.order = Some(
+        serde_json::from_value(serde_json::json!({
+            "status":"ready", "expires":"1970-01-01T00:00:00Z",
+            "identifiers":[{"type":"dns","value":"example.com"}],
+            "authorizations":[], "finalize":"https://ca.example/finalize"
+        }))
+        .unwrap(),
+    );
     child.poll_wait_source = Some(PollWaitSource::RetryAfter);
     child.next_poll_at = Some(deadline);
     for timing in [Now, Scheduled] {
@@ -421,6 +428,18 @@ fn expired_child_retains_ca_deadline_before_parent_checkpoint() {
             Admitted::Start
         );
     }
+    let mut active = child.clone();
+    active.order.as_mut().unwrap().expires = Some(deadline + Duration::days(1));
+    assert_eq!(
+        request(&current, std::slice::from_ref(&active), Now, None, now).unwrap(),
+        Admitted::Resume(active.operation_id.clone())
+    );
+    assert_eq!(
+        checkpoint(&current, &[active], Now, None, now)
+            .unwrap()
+            .ca_retry_at,
+        Some(deadline)
+    );
     child.poll_wait_source = Some(PollWaitSource::LocalInterval);
     assert_eq!(
         request(&current, &[child], Now, None, now).unwrap(),

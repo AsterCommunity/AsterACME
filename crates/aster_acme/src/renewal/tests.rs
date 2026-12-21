@@ -189,6 +189,21 @@ fn windows_sample_in_range_keep_identical_selection_and_reject_invalid_intervals
 
 #[test]
 fn retry_after_delta_date_and_extremes_are_clamped() {
+    let max = time::PrimitiveDateTime::MAX.assume_utc();
+    assert_eq!(
+        next_check(
+            &RetryAfter::Delay(Duration::MAX),
+            max - time::Duration::seconds(1)
+        ),
+        max
+    );
+    assert_eq!(
+        next_check(
+            &RetryAfter::At(at(3700).into()),
+            at(100) + time::Duration::milliseconds(900)
+        ),
+        at(3700)
+    );
     for (seconds, expected) in [
         (0, 60),
         (1, 60),
