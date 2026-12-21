@@ -19,12 +19,14 @@ cert list 默认每份托管证书一行，优先当前版本；没有 in_use �
 3. RFC 9773 §4.1 的证书标识为 `base64url(AKI keyIdentifier).base64url(raw DER serial)`；保留正整数序列号的前导零、不带 padding。请求是无签名 GET，不需要账户身份、nonce 或 JWS。
 4. 有效窗口内均匀随机选时并保存；相同窗口刷新时保留已选时间。时间已到表示需要立即续期，不把它挪到未来。RFC 将零长或倒置窗口视为无效；本地还拒绝越过证书到期时间的窗口，保留原计划作为到期保护。
 5. `Retry-After` 支持秒数和 HTTP-date，查询间隔限制为一分钟至一天。缺失或非法时采用六小时重查；有效窗口本身仍可使用。
-6. 超时、5xx 最多尝试三次，间隔 1、2 秒指数退避，受取消和整体 deadline 限制。其他错误不在同次调用重试；耗尽后六小时重查。刷新失败保留上一次有效 ARI 选时，首次失败使用原回退计划，不永久关闭 ARI。
+6. 超时、没有有效 `Retry-After` 的 5xx 最多尝试三次，间隔 1、2 秒，受取消和整体 deadline 限制。错误响应有有效等待提示时停止本轮重试；发现失败、查询失败或建议窗口不可用时，取六小时保守计划和限幅后的 CA 期限中较晚者。刷新失败保留上一次有效 ARI 选时，首次失败使用原回退计划，不永久关闭 ARI。
 7. GET 前保存重查期限，避免取消、进程重启或连续调用造成请求风暴。初次查询失败不撤销已完成签发或切换回旧证书。
 
 `RenewalPlan` 保存在每个版本的 `operation.toml` 内，包含证书标识、notBefore/notAfter、renew_at、来源 ari/fallback、建议窗口、说明 URL、最近查询及下次查询时间、失败标记。它不包含私钥。`cert issue` 完成后在产物路径下显示 Next renewal 和来源；`cert list` 的 NEXT RENEWAL 列与 `cert show` 使用相同计划。吊销后显示 disabled，未确认时显示 suspended，不把旧计划当成下一次续期。`cert list/show` 默认离线；`cert show --verify` 成功查询订单后刷新到期的 ARI 观察，未到期不额外查询。
 
 `RefreshCycle::refresh` 接受 `dyn ObservationSession` 和调用方的 `ExecutionContext`，是唯一的 ARI 刷新入口。这提供嵌入式调度入口，不启动全局任务。CLI退出后不会自行唤醒；`maintenance::run_cycle`按持久化`next_check_at`刷新ARI，并统一查询到期续期和已配置部署重试候选。宿主注入续期事务和部署执行器，库控制阶段顺序、候选查询及取消边界；cert renew按发现的renewalInfo支持情况选择是否提交newOrder.replaces。
+
+续期准入同时读取前任和未完成子申请。子申请若已过期，不能仅凭前任尚未写入退避就绕过子申请保存的 CA 期限重新下单。可恢复的子申请在自己的轮询循环中等待；本地轮询间隔不当作 CA 限制。请求拒绝自带的 CA 期限优先；没有该期限时才使用 CA 轮询提示。等于期限即可继续。详见[续期退避表](../crates/aster_acme/src/issuance/retry/transitions.md)。
 
 ## 单次维护周期
 
@@ -38,7 +40,7 @@ ARI刷新只扫描当前 in_use、已完成、未吊销、未过期且有ARI标�
 
 每个阶段按证书名逐个读取库存：某份证书的 `cert.toml` 或 `in_use` journal 读不出时，只把该证书作为独立结果报错（保留名称、类型化存储错误和阶段），其余证书仍完成该阶段；只有证书目录本身无法枚举才整体失败。ARI 报告把该证书列为 `unreadable` 且不写 `operation_id`，续期与部署报告把它显示为失败并带诊断与提示；需要该证书租约的命令仍报自身错误。可嵌入入口`aster_acme::maintenance::run_cycle`协调ARI、续期与部署重试阶段；ARI资格判断、目录缓存与发现、延期重查和更新归`renewal::refresh::RefreshCycle`，实际GET及持久化由同一个`RefreshCycle`实现，签发完成时的续期计划也走这条路径。续期退避与部署重试准入属于库策略；租约及持锁快照重验由`IssueStore`实现，文件适配器用跨进程锁执行。ARI使用类型化`IssueQuery::ari_due_at`筛选，每项调用`IssueStore::observe`获取与前台执行共用的证书锁，锁内重验选用世代、到期与吊销状态。正常元数据会话不加载固定key/CSR，执行会话`open`仍做原有材料验证；Windows视图恢复仍遵循存储契约。查询快照过期则跳过，重叠进程不会基于旧快照重复更新。锁失败记录为该项失败，不跳过为成功。单证书 refresh 或本地 record 读取失败记录该项 Failed 并继续后续证书；refresh 失败后持锁读回也失败时保留两个错误，并把最新续期/查询时间标为未知，不用库存旧快照冒充最新状态。
 
-同一轮共用HTTP池，每个CA成功发现的directory复用一次。发现失败或无 `renewalInfo` 时保留原续期计划，将下一次发现延后六小时，避免频繁cron请求；这不冒充一次成功ARI GET，`last_checked_at`保持不变。实际ARI查询复用 `RefreshCycle` 的持久化意图、窗口、Retry-After和重试策略。缺少/非法Retry-After仍可应用有效窗口，结果为 `retry scheduled`。全部时间写回对应版本的现有计划，不增加独立任务状态文件。查询前保存一次重试意图；失败或响应没有新信息时不重复写journal，只有计划变化才保存响应结果。成功路径直接返回已保存记录，失败路径仍在锁内重读以报告真实持久化状态。
+同一轮共用HTTP池，每个CA成功发现的directory复用一次。发现失败或无 `renewalInfo` 时保留原续期计划，将下一次发现至少延后六小时，避免频繁cron请求；这不冒充一次成功ARI GET，`last_checked_at`保持不变。实际ARI查询复用 `RefreshCycle` 的持久化意图、窗口、Retry-After和重试策略。缺少/非法Retry-After仍可应用有效窗口，结果为 `retry scheduled`。全部时间写回对应版本的现有计划，不增加独立任务状态文件。查询前保存一次重试意图；失败或响应没有新信息时不重复写journal，只有计划变化才保存响应结果。成功路径直接返回已保存记录，失败路径仍在锁内重读以报告真实持久化状态。
 
 参数覆盖config.toml的`[config].request_timeout`（单请求，默认30秒）、`operation_timeout`（每张证书每个ARI/续期阶段，默认600秒）、`poll_interval`（默认5秒）和`max_polls`（默认30轮）；缺省配置回退默认，不设置整批超时。预算包含发现、锁等待和查询，但不强行丢弃已开始的存储IO；存储租约等待自身有界，超时/取消后必须等写入完成才释放租约。单项失败继续其他证书；Ctrl-C停止后续项，保留已完成和本项持久化结果。人类表格或一次JSON报告携带ARI和续期结果。成功/空库存/跳过人工验证退出0，查询失败或续期失败退出1，用户取消退出130。
 
@@ -99,6 +101,8 @@ aster-acme cert revoke --operation <FULL-ID> --yes --json
 确认显示范围、名称、数量、目录，单次删除还显示申请 ID/时间/域名；明确提醒不会吊销 CA 证书、清理 DNS 或撤回已部署副本，且密钥无备份不可恢复。无需账户存在或加载账户密钥，不发网络请求。JSON 包含 scope、operation_ids、in_use_removed 和 ca_request_performed=false，描述本次操作，不推断远端证书状态。
 
 准备与确认期间持有根目录 .locks/certificates/<name>.lock，预检托管文件、目录和 in_use/临时链接的 no-follow、权限、owner 和硬链接边界；不解码私钥。用户额外文件/目录/链接保留原位，外置锁 inode 始终保留。阻塞清理保留租约至结束；先落盘 `.removing` 标记文件并记录范围归属，中断后阻止新建复用残留；成功后移除标记。`--all` 会识别自己留下的 `all` 标记并在重跑同一命令时继续/完成，不依赖 `cert.toml` 已存在或 `in_use` 仍指向现存版本；`cert.toml` 在所有版本目录和托管文件之后最后删除。空目录标记（alpha.4）、其他范围的标记仍被所有命令拒绝，其他命令也拒绝 `--all` 标记。所有删除范围（`--operation`/`--revoked`/`--failed`/`--all` 及 `--history`）都清理原子写入中断留下的 `.<托管文件名>.<22/36 位随机值>.tmp`，保留用户创建的同后缀文件；乱序中断后不会丢失 journal 所在的版本目录。`--history` 例外：它与 daemon 自动清理共用一条路径，不使用 .removing，也不逐文件预检；删除只针对版本目录内的托管文件名，不跟随链接，删不掉的在删除时报告。没有额外内容的版本目录会删除，无额外内容时名称目录也删除；锁载体只留在根目录 .locks。
+
+`--all` 确认后先复核标记。缺少 `cert.toml` 且仍有世代时，只有已有的 `all` 标记允许继续；确认期间丢失或被替换的标记不重建。剩余配置仍须是本证书的可读私有文件。既没有标记也没有配置和世代时，只尝试移除空目录，不清理其他内容。
 
 ### 旧版本清理
 

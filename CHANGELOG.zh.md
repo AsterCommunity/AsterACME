@@ -19,6 +19,8 @@
 
 ### 变更
 
+- **续期重试 API（破坏性变更）** — `RenewalRetryState::after_failure` 改为 `RenewalRetryState::next(previous, RenewalFailure { occurred_at, ca_retry_at, blocked_reason })`，不改变签发日志格式。
+
 - **签发生命周期（破坏性变更，#86）** — 升级前备份数据目录。CLI 可读取 v0.1.0-alpha.4 的 `operation.toml`，读取本身不改写文件。下次保存改写为版本 2，alpha.4 无法打开。不要让新旧版本共用同一目录。
   - Rust 与 `cert show/issue/renew --json`：`IssueRecord.lifecycle` 取代 `phase`、`new_order_intent_saved`、`creation_failure`、`order_url`、`finalize_submitted` 和 `finalize_rejection`。用 `lifecycle.order_url()`、`failure()`、`finalize()` 和 `record.status(now)` 代替 `IssuancePhase` 和分散标志。`AuthorizationRecord.publication` 取代 `publication_id`、`publication_plan`、`publication_receipt`、`cleanup_pending`。清理后保留 ID 与回执，移除路由。`PublicationLifetime` 移至 `aster_acme_core::publication`。
   - `machine::order_action` 改用 `lifecycle.finalize()` 返回的 `issuance::FinalizeState`，不再接受 `workflow::SubmissionState`。匹配 `IssuanceState` 和 `FinalizeOrigin` 时需处理 `FinalizeDeferred`。签发日志和 CLI JSON 使用 `lifecycle.state = "finalize_deferred"`。
@@ -118,11 +120,13 @@
 
 ### 修复
 
+- **CA 重试期限** — ARI 发现失败或建议不可用时，取六小时重查计划与限幅后的 CA 期限中较晚者。服务器错误带有效 `Retry-After` 时不立即重试。续期前任退避写入中断后，新订单仍遵守已过期子申请保存的 CA 期限。
+
 - **延后的证书签发（#121）** — `finalize` 收到 HTTP 408 或 429 后遵守 `Retry-After`，重新查询同一订单，仅在 CA 返回 `ready` 时再次提交原 CSR。仍受总期限与轮询上限约束。延期后不能仅凭本地过期执行 `cert remove --failed` 或清理验证材料。网络超时、响应丢失和 5xx 不授权重放。
 - **替换 nonce 时保留订单拒绝证据（#122）** — CA 以 `badNonce` 拒绝 `newOrder` 且本地未能准备好替换请求时，日志保存原拒绝和等待下限。续期可在退避后重新规划，`cert remove --failed` 可清理失败申请。已保存的未知结果不追溯改判。
 
 - **单张不可读证书不再让整个维护周期失败（#126）** — ARI 刷新、自动续期和部署重试改为逐份读取证书，只跳过保存状态读不出的证书（例如损坏的 `cert.toml` 或 `in_use` journal）。ARI 以 `unreadable` 报告其名称和类型化存储错误（不写 `operation_id`）；续期与部署报告把它显示为带诊断和提示的失败项，其他证书仍完成该阶段。需要该证书租约的命令仍报告自身错误。库 API 破坏性变更：`IssueStore` 新增 `certificate_names`；`maintenance::Entry::operation_id` 改为 `Option<String>`；`maintenance::Outcome` 新增 `Unreadable { stage, error }`；`AutomaticTasks::renew`/`deploy` 接收不可读列表及新的 `maintenance::StageKind`、`maintenance::Unreadable`。
-- **`cert remove --all` 中断后可重跑完成，所有范围清理原子写入临时文件（#129）** — `.removing` 标记改为记录范围的私有文件；未完成的 `--all` 标记可在重跑同一条命令时继续，空目录标记（alpha.4）、其他范围的标记以及其他命令看到 `--all` 标记时仍一律拒绝。`cert.toml` 改到版本文件与目录之后最后删除，续跑不要求 `cert.toml` 存在或 `in_use` 指向现存版本。Operation、Revoked、Failed、All 和 History 也都会清理原子写入中断留下的临时文件（`.<托管文件名>.<22/36 位随机值>.tmp`），并保留名称相似的用户文件。未完成 `--all` 的提示会要求重跑同一命令。库 API 破坏性变更：`CertStoreError::RemovalIncomplete` 新增 `marker: RemovalMarker` 字段。
+- **`cert remove --all` 中断后可重跑完成，所有范围清理原子写入临时文件（#129）** — `.removing` 标记改为记录范围的私有文件；未完成的 `--all` 标记可在重跑同一条命令时继续，空目录标记（alpha.4）、其他范围的标记以及其他命令看到 `--all` 标记时仍一律拒绝。`cert.toml` 改到版本文件与目录之后最后删除，续跑不要求 `cert.toml` 存在或 `in_use` 指向现存版本。仅缺少配置不能授权删除剩余世代，确认期间标记丢失或范围改变时停止恢复。Operation、Revoked、Failed、All 和 History 也都会清理原子写入中断留下的临时文件（`.<托管文件名>.<22/36 位随机值>.tmp`），并保留名称相似的用户文件。未完成 `--all` 的提示会要求重跑同一命令。库 API 破坏性变更：`CertStoreError::RemovalIncomplete` 新增 `marker: RemovalMarker` 字段。
 - **standalone 验证取消测试不再与 50 ms 期限竞态（#127）** — CLI 测试对取消路径使用无期限预算；期限路径只在空闲客户端连接后暂停 Tokio 时钟再推过期限，两条路径都不依赖宿主机调度。
 - **终端里的验证选项冲突报同样的错误（#128）** — 在交互终端运行 `cert issue -c dns_provider` 并带 `--webroot` 时，原来提示 `dns_provider requires its provider profile configuration`，现在与非交互一致，提示 `DNS provider validation does not use --webroot or --listen-address.`，并且在任何提问之前就拒绝；其他方法带 `--provider` 或 `--dns-target` 也是如此。
 - **Provider registry 锁争用不再推进续期退避（#76）** — 另一个进程（例如 `provider add/edit/remove`）在锁超时内一直持有 DNS provider registry 时，`cert renew` 与 daemon 改为报告 `provider registry execution lock is unavailable: lock wait timed out` 并给出锁争用提示，已保存的失败次数和重试时间保持不变，与其他租约争用的既有承诺一致。registry 锁路径不安全时仍是计入退避的存储错误，报告改为 `certificate storage failed: <原因>` 加存储提示，不再与超时合并为 `provider registry is busy or unsafe`（或裸露的 `provider registry is busy`）。所有租约的锁等待消息结尾统一为 `: lock wait timed out`，不再附带内部锁错误文本。库 API 破坏性变更：`IssueError::LeaseUnavailable(&'static str, String)` 改为 `IssueError::LeaseUnavailable(LeaseKind)`，`LeaseKind { Account, Certificate, Daemon, ProviderRegistry }`；`ProviderProfileStore::lease` 返回 `Result<ProviderLease, IssueError>`。

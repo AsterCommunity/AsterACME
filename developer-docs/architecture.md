@@ -45,6 +45,23 @@ CLI 的 `cert::execute` 负责命令分发，`execute/{issuance,transaction,fore
 
 账户换钥的 CA 确认、staged key 校验、Confirmed 恢复和本地 commit 都归 `AccountService`。CLI 负责选择算法、呈现确认并调用服务；Confirmed 恢复无需 CA 在线。
 
+## 状态转换与证据归属
+
+每条流程只持久化自己能证明的事实。恢复时从持久证据重新决策，不把上一次执行的临时许可带入本次执行。
+
+| 流程 | 纯决策与测试入口 | 执行边界 |
+|---|---|---|
+| 账户注册、停用、换钥 | [account](../crates/aster_acme_core/src/account/transitions.md) | `AccountService`；换钥确认只补本地 commit |
+| 签发、挑战通知、发布 | [issuance](../crates/aster_acme_core/src/issuance/transitions.md)、[workflow](../crates/aster_acme_core/src/workflow/transitions.md)、[publication](../crates/aster_acme_core/src/publication/transitions.md) | `IssueService`；延期允许新观察后重试，不证明未签发 |
+| 吊销 | [revocation::next](../crates/aster_acme_core/src/revocation.rs) | `RevocationService`；后一次请求被拒绝不能清除先前 pending |
+| 部署、晋升 | [deployment](../crates/aster_acme/src/deployment/machine.rs)、[promotion](../crates/aster_acme_cli_storage/src/issuance/promotion/machine.rs) | 部署会话持锁提交；晋升预览和执行共用恢复计划 |
+| ARI 查询 | [refresh::next](../crates/aster_acme_core/src/renewal/refresh/transitions.md) | `renewal::refresh`；失败响应也可能提供重查下限 |
+| 续期退避 | [RenewalRetryState::next](../crates/aster_acme/src/issuance/retry/transitions.md) | `renewal::admission` 合并子申请证据；`issuance::retry` 仅在租约内更新前任 |
+| 本地删除确认 | [removal::recovery::next](../crates/aster_acme_cli_storage/src/issuance/removal/recovery/transitions.md) | `CertificateRemoval` 复核标记，`--history` 仍走独立目录改名协议 |
+| DNS 宿主派发 | [operation::dispatch::next](../crates/aster_acme_dns/src/operation/dispatch/transitions.md) | `RegisteredProvider`；厂商的单记录与 RRset [决策](design/dns-backends.md)不决定宿主写许可 |
+
+不要把所有 `match` 都当作缺失的状态机。`IssueRecord::status` 和 `renewal::admission::evaluate` 是对同一时刻快照的分类，不自行写入；`core::machine` 从新观察选择订单、授权与挑战动作。CLI 的常驻清理范围 `CleanupScope::after` 是上轮报告的内存投影，重启即全量扫描；Webroot 的文件归属判断、监听器退避和交互确认属于适配器，不能证明 CA 已处理请求。吊销、部署、晋升和供应商内部决策有独立矩阵测试，未共用签发的 Markdown 表生成器。
+
 ## Challenge边界
 
 `challenge::{dns01,dns_persist,http01,tls_alpn01}`分别拥有响应材料及派生约束，`ChallengeMaterial`只聚合具名类型。方法元数据准入、发布生命周期、账户证明要求和响应身份由`ChallengeKind`集中穷尽分发；纯`issuance::authorization`准备材料与检查点，`IssueService`负责持久化顺序和协议副作用。`create`保持方法无关；存储和CLI续期通过通用`retained_validation`快照携带长期材料，材料所有者判断发布范围，通用层不解析TXT。具体流程见[签发设计](design/issuance.md)。

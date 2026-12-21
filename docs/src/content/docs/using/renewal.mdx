@@ -10,7 +10,7 @@ description: 续期计划、RFC 9773 ARI、单次与批量续期、失败退避�
 1. CA directory 公布 `renewalInfo` 且证书带有 AKI 标识时,向 CA 查询建议的续期窗口,在窗口内**均匀随机**选定 `renew_at` 并保存;同一窗口刷新时保留已选时间
 2. CA 不支持 ARI 时,使用本地回退策略:有效期 ≥10 天取生命周期的 2/3,不足 10 天取 1/2;在目标点前一天内随机提前
 
-`cert show` 与 `cert list` 的 NEXT RENEWAL 都来自这份计划,并标注来源(ARI / fallback)。ARI 查询是无签名 GET,失败只保留原计划并安排六小时后重查,不影响已签发的证书。
+`cert show` 与 `cert list` 的 NEXT RENEWAL 都来自这份计划,并标注来源(ARI / fallback)。ARI 查询是无签名 GET,失败时保留原计划，六小时后重查；CA 要求等待更久时按其期限重查（上限一天）。服务器错误带有效 `Retry-After` 时不在本轮立即重试。
 
 ## 单次续期
 
