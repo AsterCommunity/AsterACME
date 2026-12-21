@@ -10,12 +10,12 @@ These are **AsterACME's own cross-crate decisions**. This repository owns its nu
 | Number | Decision | Status | Tracking issue |
 | --- | --- | --- | --- |
 | [0001](/en/rfcs/0001-dns-provider-protocol/) | DNS Provider Protocol (ADPP) | Accepted | — |
-| [0002](/en/rfcs/0002-crate-boundaries/) | Crate boundaries and public contracts | Proposed | [#143](https://github.com/AsterCommunity/AsterACME/issues/143) |
-| [0003](/en/rfcs/0003-workflow-evidence/) | State machines and evidence for side effects | Proposed | [#144](https://github.com/AsterCommunity/AsterACME/issues/144) |
-| [0004](/en/rfcs/0004-durable-recovery/) | Journals, promotion and removal | Proposed | [#145](https://github.com/AsterCommunity/AsterACME/issues/145) |
-| [0005](/en/rfcs/0005-renewal-scheduling/) | Renewal admission and retry deadlines | Proposed | [#146](https://github.com/AsterCommunity/AsterACME/issues/146) |
+| [0002](/en/rfcs/0002-crate-boundaries/) | Crate boundaries and public contracts | Accepted | [#143](https://github.com/AsterCommunity/AsterACME/issues/143) |
+| [0003](/en/rfcs/0003-workflow-evidence/) | State machines and evidence for side effects | Accepted | [#144](https://github.com/AsterCommunity/AsterACME/issues/144) |
+| [0004](/en/rfcs/0004-durable-recovery/) | Journals, promotion and removal | Accepted | [#145](https://github.com/AsterCommunity/AsterACME/issues/145) |
+| [0005](/en/rfcs/0005-renewal-scheduling/) | Renewal admission and retry deadlines | Accepted | [#146](https://github.com/AsterCommunity/AsterACME/issues/146) |
 
-0001 was accepted before the tracking-issue process. Its original number and text stand. 0002–0005 propose lasting rules drawn from existing implementations. **Merging code does not approve a design contract.** See the tracking issues for decisions.
+0001 was accepted before the tracking-issue process. Its original number and text stand. The maintainer [accepted RFCs 0002–0005 on 2026-12-21](https://github.com/AsterCommunity/AsterACME/pull/147#issuecomment-7914685836). Acceptance establishes the design contract. The tracking issues record implementation and verification separately.
 
 ## When to write an RFC
 

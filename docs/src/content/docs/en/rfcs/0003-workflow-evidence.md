@@ -5,9 +5,10 @@ title: "RFC 0003: State machines and evidence for side effects"
 | Field | Value |
 | --- | --- |
 | Number | RFC 0003 |
-| Status | Proposed |
+| Status | Accepted |
 | Date | 2026-12-21 |
 | Tracking issue | [#144](https://github.com/AsterCommunity/AsterACME/issues/144) |
+| Decision | [2026-12-21](https://github.com/AsterCommunity/AsterACME/pull/147#issuecomment-7914685836) |
 
 ## Decision: answer retry and cleanup separately
 

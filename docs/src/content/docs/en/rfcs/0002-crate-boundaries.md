@@ -5,13 +5,14 @@ title: "RFC 0002: Crate boundaries and public contracts"
 | Field | Value |
 | --- | --- |
 | Number | RFC 0002 |
-| Status | Proposed |
+| Status | Accepted |
 | Date | 2026-12-21 |
 | Tracking issue | [#143](https://github.com/AsterCommunity/AsterACME/issues/143) |
+| Decision | [2026-12-21](https://github.com/AsterCommunity/AsterACME/pull/147#issuecomment-7914685836) |
 
 ## Problem
 
-If the CLI decides which renewals are due and the store independently chooses a generation after locking, the plan an operator sees can disagree with execution. Putting the entire flow in the CLI would force embedders to repeat the decisions. This proposal assigns **one owner to each policy. Repeat observations, not rules.**
+If the CLI decides which renewals are due and the store independently chooses a generation after locking, the plan an operator sees can disagree with execution. Putting the entire flow in the CLI would force embedders to repeat the decisions. This RFC assigns **one owner to each policy. Repeat observations, not rules.**
 
 ## Dependency direction
 
@@ -52,6 +53,6 @@ Production code uses no `unsafe` and does not handle recoverable errors with pan
 
 ## Compatibility and acceptance
 
-This proposal introduces no API or disk format. Exercise the [embedded issuance example](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme/examples/embedded_issuance.rs), library builds without the CLI, optional prechecks off by default, individual vendors and the CLI combinations. Preview and locked execution must agree on an identical snapshot and refuse stale input. Dependency checks alone cannot establish policy ownership.
+This RFC introduces no API or disk format. Exercise the [embedded issuance example](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme/examples/embedded_issuance.rs), library builds without the CLI, optional prechecks off by default, individual vendors and the CLI combinations. Preview and locked execution must agree on an identical snapshot and refuse stale input. Dependency checks alone cannot establish policy ownership.
 
 Evidence: [storage ownership #6](https://github.com/AsterCommunity/AsterACME/issues/6), [shared solver identities #141](https://github.com/AsterCommunity/AsterACME/pull/141). Next: [state machines and side effects](/en/rfcs/0003-workflow-evidence/).

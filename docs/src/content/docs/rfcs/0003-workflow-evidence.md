@@ -5,9 +5,10 @@ title: "RFC 0003: 状态机与副作用证据"
 | 字段 | 值 |
 | --- | --- |
 | 编号 | RFC 0003 |
-| 状态 | Proposed |
+| 状态 | Accepted |
 | 日期 | 2026-12-21 |
 | 跟踪 issue | [#144](https://github.com/AsterCommunity/AsterACME/issues/144) |
+| 批准记录 | [2026-12-21](https://github.com/AsterCommunity/AsterACME/pull/147#issuecomment-7914685836) |
 
 ## 决策：分别回答重试与清理
 

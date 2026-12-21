@@ -5,9 +5,10 @@ title: "RFC 0004: 日志、世代晋升与删除"
 | 字段 | 值 |
 | --- | --- |
 | 编号 | RFC 0004 |
-| 状态 | Proposed |
+| 状态 | Accepted |
 | 日期 | 2026-12-21 |
 | 跟踪 issue | [#145](https://github.com/AsterCommunity/AsterACME/issues/145) |
+| 批准记录 | [2026-12-21](https://github.com/AsterCommunity/AsterACME/pull/147#issuecomment-7914685836) |
 
 ## 决策：谁有权选择当前证书？
 

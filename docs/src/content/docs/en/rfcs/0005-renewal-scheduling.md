@@ -5,9 +5,10 @@ title: "RFC 0005: Renewal admission and retry deadlines"
 | Field | Value |
 | --- | --- |
 | Number | RFC 0005 |
-| Status | Proposed |
+| Status | Accepted |
 | Date | 2026-12-21 |
 | Tracking issue | [#146](https://github.com/AsterCommunity/AsterACME/issues/146) |
+| Decision | [2026-12-21](https://github.com/AsterCommunity/AsterACME/pull/147#issuecomment-7914685836) |
 
 ## Three clocks, three questions
 

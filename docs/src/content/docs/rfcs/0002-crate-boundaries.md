@@ -5,13 +5,14 @@ title: "RFC 0002: Crate 边界与公共契约"
 | 字段 | 值 |
 | --- | --- |
 | 编号 | RFC 0002 |
-| 状态 | Proposed |
+| 状态 | Accepted |
 | 日期 | 2026-12-21 |
 | 跟踪 issue | [#143](https://github.com/AsterCommunity/AsterACME/issues/143) |
+| 批准记录 | [2026-12-21](https://github.com/AsterCommunity/AsterACME/pull/147#issuecomment-7914685836) |
 
 ## 要解决的问题
 
-如果 CLI 用一套条件决定自动续期，存储在加锁后再用另一套条件选世代，用户看到的计划就可能与实际操作不同。把整个流程塞进 CLI 又会迫使嵌入者复制这些决策。本提案要求**同一条业务规则只有一个所有者；观察可以重复，规则不能复制**。
+如果 CLI 用一套条件决定自动续期，存储在加锁后再用另一套条件选世代，用户看到的计划就可能与实际操作不同。把整个流程塞进 CLI 又会迫使嵌入者复制这些决策。本 RFC 要求**同一条业务规则只有一个所有者；观察可以重复，规则不能复制**。
 
 ## 依赖方向
 
@@ -52,6 +53,6 @@ aster_acme ──────→ aster_acme_protocol ─────→ aster_ac
 
 ## 兼容与验收
 
-本提案不新增 API 或存储格式。以 [嵌入式签发示例](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme/examples/embedded_issuance.rs) 为用例，检查不依赖 CLI 的库构建、默认关闭的可选预检、单厂商构建和 CLI 组合。预览与持锁执行对同一快照必须一致，过时快照必须被拒绝。依赖检查不替代业务归属审查。
+本 RFC 不新增 API 或存储格式。以 [嵌入式签发示例](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme/examples/embedded_issuance.rs) 为用例，检查不依赖 CLI 的库构建、默认关闭的可选预检、单厂商构建和 CLI 组合。预览与持锁执行对同一快照必须一致，过时快照必须被拒绝。依赖检查不替代业务归属审查。
 
 依据：[存储职责 #6](https://github.com/AsterCommunity/AsterACME/issues/6)、[统一 solver 身份 #141](https://github.com/AsterCommunity/AsterACME/pull/141)。下一步：[状态机与副作用证据](/rfcs/0003-workflow-evidence/)。
