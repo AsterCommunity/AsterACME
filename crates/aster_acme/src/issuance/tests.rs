@@ -127,9 +127,29 @@ fn dns_methods_reject_ip_identifiers_and_http_methods_accept_mixed_sans_before_a
 }
 #[test]
 fn only_complete_error_responses_become_durable_failure_evidence() {
-    assert!(RequestFailure::from_error(&IssueError::Cancelled).is_none());
-    assert!(RequestFailure::from_error(&IssueError::CreationUncertain).is_none());
-    assert!(RequestFailure::from_error(&IssueError::InvalidInput("malformed response")).is_none());
+    use crate::transport::{RetryAfter, TransportError};
+    assert!(RequestFailure::from_error(&TransportError::MissingNonce).is_none());
+    assert!(RequestFailure::from_error(&TransportError::BodyTooLarge).is_none());
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(42);
+    let error = TransportError::RetryPreparation {
+        rejection: Box::new(TransportError::Problem {
+            status: 400,
+            problem: Box::new(
+                serde_json::from_value(
+                    serde_json::json!({"type":"urn:ietf:params:acme:error:badNonce"}),
+                )
+                .unwrap(),
+            ),
+            retry_after: Some(RetryAfter::At(at)),
+        }),
+        source: Box::new(TransportError::Crypto(crate::crypto::CryptoError::Signing)),
+    };
+    assert!(error.is_problem(&aster_acme_protocol::problem::ProblemKind::BadNonce));
+    assert_eq!(error.retry_after(), Some(&RetryAfter::At(at)));
+    let saved = RequestFailure::from_error(&error).unwrap();
+    assert_eq!(saved.status, 400);
+    assert_eq!(saved.retry_at, Some(at.into()));
+    assert_eq!(saved.outcome(), crate::transport::ResponseClass::Rejected);
 }
 
 #[cfg(test)]

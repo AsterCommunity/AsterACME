@@ -2,13 +2,13 @@
 use crate::commands::cert::renewal::tests::LocalFixture;
 use crate::commands::cert::report::{CertificateReport, RenewalBatch, RenewalEntry, RenewalResult};
 use crate::commands::cert::test_support::RenewNow as _;
-use crate::commands::cert::validation::ValidationMethod;
 use crate::commands::daemon::cleanup::{CleanupEntry, CleanupOutcome};
 use crate::common::error::CliResult;
 use crate::common::session::{ExitStatus, Format};
 use aster_acme::issuance::{IssueRecord, RequestFailure};
 use aster_acme::storage::issuance::IssueStore as _;
 use aster_acme::storage::query::IssueQuery;
+use aster_acme_cli_storage::issuance::ValidationMethod;
 
 impl LocalFixture {
     /// Issue `count` more versions of the certificate, oldest first.

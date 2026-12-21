@@ -1,5 +1,6 @@
 //! State machine regression tests.
 
+use crate::issuance::FinalizeState;
 use crate::workflow::SubmissionState;
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -77,7 +78,7 @@ fn order_decisions_use_authoritative_observations() {
         order_action(
             &OrderStatus::Pending,
             Some(&[AuthorizationStatus::Valid, AuthorizationStatus::Pending]),
-            SubmissionState::NotSubmitted
+            FinalizeState::NotSubmitted
         ),
         Ok(OrderAction::ResolveAuthorizations)
     );
@@ -85,7 +86,7 @@ fn order_decisions_use_authoritative_observations() {
         order_action(
             &OrderStatus::Pending,
             Some(&[AuthorizationStatus::Valid]),
-            SubmissionState::NotSubmitted
+            FinalizeState::NotSubmitted
         ),
         Ok(OrderAction::RefreshOrder)
     );
@@ -93,7 +94,7 @@ fn order_decisions_use_authoritative_observations() {
         order_action(
             &OrderStatus::Pending,
             Some(&[]),
-            SubmissionState::NotSubmitted
+            FinalizeState::NotSubmitted
         ),
         Ok(OrderAction::RefreshOrder)
     );
@@ -103,20 +104,19 @@ fn order_decisions_use_authoritative_observations() {
         (OrderStatus::Valid, OrderAction::DownloadCertificate),
     ] {
         // A fresh order observation supersedes stale cached authorization state.
-        assert_eq!(
-            order_action(
-                &state,
-                Some(&[AuthorizationStatus::Pending]),
-                SubmissionState::NotSubmitted
-            ),
-            Ok(action)
-        );
+        for evidence in [FinalizeState::NotSubmitted, FinalizeState::Deferred] {
+            assert_eq!(
+                order_action(&state, Some(&[AuthorizationStatus::Pending]), evidence),
+                Ok(action),
+                "{state:?} after {evidence:?}"
+            );
+        }
     }
     assert_eq!(
         order_action(
             &OrderStatus::Invalid,
             Some(&[]),
-            SubmissionState::NotSubmitted
+            FinalizeState::NotSubmitted
         ),
         Err(StateError::InvalidOrder)
     );
@@ -124,7 +124,7 @@ fn order_decisions_use_authoritative_observations() {
         order_action(
             &OrderStatus::Unknown("future".into()),
             Some(&[]),
-            SubmissionState::NotSubmitted
+            FinalizeState::NotSubmitted
         )
         .is_err()
     );
@@ -144,7 +144,7 @@ fn failed_or_unknown_authorizations_cannot_advance_a_pending_order() {
             order_action(
                 &OrderStatus::Pending,
                 Some(&[AuthorizationStatus::Pending, state]),
-                SubmissionState::NotSubmitted
+                FinalizeState::NotSubmitted
             )
             .is_err()
         );
@@ -182,7 +182,7 @@ fn processing_challenges_are_polled_and_success_requires_authorization_refresh()
 #[test]
 fn submitted_mutations_only_poll_until_authoritative_state_advances() {
     assert_eq!(
-        order_action(&OrderStatus::Ready, Some(&[]), SubmissionState::Submitted),
+        order_action(&OrderStatus::Ready, Some(&[]), FinalizeState::Submitted),
         Ok(OrderAction::PollOrder)
     );
     assert_eq!(
@@ -194,14 +194,14 @@ fn submitted_mutations_only_poll_until_authoritative_state_advances() {
 #[test]
 fn unfetched_authorizations_are_distinct_from_an_explicit_empty_set() {
     assert_eq!(
-        order_action(&OrderStatus::Pending, None, SubmissionState::NotSubmitted),
+        order_action(&OrderStatus::Pending, None, FinalizeState::NotSubmitted),
         Ok(OrderAction::ResolveAuthorizations)
     );
     assert_eq!(
         order_action(
             &OrderStatus::Pending,
             Some(&[]),
-            SubmissionState::NotSubmitted
+            FinalizeState::NotSubmitted
         ),
         Ok(OrderAction::RefreshOrder)
     );

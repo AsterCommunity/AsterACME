@@ -96,29 +96,18 @@ pub struct RequestFailure {
 
 impl RequestFailure {
     /// Retain complete HTTP failures only; dropped/malformed responses remain uncertain.
-    pub(crate) fn from_error(error: &IssueError) -> Option<Self> {
-        use crate::transport::{RetryAfter, TransportError};
-        let (status, problem, retry) = match error {
-            IssueError::Transport(TransportError::Problem {
-                status,
-                problem,
-                retry_after,
-            }) => (*status, Some(*problem.clone()), retry_after),
-            IssueError::Transport(TransportError::HttpStatus {
-                status,
-                retry_after,
-            }) => (*status, None, retry_after),
-            _ => return None,
-        };
-        let retry_at = retry.as_ref().and_then(|retry| match retry {
+    pub(crate) fn from_error(error: &crate::transport::TransportError) -> Option<Self> {
+        use crate::transport::RetryAfter;
+        let response = error.response_evidence()?;
+        let retry_at = response.retry_after.and_then(|retry| match retry {
             RetryAfter::Delay(delay) => time::Duration::try_from(*delay)
                 .ok()
                 .and_then(|delay| time::OffsetDateTime::now_utc().checked_add(delay)),
             RetryAfter::At(at) => Some(time::OffsetDateTime::from(*at)),
         });
         Some(Self {
-            status,
-            problem,
+            status: response.status,
+            problem: response.problem.cloned(),
             retry_at,
         })
     }

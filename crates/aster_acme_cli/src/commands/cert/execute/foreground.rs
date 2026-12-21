@@ -27,8 +27,8 @@ impl Foreground<'_> {
         session: &mut dyn IssueSession,
     ) -> CliResult<IssueOutcome> {
         let saved = session.generation().await?.record;
-        let solver = if crate::commands::cert::validation::ValidationMethod::from_record(&saved)?
-            == crate::commands::cert::validation::ValidationMethod::DnsProvider
+        let solver = if crate::commands::cert::validation::record_method(&saved)?
+            == aster_acme_cli_storage::issuance::ValidationMethod::DnsProvider
         {
             crate::commands::cert::validation::provider::provider_adapter(
                 &saved,

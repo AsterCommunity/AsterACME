@@ -18,11 +18,11 @@ IssueRequest保存域名集合、账户、密钥算法及固定验证实现/配�
 
 [签发迁移](../../crates/aster_acme_core/src/issuance/transitions.md)、[挑战确认](../../crates/aster_acme_core/src/workflow/transitions.md)和[发布检查点](../../crates/aster_acme_core/src/publication/transitions.md)由核心 `next()` 生成。下载后以 `Promoting` 交给 `IssueSession::complete`；存储写入链和恢复检查点，沿用世代晋升状态机，目录提交后才用 `committed()` 补写 `Completed`。`Cleaned` 不再用于发布，保留 ID 与已有回执用于排查，不保留路由。`publication_retry_at` 独立于发布阶段。
 
-1. newOrder前保存创建意图；201响应先保存Location再解析body。无URL且结果不确定时拒绝自动再下单。
+1. newOrder前保存创建意图；201响应先保存Location再解析body。无 URL 且结果不确定时拒绝自动再下单。若 `badNonce` 已明确拒绝请求，且缺少替换 nonce 或重签准备失败，`CreationFailed` 记录原 HTTP 状态、Problem 和等待下限，不记录本地准备错误；调用方仍收到完整 `RetryPreparation`。只有后续续期可按准入规则另开世代，不在原世代重放。
 1. profile（draft-ietf-acme-profiles，https://datatracker.ietf.org/doc/html/draft-ietf-acme-profiles）属于请求定义：newOrder提交单数`profile`字段，按directory广告校验可用性（未广告或metadata缺失即拒绝，CA拒绝原样保留）；显式`--profile`优先于账户默认，已保存证书定义固定原选择，元数据漂移不触发隐式替换，订单回显不同profile按身份不一致拒绝。
 2. 保存全部验证材料后调用ready；返回false产生action_required。人工方式首次脚本执行先展示材料，后续显式确认。
 3. ack在发送前一刻保存Submitted，发送前失败不留下Submitted。明确4xx Problem拒绝时恢复NotSubmitted供下次显式调用重试；超时/传输错误/5xx保留Submitted，不重放。newOrder意图与finalize的Submitted同样只在发送前一刻保存。
-4. finalize提交固定CSR；未知结果只轮询。明确4xx Problem拒绝后保存未提交状态和Retry-After，显式恢复先查订单再按ready推进；orderNotReady在本次有界流程内继续查询；badCSR拒绝保留原HTTP证据，不能靠resume更换CSR。
+4. `finalize` 只提交固定 CSR。HTTP 408/429 优先按延期处理，不按 Problem 名称判断。其余带 Problem 的 4xx 中，`badCSR` 是终态，保存原始 HTTP 证据并拒绝恢复；`orderNotReady` 在本次轮询预算内继续查询，其他明确拒绝需显式恢复。只有重新查询到 `ready` 才能重试。结果未知时只轮询，不重发。
 5. valid后下载并检查PEM、SAN、公钥、有效期及相邻链签名，写完整产物与回退计划，再发布in_use视图、提交catalog，最后Completed。提交失败按实际catalog恢复视图。
 5a. 下载阶段（RFC 8555 §7.4.2）先验证默认链。在需要名称匹配或交互选择时，按 RFC 8288 解析响应 `Link; rel="alternate"`，忽略无效、重复及自引用链接，超过 8 条不同的可用链接则失败。候选须通过既有验证并与默认链共用同一张叶子证书。显式默认、无偏好且无选择器均跳过发现。长期偏好保存链顶名称；仅在名称唯一时跟随，名称缺失或歧义时回退 CA 默认并告警。一次性 `--chain` 未命中或歧义时保持 `Downloading`，可在终端恢复同一订单；长期软偏好不会阻塞续期。`complete` 持久化选定链及世代身份后提升 `in_use`；本次接受默认链不创建或清除定义中的长期软偏好，新定义没有偏好时仍保持未设置。候选 URL 不落盘。
 
@@ -88,4 +88,6 @@ DNS solver的正常取消由拥有子进程的runner处理，服务不从外层�
 
 `issuance::publication::cleanup`可在无ACME客户端/账户密钥时重试已确认终态的清理；逐条保存成功结果，保留失败条目。尚无回执但有保存计划时按原ID对账再清理；未知CA结果禁止调用。它不把本地文件删除当DNS清理。
 
-challenge ack/finalize 的结构化 408/429 保留 Submitted，并保存 Retry-After 作为下一次查询下限；其他明确 4xx 仍按对应端点规则处理。HTTP 拒绝分类共享于 transport，协议特有 Problem 转换仍归各自流程，原文依据见 [RFC 核对](../rfc-reference.md#请求结果和-ttl-原文核对2026-11-18)。
+HTTP 408/429 后，challenge ack 保留 `Submitted`，`finalize` 保存 `FinalizeDeferred`。两者都保存 `Retry-After` 下限。`FinalizeState::Deferred` 允许在等待并重新查询到 `ready` 后重试，但本地过期不足以授权删除申请或清理验证材料。重新进入授权、重试未发送、重试收到 `orderNotReady` 等非终态拒绝，都不抹除此前的延期。只有没有先前延期时，非终态拒绝才进入 `AwaitingOrderReady`。网络超时和 5xx 保留 `FinalizeSubmitted`。
+
+HTTP 拒绝分类共享于 transport，协议特有 Problem 转换仍归各自流程，原文依据见 [RFC 核对](../rfc-reference.md#请求结果和-ttl-原文核对2026-11-18)。

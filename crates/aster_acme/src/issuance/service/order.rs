@@ -110,14 +110,10 @@ impl IssueService {
             SubmissionOutcome::NotSent(NotSent::Intent(error)) => Err((Event::IntentFailed, error)),
             SubmissionOutcome::Rejected(error)
             | SubmissionOutcome::Deferred(error)
-            | SubmissionOutcome::Unknown(error) => {
-                let error = IssueError::Transport(error);
-                Err((
-                    RequestFailure::from_error(&error)
-                        .map_or(Event::Unknown, Event::CreationFailed),
-                    error,
-                ))
-            }
+            | SubmissionOutcome::Unknown(error) => Err((
+                RequestFailure::from_error(&error).map_or(Event::Unknown, Event::CreationFailed),
+                error.into(),
+            )),
         };
         let response = match response {
             Ok(response) => response,
@@ -205,29 +201,23 @@ impl IssueService {
             SubmissionOutcome::Unknown(error) => (Event::Unknown, Err(error.into())),
             SubmissionOutcome::Deferred(error) => {
                 schedule_retry(record, error.retry_after(), execution.poll_interval);
-                (Event::Deferred, Err(error.into()))
+                // The bounded order loop waits, then checks for a fresh ready observation.
+                (Event::Deferred, Ok(()))
             }
-            SubmissionOutcome::Rejected(error) => match error.problem().map(|p| &p.kind) {
-                Some(ProblemKind::BadCsr) => {
-                    let error = IssueError::Transport(error);
-                    (
-                        RequestFailure::from_error(&error)
-                            .map_or(Event::Unknown, Event::CsrRejected),
-                        Err(error),
-                    )
-                }
-                // RFC 8555 §7.4: only orderNotReady continues in the current invocation.
-                Some(kind) => {
-                    schedule_retry(record, error.retry_after(), execution.poll_interval);
-                    let result = if matches!(kind, ProblemKind::OrderNotReady) {
-                        Ok(())
-                    } else {
-                        Err(error.into())
-                    };
-                    (Event::FinalizeRefused, result)
-                }
-                None => (Event::Unknown, Err(error.into())),
-            },
+            SubmissionOutcome::Rejected(error) if error.is_problem(&ProblemKind::BadCsr) => (
+                RequestFailure::from_error(&error).map_or(Event::Unknown, Event::CsrRejected),
+                Err(error.into()),
+            ),
+            SubmissionOutcome::Rejected(error) => {
+                schedule_retry(record, error.retry_after(), execution.poll_interval);
+                // RFC 8555 §7.4: of explicit refusals, only orderNotReady continues here.
+                let result = if error.is_problem(&ProblemKind::OrderNotReady) {
+                    Ok(())
+                } else {
+                    Err(error.into())
+                };
+                (Event::FinalizeRefused, result)
+            }
         };
         advance(session, record, machine, event).await?;
         result

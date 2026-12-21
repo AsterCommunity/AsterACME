@@ -3,6 +3,7 @@ use crate::{
     state_file::{FileError, atomic_write, read_private},
     toml_file::{self, FileLease, LockMode},
 };
+use aster_acme::challenge::ChallengeKind;
 use aster_acme::issuance::LeaseKind;
 use aster_acme::renewal::admission::RenewalRequest;
 use aster_acme::storage::issuance::{CertStoreError, StoreEntry, StoreFile, StoreLimit};
@@ -47,9 +48,44 @@ pub use snapshot::{RenewalPreview, RenewalSnapshot};
 const MAX_JOURNAL: usize = 1024 * 1024;
 const JOURNAL_VERSION: u32 = 2;
 
-/// What storage needs to know about a saved solver: whether it publishes
-/// through a DNS provider profile, and which one. The CLI owns every other
-/// solver ID; unknown or malformed values stay readable as [`SavedSolver::Other`].
+aster_forge_macros::str_enum! {
+    /// Stable user-facing implementation IDs, saved as `cert.toml` `solver_id`;
+    /// protocol method choices remain in ACME. The doc comments are the
+    /// interactive menu's descriptions.
+    #[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
+    #[cfg_attr(feature = "clap", value(rename_all = "snake_case"))]
+    pub enum ValidationMethod {
+        /// Publish DNS-01 records through a configured native or external backend profile.
+        DnsProvider => "dns_provider",
+        /// Publish DNS TXT values yourself.
+        ManualDns => "manual_dns",
+        /// Provision persistent DNS TXT records once, then reuse them for renewals (draft-02).
+        DnsPersist => "dns_persist",
+        /// Publish HTTP challenge files yourself using your existing HTTP server.
+        ManualHttp => "manual_http",
+        /// Write HTTP challenge files below the document root of your existing server.
+        Webroot => "webroot",
+        /// Temporarily serve HTTP-01 challenges without an existing web server.
+        Standalone => "standalone",
+        /// Temporarily serve TLS-ALPN-01 challenge certificates on a TLS listener.
+        TlsAlpn => "tls_alpn",
+    }
+}
+
+impl ValidationMethod {
+    /// The ACME challenge bound to this saved implementation.
+    #[must_use]
+    pub const fn kind(self) -> ChallengeKind {
+        match self {
+            Self::ManualDns | Self::DnsProvider => ChallengeKind::Dns01,
+            Self::DnsPersist => ChallengeKind::DnsPersist01,
+            Self::ManualHttp | Self::Webroot | Self::Standalone => ChallengeKind::Http01,
+            Self::TlsAlpn => ChallengeKind::TlsAlpn01,
+        }
+    }
+}
+
+/// Provider ownership, including unrecognized implementations that remain readable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SavedSolver {
     /// The `dns_provider` solver. `None` when the saved configuration names no
@@ -60,21 +96,17 @@ pub enum SavedSolver {
 }
 
 impl SavedSolver {
-    /// The saved solver ID of the DNS provider solver.
-    pub const DNS_PROVIDER_ID: &'static str = "dns_provider";
-
-    /// Classify a saved `solver_id` and `solver_config` pair.
+    /// Classify only the profile reference, without interpreting CLI-specific settings.
     #[must_use]
     pub fn of(solver_id: &str, solver_config: &serde_json::Value) -> Self {
-        if solver_id != Self::DNS_PROVIDER_ID {
-            return Self::Other;
+        match solver_id.parse::<ValidationMethod>() {
+            Ok(ValidationMethod::DnsProvider) => Self::DnsProvider(
+                solver_config
+                    .get("provider_instance_id")
+                    .and_then(|value| ProviderName::deserialize(value).ok()),
+            ),
+            _ => Self::Other,
         }
-        Self::DnsProvider(
-            solver_config
-                .get("provider_instance_id")
-                .and_then(serde_json::Value::as_str)
-                .and_then(|name| name.parse().ok()),
-        )
     }
 
     /// Whether this solver publishes through the named provider profile.

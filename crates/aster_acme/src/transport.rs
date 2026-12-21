@@ -85,12 +85,11 @@ pub(crate) enum SubmissionOutcome<E> {
 }
 
 impl<E> SubmissionOutcome<E> {
-    fn response(response: &AcmeResponse, error: TransportError) -> Self {
-        let problem = match &error {
-            TransportError::Problem { problem, .. } => Some(problem.as_ref()),
-            _ => None,
+    fn response(error: TransportError) -> Self {
+        let Some(response) = error.response_evidence() else {
+            return Self::Unknown(error);
         };
-        match ResponseClass::of(response.status.as_u16(), problem) {
+        match ResponseClass::of(response.status, response.problem) {
             // `response_error` is only built for non-success responses.
             ResponseClass::Accepted | ResponseClass::Unknown => Self::Unknown(error),
             ResponseClass::Rejected => Self::Rejected(error),
@@ -232,35 +231,51 @@ pub enum TransportError {
     Crypto(#[from] CryptoError),
 }
 
+/// Evidence from the last POST that reached the CA, independent of local retry errors.
+pub(crate) struct ResponseEvidence<'a> {
+    pub(crate) status: u16,
+    pub(crate) problem: Option<&'a Problem>,
+    pub(crate) retry_after: Option<&'a RetryAfter>,
+}
+
 impl TransportError {
-    /// The CA's problem document, including the badNonce rejection kept by
-    /// [`TransportError::RetryPreparation`].
-    pub(crate) fn problem(&self) -> Option<&Problem> {
+    pub(crate) fn response_evidence(&self) -> Option<ResponseEvidence<'_>> {
         match self {
-            Self::Problem { problem, .. } => Some(problem),
-            Self::RetryPreparation { rejection, .. } => rejection.problem(),
+            Self::Problem {
+                status,
+                problem,
+                retry_after,
+            } => Some(ResponseEvidence {
+                status: *status,
+                problem: Some(problem),
+                retry_after: retry_after.as_ref(),
+            }),
+            Self::HttpStatus {
+                status,
+                retry_after,
+            } => Some(ResponseEvidence {
+                status: *status,
+                problem: None,
+                retry_after: retry_after.as_ref(),
+            }),
+            // No replacement POST was sent. The source is diagnostic only.
+            Self::RetryPreparation { rejection, .. } => rejection.response_evidence(),
             _ => None,
         }
     }
 
     /// The response's scheduling hint, if this error came from an HTTP response.
     pub(crate) fn retry_after(&self) -> Option<&RetryAfter> {
-        match self {
-            Self::Problem { retry_after, .. } | Self::HttpStatus { retry_after, .. } => {
-                retry_after.as_ref()
-            }
-            Self::RetryPreparation { rejection, .. } => rejection.retry_after(),
-            _ => None,
-        }
+        self.response_evidence()
+            .and_then(|response| response.retry_after)
     }
 
-    /// Match a complete ACME problem URI; unknown errors do not trigger known behavior.
+    /// Match the CA problem, including the rejection retained by `RetryPreparation`.
     #[must_use]
     pub fn is_problem(&self, kind: &ProblemKind) -> bool {
-        match self {
-            Self::Problem { problem, .. } => &problem.kind == kind,
-            _ => false,
-        }
+        self.response_evidence()
+            .and_then(|response| response.problem)
+            .is_some_and(|problem| &problem.kind == kind)
     }
 }
 
@@ -570,7 +585,7 @@ impl AcmeClient {
                 return SubmissionOutcome::Accepted(response);
             }
             let error = response_error(&response);
-            let outcome = SubmissionOutcome::response(&response, error);
+            let outcome = SubmissionOutcome::response(error);
             match outcome {
                 SubmissionOutcome::Rejected(error)
                     if error.is_problem(&ProblemKind::BadNonce)

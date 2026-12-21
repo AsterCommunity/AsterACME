@@ -3,7 +3,7 @@ use crate::issuance::{
     BlockedReason, IssueError, IssueLifecycle, IssueRecord, NotResumable, RequestFailure,
 };
 use crate::transport::ResponseClass;
-use aster_acme_core::{protocol::OrderStatus, workflow::SubmissionState};
+use aster_acme_core::{issuance::FinalizeState, protocol::OrderStatus};
 use time::OffsetDateTime;
 
 /// A local view, never a second persisted copy of CA resource state.
@@ -160,7 +160,7 @@ impl IssueRecord {
                 .is_some_and(|order| order.status == OrderStatus::Valid)
             && match self.not_resumable(now) {
                 Some(NotResumable::OrderExpired) => {
-                    self.lifecycle.finalize() == SubmissionState::NotSubmitted
+                    self.lifecycle.finalize() == FinalizeState::NotSubmitted
                 }
                 Some(
                     NotResumable::OrderRefused
@@ -181,7 +181,7 @@ impl IssueRecord {
                 Reason::CsrRejected(_) | Reason::OrderInvalid | Reason::AuthorizationFailed,
             ) => true,
             IssueStatus::Terminal(Reason::Expired) => {
-                self.lifecycle.finalize() == SubmissionState::NotSubmitted
+                self.lifecycle.finalize() == FinalizeState::NotSubmitted
                     && self.order.as_ref().is_some_and(|order| {
                         matches!(order.status, OrderStatus::Pending | OrderStatus::Ready)
                     })

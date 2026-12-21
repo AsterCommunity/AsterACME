@@ -7,7 +7,7 @@ use aster_acme::{
     issuance::{IssueError, IssueRecord},
     solver::ChallengeSolver,
 };
-use clap::ValueEnum;
+use aster_acme_cli_storage::issuance::ValidationMethod;
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
 
@@ -19,66 +19,36 @@ mod standalone;
 mod tls_alpn;
 mod webroot;
 
-aster_forge_macros::str_enum! {
-    /// Stable user-facing implementation IDs, saved as `cert.toml` `solver_id`;
-    /// protocol method choices remain in ACME. The doc comments are the
-    /// interactive menu's descriptions.
-    #[derive(ValueEnum)]
-    #[value(rename_all = "snake_case")]
-    pub(crate) enum ValidationMethod {
-        /// Publish DNS-01 records through a configured native or external backend profile.
-        DnsProvider => "dns_provider",
-        /// Publish DNS TXT values yourself.
-        ManualDns => "manual_dns",
-        /// Provision persistent DNS TXT records once, then reuse them for renewals (draft-02).
-        DnsPersist => "dns_persist",
-        /// Publish HTTP challenge files yourself using your existing HTTP server.
-        ManualHttp => "manual_http",
-        /// Write HTTP challenge files below the document root of your existing server.
-        Webroot => "webroot",
-        /// Temporarily serve HTTP-01 challenges without an existing web server.
-        Standalone => "standalone",
-        /// Temporarily serve TLS-ALPN-01 challenge certificates on a TLS listener.
-        TlsAlpn => "tls_alpn",
-    }
+pub(super) const fn automatic(method: ValidationMethod) -> bool {
+    matches!(
+        method,
+        ValidationMethod::DnsPersist
+            | ValidationMethod::DnsProvider
+            | ValidationMethod::Webroot
+            | ValidationMethod::Standalone
+            | ValidationMethod::TlsAlpn
+    )
 }
 
-impl ValidationMethod {
-    pub(super) const fn automatic(self) -> bool {
-        matches!(
-            self,
-            Self::DnsPersist | Self::DnsProvider | Self::Webroot | Self::Standalone | Self::TlsAlpn
-        )
-    }
-
-    pub(super) const fn kind(self) -> ChallengeKind {
-        match self {
-            Self::ManualDns | Self::DnsProvider => ChallengeKind::Dns01,
-            Self::DnsPersist => ChallengeKind::DnsPersist01,
-            Self::ManualHttp | Self::Webroot | Self::Standalone => ChallengeKind::Http01,
-            Self::TlsAlpn => ChallengeKind::TlsAlpn01,
-        }
-    }
-    /// Read a saved `solver_id`.
-    pub(crate) fn from_saved(id: &str) -> Result<Self, IssueError> {
-        id.parse().map_err(|_| {
-            IssueError::from(PublicationError::Configuration {
-                field: "solver_id",
-                detail: "saved validation implementation is not supported",
-            })
+/// Read a saved `solver_id`.
+pub(crate) fn saved_method(id: &str) -> Result<ValidationMethod, IssueError> {
+    id.parse().map_err(|_| {
+        IssueError::from(PublicationError::Configuration {
+            field: "solver_id",
+            detail: "saved validation implementation is not supported",
         })
-    }
+    })
+}
 
-    pub(super) fn from_record(record: &IssueRecord) -> Result<Self, IssueError> {
-        let method = Self::from_saved(&record.solver_id)?;
-        if method.kind() != record.challenge {
-            return Err(IssueError::from(PublicationError::Configuration {
-                field: "solver_id",
-                detail: "saved implementation does not match its ACME method",
-            }));
-        }
-        Ok(method)
+pub(super) fn record_method(record: &IssueRecord) -> Result<ValidationMethod, IssueError> {
+    let method = saved_method(&record.solver_id)?;
+    if method.kind() != record.challenge {
+        return Err(IssueError::from(PublicationError::Configuration {
+            field: "solver_id",
+            detail: "saved implementation does not match its ACME method",
+        }));
     }
+    Ok(method)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -187,7 +157,7 @@ pub(super) fn adapter(
     yes: bool,
     progress: Arc<Progress>,
 ) -> Result<Box<dyn ChallengeSolver>, IssueError> {
-    match ValidationMethod::from_record(record)? {
+    match crate::commands::cert::validation::record_method(record)? {
         ValidationMethod::Standalone => {
             let config: StandaloneConfig = serde_json::from_value(record.solver_config.clone())
                 .map_err(|_| {

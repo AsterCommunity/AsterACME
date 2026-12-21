@@ -4,10 +4,10 @@
 use crate::commands::cert::renewal::tests::LocalFixture;
 use crate::commands::cert::renewal::{BatchMode, BatchRun, run_batch};
 use crate::commands::cert::report::RenewalResult;
-use crate::commands::cert::validation::ValidationMethod;
 use aster_acme::issuance::{IssueError, IssueRecord, LeaseKind};
 use aster_acme::storage::issuance::IssueStore as _;
 use aster_acme::storage::query::IssueQuery;
+use aster_acme_cli_storage::issuance::ValidationMethod;
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
 

@@ -331,6 +331,9 @@ async fn matching_includes_every_unfinished_phase_but_unconfirmed_creation_never
         L::AwaitingOrderReady {
             order_url: order_url.clone(),
         },
+        L::FinalizeDeferred {
+            order_url: order_url.clone(),
+        },
         L::FinalizeSubmitted {
             order_url: order_url.clone(),
         },

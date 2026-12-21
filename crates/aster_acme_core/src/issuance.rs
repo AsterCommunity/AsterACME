@@ -1,5 +1,4 @@
 //! Local issuance checkpoints. Order and authorization observations remain independent.
-use crate::workflow::SubmissionState;
 use serde::{Deserialize, Serialize};
 
 /// Only a located order can enter the authorization, issuance and promotion stages.
@@ -25,7 +24,12 @@ pub enum IssuanceState<U, F> {
         /// Exact order Location.
         order_url: U,
     },
-    /// The fixed CSR may have been submitted.
+    /// A deferral permits retry on a fresh ready order, but does not rule out issuance.
+    FinalizeDeferred {
+        /// Exact order Location.
+        order_url: U,
+    },
+    /// The fixed CSR may have been submitted; do not replay it.
     FinalizeSubmitted {
         /// Exact order Location.
         order_url: U,
@@ -67,6 +71,7 @@ impl<U, F> IssuanceState<U, F> {
             Self::Planned | Self::OrderIntentSaved | Self::CreationFailed { .. } => None,
             Self::Authorizing { order_url }
             | Self::AwaitingOrderReady { order_url }
+            | Self::FinalizeDeferred { order_url }
             | Self::FinalizeSubmitted { order_url }
             | Self::CsrRejected { order_url, .. }
             | Self::AwaitingCertificate { order_url }
@@ -83,21 +88,22 @@ impl<U, F> IssuanceState<U, F> {
             _ => None,
         }
     }
-    /// Download and later stages have already seen a valid order: never resubmit.
+    /// Submission evidence shared by fresh order decisions and offline cleanup.
     #[must_use]
-    pub const fn finalize(&self) -> SubmissionState {
+    pub const fn finalize(&self) -> FinalizeState {
         match self {
             Self::Planned
             | Self::OrderIntentSaved
             | Self::CreationFailed { .. }
             | Self::Authorizing { .. }
-            | Self::AwaitingOrderReady { .. } => SubmissionState::NotSubmitted,
+            | Self::AwaitingOrderReady { .. } => FinalizeState::NotSubmitted,
+            Self::FinalizeDeferred { .. } => FinalizeState::Deferred,
             Self::FinalizeSubmitted { .. }
             | Self::CsrRejected { .. }
             | Self::AwaitingCertificate { .. }
             | Self::Downloading { .. }
             | Self::Promoting { .. }
-            | Self::Completed { .. } => SubmissionState::Submitted,
+            | Self::Completed { .. } => FinalizeState::Submitted,
         }
     }
     /// Payload-free label for checkpoint diagnostics.
@@ -109,6 +115,7 @@ impl<U, F> IssuanceState<U, F> {
             Self::CreationFailed { .. } => "creation_failed",
             Self::Authorizing { .. } => "authorizing",
             Self::AwaitingOrderReady { .. } => "awaiting_order_ready",
+            Self::FinalizeDeferred { .. } => "finalize_deferred",
             Self::FinalizeSubmitted { .. } => "finalize_submitted",
             Self::CsrRejected { .. } => "csr_rejected",
             Self::AwaitingCertificate { .. } => "awaiting_certificate",
@@ -119,13 +126,26 @@ impl<U, F> IssuanceState<U, F> {
     }
 }
 
-/// The only two checkpoints from which a finalize submission can begin.
+/// Evidence about the fixed CSR, derived from the durable issuance checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinalizeState {
+    /// No outstanding submission; local expiry can establish failure.
+    NotSubmitted,
+    /// Retry only after a fresh ready observation. Expiry alone proves nothing.
+    Deferred,
+    /// Do not replay, even on a ready order. This does not imply CA acceptance.
+    Submitted,
+}
+
+/// Checkpoints from which a finalize submission can begin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FinalizeOrigin {
     /// First submission after authorization.
     Authorizing,
     /// A later attempt following explicit refusal.
     AwaitingOrderReady,
+    /// A later attempt after an HTTP deferral.
+    FinalizeDeferred,
 }
 
 /// An in-flight request belongs only to the invocation that initiated it.
@@ -139,7 +159,7 @@ pub enum IssuanceMachine<U, F> {
     Finalizing {
         /// Saved Location.
         order_url: U,
-        /// Restored only if the request was not sent.
+        /// A failed retry must not erase evidence from an earlier attempt.
         previous: FinalizeOrigin,
     },
 }
@@ -177,7 +197,7 @@ pub enum IssuanceEvent<U, F> {
     FinalizeRefused,
     /// Explicit rejection of this CSR.
     CsrRejected(F),
-    /// Deferred finalization retains its submission intent.
+    /// HTTP 408 or 429: wait for the next order observation before retrying.
     Deferred,
     /// Preparation failed before the intent write.
     Unsent,
@@ -246,6 +266,7 @@ pub fn next<U, F>(
         (
             Settled(
                 s @ (S::Authorizing { .. }
+                | S::FinalizeDeferred { .. }
                 | S::FinalizeSubmitted { .. }
                 | S::AwaitingCertificate { .. }),
             ),
@@ -256,64 +277,59 @@ pub fn next<U, F>(
         | (Settled(S::AwaitingOrderReady { order_url }), E::AuthorizationStarted) => {
             (S::Authorizing { order_url }, Persist)
         }
-        (Settled(S::Authorizing { order_url }), E::SubmitFinalize) => {
+        (Settled(state), E::SubmitFinalize) => {
+            let (order_url, previous) = match state {
+                S::Authorizing { order_url } => (order_url, FinalizeOrigin::Authorizing),
+                S::AwaitingOrderReady { order_url } => {
+                    (order_url, FinalizeOrigin::AwaitingOrderReady)
+                }
+                S::FinalizeDeferred { order_url } => (order_url, FinalizeOrigin::FinalizeDeferred),
+                S::FinalizeSubmitted { .. } => return Err(IssuanceRefusal::FinalizeUncertain),
+                _ => return Err(IssuanceRefusal::Unexpected),
+            };
             return Ok((
                 Finalizing {
                     order_url,
-                    previous: FinalizeOrigin::Authorizing,
+                    previous,
                 },
                 Submit,
             ));
-        }
-        (Settled(S::AwaitingOrderReady { order_url }), E::SubmitFinalize) => {
-            return Ok((
-                Finalizing {
-                    order_url,
-                    previous: FinalizeOrigin::AwaitingOrderReady,
-                },
-                Submit,
-            ));
-        }
-        (Settled(S::FinalizeSubmitted { .. }), E::SubmitFinalize) => {
-            return Err(IssuanceRefusal::FinalizeUncertain);
         }
         (
             Finalizing {
                 previous,
                 order_url,
             },
-            e @ (E::Unsent | E::IntentFailed),
+            e @ (E::Unsent | E::IntentFailed | E::FinalizeRefused),
         ) => {
-            let restored = match previous {
-                FinalizeOrigin::Authorizing => S::Authorizing { order_url },
-                FinalizeOrigin::AwaitingOrderReady => S::AwaitingOrderReady { order_url },
+            // A refusal answers only the current attempt, not an earlier deferred POST.
+            let state = match (previous, &e) {
+                (FinalizeOrigin::FinalizeDeferred, _) => S::FinalizeDeferred { order_url },
+                (FinalizeOrigin::AwaitingOrderReady, _) | (_, E::FinalizeRefused) => {
+                    S::AwaitingOrderReady { order_url }
+                }
+                (FinalizeOrigin::Authorizing, _) => S::Authorizing { order_url },
             };
-            (
-                restored,
-                if matches!(e, E::IntentFailed) {
-                    Persist
-                } else {
-                    Nothing
-                },
-            )
+            let effect = if matches!(e, E::Unsent) {
+                Nothing
+            } else {
+                Persist
+            };
+            (state, effect)
         }
         (Finalizing { order_url, .. }, E::FinalizeAccepted) => {
             (S::AwaitingCertificate { order_url }, Persist)
         }
-        (Finalizing { order_url, .. }, E::FinalizeRefused) => {
-            (S::AwaitingOrderReady { order_url }, Persist)
-        }
+        (Finalizing { order_url, .. }, E::Deferred) => (S::FinalizeDeferred { order_url }, Persist),
         (Finalizing { order_url, .. }, E::CsrRejected(failure)) => {
             (S::CsrRejected { order_url, failure }, Persist)
-        }
-        (Finalizing { order_url, .. }, E::Deferred) => {
-            (S::FinalizeSubmitted { order_url }, Persist)
         }
         (Finalizing { order_url, .. }, E::Unknown) => (S::FinalizeSubmitted { order_url }, Nothing),
         (
             Settled(
                 S::Authorizing { order_url }
                 | S::AwaitingOrderReady { order_url }
+                | S::FinalizeDeferred { order_url }
                 | S::FinalizeSubmitted { order_url }
                 | S::AwaitingCertificate { order_url }
                 | S::Downloading { order_url }

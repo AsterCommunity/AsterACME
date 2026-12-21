@@ -1,6 +1,6 @@
 //! Saved spellings of every validation method, recorded before the method
 //! became a `str_enum!` (#97/#108): `cert.toml` `solver_id` stays byte-for-byte.
-use crate::commands::cert::validation::ValidationMethod;
+use aster_acme_cli_storage::issuance::ValidationMethod;
 use clap::ValueEnum as _;
 
 #[derive(serde::Serialize)]
@@ -32,15 +32,20 @@ fn validation_method_spellings_match_the_recorded_fixture() {
 }
 
 #[test]
-fn storage_recognizes_the_dns_provider_solver_id() {
-    assert_eq!(
-        aster_acme_cli_storage::issuance::SavedSolver::DNS_PROVIDER_ID,
-        ValidationMethod::DnsProvider.as_str()
-    );
-    for method in ValidationMethod::ALL {
+fn cli_and_storage_share_every_solver_spelling() {
+    use aster_acme_cli_storage::issuance::SavedSolver;
+    for &method in ValidationMethod::ALL {
+        let value = method.to_possible_value().unwrap();
+        assert_eq!(value.get_name(), method.as_str());
+        assert!(value.get_help().is_some());
+        assert_eq!(method.as_str().parse::<ValidationMethod>().unwrap(), method);
+        let solver = SavedSolver::of(
+            method.as_str(),
+            &serde_json::json!({"provider_instance_id":"prod"}),
+        );
         assert_eq!(
-            method.as_str().parse::<ValidationMethod>().unwrap(),
-            *method
+            solver.uses_profile("prod"),
+            method == ValidationMethod::DnsProvider
         );
     }
 }

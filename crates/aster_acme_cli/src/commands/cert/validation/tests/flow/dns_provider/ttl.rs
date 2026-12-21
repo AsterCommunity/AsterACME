@@ -1,12 +1,10 @@
 //! Requested TTL frozen into publication plans, including the DNS service default.
-use crate::commands::cert::validation::{
-    ValidationMethod,
-    tests::flow::{
-        Fixture,
-        dns_provider::{Dns, controls, run, solver},
-    },
+use crate::commands::cert::validation::tests::flow::{
+    Fixture,
+    dns_provider::{Dns, controls, run, solver},
 };
 use aster_acme::issuance::IssueOutcome;
+use aster_acme_cli_storage::issuance::ValidationMethod;
 use aster_acme_dns::RequestedTtl;
 use std::sync::{Arc, atomic::Ordering};
 

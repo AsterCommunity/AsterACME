@@ -116,11 +116,11 @@ RFC 8555 §7.4 没有封闭的证书公钥算法列表；CSR 表达公钥及自�
 
 ECDSA CSR 分别用 SHA-256/384/512，RSA CSR 用 PKCS#1 SHA-256，Ed25519 用原算法。全部由现有 AWS-LC/rcgen 后端生成，无 OpenSSL 或新密码学依赖；RSA 8192 通过 AWS-LC 标准 PKCS#8 接入 rcgen，耗时可能较长。账户与证书的选择相互独立，共用 crypto::key_algorithm::KeyAlgorithm。
 
-key_algorithm 同时保存于稳定 cert.toml（首次请求、之后为最近一次晋升世代的算法，是不带 -k 新建世代的默认算法）和各 operation.toml（该世代自己的实际算法，创建后不变）。恢复使用原密钥和固定 CSR，不能同时指定 --resume 与 --key-type；普通续期沿用 cert.toml 选择。`cert renew -k/--key-type` 显式改变目标算法时等同 --now，忽略到期时间和本地退避立即创建新世代（吊销未确认、CA Retry-After、结果未知仍拒绝；指定当前算法按普通到期判断，带 --now 时提前）：新世代按新算法生成 key/CSR，旧世代记录和产物不变；`cert.toml` 不在生成前改写，只在该世代完整校验并晋升时与 in_use 同一次写入新算法。未完成世代始终按自己记录的算法和固定材料恢复，因此中断后不带 -k 的 renew（失败尝试的本地退避期内需 --now）和到期后的 daemon 仍恢复新算法世代；订单先过期则该世代不再是候选，这次更换作废，续期回到原算法；CA 以 badCSR 拒绝该 CSR 时世代记录 finalize_rejection、不再被恢复，cert.toml 仍是原算法，之后到期的自动续期无需干预即按原算法新建世代。其他明确 4xx 的 finalize 拒绝按 RFC 8555 §7.4 有界重试同一订单，订单失效或过期后同样回到原算法。存在未完成续期且算法不同时以 KeyAlgorithmConflict 拒绝该请求，不计为续期失败；同算法未完成续期则恢复。批量 `--all` 和 daemon 不可更换算法。定义一致性校验不再要求历史世代与 `cert.toml` 的算法相等，每个世代始终按自己的记录校验材料。读取时校验实际曲线或 RSA modulus 位数与保存选择一致，不以 digest 正确替代算法校验；返回证书继续验证公钥/SAN/有效期和链。issue 创建前输出 Certificate key type，恢复输出保存值，list/show/JSON 显示同一字段。未发布格式直接演进，不做缺字段兼容或迁移。
+key_algorithm 同时保存于稳定 cert.toml（首次请求、之后为最近一次晋升世代的算法，是不带 -k 新建世代的默认算法）和各 operation.toml（该世代自己的实际算法，创建后不变）。恢复使用原密钥和固定 CSR，不能同时指定 --resume 与 --key-type；普通续期沿用 cert.toml 选择。`cert renew -k/--key-type` 显式改变目标算法时等同 --now，忽略到期时间和本地退避立即创建新世代（吊销未确认、CA Retry-After、结果未知仍拒绝；指定当前算法按普通到期判断，带 --now 时提前）：新世代按新算法生成 key/CSR，旧世代记录和产物不变；`cert.toml` 不在生成前改写，只在该世代完整校验并晋升时与 in_use 同一次写入新算法。未完成世代始终按自己记录的算法和固定材料恢复，因此中断后不带 -k 的 renew（失败尝试的本地退避期内需 --now）和到期后的 daemon 仍恢复新算法世代；订单先过期则该世代不再是候选，这次更换作废，续期回到原算法；CA 以 badCSR 拒绝该 CSR 时世代记录 `CsrRejected`、不再被恢复，cert.toml 仍是原算法，之后到期的自动续期无需干预即按原算法新建世代。其他明确 4xx 的 finalize 拒绝按 RFC 8555 §7.4 有界重试同一订单，订单失效或过期后同样回到原算法。存在未完成续期且算法不同时以 KeyAlgorithmConflict 拒绝该请求，不计为续期失败；同算法未完成续期则恢复。批量 `--all` 和 daemon 不可更换算法。定义一致性校验不再要求历史世代与 `cert.toml` 的算法相等，每个世代始终按自己的记录校验材料。读取时校验实际曲线或 RSA modulus 位数与保存选择一致，不以 digest 正确替代算法校验；返回证书继续验证公钥/SAN/有效期和链。issue 创建前输出 Certificate key type，恢复输出保存值，list/show/JSON 显示同一字段。未发布格式直接演进，不做缺字段兼容或迁移。
 
 ## 固定 CSR 被 CA 拒绝后的恢复
 
-某些 CA 会为同一账户和域名集合复用未完成订单。独立本地申请的 CA order URL 因此可能相同；这不允许混用本地密钥和产物。finalize 的明确 HTTP400 badCSR 会保存到 operation.finalize_rejection，恢复先返回该固定 CSR 的原始问题，不再根据后来被其他申请完成的订单下载证书；列表 STATUS、详情和选择器标记红色 failed (CSR rejected)，ORDER STATUS 仍展示 CA 原始状态（例如蓝色 ready）。nonce 过期、网络超时或其他未确认结果不冒充 badCSR，不改变原有有界重试/不重放规则。
+某些 CA 会为同一账户和域名集合复用未完成订单。独立本地申请的 CA order URL 因此可能相同；这不允许混用本地密钥和产物。`finalize` 收到明确的 `badCSR` 拒绝（带 Problem 的 4xx，排除 408/429）后，v2 日志将原始证据保存到 `operation.lifecycle.failure`，恢复先返回该固定 CSR 的原始问题，不再根据后来被其他申请完成的订单下载证书；列表 STATUS、详情和选择器标记红色 failed (CSR rejected)，ORDER STATUS 仍展示 CA 原始状态（例如蓝色 ready）。nonce 过期、网络超时或其他未确认结果不冒充 badCSR，不改变原有有界重试/不重放规则。
 
 此前未保存的错误无法从已变更的远端订单还原，不自动猜测或补写。更换密钥算法必须显式新建申请，原始失败材料保留。协议问题使用 ProblemKind（RFC8555 §6.7 的24项标准值及 Unknown(String)），JSON/TOML 仍是原始 type URI，未知扩展无损保留，调用方按枚举分发。
 
@@ -168,7 +168,7 @@ renew 只接受托管名称（位置 NAME / -n 互斥），缺省在终端选择
 
 批量显示收敛为一次结果表，不再展示重复本地计划表和逐项Checking renewal日志。仅有实际续期/恢复工作时先简报数量，执行时保持原进度；全部未到期时用“certificates checked; none due for renewal.”总结，混合结果只列非零计数，JSON仍完整。库存和执行结果按托管名称统一排序。
 
-失败申请清理：`cert remove NAME --failed`只选择未签发、非in_use且存在不可恢复失败证据的generation。不能用“非resume候选”直接授权删除：newOrder响应丢失、无problem的4xx、408/429/5xx仍保留，已valid但尚未下载的订单也保留。storage在删除租约内用同一规则重新筛选，并沿用未知用户文件保护。
+失败申请清理：`cert remove NAME --failed`只选择未签发、非in_use且存在不可恢复失败证据的generation。不能用“非resume候选”直接授权删除：newOrder响应丢失、无problem的4xx、408/429/5xx仍保留，已valid但尚未下载的订单也保留。`finalize` 延期后，过期的本地订单快照不能证明 CA 未签发，既不允许据此删除世代，也不允许据此清理验证材料。storage在删除租约内用同一规则重新筛选，并沿用未知用户文件保护。
 
 
 ### 自动续期准入

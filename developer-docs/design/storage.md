@@ -29,6 +29,8 @@ CLI 将查询条件交给 storage，负责交互、歧义处理和渲染。name 
 
 CLI部署执行逐目标收集错误，库存/打开/锁失败不冒充空列表或历史成功；执行事件独立于保存的绑定状态，报告同时保留本次execution_error与历史状态。reload适配使用Forge的`aster_forge_process`管理Unix进程组和Windows Job Object；取消时Drop触发清理、超时终止并有界回收；启动后wait失败记录ReloadUncertain，不与可重试的spawn失败混淆；stdout/stderr并行排空且每路每次只收集64KiB。手动输出实时显示，自动输出随统一部署报告显示；内容仅存本次events，不持久化到cert.toml，不承诺自动脱敏或终止主动脱组的daemon。
 
+`aster_acme_cli_storage::issuance::ValidationMethod` 定义七种 `solver_id` 与挑战类型的对应关系。只有 CLI 启用 `clap` feature 读取参数名和菜单帮助。存储保留未知 ID 和原配置；`SavedSolver` 只识别 DNS provider 的类型化 `ProviderName` 引用，不解析整个后端配置。手动/自动准入及执行配置校验仍由 CLI 负责。
+
 新申请输入补全由 CLI 的 cert/interaction 模块负责，所有显式与交互配置调用同一个 validation::configuration 校验。输入步骤在账户选择、config初始化、私钥创建和 CA discovery 前完成；恢复/续期沿用保存定义，不进入新申请向导。交互菜单复用 ValidationMethod 的 ValueEnum 注册表/帮助描述，不维护平行方式列表。
 
 Windows状态写入只保证替换完成和进程重启恢复；临时文件先sync，但尚无持久化rename目录项的机制，不承诺掉电事务。账户删除和轮换确认以原账户身份/事务快照为条件，重新持锁复核。普通账户写任务共享操作租约，取消等待不提前放锁；同一换钥会话的stage/save/commit串行化。Confirmed换钥恢复只提交本地状态，不依赖directory。已保存签发以稳定账户ID、directory和kid匹配；历史指纹仅继续绑定原验证材料，不要求等于轮换后的签名器指纹。

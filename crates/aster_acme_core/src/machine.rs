@@ -1,5 +1,6 @@
 //! Pure decisions based on observed server state, without challenge method knowledge.
 
+use crate::issuance::FinalizeState;
 use crate::workflow::SubmissionState;
 use thiserror::Error;
 
@@ -66,14 +67,14 @@ pub enum StateError {
 ///
 /// None means authorizations have not been refreshed and must be resolved first.
 /// Some(empty) is an explicitly fetched empty set, never a stand-in for missing resources.
-/// A submitted finalize is polled even while the CA still reports ready.
+/// Only a fresh ready order permits a deferred finalize to be retried.
 ///
 /// # Errors
 /// Rejects unknown or invalid orders and unusable authorizations on pending orders.
 pub fn order_action(
     status: &OrderStatus,
     authorizations: Option<&[AuthorizationStatus]>,
-    finalize_submitted: SubmissionState,
+    finalize: FinalizeState,
 ) -> Result<OrderAction, StateError> {
     match status {
         OrderStatus::Pending => {
@@ -93,9 +94,9 @@ pub fn order_action(
                 OrderAction::RefreshOrder
             })
         }
-        OrderStatus::Ready => Ok(match finalize_submitted {
-            SubmissionState::NotSubmitted => OrderAction::Finalize,
-            SubmissionState::Submitted => OrderAction::PollOrder,
+        OrderStatus::Ready => Ok(match finalize {
+            FinalizeState::NotSubmitted | FinalizeState::Deferred => OrderAction::Finalize,
+            FinalizeState::Submitted => OrderAction::PollOrder,
         }),
         OrderStatus::Processing => Ok(OrderAction::PollOrder),
         OrderStatus::Valid => Ok(OrderAction::DownloadCertificate),

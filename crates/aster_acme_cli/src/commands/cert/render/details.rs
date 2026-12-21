@@ -83,8 +83,8 @@ pub(in crate::commands::cert::render) fn request_lines(
         ));
     }
     if matches!(
-        crate::commands::cert::validation::ValidationMethod::from_record(record),
-        Ok(crate::commands::cert::validation::ValidationMethod::Webroot)
+        crate::commands::cert::validation::record_method(record),
+        Ok(aster_acme_cli_storage::issuance::ValidationMethod::Webroot)
     ) && let Ok(config) = serde_json::from_value::<
         crate::commands::cert::validation::WebrootConfig,
     >(record.solver_config.clone())

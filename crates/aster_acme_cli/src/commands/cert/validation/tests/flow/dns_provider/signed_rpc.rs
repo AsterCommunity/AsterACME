@@ -1,6 +1,5 @@
 //! Real ACME service and file-backed publication leases with mocked vendor HTTP.
 use crate::commands::cert::validation::{
-    ValidationMethod,
     dns_provider::ProviderDns,
     tests::{
         flow::{
@@ -11,6 +10,7 @@ use crate::commands::cert::validation::{
     },
 };
 use aster_acme::issuance::IssueOutcome;
+use aster_acme_cli_storage::issuance::ValidationMethod;
 use aster_acme_cli_storage::provider_publication::ProviderPublicationStore;
 use aster_acme_dns::{
     DnsRecord, ProviderContext, ProviderErrorCode, ProviderExecution, SideEffect,
