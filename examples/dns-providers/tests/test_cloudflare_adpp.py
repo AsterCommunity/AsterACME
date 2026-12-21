@@ -345,9 +345,14 @@ class CloudflareAdppTest(unittest.TestCase):
         receipt = self.present(entry)
         entry.update(record_id=receipt["record_id"], ownership="created")
         self.assertNotIn("zone-example", receipt["record_id"])
-        self.state.records["zone-net"] = self.state.records["zone-example"].copy()
+        # No record exists in the wrong zone. A lookup there would turn a
+        # zone mismatch into false success (already_absent).
         request = self.cleanup_request(entry)
         request["context"] = self.context(zone_id="zone-net")
+        missing = self.run_request(request)["results"][0]
+        self.assertEqual(missing["status"], "error", "wrong zone was consulted")
+        self.assertEqual(missing["error"]["code"], "record_not_owned")
+        self.state.records["zone-net"] = self.state.records["zone-example"].copy()
         result = self.run_request(request)["results"][0]
         self.assertEqual(result["status"], "error", "colliding ID in a different zone allowed deletion")
         self.assertEqual(result["error"]["code"], "record_not_owned")
@@ -377,6 +382,7 @@ class CloudflareAdppTest(unittest.TestCase):
         original = list(self.records_by_id().values())
         with patch.object(cloudflare_adpp.CloudflareClient, "list_txt", side_effect=[original, []]):
             result = self.present(entry)
+        self.assertEqual(result["status"], "error", "mismatching lists allowed a new write")
         self.assertEqual(result["error"]["code"], "record_conflict")
         self.assertEqual(len(self.state.create_bodies), 1)
         with patch.object(cloudflare_adpp.CloudflareClient, "call", side_effect=[
@@ -385,6 +391,7 @@ class CloudflareAdppTest(unittest.TestCase):
             {"result": {"id": "wrong"}},
         ]):
             result = self.present(entry, zone_id="zone-example")
+        self.assertEqual(result["status"], "error", "accepted incomplete creation evidence")
         self.assertEqual(result["error"]["side_effect"], "unknown")
 
     def test_unrelated_not_found_does_not_complete_cleanup(self):
