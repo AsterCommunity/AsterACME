@@ -24,15 +24,18 @@ async fn composed_workflow_discovers_resumes_and_commits_the_original_material()
         },
     )
     .unwrap();
-    let exec = execution();
     let mut session = f.store.create(&request(), &f.account).await.unwrap();
+    let initial = execution();
     assert!(matches!(
         workflow
-            .run(identity(), session.as_mut(), &Dns(false), &exec, None)
+            .run(identity(), session.as_mut(), &Dns(false), &initial, None)
             .await
             .unwrap(),
         IssueOutcome::ActionRequired { .. }
     ));
+    // A resumed command must not inherit the deadline or cancellation of the
+    // invocation that stopped for manual validation.
+    initial.context.cancellation.cancel();
     let saved = session.generation().await.unwrap().record;
     let generation = f.store.slot(&saved.name).join(saved.generation_name());
     let key = fs::read(generation.join("private-key.pk8")).unwrap();
@@ -75,7 +78,7 @@ async fn composed_workflow_discovers_resumes_and_commits_the_original_material()
         .unwrap();
     assert!(matches!(
         workflow
-            .run(identity(), resumed.as_mut(), &Dns(true), &exec, None)
+            .run(identity(), resumed.as_mut(), &Dns(true), &execution(), None)
             .await
             .unwrap(),
         IssueOutcome::Completed { .. }
