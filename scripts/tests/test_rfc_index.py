@@ -18,8 +18,10 @@ class RfcIndex(unittest.TestCase):
         self.add_rfc("0002-layers", "Proposed", "[#2](https://github.com/AsterCommunity/AsterACME/issues/2)")
 
     def add_rfc(self, slug, status, issue):
-        for locale, fields in [("", ["编号", "状态", "日期", "跟踪 issue"]),
-                               ("en/", ["Number", "Status", "Date", "Tracking issue"])]:
+        for locale, fields in [
+            ("", ["编号", "状态", "日期", "跟踪 issue"]),
+            ("en/", ["Number", "Status", "Date", "Tracking issue"]),
+        ]:
             folder = self.docs / locale / "rfcs"
             folder.mkdir(parents=True, exist_ok=True)
             number = slug[:4]
@@ -54,11 +56,11 @@ class RfcIndex(unittest.TestCase):
 
     def test_missing_translation(self):
         (self.docs / "en/rfcs/0002-layers.md").unlink()
-        self.assertIn("missing", " ".join(policy.rfc_errors(self.docs)))
+        self.assertIn("missing RFC translation", " ".join(policy.rfc_errors(self.docs)))
 
     def test_number_cannot_be_reused(self):
         self.add_rfc("0002-other", "Proposed", "[#3](https://github.com/AsterCommunity/AsterACME/issues/3)")
-        self.assertIn("duplicate", " ".join(policy.rfc_errors(self.docs)))
+        self.assertIn("duplicate RFC number", " ".join(policy.rfc_errors(self.docs)))
 
     def test_index_and_page_must_agree_in_each_language(self):
         index = self.docs / "rfcs/index.md"
@@ -67,14 +69,20 @@ class RfcIndex(unittest.TestCase):
                       original.splitlines()[0], original + original]:
             with self.subTest(wrong=wrong):
                 index.write_text(wrong, encoding="utf-8")
-                self.assertIn("index", " ".join(policy.rfc_errors(self.docs)))
+                self.assertIn("index rows must match", " ".join(policy.rfc_errors(self.docs)))
 
     def test_translated_metadata_and_valid_local_issue_are_required(self):
         page = self.docs / "en/rfcs/0002-layers.md"
         original = page.read_text(encoding="utf-8")
-        for old, new, diagnostic in [("Proposed", "Accepted", "differ"), ("12-21", "12-22", "differ"),
-                                     ("12-21", "13-30", "date"), ("Proposed", "Merged", "status"), ("AsterACME", "AsterForge", "issue"),
-                                     ("issues/2", "issues/3", "issue"), ("RFC 0002", "RFC 0003", "number")]:
+        for old, new, diagnostic in [
+            ("Proposed", "Accepted", "metadata differ"),
+            ("12-21", "12-22", "metadata differ"),
+            ("12-21", "13-30", "expected YYYY-MM-DD date"),
+            ("Proposed", "Merged", "invalid status"),
+            ("AsterACME", "AsterForge", "matching AsterACME tracking issue"),
+            ("issues/2", "issues/3", "matching AsterACME tracking issue"),
+            ("RFC 0002", "RFC 0003", "RFC number must match"),
+        ]:
             with self.subTest(new=new):
                 page.write_text(original.replace(old, new), encoding="utf-8")
                 self.assertIn(diagnostic, " ".join(policy.rfc_errors(self.docs)))
