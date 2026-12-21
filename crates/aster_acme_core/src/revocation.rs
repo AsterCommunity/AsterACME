@@ -215,18 +215,9 @@ pub enum RevocationRefusal {
 
 /// The pure revocation transition function.
 ///
-/// | state | event | new state | effect |
-/// | --- | --- | --- | --- |
-/// | `NotRequested`, or `Pending` with the same reason | `Requested` | `InFlight` | `Submit` |
-/// | `Pending`, different reason | `Requested` | refused: `ReasonConflict` | — |
-/// | `Confirmed` | `Requested` | unchanged | `Nothing` |
-/// | `InFlight` | `Unsent` | previous | `Nothing` |
-/// | `InFlight` | `IntentFailed` | previous | `Persist` |
-/// | `InFlight` from `NotRequested` | `Rejected` | `NotRequested` | `Persist` |
-/// | `InFlight` from `Pending` | `Rejected` | `Pending` (this attempt) | `Nothing` |
-/// | `InFlight` | `Confirmed` / `AlreadyRevoked` | `Confirmed` | `Persist` |
-/// | `InFlight` | `Unknown` | `Pending` (this attempt) | `Nothing` |
-/// | any other pair | — | refused: `Unexpected` | — |
+/// `fresh-flight` starts without an older intent. `retry-flight` inherits the
+/// first request time. A rejection of the retry cannot settle the earlier request.
+#[doc = include_str!("revocation/transitions.md")]
 ///
 /// # Errors
 /// Refuses a changed reason for a pending request and events that cannot occur.

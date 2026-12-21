@@ -7,7 +7,7 @@ use crate::issuance::promotion::observe::{
 };
 use crate::issuance::publication::ViewAction as A;
 use aster_acme::issuance::IssueError;
-use std::{fs, path::Path};
+use std::{fmt::Write as _, fs, path::Path};
 
 fn all_states() -> [Promotion; 7] {
     [
@@ -123,6 +123,9 @@ fn every_state_event_pair_is_explicit_and_illegal_pairs_return_unexpected() {
             vec![],
         ),
     ];
+    let mut table = String::from(
+        "Unlisted pairs return `Unexpected`. Effects run in order.\n\n| State | Event | Next | Effects |\n|---|---|---|---|\n",
+    );
     for state in all_states() {
         for event in all_events() {
             let result = next(state, event);
@@ -140,8 +143,20 @@ fn every_state_event_pair_is_explicit_and_illegal_pairs_return_unexpected() {
                     "{state:?} {event:?}"
                 ),
             }
+            if let Ok((to, effects)) = result {
+                writeln!(
+                    table,
+                    "| `{state:?}` | `{event:?}` | `{to:?}` | `{effects:?}` |"
+                )
+                .unwrap();
+            }
         }
     }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/issuance/promotion/transitions.md");
+    if std::env::var_os("ASTER_ACME_UPDATE_ISSUANCE_TABLES").is_some() {
+        fs::write(&path, &table).unwrap();
+    }
+    assert_eq!(fs::read_to_string(path).unwrap(), table);
 }
 
 #[test]
