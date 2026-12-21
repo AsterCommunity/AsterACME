@@ -16,7 +16,7 @@ mod terms;
 pub(crate) fn record(
     directory: &AcmeUrl,
     thumbprint: &str,
-    account_url: Option<AcmeUrl>,
+    account_url: AcmeUrl,
 ) -> aster_acme::account::AccountRecord {
     aster_acme::account::AccountRecord {
         key_algorithm: aster_acme::crypto::key_algorithm::KeyAlgorithm::EcdsaP256,
@@ -25,16 +25,13 @@ pub(crate) fn record(
         account_id: aster_acme::account::AccountRecord::stable_id(directory, thumbprint),
         directory_url: directory.clone(),
         key_thumbprint: thumbprint.to_owned(),
-        account_url,
+        lifecycle: aster_acme_core::account::AccountLifecycle::Active { url: account_url },
         contacts: Vec::new(),
         server_contacts: None,
         last_status: None,
-        deactivation: aster_acme_core::account::DeactivationState::NotRequested,
-        key_rotation: None,
         accepted_terms_url: None,
         preferred_profile: None,
         auto_accept_terms_updates: false,
-        state: aster_acme_core::account::AccountRecordState::Registered,
     }
 }
 
@@ -61,7 +58,7 @@ pub(crate) async fn account_fixture(
         .unwrap();
     let thumbprint = signer.jwk().unwrap().thumbprint().unwrap();
     let account_url = AcmeUrl::new(&format!("{}/acct/1", server.uri())).unwrap();
-    let record = record(&directory, &thumbprint, Some(account_url));
+    let record = record(&directory, &thumbprint, account_url);
     store.save(&record).await.unwrap();
     let options = AccountArgs {
         selection: crate::common::context::AccountSelection {

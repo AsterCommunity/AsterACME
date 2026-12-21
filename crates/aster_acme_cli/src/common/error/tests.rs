@@ -118,7 +118,9 @@ fn contextual_errors_retain_cancellation_and_typed_recovery_hints() {
 
     let failed = ContextError {
         context: "the terms delegation was not saved".into(),
-        source: Box::new(AccountError::IdentityMismatch),
+        source: Box::new(AccountError::IdentityMismatch(
+            aster_acme::account::MismatchKind::Snapshot,
+        )),
     };
     assert_eq!(
         exit_status(&failed),

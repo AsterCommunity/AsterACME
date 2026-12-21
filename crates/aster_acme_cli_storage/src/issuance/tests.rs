@@ -47,7 +47,7 @@ use aster_acme::{
     transport::TransportOptions,
 };
 use aster_acme_core::{
-    account::AccountRecordState, protocol::AccountStatus, workflow::SubmissionState,
+    account::AccountLifecycle, protocol::AccountStatus, workflow::SubmissionState,
 };
 use aster_acme_protocol::{jws::FlattenedJws, url::AcmeUrl};
 use std::time::Duration;
@@ -249,9 +249,10 @@ async fn fixture() -> Fixture {
         .unwrap();
     let thumb = signer.jwk().unwrap().thumbprint().unwrap();
     let mut account = accounts.load(&directory, &thumb).await.unwrap().unwrap();
-    account.state = AccountRecordState::Registered;
     account.last_status = Some(AccountStatus::Valid);
-    account.account_url = Some(AcmeUrl::new(&format!("{}/account/1", server.uri())).unwrap());
+    account.lifecycle = AccountLifecycle::Active {
+        url: AcmeUrl::new(&format!("{}/account/1", server.uri())).unwrap(),
+    };
     accounts.save(&account).await.unwrap();
     let client = aster_acme::transport::HttpPool::default()
         .discover(

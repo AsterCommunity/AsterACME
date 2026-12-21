@@ -14,6 +14,8 @@
 
 未来条款更新授权在终端默认否；`--yes` 跳过这项可选授权询问并保持原授权状态，不代替当前条款同意。首次接受条款不报告为自动接受“更新”；只有先前已保存的条款 URL 改变才报告更新。
 
+`account show` 与 `account list` 的 JSON 仍用 `local_state`（`registration_pending` / `registered`）、`deactivation`（`not_requested` / `pending` / `confirmed`）和 `key_rotation`（未换钥为 null）。`account show` 的 `account_url` 在注册前为 null。注册和找回结果的 `recovered` 仍是布尔值。脚本不需要解析 `account.toml` 的 `lifecycle` 对象。
+
 `account update` 的三个 scope（联系人、profile、条款授权）可任意组合，报告逐段给出每个已生效 scope 的结果，组合调用不丢失已提交 CA mutation 的证据；未指定任何 scope 的交互终端由单选菜单引导。全部 directory 校验（profile 广告、条款授权开启所需条款值）先于第一个副作用（联系人提交），校验失败整个调用零副作用；联系人提交后任一本地保存失败时，错误列明已生效的 scope；后续确认被拒绝或取消时仍退出 130，并保留已生效 scope 的说明。开启必须能读取在线 directory：读不到当前条款就失败关闭，不静默开启；CA 未公布条款时仍可开启，报告明确说明本次未接受任何 URL、之后公布的条款自动接受。开启只保存本地委托与精确 URL，不向 CA 发送账户更新；撤销 scope 只修改本地授权并保留原已接受 URL；单独撤销不访问网络，与联系人/profile 组合时也不因其他 scope 读取 directory 而接受新条款。交互菜单选中条款 scope 时，条款同意仍需显式回答，`--yes` 不代替；显式条款 flag 与 `--yes` 同时给出时才跳过该确认。
 
 组合更新的 contacts、profile 与 terms 逐 scope 确认；除显式 `--yes` 外，联系人确认不会跳过 profile 目标的展示与确认。拒绝/取消 profile 确认时，保留已提交联系人证据，profile 与后续 terms 不保存。`account show` 的离线/在线文本均显示 `Default profile`，未设置时明确显示 CA 默认；此本地偏好不因 CA 查询标为远端字段。

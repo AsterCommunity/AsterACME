@@ -308,8 +308,8 @@ async fn deactivate(
         .await?
         .ok_or(AccountError::AccountDoesNotExist)?;
     let account_url = record
-        .account_url
-        .clone()
+        .lifecycle
+        .url()
         .ok_or(AccountError::AccountDoesNotExist)?;
     match record
         .action(aster_acme_core::account::AccountOperation::Deactivate)
@@ -319,16 +319,7 @@ async fn deactivate(
             return Ok(AccountReport::Deactivated {
                 name: context.name.clone(),
                 verified: false,
-                account: aster_acme::account::AcmeAccount {
-                    key_algorithm: record.key_algorithm,
-                    times: record.times,
-                    account_id: record.account_id,
-                    directory_url: context.directory.clone(),
-                    account_url,
-                    status: aster_acme_core::protocol::AccountStatus::Deactivated,
-                    contacts: record.server_contacts.unwrap_or_default(),
-                    recovered: false,
-                },
+                account: aster_acme::account::AcmeAccount::deactivated(&record)?,
             });
         }
         aster_acme_core::account::AccountAction::SendDeactivation => {}
@@ -339,7 +330,10 @@ async fn deactivate(
         | aster_acme_core::account::AccountAction::SendKeyChange
         | aster_acme_core::account::AccountAction::ReconcileKeyChange
         | aster_acme_core::account::AccountAction::FinalizeKeyChange => {
-            return Err(AccountError::InvalidResponse.into());
+            return Err(AccountError::from(
+                aster_acme_core::account::AccountStateError::Unexpected,
+            )
+            .into());
         }
     }
     crate::common::terminal::confirm_action(
@@ -432,10 +426,8 @@ async fn local(
         .lock_account(&context.directory, &thumbprint)
         .await?;
     let record = context.store.load(&context.directory, &thumbprint).await?;
-    if let Some(record) = &record
-        && (record.directory_url != context.directory || record.key_thumbprint != thumbprint)
-    {
-        return Err(AccountError::IdentityMismatch.into());
+    if let Some(record) = &record {
+        record.check_identity(&context.directory, &thumbprint, signer.algorithm())?;
     }
     Ok(AccountReport::Local(LocalAccountReport {
         verified,
@@ -586,7 +578,7 @@ async fn remote(
         });
     let auto_accept_applied_to_existing = saved
         .as_ref()
-        .is_some_and(|record| record.account_url.is_some())
+        .is_some_and(|record| record.lifecycle.url().is_some())
         && terms_changed_before_registration
         && (auto_accept_requested || auto_accept_already_authorized);
     let store = context.store.clone();

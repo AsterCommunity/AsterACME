@@ -1,15 +1,15 @@
 //! ACME account registration and recovery ([RFC 8555 §7.3](https://datatracker.ietf.org/doc/html/rfc8555#section-7.3)).
 
 use crate::crypto::key_algorithm::KeyAlgorithm;
-use crate::storage::account::{AccountStore, AccountStoreError};
+use crate::storage::account::{AccountLease, AccountStore, AccountStoreError};
 use crate::{
-    crypto::{CryptoError, ExternalAccountCredentials},
-    transport::{AcmeClient, TransportError},
+    crypto::{CryptoError, ExternalAccountCredentials, JwsSigner},
+    transport::{AcmeClient, AcmeResponse, NotSent, SubmissionOutcome, TransportError},
 };
 use aster_acme_core::{
     account::{
-        AccountAction, AccountOperation, AccountRecordState, AccountStateError, DeactivationState,
-        KeyRotation, account_action, observed_deactivation,
+        AccountAction, AccountEffect, AccountEvent, AccountLifecycle, AccountMachine,
+        AccountOperation, AccountStateError, account_action, next,
     },
     protocol::AccountStatus,
 };
@@ -63,18 +63,12 @@ pub struct AccountRecord {
     pub directory_url: AcmeUrl,
     /// [RFC 7638](https://datatracker.ietf.org/doc/html/rfc7638) thumbprint of the persisted signing key.
     pub key_thumbprint: String,
-    /// `kid` returned by the server. None only while recovering a pending registration.
-    pub account_url: Option<AcmeUrl>,
     /// Locally configured contact URIs; CA responses never erase the requested values.
     pub contacts: Vec<String>,
     /// Latest contacts returned by the CA, distinct from local registration input.
     pub server_contacts: Option<Vec<String>>,
     /// Latest status actually received from the CA; not a current offline assertion.
     pub last_status: Option<AccountStatus>,
-    /// Durable deactivation intent; uncertain outcomes never silently become success.
-    pub deactivation: DeactivationState,
-    /// Durable key rollover state; pending and confirmed phases make interrupted local swaps recoverable.
-    pub key_rotation: Option<KeyRotation>,
     /// CA terms value shown to the user and explicitly accepted, kept verbatim.
     pub accepted_terms_url: Option<String>,
     /// Operator-selected default certificate profile ([draft-ietf-acme-profiles](https://datatracker.ietf.org/doc/html/draft-ietf-acme-profiles),    /// <https://datatracker.ietf.org/doc/html/draft-ietf-acme-profiles>).
@@ -85,8 +79,8 @@ pub struct AccountRecord {
     /// Persisted opt-in to accept future directory terms URL changes.
     #[serde(default)]
     pub auto_accept_terms_updates: bool,
-    /// Local protocol stage.
-    pub state: AccountRecordState,
+    /// Durable intent, including the exact `kid` after registration.
+    pub lifecycle: AccountLifecycle<AcmeUrl>,
 }
 
 impl AccountRecord {
@@ -101,16 +95,13 @@ impl AccountRecord {
             account_id: Self::stable_id(&directory, &thumbprint),
             directory_url: directory,
             key_thumbprint: thumbprint,
-            account_url: None,
             contacts: Vec::new(),
             server_contacts: None,
             last_status: None,
-            deactivation: DeactivationState::NotRequested,
-            key_rotation: None,
             accepted_terms_url: None,
             preferred_profile: None,
             auto_accept_terms_updates: false,
-            state: AccountRecordState::RegistrationPending,
+            lifecycle: AccountLifecycle::RegistrationPending,
         }
     }
 
@@ -129,8 +120,7 @@ impl AccountRecord {
     /// a local eligibility check, not a fresh assertion that the CA still accepts it.
     #[must_use]
     pub fn is_usable(&self) -> bool {
-        self.account_url.is_some()
-            && self.action(AccountOperation::Select) == Ok(AccountAction::Select)
+        self.action(AccountOperation::Select) == Ok(AccountAction::Select)
     }
 
     /// Delegate all lifecycle eligibility to the pure core state machine.
@@ -138,24 +128,92 @@ impl AccountRecord {
     /// # Errors
     /// Rejects unregistered, inactive or uncertain-deactivation states as directed by core.
     pub fn action(&self, operation: AccountOperation) -> Result<AccountAction, AccountStateError> {
-        account_action(
-            operation,
-            self.state,
-            self.deactivation,
-            self.last_status.as_ref(),
-            self.key_rotation.as_ref(),
-        )
+        account_action(operation, &self.lifecycle, self.last_status.as_ref())
+    }
+
+    /// Check a locked snapshot against the exact directory and signing identity.
+    ///
+    /// # Errors
+    /// Reports which part of the binding changed without disclosing its value.
+    pub fn check_identity(
+        &self,
+        directory: &AcmeUrl,
+        thumbprint: &str,
+        algorithm: KeyAlgorithm,
+    ) -> Result<(), AccountError> {
+        if self.directory_url != *directory {
+            return Err(AccountError::IdentityMismatch(MismatchKind::Directory));
+        }
+        if self.key_thumbprint != thumbprint {
+            return Err(AccountError::IdentityMismatch(MismatchKind::KeyThumbprint));
+        }
+        if self.key_algorithm != algorithm {
+            return Err(AccountError::IdentityMismatch(MismatchKind::KeyAlgorithm));
+        }
+        Ok(())
+    }
+
+    fn url(&self) -> Result<&AcmeUrl, AccountError> {
+        self.lifecycle
+            .url()
+            .ok_or_else(|| AccountStateError::Unexpected.into())
+    }
+
+    fn advance(
+        &mut self,
+        event: AccountEvent<AcmeUrl>,
+        expected: AccountEffect,
+    ) -> Result<(), AccountStateError> {
+        let (state, effect) = next(AccountMachine::Settled(self.lifecycle.clone()), event)?;
+        let AccountMachine::Settled(lifecycle) = state else {
+            return Err(AccountStateError::Unexpected);
+        };
+        if effect != expected {
+            return Err(AccountStateError::Unexpected);
+        }
+        self.lifecycle = lifecycle;
+        Ok(())
+    }
+
+    /// Build the record to install atomically with a confirmed key change.
+    ///
+    /// # Errors
+    /// Refuses to clear a proposal before confirmation.
+    pub fn committed_rotation(
+        mut self,
+        algorithm: KeyAlgorithm,
+    ) -> Result<Self, AccountStateError> {
+        let thumbprint = self
+            .lifecycle
+            .rotation()
+            .ok_or(AccountStateError::Unexpected)?
+            .new_thumbprint
+            .clone();
+        self.advance(AccountEvent::Committed, AccountEffect::Nothing)?;
+        self.key_algorithm = algorithm;
+        self.key_thumbprint = thumbprint;
+        Ok(self)
     }
 
     /// Apply one authoritative CA observation without changing local contact intent.
-    fn observe(&mut self, account: &AccountObject, at: time::OffsetDateTime) {
+    fn observe(
+        &mut self,
+        account: &AccountObject,
+        at: time::OffsetDateTime,
+    ) -> Result<(), AccountError> {
+        self.advance(
+            AccountEvent::Observed {
+                status: account.status.clone(),
+            },
+            AccountEffect::Persist,
+        )?;
         let at = at.to_offset(time::UtcOffset::UTC);
         self.times.registered_at.get_or_insert(at);
         self.times.last_status_at = Some(at);
         self.times.last_used_at = Some(at);
         self.last_status = Some(account.status.clone());
         self.server_contacts.clone_from(&account.contact);
-        self.deactivation = observed_deactivation(self.deactivation, &account.status);
+        Ok(())
     }
 }
 
@@ -190,7 +248,70 @@ pub struct AcmeAccount {
     /// Server-accepted contact URIs.
     pub contacts: Vec<String>,
     /// Whether this invocation recovered an existing account URL.
-    pub recovered: bool,
+    pub recovery: Recovery,
+}
+
+/// How a successful invocation obtained its account identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recovery {
+    /// The CA found the identifier by public key.
+    Recovered,
+    /// The identifier was already known or was just created.
+    NotRecovered,
+}
+
+impl AcmeAccount {
+    fn observed(
+        record: &AccountRecord,
+        account: AccountObject,
+        recovery: Recovery,
+    ) -> Result<Self, AccountError> {
+        Ok(Self {
+            key_algorithm: record.key_algorithm,
+            times: record.times,
+            account_id: record.account_id.clone(),
+            directory_url: record.directory_url.clone(),
+            account_url: record.url()?.clone(),
+            status: account.status,
+            contacts: account.contact.unwrap_or_default(),
+            recovery,
+        })
+    }
+
+    /// Return an already confirmed local result without inventing another CA observation.
+    ///
+    /// # Errors
+    /// Refuses an account without a durable deactivation confirmation.
+    pub fn deactivated(record: &AccountRecord) -> Result<Self, AccountError> {
+        if !matches!(record.lifecycle, AccountLifecycle::Deactivated { .. }) {
+            return Err(AccountStateError::Unexpected.into());
+        }
+        Self::observed(
+            record,
+            AccountObject {
+                status: AccountStatus::Deactivated,
+                contact: record.server_contacts.clone(),
+                external_account_binding: None,
+                extensions: std::collections::BTreeMap::new(),
+            },
+            Recovery::NotRecovered,
+        )
+    }
+}
+
+/// Which identity comparison refused the operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MismatchKind {
+    /// The saved CA binding differs.
+    Directory,
+    /// The signing key changed.
+    KeyThumbprint,
+    /// The signing algorithm changed.
+    KeyAlgorithm,
+    /// The locked account differs from the snapshot presented for confirmation.
+    Snapshot,
+    /// The staged key conflicts with the journal or the original identity.
+    StagedKey,
 }
 
 /// Contact-update failure with evidence about this invocation's CA mutation.
@@ -253,7 +374,10 @@ pub enum AccountError {
     InvalidContact,
     /// Persisted account metadata does not match the requested CA/key identity.
     #[error("persisted account metadata does not match its directory or key")]
-    IdentityMismatch,
+    IdentityMismatch(MismatchKind),
+    /// The executor supplied an impossible event or received an impossible effect.
+    #[error("internal account lifecycle error: {0}")]
+    Transition(#[source] AccountStateError),
     /// Account exists remotely, but the local key-to-account recovery path could not find it.
     #[error("no registered account exists for the supplied key")]
     AccountDoesNotExist,
@@ -265,6 +389,7 @@ pub enum AccountError {
 impl From<AccountStateError> for AccountError {
     fn from(error: AccountStateError) -> Self {
         match error {
+            AccountStateError::Unexpected => Self::Transition(error),
             AccountStateError::NotRegistered => Self::AccountDoesNotExist,
             AccountStateError::NotActive => Self::AccountNotActive,
             AccountStateError::ReconciliationRequired => Self::DeactivationUncertain,
@@ -280,7 +405,40 @@ pub struct AccountService {
     clock: Arc<dyn AccountClock>,
 }
 
+struct LockedAccount {
+    record: Option<AccountRecord>,
+    lease: Arc<dyn AccountLease>,
+    thumbprint: String,
+}
+
 impl AccountService {
+    async fn locked(&self, signer: &dyn JwsSigner) -> Result<LockedAccount, AccountError> {
+        let directory = self.client.directory_url();
+        let thumbprint = signer.jwk()?.thumbprint()?;
+        let lease = self.store.lock_account(directory, &thumbprint).await?;
+        let record = self.store.load(directory, &thumbprint).await?;
+        if let Some(record) = &record {
+            record.check_identity(directory, &thumbprint, signer.algorithm())?;
+        }
+        Ok(LockedAccount {
+            record,
+            lease,
+            thumbprint,
+        })
+    }
+
+    async fn save_observation(
+        &self,
+        mut record: AccountRecord,
+        lease: &Arc<dyn AccountLease>,
+        account: AccountObject,
+        recovery: Recovery,
+    ) -> Result<AcmeAccount, AccountError> {
+        record.observe(&account, self.clock.now())?;
+        self.store.save(&record, lease).await?;
+        AcmeAccount::observed(&record, account, recovery)
+    }
+
     /// Construct from an already discovered directory and an injected object-safe store.
     #[must_use]
     pub fn new(client: Arc<AcmeClient>, store: Arc<dyn AccountStore>) -> Self {
@@ -297,6 +455,35 @@ impl AccountService {
         self.clock = clock;
         self
     }
+}
+
+// Apply preparation, intent and HTTP outcomes identically for both mutations. A
+// malformed success cannot prove acceptance and must leave the intent intact.
+fn submission<T>(
+    record: &mut AccountRecord,
+    flight: AccountMachine<AcmeUrl>,
+    outcome: SubmissionOutcome<AccountError>,
+    accepted: fn(AcmeResponse) -> Result<T, AccountError>,
+) -> Result<(AccountEffect, Result<T, AccountError>), AccountError> {
+    let (event, result) = match outcome {
+        SubmissionOutcome::Accepted(response) => match accepted(response) {
+            Ok(value) => (AccountEvent::Confirmed, Ok(value)),
+            Err(error) => (AccountEvent::Unknown, Err(error)),
+        },
+        SubmissionOutcome::NotSent(NotSent::Preparation(error)) => {
+            (AccountEvent::Unsent, Err(error.into()))
+        }
+        SubmissionOutcome::NotSent(NotSent::Intent(error)) => {
+            (AccountEvent::IntentFailed, Err(error))
+        }
+        SubmissionOutcome::Rejected(error) => (AccountEvent::Rejected, Err(error.into())),
+        SubmissionOutcome::Deferred(error) | SubmissionOutcome::Unknown(error) => {
+            (AccountEvent::Unknown, Err(error.into()))
+        }
+    };
+    let (state, effect) = next(flight, event)?;
+    record.lifecycle = state.persisted()?;
+    Ok((effect, result))
 }
 
 mod lifecycle;

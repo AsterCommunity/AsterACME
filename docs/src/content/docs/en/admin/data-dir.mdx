@@ -31,6 +31,8 @@ State lives in the platform directory for `com.astercosm.acme` by default:
 - Each certificate generation directory keeps its own order observation, fixed key/CSR, artifacts, and renewal plan
 - Extra files you place under certs/ or accounts/ are never touched by managed deletion; content of unproven ownership is never recursively cleaned
 
+**Account file upgrades are one-way.** This version reads `account.toml` version 1 from v0.1.0-alpha.4. Offline `account list` and `account show` leave it untouched. The next account save writes version 2, which alpha.4 cannot read. Stop the daemon and back up the entire data directory before upgrading. Do not replace metadata alone or edit `version`, especially while deactivation or key rollover is unconfirmed.
+
 ## config.toml
 
 Generated on first use. AsterACME edits this file with targeted rewrites (`toml_edit`) that **preserve your comments and formatting**; unknown versions or corrupted files fail closed instead of being reset.

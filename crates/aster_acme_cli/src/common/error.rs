@@ -146,7 +146,8 @@ pub(crate) fn diagnostic(error: &(dyn std::error::Error + 'static)) -> (String, 
                         .into(),
                 ),
             ),
-            AccountError::IdentityMismatch => (
+            AccountError::Transition(_) => (error.to_string(), None),
+            AccountError::IdentityMismatch(_) => (
                 "Saved account metadata does not match this CA and key.".into(),
                 Some(
                     "Check --ca-directory, --name and --data-dir; retain the original account key."

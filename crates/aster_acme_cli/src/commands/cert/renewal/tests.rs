@@ -38,10 +38,10 @@ impl LocalFixture {
             .unwrap();
         let thumb = signer.jwk().unwrap().thumbprint().unwrap();
         let mut account = accounts.load(&directory, &thumb).await.unwrap().unwrap();
-        account.state = aster_acme_core::account::AccountRecordState::Registered;
         account.last_status = Some(aster_acme_core::protocol::AccountStatus::Valid);
-        account.account_url =
-            Some(aster_acme_protocol::url::AcmeUrl::new(&format!("{base}/account")).unwrap());
+        account.lifecycle = aster_acme_core::account::AccountLifecycle::Active {
+            url: aster_acme_protocol::url::AcmeUrl::new(&format!("{base}/account")).unwrap(),
+        };
         accounts.save(&account).await.unwrap();
         let run = crate::commands::cert::args::RunArgs {
             max_polls: Some(30),

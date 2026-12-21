@@ -5,7 +5,7 @@ use crate::inventory;
 use aster_acme::crypto::key_algorithm::KeyAlgorithm;
 use aster_acme::storage::account::{AccountStoreErrorKind, KeyAccess};
 use aster_acme::storage::query::AccountQuery;
-use aster_acme_core::account::AccountRecordState;
+use aster_acme_core::account::AccountLifecycle;
 use std::time::Duration;
 use tokio::time::sleep;
 
@@ -175,16 +175,13 @@ fn fixture(directory: &AcmeUrl, thumbprint: &str) -> AccountRecord {
         account_id: "a".repeat(43),
         directory_url: directory.clone(),
         key_thumbprint: thumbprint.to_owned(),
-        account_url: None,
         contacts: vec![],
         server_contacts: None,
         last_status: None,
-        deactivation: aster_acme_core::account::DeactivationState::NotRequested,
-        key_rotation: None,
         accepted_terms_url: None,
         preferred_profile: None,
         auto_accept_terms_updates: false,
-        state: AccountRecordState::RegistrationPending,
+        lifecycle: AccountLifecycle::RegistrationPending,
     }
 }
 
@@ -212,8 +209,9 @@ async fn listing_is_offline_sorted_filters_uninitialized_and_rejects_corrupt_ent
             .unwrap();
         if name == "alpha" {
             let mut record = store.load(&ca, &thumb).await.unwrap().unwrap();
-            record.state = AccountRecordState::Registered;
-            record.account_url = Some(AcmeUrl::new("https://ca.example/account/1").unwrap());
+            record.lifecycle = AccountLifecycle::Active {
+                url: AcmeUrl::new("https://ca.example/account/1").unwrap(),
+            };
             store.save(&record).await.unwrap();
         }
     }
@@ -434,8 +432,9 @@ async fn metadata_roundtrips_atomically_and_rejects_corrupt_unknown_and_oversize
             .auto_accept_terms_updates
     );
     write_record(&store.account_slot().join("account.toml"), &record).unwrap();
-    record.account_url = Some(AcmeUrl::new("https://ca.example/account/1").unwrap());
-    record.state = AccountRecordState::Registered;
+    record.lifecycle = AccountLifecycle::Active {
+        url: AcmeUrl::new("https://ca.example/account/1").unwrap(),
+    };
     store.save(&record).await.unwrap();
     assert_eq!(
         store.load(&directory, &thumb).await.unwrap(),
@@ -445,7 +444,7 @@ async fn metadata_roundtrips_atomically_and_rejects_corrupt_unknown_and_oversize
     for bytes in [
         b"invalid".to_vec(),
         toml::to_string(&StoredAccount {
-            version: 2,
+            version: 3,
             account: record,
         })
         .unwrap()
@@ -837,3 +836,5 @@ async fn protocol_save_cannot_recreate_a_removed_initialized_identity() {
     assert!(store.save(&record).await.is_err());
     assert!(!store.account_slot().exists());
 }
+
+mod lifecycle;

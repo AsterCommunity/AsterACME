@@ -14,7 +14,7 @@ use aster_acme::{
 };
 use aster_acme_cli_storage::account::CliAccountStore;
 use aster_acme_cli_storage::issuance::CliIssueStore;
-use aster_acme_core::{account::AccountRecordState, protocol::AccountStatus};
+use aster_acme_core::{account::AccountLifecycle, protocol::AccountStatus};
 use aster_acme_protocol::order::WireIdentifier;
 use aster_acme_protocol::{jws::FlattenedJws, url::AcmeUrl};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -165,9 +165,10 @@ impl Fixture {
             .unwrap();
         let thumb = signer.jwk().unwrap().thumbprint().unwrap();
         let mut account = accounts.load(&directory, &thumb).await.unwrap().unwrap();
-        account.state = AccountRecordState::Registered;
         account.last_status = Some(AccountStatus::Valid);
-        account.account_url = Some(AcmeUrl::new(&format!("{}/account/1", server.uri())).unwrap());
+        account.lifecycle = AccountLifecycle::Active {
+            url: AcmeUrl::new(&format!("{}/account/1", server.uri())).unwrap(),
+        };
         accounts.save(&account).await.unwrap();
         let client = HttpPool::default()
             .discover(

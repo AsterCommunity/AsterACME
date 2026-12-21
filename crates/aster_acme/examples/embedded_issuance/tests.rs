@@ -58,7 +58,9 @@ async fn account() -> AccountRecord {
         .unwrap();
     let thumbprint = signer.jwk().unwrap().thumbprint().unwrap();
     let mut record = store.load(&directory, &thumbprint).await.unwrap().unwrap();
-    record.account_url = Some(AcmeUrl::new("https://ca.example/account/1").unwrap());
+    record.lifecycle = aster_acme_core::account::AccountLifecycle::Active {
+        url: AcmeUrl::new("https://ca.example/account/1").unwrap(),
+    };
     record
 }
 

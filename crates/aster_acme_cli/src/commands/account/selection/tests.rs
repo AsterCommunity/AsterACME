@@ -38,25 +38,23 @@ fn accounts() -> Vec<LocalAccount> {
     vec![
         LocalAccount {
             key_algorithm: aster_acme::crypto::key_algorithm::KeyAlgorithm::EcdsaP256,
-            key_rotation: None,
             times: aster_acme::account::AccountTimes::default(),
             name: "pending".into(),
             directory: AcmeUrl::new("https://first.example/directory").unwrap(),
             usable: false,
-            state: aster_acme_core::account::AccountRecordState::RegistrationPending,
+            lifecycle: aster_acme_core::account::AccountLifecycle::RegistrationPending,
             last_status: None,
-            deactivation: aster_acme_core::account::DeactivationState::NotRequested,
         },
         LocalAccount {
             key_algorithm: aster_acme::crypto::key_algorithm::KeyAlgorithm::EcdsaP256,
-            key_rotation: None,
             times: aster_acme::account::AccountTimes::default(),
             name: "work".into(),
             directory: AcmeUrl::new("https://other.example/directory").unwrap(),
             usable: true,
-            state: aster_acme_core::account::AccountRecordState::Registered,
+            lifecycle: aster_acme_core::account::AccountLifecycle::Active {
+                url: AcmeUrl::new("https://ca.example/account/1").unwrap(),
+            },
             last_status: None,
-            deactivation: aster_acme_core::account::DeactivationState::NotRequested,
         },
     ]
 }

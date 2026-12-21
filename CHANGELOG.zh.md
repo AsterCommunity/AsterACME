@@ -19,6 +19,9 @@
 
 ### 变更
 
+- **账户生命周期和存储（破坏性变更，#87）** — 升级前请备份数据目录。CLI 只读打开 v0.1.0-alpha.4 的 `account.toml` v1 不会改写文件；下次保存写入 v2（`[account.lifecycle]`），**alpha.4 无法再读取**。未知版本和缺少 URL 的已注册 v1 账户会报错并点名 `account.toml`。账户 CLI 输出和退出码不变。
+  - Rust：`AccountRecord.lifecycle` 取代 `state`、`account_url`、`deactivation` 和 `key_rotation`，用 `lifecycle.url()`、`lifecycle.rotation()` 读取。`LocalAccount` 同样以 `lifecycle` 取代三个状态字段。`last_status` 仍是独立的 CA 观察。`account_action` 改接收操作、生命周期引用和可选状态引用。`account::next` 取代 `observed_deactivation`，删除 `AccountRecordState`、`DeactivationState`。`AcmeAccount.recovery: Recovery` 取代 `recovered: bool`。`AccountError::IdentityMismatch` 携带 `MismatchKind`，新增 `AccountError::Transition` 和 `AccountStateError::Unexpected`，区分内部错误与非法 CA 响应。
+
 - **新签发证书默认使用 ECDSA P-384 密钥（#67）** — `cert issue` 不带 `-k/--key-type` 时，生成 `ecdsa-p384` 密钥，不再是 `ecdsa-p256`，依据是 Let's Encrypt 2026-12-03 的建议。只影响新签发：已保存的证书按原算法续期，未完成的请求用原有固定密钥恢复，所有显式 `-k` 取值照旧可用，账户密钥仍默认 `ecdsa-p256`。未完成的 `ecdsa-p256` 请求不再匹配不带 `-k` 的同一条 `cert issue` 命令，因此 `--if-similar-order` 找不到它；请用 `cert issue --resume NAME` 继续，或加上 `-k ecdsa-p256`。
 
 - **续期时说明之前没有完成的换算法（#101）** — `cert renew NAME -k <算法>` 没有签出证书且已无法恢复时，之后的续期会回到原算法。`cert renew` 和 daemon 现在都会在 `Renewing <名称> with <算法>` 旁边输出一行，例如 `web: key change to ecdsa-p384 was not completed (order expired); renewing with ecdsa-p256. Run 'cert renew web -k ecdsa-p384' to retry.`。库破坏性变更：`RenewalPreparation::Ready(session)` 改为 `RenewalPreparation::Ready { session, keys }`，新增 `renewal::key_history::{KeyHistory, AbandonedKeyChange}`；`IssueRecord::not_resumable` 返回新增的 `issuance::NotResumable`，说明请求为什么不再恢复。

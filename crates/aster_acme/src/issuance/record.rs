@@ -165,9 +165,13 @@ impl IssueRecord {
             account_name: request.account_name,
             account_id: account.account_id.clone(),
             directory: account.directory_url.clone(),
-            account_url: account.account_url.clone().ok_or(IssueError::InvalidInput(
-                "registered account URL is missing",
-            ))?,
+            account_url: account
+                .lifecycle
+                .url()
+                .cloned()
+                .ok_or(IssueError::InvalidInput(
+                    "registered account URL is missing",
+                ))?,
             account_thumbprint: account.key_thumbprint.clone(),
             key_algorithm: request.key_algorithm,
             profile: request.profile,
@@ -328,7 +332,7 @@ impl IssueRecord {
             && self.account_id == account.account_id
             && self.account_name == request.account_name
             && self.directory == account.directory_url
-            && account.account_url.as_ref() == Some(&self.account_url)
+            && account.lifecycle.url() == Some(&self.account_url)
             && self.challenge == request.challenge
             && self.solver_id == request.solver_id
             && self.solver_config == request.solver_config

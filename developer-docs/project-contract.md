@@ -21,12 +21,12 @@
 - 租约按账户→证书；部署配置锁先于证书锁。后台阻塞写任务持有显式租约/IO许可到结束，取消等待不得提前放锁。
 - 查询是快照。CLI提交类型化筛选条件，storage裁剪读取并筛选；执行资格必须在写事务内重新验证。
 - 纯业务决策只由库/core定义；CLI选择交互并报告失败，storage实现文件布局、租约和原子IO。Adapter可把持锁前读到的完整身份/配置快照交给库策略；持锁后必须在同一事务内重新读取并比较快照，再条件持久化策略结果，不能自行复制准入或退避规则。
-- 当前尚未正式发布，内部API/schema变更同步全部调用方，不增加旧路径薄转发、旧格式兼容或自动迁移；不得擅自删除用户旧数据。
+- 内部API/schema变更同步全部调用方，不增加旧路径薄转发。仅对明确支持的已发布格式保留集中读取入口，不自动重写或删除用户旧数据。
 
 ## 配置、文件和安全
 
 - 统一 `--data-dir`；配置固定为根config.toml，无独立--config或配置内data_dir。根version=1，config.toml使用toml_edit定点修改保留用户注释，未知版本/损坏拒绝自动重置。
-- accounts/<name>保存account.toml与account-key.pk8；certs/<name>保存cert.toml和各操作世代。预发布operation journal保留version=1，但字段布局直接演进，不提供旧字段兼容或自动迁移；账户、证书及常驻daemon的进程锁集中在根.locks，锁载体存在不代表持锁，不通过删除锁文件释放锁。
+- accounts/<name>保存account.toml与account-key.pk8；[账户元数据](design/account.md#账户生命周期和持久化)只写v2，兼容读取alpha.4的v1，首次保存升级后不能降级；certs/<name>保存cert.toml和各操作世代。预发布operation journal保留version=1，但字段布局直接演进，不提供旧字段兼容或自动迁移；账户、证书及常驻daemon的进程锁集中在根.locks，锁载体存在不代表持锁，不通过删除锁文件释放锁。
 - 只有注册可创建账户身份；普通查看/恢复缺密钥时失败关闭。未知用户文件不参与托管删除，不递归清理未证明归属的内容。
 - Unix内部密钥/元数据使用私有权限；Windows继承权限并校验reparse/hard-link。Windows替换支持进程重启恢复，不承诺掉电rename目录项持久性。
 - 私钥、EAB、provider凭据不进入日志、错误或公开输出。外部reload输出按用户要求展示，不自动脱敏，也不持久化为账户/部署元数据。
