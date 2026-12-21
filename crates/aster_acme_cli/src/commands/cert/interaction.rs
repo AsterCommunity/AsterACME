@@ -1,10 +1,8 @@
 //! Complete new-issuance inputs before account, storage or network side effects.
-use crate::commands::cert::{
-    args::IssueArgs,
-    validation::{ValidationMethod, configuration},
-};
+use crate::commands::cert::{args::IssueArgs, validation::configuration};
 use crate::common::{error::CliResult, session::OutputSession, terminal};
 use aster_acme::identifier::{DnsIdentifier, IpIdentifier};
+use aster_acme_cli_storage::issuance::ValidationMethod;
 use clap::ValueEnum as _;
 use std::{net::SocketAddr, path::PathBuf};
 
@@ -204,11 +202,7 @@ pub(super) async fn complete(
         configuration(method, args.webroot.as_deref(), args.listen_address)?;
     }
     complete_method(args, method, prompts)?;
-    if method == ValidationMethod::DnsProvider {
-        crate::commands::cert::validation::provider::provider_configuration(
-            args.provider.as_deref(),
-        )?;
-    } else {
+    if method != ValidationMethod::DnsProvider {
         configuration(method, args.webroot.as_deref(), args.listen_address)?;
     }
     Ok(())

@@ -3,9 +3,9 @@
 
 use crate::commands::cert::renewal::*;
 use crate::commands::cert::test_support::RenewNow as _;
-use crate::commands::cert::validation::ValidationMethod;
 use aster_acme::storage::account::KeyAccess;
 use aster_acme::storage::query::IssueQuery;
+use aster_acme_cli_storage::issuance::ValidationMethod;
 
 pub(crate) struct LocalFixture {
     _temp: tempfile::TempDir,
@@ -455,7 +455,7 @@ async fn daemon_skips_manual_methods_and_only_allowed_methods_enter_existing_tra
         fixture.make_due(&record).await;
         let report = fixture.daemon_run_once().await;
         let records = fixture.store.query(IssueQuery::default()).await.unwrap();
-        if method.automatic() {
+        if crate::commands::cert::validation::automatic(method) {
             assert_eq!(
                 report.summary().failed,
                 1,
@@ -659,3 +659,41 @@ mod inspection;
 mod isolation;
 mod key_change;
 mod provider_registry;
+
+#[test]
+fn renewal_modes_bind_timing_key_choice_and_cancellation_together() {
+    use aster_acme::crypto::key_algorithm::KeyAlgorithm;
+    let cancellation = CancellationToken::new();
+    let key = KeyAlgorithm::EcdsaP384;
+    let single = RenewalRun::Single {
+        timing: RenewalTiming::Now,
+        key_algorithm: Some(key),
+    };
+    let (RunMode::Single(foreground), request) = single.prepare("current") else {
+        panic!("single run needs its own interrupt handler")
+    };
+    assert_eq!(request.expected_in_use, "current");
+    assert_eq!(request.key_algorithm, Some(key));
+    assert_eq!(request.timing, RenewalTiming::Now);
+    let batch = |mode| {
+        RenewalRun::Batch(BatchRun {
+            mode,
+            cancellation: &cancellation,
+        })
+    };
+    let (RunMode::Batch(manual), request) =
+        batch(BatchMode::Manual(RenewalTiming::Now)).prepare("current")
+    else {
+        panic!("manual batch must share its token")
+    };
+    assert_eq!(request.key_algorithm, None);
+    assert_eq!(request.timing, RenewalTiming::Now);
+    let (RunMode::Batch(daemon), request) = batch(BatchMode::Automatic).prepare("current") else {
+        panic!("daemon must share its token")
+    };
+    assert_eq!(request.key_algorithm, None);
+    assert_eq!(request.timing, RenewalTiming::Scheduled);
+    cancellation.cancel();
+    assert!(manual.is_cancelled() && daemon.is_cancelled());
+    assert!(!foreground.is_cancelled());
+}

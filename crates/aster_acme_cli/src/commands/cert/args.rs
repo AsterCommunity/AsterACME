@@ -214,7 +214,7 @@ pub(crate) struct IssueArgs {
     pub default_chain: bool,
     /// Validation implementation; omitted prompts on terminals, required in scripts.
     #[arg(short = 'c', long, value_enum, conflicts_with = "resume")]
-    pub challenge: Option<crate::commands::cert::validation::ValidationMethod>,
+    pub challenge: Option<aster_acme_cli_storage::issuance::ValidationMethod>,
     /// Resume one fully matching unfinished request; multiple matches require an explicit target.
     #[arg(long, conflicts_with_all = ["resume", "name"])]
     pub if_similar_order: bool,

@@ -177,18 +177,32 @@ pub(crate) enum BatchMode {
 }
 
 impl RenewalRun<'_> {
-    const fn timing(&self) -> RenewalTiming {
-        match self {
-            Self::Single { timing, .. }
-            | Self::Batch(BatchRun {
-                mode: BatchMode::Manual(timing),
-                ..
-            }) => *timing,
-            Self::Batch(BatchRun {
-                mode: BatchMode::Automatic,
-                ..
-            }) => RenewalTiming::Scheduled,
-        }
+    fn prepare(&self, operation_id: &str) -> (RunMode, RenewalRequest) {
+        let (mode, timing, key_algorithm) = match self {
+            Self::Single {
+                timing,
+                key_algorithm,
+            } => (
+                RunMode::Single(CancellationToken::new()),
+                *timing,
+                *key_algorithm,
+            ),
+            Self::Batch(batch) => {
+                let timing = match batch.mode {
+                    BatchMode::Manual(timing) => timing,
+                    BatchMode::Automatic => RenewalTiming::Scheduled,
+                };
+                (RunMode::Batch(batch.cancellation.clone()), timing, None)
+            }
+        };
+        (
+            mode,
+            RenewalRequest {
+                expected_in_use: operation_id.to_owned(),
+                timing,
+                key_algorithm,
+            },
+        )
     }
 }
 
@@ -200,20 +214,10 @@ pub(crate) struct Transaction<'a> {
 
 impl Transaction<'_> {
     async fn run(&self, record: &IssueRecord) -> CliResult<CertificateResult> {
-        let (mode, key_algorithm) = match &self.renewal {
-            RenewalRun::Single { key_algorithm, .. } => {
-                (RunMode::Single(CancellationToken::new()), *key_algorithm)
-            }
-            RenewalRun::Batch(batch) => (RunMode::Batch(batch.cancellation.clone()), None),
-        };
+        let (mode, request) = self.renewal.prepare(&record.operation_id);
         let host = self.host;
         let cancellation = match &mode {
             RunMode::Single(token) | RunMode::Batch(token) => token.clone(),
-        };
-        let request = RenewalRequest {
-            expected_in_use: record.operation_id.clone(),
-            timing: self.renewal.timing(),
-            key_algorithm,
         };
         let result = transact(
             host.settings.clone(),
@@ -264,8 +268,8 @@ impl Transaction<'_> {
         ) {
             return None;
         }
-        match crate::commands::cert::validation::ValidationMethod::from_record(record) {
-            Ok(method) if method.automatic() => None,
+        match crate::commands::cert::validation::record_method(record) {
+            Ok(method) if crate::commands::cert::validation::automatic(method) => None,
             Ok(_) | Err(_) => Some(SkipReason::ManualValidation),
         }
     }

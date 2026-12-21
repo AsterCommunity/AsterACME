@@ -1,12 +1,12 @@
 //! Native Cloudflare -> durable host runner -> DNS solver -> real ACME service.
 use crate::commands::cert::validation::{
-    ValidationMethod,
     dns_provider::ProviderDns,
     tests::flow::Fixture,
     tests::flow::dns_provider::{controls, run},
     tests::progress,
 };
 use aster_acme::issuance::{IssueError, IssueOutcome, PublicationError};
+use aster_acme_cli_storage::issuance::ValidationMethod;
 use aster_acme_dns::{
     ProviderContext, ProviderExecution,
     backend::{BackendConfig, BackendSettings},

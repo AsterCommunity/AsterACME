@@ -1,10 +1,10 @@
 //! A renewal tells the operator when an earlier key change was never completed,
 //! in `cert renew` and in the daemon alike.
 use crate::commands::cert::renewal::tests::LocalFixture;
-use crate::commands::cert::validation::ValidationMethod;
 use aster_acme::crypto::key_algorithm::KeyAlgorithm;
 use aster_acme::renewal::admission::RenewalRequest;
 use aster_acme::storage::issuance::{IssueStore as _, RenewalPreparation};
+use aster_acme_cli_storage::issuance::ValidationMethod;
 use aster_acme_core::renewal::RenewalTiming;
 
 /// How the earlier renewal ended.

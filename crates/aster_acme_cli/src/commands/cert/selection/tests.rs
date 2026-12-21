@@ -188,7 +188,7 @@ fn one_challenge_option_selects_publication_without_exposing_wire_method() {
         };
         assert!(matches!(
             args.challenge,
-            Some(crate::commands::cert::validation::ValidationMethod::ManualDns)
+            Some(aster_acme_cli_storage::issuance::ValidationMethod::ManualDns)
         ));
     }
     for flag in [

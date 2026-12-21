@@ -45,3 +45,24 @@ async fn removed_provider_profile_is_a_provider_error_naming_the_profile() {
         "{error}"
     );
 }
+
+#[tokio::test]
+async fn invalid_saved_profile_is_a_configuration_error_before_store_access() {
+    use crate::commands::cert::validation::provider::{
+        provider_configuration, validate_provider_binding,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let mut config = provider_configuration(Some("prod")).unwrap();
+    assert_eq!(config["provider_instance_id"], "prod");
+    for invalid in ["", "CON", "../prod", &"a".repeat(65)] {
+        assert!(provider_configuration(Some(invalid)).is_err());
+        config["provider_instance_id"] = invalid.into();
+        assert!(matches!(
+            validate_provider_binding(&config, root.path()).await,
+            Err(IssueError::Publication(PublicationError::Configuration {
+                field: "solver_config",
+                ..
+            }))
+        ));
+    }
+}

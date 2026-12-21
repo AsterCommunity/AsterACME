@@ -1,6 +1,5 @@
 //! Frozen-route and durable-receipt acceptance through the real ACME service.
 use crate::commands::cert::validation::{
-    ValidationMethod,
     dns_provider::ProviderDns,
     tests::flow::Fixture,
     tests::{execution, progress},
@@ -13,6 +12,7 @@ use aster_acme::{
         PublicationReceiptUpdate, PublicationReport, ReadyOutcome,
     },
 };
+use aster_acme_cli_storage::issuance::ValidationMethod;
 use aster_acme_dns::{
     CleanupRequest, CleanupResult, CleanupStatus, DnsProvider, DnsRecord, HostErrorCode,
     PresentResult, ProviderContext, ProviderError, ProviderErrorCode, ProviderExecution,

@@ -47,8 +47,7 @@ pub(super) async fn issue(
         if interactive && args.profile.is_none() {
             prompt_profile(&mut request, &context, &args.run.http, &account, cli).await?;
         }
-        if args.challenge == Some(crate::commands::cert::validation::ValidationMethod::DnsProvider)
-        {
+        if args.challenge == Some(aster_acme_cli_storage::issuance::ValidationMethod::DnsProvider) {
             request.solver_config =
                 crate::commands::cert::validation::provider::bound_provider_configuration(
                     args.provider.as_deref(),
@@ -276,18 +275,18 @@ pub(super) fn request(
     let method = args
         .challenge
         .ok_or("Specify -c/--challenge for a new certificate.")?;
-    let solver_config =
-        if method == crate::commands::cert::validation::ValidationMethod::DnsProvider {
-            crate::commands::cert::validation::provider::provider_configuration(
-                args.provider.as_deref(),
-            )?
-        } else {
-            crate::commands::cert::validation::configuration(
-                method,
-                args.webroot.as_deref(),
-                args.listen_address,
-            )?
-        };
+    let solver_config = if method == aster_acme_cli_storage::issuance::ValidationMethod::DnsProvider
+    {
+        crate::commands::cert::validation::provider::provider_configuration(
+            args.provider.as_deref(),
+        )?
+    } else {
+        crate::commands::cert::validation::configuration(
+            method,
+            args.webroot.as_deref(),
+            args.listen_address,
+        )?
+    };
     // Command-line order is preserved per flag; DNS entries precede IP
     // entries in the certificate SAN list, and the first entry is primary.
     let mut identifiers = args

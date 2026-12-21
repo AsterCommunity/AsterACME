@@ -13,6 +13,8 @@ categories = ["authentication", "cryptography", "config"]
 readme = "README.md"
 
 [dependencies]
+aster_forge_macros.workspace = true
+clap = { workspace = true, optional = true }
 time.workspace = true
 aster_acme_protocol.workspace = true
 aster_forge_utils.workspace = true

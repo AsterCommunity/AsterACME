@@ -629,7 +629,7 @@ fn only_saved_noninteractive_validation_methods_are_eligible_for_automatic_renew
         (ValidationMethod::ManualDns, false),
         (ValidationMethod::ManualHttp, false),
     ] {
-        assert_eq!(method.automatic(), eligible, "{}", method.as_str());
+        assert_eq!(automatic(method), eligible, "{}", method.as_str());
     }
     let mut record: aster_acme::issuance::IssueRecord = serde_json::from_value(serde_json::json!({
         "key_algorithm":"ecdsa-p256","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"example.com",
@@ -647,12 +647,12 @@ fn only_saved_noninteractive_validation_methods_are_eligible_for_automatic_renew
         record.solver_id = method.as_str().into();
         record.challenge = method.kind();
         assert_eq!(
-            ValidationMethod::from_record(&record).unwrap().automatic(),
-            method.automatic()
+            automatic(record_method(&record).unwrap()),
+            automatic(method)
         );
     }
     record.solver_id = "future-dns-provider".into();
-    assert!(ValidationMethod::from_record(&record).is_err());
+    assert!(crate::commands::cert::validation::record_method(&record).is_err());
 }
 
 #[tokio::test]
@@ -750,7 +750,7 @@ mod method_golden;
 fn an_unknown_saved_implementation_is_an_unusable_validation_configuration() {
     use aster_acme::issuance::{IssueError, PublicationError};
     assert!(matches!(
-        ValidationMethod::from_saved("retired_solver"),
+        crate::commands::cert::validation::saved_method("retired_solver"),
         Err(IssueError::Publication(PublicationError::Configuration {
             field: "solver_id",
             ..

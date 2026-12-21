@@ -28,6 +28,7 @@ mod retry;
 mod revocation;
 mod rfc_errors;
 mod snapshot;
+mod solver_definitions;
 mod store_errors;
 mod store_triggers;
 mod submission;
