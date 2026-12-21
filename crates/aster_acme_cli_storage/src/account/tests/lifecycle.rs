@@ -179,9 +179,15 @@ fn invalid_combinations_and_unknown_versions_name_the_file_and_stay_untouched() 
         ("v3", v2.replace("version = 2", "version = 3")),
     ] {
         atomic_write(&path, text.as_bytes()).unwrap();
-        let error = read_record(&path).expect_err(case);
-        assert!(error.message.contains("account.toml"), "{case}: {error}");
-        assert_eq!(fs::read_to_string(&path).unwrap(), text, "{case}");
+        // Keep diagnostics and metadata out of the test runner's failure output.
+        assert!(
+            matches!(read_record(&path), Err(error) if error.message.contains("account.toml")),
+            "{case}: expected a rejection naming account.toml"
+        );
+        assert!(
+            fs::read(&path).unwrap() == text.as_bytes(),
+            "{case}: file changed"
+        );
     }
 }
 
