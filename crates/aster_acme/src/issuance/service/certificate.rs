@@ -11,7 +11,7 @@ use crate::issuance::progress::IssueEvent;
 use crate::issuance::service::IssueService;
 use crate::issuance::{IssueError, IssueExecution, IssueRecord};
 use crate::storage::issuance::IssueSession;
-use aster_acme_core::workflow::IssuancePhase;
+use aster_acme_core::issuance::{IssuanceEffect, IssuanceEvent, IssuanceMachine};
 use aster_acme_protocol::url::AcmeUrl;
 
 struct DownloadedChain {
@@ -28,8 +28,13 @@ impl IssueService {
         execution: &IssueExecution,
     ) -> Result<IssueRecord, IssueError> {
         self.observe(&IssueEvent::Downloading);
-        record.phase = IssuancePhase::Downloading;
-        session.save(record).await?;
+        crate::issuance::service::order::advance(
+            session,
+            record,
+            IssuanceMachine::Settled(record.lifecycle.clone()),
+            IssuanceEvent::DownloadStarted,
+        )
+        .await?;
         let response = execution.context.run(self.post(url, b"")).await??;
         if !Self::is_chain_response(&response) {
             return Err(IssueError::ProtocolViolation(
@@ -66,7 +71,14 @@ impl IssueService {
         execution.context.check()?;
         drop(key);
 
-        record.phase = IssuancePhase::Completed;
+        let (state, IssuanceEffect::Promote) = aster_acme_core::issuance::next(
+            IssuanceMachine::Settled(record.lifecycle.clone()),
+            IssuanceEvent::ChainSelected,
+        )?
+        else {
+            return Err(aster_acme_core::issuance::IssuanceRefusal::Unexpected.into());
+        };
+        record.lifecycle = state.persisted();
         record.selected_chain = Some(selected.identity);
         record.chain_selection = selection;
         record.chain_fallback = fallback;

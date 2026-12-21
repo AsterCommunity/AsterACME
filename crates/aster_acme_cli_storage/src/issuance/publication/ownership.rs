@@ -5,8 +5,8 @@ use crate::issuance::{
     read_private, shown, slot_name,
 };
 use crate::state_file::ViewKind;
+use aster_acme::issuance::IssueLifecycle;
 use aster_acme::storage::issuance::{CertStoreError, StoreFile};
-use aster_acme_core::workflow::IssuancePhase;
 use std::{fs, path::Path};
 
 impl Publication {
@@ -97,7 +97,7 @@ impl Publication {
         let Some(record) = self.owned_for_removal(slot, path)? else {
             return Ok(());
         };
-        if record.phase != IssuancePhase::Downloading {
+        if !matches!(record.lifecycle, IssueLifecycle::Promoting { .. }) {
             return Err(corrupt(
                 data_dir(slot),
                 path,

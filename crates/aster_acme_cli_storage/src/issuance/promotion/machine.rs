@@ -8,13 +8,13 @@ pub enum Promotion {
     Prepared,
     /// fullchain, leaf, CA and private-key files are durable.
     ArtifactsWritten,
-    /// The Downloading journal with selected chain and renewal plan is durable.
+    /// The Promoting journal with selected chain and renewal plan is durable.
     Staged,
     /// The visible view names this generation; the catalog has not selected it.
     ViewPublished,
     /// The catalog selects this generation; a copy view may retain a previous directory.
     CatalogCommitted,
-    /// Only this generation is visible; its journal still says Downloading.
+    /// Only this generation is visible; its journal still says Promoting.
     ViewSettled,
     /// Catalog selects this generation and its journal says Completed.
     Completed,
@@ -38,7 +38,7 @@ pub enum PromotionEvent {
 pub enum PromotionEffect {
     /// W1: write fullchain, leaf, CA and private-key PEM files.
     WriteArtifacts,
-    /// W2: write the Downloading journal with selected chain and renewal plan.
+    /// W2: write the Promoting journal with selected chain and renewal plan.
     StageJournal,
     /// W3: publish the staged view for this generation.
     PublishView,

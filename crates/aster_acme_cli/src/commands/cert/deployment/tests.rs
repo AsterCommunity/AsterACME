@@ -142,7 +142,9 @@ impl Fixture {
         );
         let params = rcgen::CertificateParams::new(vec!["example.com".into()]).unwrap();
         let leaf = params.signed_by(&key, &issuer).unwrap().pem();
-        record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+        record.lifecycle = aster_acme::issuance::IssueLifecycle::Promoting {
+            order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+        };
         session.complete(&record, leaf.as_bytes()).await.unwrap()
     }
 

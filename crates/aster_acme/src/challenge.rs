@@ -1,5 +1,6 @@
 //! Challenge selection and validated method-specific response materials.
 
+use aster_acme_core::publication::PublicationLifetime;
 use aster_acme_protocol::{
     directory::DirectoryMeta,
     order::{ChallengeObject, WireChallengeKind},
@@ -83,15 +84,6 @@ impl ChallengeKind {
         }
         Ok(())
     }
-}
-
-/// Whether a publication is withdrawn at an issuance terminal state or retained.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PublicationLifetime {
-    /// Challenge-scoped material eligible for terminal cleanup.
-    Temporary,
-    /// Long-lived authorization retained for future issuance.
-    Persistent,
 }
 
 /// Protocol proof required before handing material to a publication solver.

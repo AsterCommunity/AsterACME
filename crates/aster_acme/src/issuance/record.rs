@@ -1,12 +1,15 @@
 //! Issuance record contracts.
 use crate::issuance::{
-    AuthorizationRecord, CertificateName, IssueError, IssueRequest, NotResumable, PollWaitSource,
+    AuthorizationRecord, CertificateName, IssueError, IssueRequest, PollWaitSource,
     RenewalPredecessor, RenewalRetryState, RequestFailure,
 };
 use crate::{account::AccountRecord, challenge::ChallengeMaterial, identifier::Identifier};
-use aster_acme_core::workflow::{IssuancePhase, SubmissionState};
+
 use aster_acme_protocol::{order::OrderObject, url::AcmeUrl};
 use serde::{Deserialize, Serialize};
+
+/// Durable issuance state bound to ACME Locations and HTTP failure evidence.
+pub type IssueLifecycle = aster_acme_core::issuance::IssuanceState<AcmeUrl, RequestFailure>;
 
 /// A generation and its remote order, with no private keys or provider credentials.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,29 +61,16 @@ pub struct IssueRecord {
     pub chain_fallback: Option<crate::issuance::chain::ChainFallback>,
     /// Ordered canonical DNS and IP identifiers.
     pub identifiers: Vec<Identifier>,
-    /// Local execution stage, independent of order status.
-    pub phase: IssuancePhase,
-    /// `NewOrder` intent was durably saved before sending; without a Location the
-    /// remote outcome is uncertain, even if the process stopped before the POST.
-    pub new_order_intent_saved: bool,
-    /// A complete newOrder error response; no Order status is inferred from it.
-    pub creation_failure: Option<RequestFailure>,
+    /// Local operations and their outcomes, separate from CA resource snapshots.
+    pub lifecycle: IssueLifecycle,
     /// Actual [RFC 9773](https://datatracker.ietf.org/doc/html/rfc9773) replaces value selected before newOrder; a refreshed directory
     /// cannot change the submitted request identity during recovery.
     #[serde(default)]
     pub submitted_replaces: Option<String>,
-    /// Exact Location returned by newOrder.
-    pub order_url: Option<AcmeUrl>,
     /// Most recent CA snapshot.
     pub order: Option<OrderObject>,
     /// Authorizations and publication checkpoints.
     pub authorizations: Vec<AuthorizationRecord>,
-    /// Saved before finalize; the same CSR is never regenerated or silently replaced.
-    pub finalize_submitted: SubmissionState,
-    /// Explicit CA rejection of this fixed CSR. Later changes to a reused order
-    /// cannot turn this generation into a different certificate/key identity.
-    #[serde(default)]
-    pub finalize_rejection: Option<RequestFailure>,
     /// Earliest next query, respecting CA Retry-After across process restart.
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub next_poll_at: Option<time::OffsetDateTime>,
@@ -179,15 +169,10 @@ impl IssueRecord {
             selected_chain: None,
             chain_fallback: None,
             identifiers: request.identifiers,
-            phase: IssuancePhase::CreatingOrder,
-            new_order_intent_saved: false,
-            creation_failure: None,
+            lifecycle: IssueLifecycle::Planned,
             submitted_replaces: None,
-            order_url: None,
             order: None,
             authorizations: Vec::new(),
-            finalize_submitted: SubmissionState::NotSubmitted,
-            finalize_rejection: None,
             next_poll_at: None,
             poll_wait_source: None,
             revocation: crate::revocation::RevocationRecord::default(),
@@ -234,7 +219,7 @@ impl IssueRecord {
         let retain = |requirement: &&ChallengeMaterial| {
             requirement.kind() == self.challenge
                 && requirement.kind().publication_lifetime()
-                    == crate::challenge::PublicationLifetime::Persistent
+                    == aster_acme_core::publication::PublicationLifetime::Persistent
         };
         let current = self
             .authorizations
@@ -273,7 +258,7 @@ impl IssueRecord {
     /// The storage adapter must additionally verify it is still the selected version.
     #[must_use]
     pub fn deployment_eligible(&self) -> bool {
-        self.phase == IssuancePhase::Completed
+        !self.unfinished()
             && self.revocation.state() == aster_acme_core::revocation::RevocationState::NotRequested
     }
 
@@ -305,30 +290,9 @@ impl IssueRecord {
         account: &AccountRecord,
         now: time::OffsetDateTime,
     ) -> bool {
-        self.unfinished()
-            && self.creation_failure.is_none()
-            && self.authorization_failure().is_none()
-            && self.finalize_rejection.is_none()
-            && !self.expired(now)
-            && matches!(
-                self.revocation.state(),
-                aster_acme_core::revocation::RevocationState::NotRequested
-            )
-            && self.order.as_ref().is_none_or(|order| {
-                !matches!(
-                    order.status,
-                    aster_acme_core::protocol::OrderStatus::Invalid
-                )
-            })
-            && (self.order.as_ref().is_some_and(|order| {
-                matches!(order.status, aster_acme_core::protocol::OrderStatus::Valid)
-            }) || self.authorizations.iter().all(|auth| {
-                matches!(
-                    auth.resource.status,
-                    aster_acme_core::protocol::AuthorizationStatus::Pending
-                        | aster_acme_core::protocol::AuthorizationStatus::Valid
-                ) && auth.resource.expires.is_none_or(|expires| expires > now)
-            }))
+        self.status(now).candidate()
+            && self.revocation.state() == aster_acme_core::revocation::RevocationState::NotRequested
+            && self.authorizations_usable(now)
             && self.account_id == account.account_id
             && self.account_name == request.account_name
             && self.directory == account.directory_url
@@ -345,119 +309,39 @@ impl IssueRecord {
                 .all(|identifier| request.identifiers.contains(identifier))
     }
 
-    /// Reject deterministic recovery failures before transport discovery or mutations.
-    /// This cannot reconstruct a missing newOrder Location and never authorizes replay.
-    ///
-    /// # Errors
-    /// Reports rejected fixed CSR, unknown creation outcome or saved order expiry.
-    pub fn check_recovery(&self, now: time::OffsetDateTime) -> Result<(), IssueError> {
-        if let Some(problem) = &self.finalize_rejection {
-            return Err(problem.error());
-        }
-        if let Some(failure) = &self.creation_failure {
-            return Err(failure.error());
-        }
-        if self.order.as_ref().is_some_and(|order| {
-            matches!(
-                order.status,
-                aster_acme_core::protocol::OrderStatus::Invalid
-            )
-        }) {
-            return Err(IssueError::InvalidOrder {
-                problem: self.failure_problem().cloned().map(Box::new),
-            });
-        }
-        if self.new_order_intent_saved && self.order_url.is_none() {
-            return Err(IssueError::CreationUncertain);
-        }
-        if let Some(error) = self.authorization_failure() {
-            return Err(error);
-        }
-        if self.expired(now) {
-            return Err(IssueError::Expired);
-        }
-        Ok(())
-    }
-
-    /// An unissued request with affirmative, terminal failure evidence. Unknown
-    /// network outcomes and deferred 408/429/5xx responses are not proof: being
-    /// absent from resume candidates alone never authorizes deletion.
-    #[must_use]
-    pub fn failed_unresumable(&self, now: time::OffsetDateTime) -> bool {
-        let issued = self.certificate_not_after().is_some()
-            || self.order.as_ref().is_some_and(|order| {
-                matches!(order.status, aster_acme_core::protocol::OrderStatus::Valid)
-            });
-        !issued
-            && match self.not_resumable(now) {
-                None | Some(NotResumable::OrderDeferred | NotResumable::OrderUncertain) => false,
-                // A submitted finalize may have issued before the order expired.
-                Some(NotResumable::OrderExpired) => {
-                    self.finalize_submitted != SubmissionState::Submitted
-                }
-                Some(
-                    NotResumable::OrderRefused
-                    | NotResumable::CsrRefused
-                    | NotResumable::ValidationFailed
-                    | NotResumable::OrderInvalid,
-                ) => true,
-            }
-    }
-
-    /// Why a renewal starts over instead of resuming this unfinished request.
-    #[must_use]
-    pub fn not_resumable(&self, now: time::OffsetDateTime) -> Option<NotResumable> {
-        if !self.unfinished() {
-            return None;
-        }
-        self.saved_failure()
-            .or_else(|| self.expired(now).then_some(NotResumable::OrderExpired))
-    }
-
-    /// Known terminal orders are retained for inspection but excluded from resume selection.
-    #[must_use]
-    pub fn resume_candidate(&self) -> bool {
-        self.unfinished() && self.saved_failure().is_none()
-    }
-
-    // The saved failure that excludes this request from resuming at any time.
-    fn saved_failure(&self) -> Option<NotResumable> {
-        use crate::transport::ResponseClass;
-        if let Some(failure) = &self.creation_failure {
-            return Some(match failure.outcome() {
-                ResponseClass::Rejected => NotResumable::OrderRefused,
-                ResponseClass::Deferred => NotResumable::OrderDeferred,
-                ResponseClass::Accepted | ResponseClass::Unknown => NotResumable::OrderUncertain,
-            });
-        }
-        if self.finalize_rejection.is_some() {
-            return Some(NotResumable::CsrRefused);
-        }
-        if self.authorization_failure().is_some() {
-            return Some(NotResumable::ValidationFailed);
-        }
+    fn authorizations_usable(&self, now: time::OffsetDateTime) -> bool {
+        use aster_acme_core::protocol::{AuthorizationStatus, OrderStatus};
         self.order
             .as_ref()
-            .is_some_and(|order| {
+            .is_some_and(|order| order.status == OrderStatus::Valid)
+            || self.authorizations.iter().all(|auth| {
                 matches!(
-                    order.status,
-                    aster_acme_core::protocol::OrderStatus::Invalid
-                )
+                    auth.resource.status,
+                    AuthorizationStatus::Pending | AuthorizationStatus::Valid
+                ) && auth.resource.expires.is_none_or(|expires| expires > now)
             })
-            .then_some(NotResumable::OrderInvalid)
+    }
+
+    /// Record the catalog commit after promotion or during recovery.
+    ///
+    /// # Errors
+    /// Rejects a journal which never entered promotion.
+    pub fn committed(&mut self) -> Result<(), IssueError> {
+        use aster_acme_core::issuance::{self, IssuanceEvent, IssuanceMachine};
+        let (state, _) = issuance::next(
+            IssuanceMachine::Settled(self.lifecycle.clone()),
+            IssuanceEvent::Committed,
+        )?;
+        self.lifecycle = state.persisted();
+        Ok(())
     }
 
     /// Prefer the order explanation; fall back to an authorization's challenge problem.
     #[must_use]
     pub fn failure_problem(&self) -> Option<&aster_acme_protocol::problem::Problem> {
-        self.creation_failure
-            .as_ref()
+        self.lifecycle
+            .failure()
             .and_then(|failure| failure.problem.as_ref())
-            .or_else(|| {
-                self.finalize_rejection
-                    .as_ref()
-                    .and_then(|failure| failure.problem.as_ref())
-            })
             .or_else(|| {
                 self.order
                     .as_ref()
@@ -525,7 +409,7 @@ impl IssueRecord {
     /// Pending operations can be selected for recovery; expiry is reported separately.
     #[must_use]
     pub fn unfinished(&self) -> bool {
-        !matches!(self.phase, IssuancePhase::Completed)
+        !matches!(self.lifecycle, IssueLifecycle::Completed { .. })
     }
     /// Local observation of expiry; a valid issued order can still be downloaded.
     #[must_use]
@@ -534,29 +418,5 @@ impl IssueRecord {
             !matches!(order.status, aster_acme_core::protocol::OrderStatus::Valid)
                 && order.expires.is_some_and(|expires| expires <= now)
         })
-    }
-
-    /// Whether external temporary publications are safe to clean up without risking
-    /// an order that can still issue a certificate or has an unknown finalize result.
-    #[must_use]
-    pub fn publication_cleanup_eligible(&self, now: time::OffsetDateTime) -> bool {
-        self.phase == IssuancePhase::Completed
-            || self.finalize_rejection.is_some()
-            || self.authorization_failure().is_some()
-            || self.order.as_ref().is_some_and(|order| {
-                matches!(
-                    order.status,
-                    aster_acme_core::protocol::OrderStatus::Invalid
-                )
-            })
-            || (self.finalize_submitted != SubmissionState::Submitted
-                && self.expired(now)
-                && self.order.as_ref().is_some_and(|order| {
-                    matches!(
-                        order.status,
-                        aster_acme_core::protocol::OrderStatus::Pending
-                            | aster_acme_core::protocol::OrderStatus::Ready
-                    )
-                }))
     }
 }

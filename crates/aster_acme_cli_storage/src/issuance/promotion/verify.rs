@@ -8,9 +8,9 @@ use crate::issuance::{
     CertificateConfig, IssueError, IssueRecord, certificate, corrupt, data_dir, entry_data_dir,
     file_error, publication, read_journal, read_private, selection,
 };
+use aster_acme::issuance::IssueLifecycle;
 use aster_acme::issuance::chain::chain_identity;
 use aster_acme::storage::issuance::StoreFile;
-use aster_acme_core::workflow::IssuancePhase;
 use std::path::Path;
 
 /// Verify the catalog-selected generation's journal, definition and artifacts.
@@ -72,7 +72,7 @@ pub(super) fn verify_plan(
         let Some(record) = visible.owned_for_removal(slot, &view)? else {
             return Ok(());
         };
-        if record.phase != IssuancePhase::Downloading {
+        if !matches!(record.lifecycle, IssueLifecycle::Promoting { .. }) {
             return Err(corrupt(
                 data_dir(slot),
                 &view,
@@ -180,11 +180,15 @@ pub(in crate::issuance) fn view_matches_after_reconcile(
         Recovery::Settled => visible.matches(slot, record, &slot.join("in_use")),
         Recovery::Unverified { .. } => Ok(false),
         Recovery::Restore { .. } | Recovery::Settle => {
-            match observation.catalog.as_ref().map(|catalog| catalog.phase) {
-                Some(IssuancePhase::Downloading) => {
+            match observation
+                .catalog
+                .as_ref()
+                .map(|catalog| &catalog.lifecycle)
+            {
+                Some(IssueLifecycle::Promoting { .. }) => {
                     verify_committed_generation(slot, &record.generation_name()).map(|_| true)
                 }
-                Some(IssuancePhase::Completed) => Ok(true),
+                Some(IssueLifecycle::Completed { .. }) => Ok(true),
                 _ => Ok(false),
             }
         }
@@ -225,8 +229,8 @@ pub(in crate::issuance) fn validate_generation_artifacts(
     record: &IssueRecord,
 ) -> Result<(), IssueError> {
     if !matches!(
-        record.phase,
-        IssuancePhase::Downloading | IssuancePhase::Completed
+        record.lifecycle,
+        IssueLifecycle::Promoting { .. } | IssueLifecycle::Completed { .. }
     ) {
         return Err(corrupt(
             entry_data_dir(generation),
@@ -263,7 +267,8 @@ pub(in crate::issuance) fn validate_generation_artifacts(
         .selected_chain
         .as_ref()
         .is_some_and(|selected| selected != &identity)
-        || (record.selected_chain.is_none() && matches!(record.phase, IssuancePhase::Downloading))
+        || (record.selected_chain.is_none()
+            && matches!(record.lifecycle, IssueLifecycle::Promoting { .. }))
     {
         return Err(corrupt(
             entry_data_dir(generation),

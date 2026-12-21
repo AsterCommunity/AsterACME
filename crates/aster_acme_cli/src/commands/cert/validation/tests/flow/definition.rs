@@ -165,11 +165,7 @@ async fn saved_http_token_changes_are_rejected_before_publication_or_acknowledge
 
 #[tokio::test]
 async fn saved_method_and_implementation_configuration_cannot_be_changed_on_open_or_save() {
-    #[derive(serde::Serialize)]
-    struct Journal<'a> {
-        version: u32,
-        operation: &'a IssueRecord,
-    }
+    use aster_acme::storage::issuance::{CertStoreError, StoreFile};
     for change_configuration in [false, true] {
         let mut fixture = Fixture::new(ValidationMethod::Webroot).await;
         let mut record = fixture.saved().await;
@@ -178,34 +174,43 @@ async fn saved_method_and_implementation_configuration_cannot_be_changed_on_open
         } else {
             record.challenge = ChallengeKind::Dns01;
         }
-        assert!(
-            fixture
-                .session
-                .as_ref()
-                .unwrap()
-                .save(&record)
-                .await
-                .is_err()
-        );
+        let path = fixture.generation.lock().unwrap().join("operation.toml");
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(matches!(
+            fixture.session.as_ref().unwrap().save(&record).await,
+            Err(IssueError::Store(CertStoreError::Corrupt {
+                file: StoreFile::Journal,
+                detail: "the saved issuance identity changed",
+                ..
+            }))
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         drop(fixture.session.take());
-        // Simulate external journal tampering, not a supported schema migration.
-
-        std::fs::write(
-            fixture.generation.lock().unwrap().join("operation.toml"),
-            toml::to_string(&Journal {
-                version: 1,
-                operation: &record,
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        assert!(
-            fixture
-                .store
-                .open(&record.name, &record.operation_id)
-                .await
-                .is_err()
-        );
+        // Alter one field of the actual journal. A decoder error is not evidence
+        // that the certificate definition check ran.
+        let mut journal: toml::Table = before.parse().unwrap();
+        assert_eq!(journal["version"].as_integer(), Some(2));
+        let operation = journal["operation"].as_table_mut().unwrap();
+        if change_configuration {
+            operation.insert(
+                "solver_config".into(),
+                toml::Value::try_from(&record.solver_config).unwrap(),
+            );
+        } else {
+            operation.insert(
+                "challenge".into(),
+                toml::Value::try_from(record.challenge).unwrap(),
+            );
+        }
+        std::fs::write(&path, toml::to_string(&journal).unwrap()).unwrap();
+        assert!(matches!(
+            fixture.store.open(&record.name, &record.operation_id).await,
+            Err(IssueError::Store(CertStoreError::Corrupt {
+                file: StoreFile::Journal,
+                detail: "the journal does not match its path",
+                ..
+            }))
+        ));
         assert_eq!(fixture.count("/orders/create").await, 0);
     }
 }
@@ -246,10 +251,11 @@ async fn similarity_requires_a_complete_resumable_definition_and_ignores_domain_
             }
             7 => other.key_algorithm = aster_acme::crypto::key_algorithm::KeyAlgorithm::EcdsaP384,
             8 => other.identifiers.pop().map(|_| ()).unwrap(),
-            9 => other.phase = aster_acme_core::workflow::IssuancePhase::Completed,
-            10 => {
-                other.new_order_intent_saved = true;
-                other.order_url = None;
+            9 => {
+                other.lifecycle = aster_acme::issuance::IssueLifecycle::Completed {
+                    order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order")
+                        .unwrap(),
+                }
             }
             11 => {
                 other.revocation = crate::commands::cert::render::tests::revocation_in(
@@ -301,7 +307,7 @@ async fn similar_order_decision_does_not_allocate_a_key_or_contact_a_ca() {
 
 #[tokio::test]
 async fn matching_includes_every_unfinished_phase_but_unconfirmed_creation_never_reposts() {
-    use aster_acme_core::workflow::IssuancePhase;
+    use aster_acme::issuance::IssueLifecycle as L;
     let mut fixture = Fixture::new(ValidationMethod::ManualHttp).await;
     let mut record = fixture.saved().await;
     let request = IssueRequest {
@@ -315,15 +321,28 @@ async fn matching_includes_every_unfinished_phase_but_unconfirmed_creation_never
         solver_id: record.solver_id.clone(),
         solver_config: record.solver_config.clone(),
     };
+    let order_url = AcmeUrl::new("https://ca.example/order").unwrap();
     for phase in [
-        IssuancePhase::CreatingOrder,
-        IssuancePhase::Authorizing,
-        IssuancePhase::AwaitingOrderReady,
-        IssuancePhase::Finalizing,
-        IssuancePhase::AwaitingCertificate,
-        IssuancePhase::Downloading,
+        L::Planned,
+        L::OrderIntentSaved,
+        L::Authorizing {
+            order_url: order_url.clone(),
+        },
+        L::AwaitingOrderReady {
+            order_url: order_url.clone(),
+        },
+        L::FinalizeSubmitted {
+            order_url: order_url.clone(),
+        },
+        L::AwaitingCertificate {
+            order_url: order_url.clone(),
+        },
+        L::Downloading {
+            order_url: order_url.clone(),
+        },
+        L::Promoting { order_url },
     ] {
-        record.phase = phase;
+        record.lifecycle = phase.clone();
         assert!(
             record.matches_unfinished_request(
                 &request,
@@ -333,9 +352,7 @@ async fn matching_includes_every_unfinished_phase_but_unconfirmed_creation_never
             "{phase:?}"
         );
     }
-    record.phase = IssuancePhase::CreatingOrder;
-    record.new_order_intent_saved = true;
-    record.order_url = None;
+    record.lifecycle = L::OrderIntentSaved;
     fixture
         .session
         .as_ref()

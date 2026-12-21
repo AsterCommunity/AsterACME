@@ -59,7 +59,7 @@ async fn naming_the_current_default_persists_only_a_confirmed_soft_preference() 
         );
         let identity = chain_identity(chain.as_bytes()).unwrap();
         let name = identity.selection_name().unwrap();
-        record.phase = IssuancePhase::Completed;
+        record.lifecycle = promoting();
         record.chain_selection = Some(ChainSelection::Named {
             chain: name.clone(),
             remember,
@@ -117,7 +117,7 @@ async fn default_chain_promotion_preserves_the_definition_for_future_renewals() 
         &record.identifiers,
         "First Default CA",
     );
-    record.phase = IssuancePhase::Completed;
+    record.lifecycle = promoting();
     record.chain_selection = Some(ChainSelection::Default);
     record.selected_chain = Some(chain_identity(chain.as_bytes()).unwrap());
     session.complete(&record, chain.as_bytes()).await.unwrap();
@@ -150,7 +150,7 @@ async fn default_chain_promotion_preserves_the_definition_for_future_renewals() 
         &renewed.identifiers,
         "Replacement Default CA",
     );
-    renewed.phase = IssuancePhase::Completed;
+    renewed.lifecycle = promoting();
     renewed.selected_chain = Some(chain_identity(new_chain.as_bytes()).unwrap());
     assert_eq!(
         renewed.selected_chain.as_ref().unwrap().dn,
@@ -218,7 +218,7 @@ async fn once_chain_promotion_preserves_the_existing_soft_definition() {
     params.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
     params.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(89);
     let leaf = params.signed_by(&key, &issuer).unwrap().pem();
-    record.phase = IssuancePhase::Completed;
+    record.lifecycle = promoting();
     record.chain_selection = Some(ChainSelection::Named {
         chain: ChainName::new("One-time CA").unwrap(),
         remember: false,

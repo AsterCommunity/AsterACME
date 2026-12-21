@@ -149,8 +149,11 @@ async fn malformed_order_and_wrong_identifier_keep_location_but_never_notify_cha
             .await
             .unwrap()
             .remove(0);
-        assert!(saved.record.order_url.is_some());
-        assert!(saved.record.new_order_intent_saved);
+        assert!(saved.record.lifecycle.order_url().is_some());
+        assert!(matches!(
+            saved.record.lifecycle,
+            IssueLifecycle::Authorizing { .. }
+        ));
         assert!(
             !fixture
                 .server

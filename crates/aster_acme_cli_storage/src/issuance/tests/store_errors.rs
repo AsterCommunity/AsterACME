@@ -119,7 +119,7 @@ async fn a_saved_chain_that_fails_its_checks_is_corrupt_artifacts() {
         .slot(&record.name)
         .join(record.generation_name());
     let (chain, _) = test_chain(&generation, &record.identifiers, "Saved CA");
-    record.phase = IssuancePhase::Completed;
+    record.lifecycle = promoting();
     session.complete(&record, chain.as_bytes()).await.unwrap();
     drop(session);
     atomic_write(

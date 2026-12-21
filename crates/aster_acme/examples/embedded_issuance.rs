@@ -61,7 +61,7 @@ use aster_acme::{
     },
     transport::{HttpPool, TransportOptions},
 };
-use aster_acme_core::workflow::IssuancePhase;
+
 use aster_acme_protocol::{directory::Directory, url::AcmeUrl};
 use async_trait::async_trait;
 use clap::Parser;
@@ -293,10 +293,10 @@ fn same_generation_identity(saved: &IssueRecord, candidate: &IssueRecord) -> boo
 
 /// One generation per name: once completed it is the selected certificate.
 fn embedded_generation(record: IssueRecord) -> Generation {
-    let selection = if record.phase == IssuancePhase::Completed {
-        Selection::InUse
-    } else {
+    let selection = if record.unfinished() {
         Selection::Historical
+    } else {
+        Selection::InUse
     };
     Generation {
         record,
@@ -342,8 +342,15 @@ impl IssueSession for EmbeddedIssueSession {
         self.with_generation(|generation| {
             // Only the downloading checkpoint may promote the exact generation and fixed CSR key.
             if !same_generation_identity(&generation.record, record)
-                || generation.record.phase != IssuancePhase::Downloading
-                || record.phase != IssuancePhase::Completed
+                || !matches!(
+                    generation.record.lifecycle,
+                    aster_acme::issuance::IssueLifecycle::Downloading { .. }
+                )
+                || !matches!(
+                    record.lifecycle,
+                    aster_acme::issuance::IssueLifecycle::Promoting { .. }
+                )
+                || generation.record.lifecycle.order_url() != record.lifecycle.order_url()
             {
                 return Err(IssueError::InvalidInput(
                     "example issuance cannot promote this generation",
@@ -388,6 +395,8 @@ impl IssueSession for EmbeddedIssueSession {
             }
             let mut completed = record.clone();
             completed.renewal = Some(renewal);
+            completed.committed()?;
+            completed.committed()?;
             generation.record = completed.clone();
             Ok(completed)
         })

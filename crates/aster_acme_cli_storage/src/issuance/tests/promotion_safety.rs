@@ -62,9 +62,17 @@ async fn selected_nonpublication_phases_are_observable_but_not_executable() {
     let current = completed_generation(&f).await;
     let slot = f.store.slot(&current.name);
     let journal = slot.join(current.generation_name()).join("operation.toml");
-    for phase in [IssuancePhase::CreatingOrder, IssuancePhase::Finalizing] {
+    for lifecycle in [
+        IssueLifecycle::Planned,
+        IssueLifecycle::FinalizeSubmitted {
+            order_url: order_url(),
+        },
+        IssueLifecycle::Downloading {
+            order_url: order_url(),
+        },
+    ] {
         let mut saved = current.clone();
-        saved.phase = phase;
+        saved.lifecycle = lifecycle;
         write_journal(&journal, &saved).unwrap();
         let bytes = fs::read(&journal).unwrap();
         assert!(
@@ -85,7 +93,9 @@ async fn incomplete_selection_never_rebuilds_a_missing_view() {
     let slot = f.store.slot(&current.name);
     publication::NATIVE.remove(&slot.join("in_use")).unwrap();
     let mut saved = current.clone();
-    saved.phase = IssuancePhase::Finalizing;
+    saved.lifecycle = IssueLifecycle::FinalizeSubmitted {
+        order_url: order_url(),
+    };
     let journal = slot.join(current.generation_name()).join("operation.toml");
     write_journal(&journal, &saved).unwrap();
     assert!(matches!(
@@ -93,10 +103,10 @@ async fn incomplete_selection_never_rebuilds_a_missing_view() {
         promotion::Reconciled::Unverified { .. }
     ));
     assert!(!slot.join("in_use").exists());
-    assert_eq!(
-        read_journal(&journal).unwrap().phase,
-        IssuancePhase::Finalizing
-    );
+    assert!(matches!(
+        read_journal(&journal).unwrap().lifecycle,
+        IssueLifecycle::FinalizeSubmitted { .. }
+    ));
 }
 
 #[cfg(unix)]
@@ -130,7 +140,7 @@ async fn unselected_links_are_removed_only_for_valid_interrupted_promotions() {
         promotion::Reconciled::Unverified { .. }
     ));
     let mut pending = completed;
-    pending.phase = IssuancePhase::Downloading;
+    pending.lifecycle = promoting();
     write_journal(
         &slot.join(pending.generation_name()).join("operation.toml"),
         &pending,
@@ -193,17 +203,17 @@ async fn unselected_copies_are_removed_only_for_valid_interrupted_promotions() {
 
     // The generation this store was promoting when it stopped is withdrawn.
     let mut pending = completed;
-    pending.phase = IssuancePhase::Downloading;
+    pending.lifecycle = promoting();
     write_journal(&journal, &pending).unwrap();
     assert!(matches!(
         promotion::reconcile(&slot, &visible).unwrap(),
         promotion::Reconciled::Settled
     ));
     assert!(!active.exists());
-    assert_eq!(
-        read_journal(&journal).unwrap().phase,
-        IssuancePhase::Downloading
-    );
+    assert!(matches!(
+        read_journal(&journal).unwrap().lifecycle,
+        IssueLifecycle::Promoting { .. }
+    ));
 }
 
 #[tokio::test]
@@ -287,7 +297,7 @@ async fn execution_refuses_a_selected_generation_reconciliation_could_not_verify
     fs::write(&extra, b"keep").unwrap();
     let journal = slot.join(current.generation_name()).join("operation.toml");
     let mut pending = current.clone();
-    pending.phase = IssuancePhase::Downloading;
+    pending.lifecycle = promoting();
     write_journal(&journal, &pending).unwrap();
 
     // Verification of the committed generation itself would pass, so only the
@@ -304,20 +314,23 @@ async fn execution_refuses_a_selected_generation_reconciliation_could_not_verify
         ),
         "{error:?}"
     );
-    assert_eq!(
-        read_journal(&journal).unwrap().phase,
-        IssuancePhase::Downloading
-    );
+    assert!(matches!(
+        read_journal(&journal).unwrap().lifecycle,
+        IssueLifecycle::Promoting { .. }
+    ));
     assert_eq!(fs::read(&extra).unwrap(), b"keep");
 
     fs::remove_file(extra).unwrap();
     let completed =
         promotion::require_completed(&slot, &current.generation_name(), &visible).unwrap();
-    assert_eq!(completed.phase, IssuancePhase::Completed);
-    assert_eq!(
-        read_journal(&journal).unwrap().phase,
-        IssuancePhase::Completed
-    );
+    assert!(matches!(
+        completed.lifecycle,
+        IssueLifecycle::Completed { .. }
+    ));
+    assert!(matches!(
+        read_journal(&journal).unwrap().lifecycle,
+        IssueLifecycle::Completed { .. }
+    ));
     assert!(
         visible
             .matches(&slot, &current, &slot.join("in_use"))
@@ -441,9 +454,9 @@ async fn settled_recovery_leaves_an_unused_staging_copy_untouched() {
     let journal = slot.join(current.generation_name()).join("operation.toml");
     publication::NATIVE.remove(&active).unwrap();
     visible.publish(&slot, &current).unwrap();
-    let mut downloading = current.clone();
-    downloading.phase = IssuancePhase::Downloading;
-    write_journal(&journal, &downloading).unwrap();
+    let mut staged = current.clone();
+    staged.lifecycle = promoting();
+    write_journal(&journal, &staged).unwrap();
     let stage = slot.join(format!(".in_use-{}", current.operation_id));
     fs::create_dir(&stage).unwrap();
     crate::state_file::prepare_directory(&stage).unwrap();
@@ -455,10 +468,10 @@ async fn settled_recovery_leaves_an_unused_staging_copy_untouched() {
         promotion::reconcile(&slot, &visible).unwrap(),
         promotion::Reconciled::Settled
     ));
-    assert_eq!(
-        read_journal(&journal).unwrap().phase,
-        IssuancePhase::Completed
-    );
+    assert!(matches!(
+        read_journal(&journal).unwrap().lifecycle,
+        IssueLifecycle::Completed { .. }
+    ));
     assert_eq!(fs::read(stage.join("user.txt")).unwrap(), b"keep");
 }
 
@@ -472,9 +485,9 @@ async fn a_staging_link_is_checked_without_following_it() {
         kind: ViewKind::Link,
     };
     let journal = slot.join(current.generation_name()).join("operation.toml");
-    let mut downloading = current.clone();
-    downloading.phase = IssuancePhase::Downloading;
-    write_journal(&journal, &downloading).unwrap();
+    let mut staged = current.clone();
+    staged.lifecycle = promoting();
+    write_journal(&journal, &staged).unwrap();
     let stage = slot.join(format!(".in_use-{}", current.operation_id));
     // Rebuilding the missing active view reads the staging path before
     // replacing it; a dangling link to another name is invisible to
@@ -487,10 +500,10 @@ async fn a_staging_link_is_checked_without_following_it() {
         promotion::Reconciled::Unverified { .. }
     ));
     assert_eq!(fs::read_link(&stage).unwrap(), Path::new("other"));
-    assert_eq!(
-        read_journal(&journal).unwrap().phase,
-        IssuancePhase::Downloading
-    );
+    assert!(matches!(
+        read_journal(&journal).unwrap().lifecycle,
+        IssueLifecycle::Promoting { .. }
+    ));
     fs::remove_file(&stage).unwrap();
     assert!(promotion::view_matches_after_reconcile(&slot, &current, &visible).unwrap());
     assert!(matches!(
@@ -542,7 +555,7 @@ async fn renewal_preview_matches_the_generation_observed_with_its_link_view() {
 }
 
 #[tokio::test]
-async fn corrupt_source_keeps_previous_copy_and_the_downloading_journal() {
+async fn corrupt_source_keeps_previous_copy_and_the_promoting_journal() {
     let f = fixture().await;
     let current = completed_generation(&f).await;
     let slot = f.store.slot(&current.name);
@@ -558,7 +571,7 @@ async fn corrupt_source_keeps_previous_copy_and_the_downloading_journal() {
     // Keep a known-good backup, with only an empty active view and corrupt source.
     let generation = slot.join(current.generation_name());
     let mut saved = current.clone();
-    saved.phase = IssuancePhase::Downloading;
+    saved.lifecycle = promoting();
     write_journal(&generation.join("operation.toml"), &saved).unwrap();
     atomic_write(&generation.join("ca.pem"), b"corrupt").unwrap();
     let before = fs::read(previous.join("cert.pem")).unwrap();
@@ -568,12 +581,12 @@ async fn corrupt_source_keeps_previous_copy_and_the_downloading_journal() {
     ));
     assert_eq!(fs::read(previous.join("cert.pem")).unwrap(), before);
     assert!(slot.join("in_use").is_dir());
-    assert_eq!(
+    assert!(matches!(
         read_journal(&generation.join("operation.toml"))
             .unwrap()
-            .phase,
-        IssuancePhase::Downloading
-    );
+            .lifecycle,
+        IssueLifecycle::Promoting { .. }
+    ));
 }
 
 #[tokio::test]

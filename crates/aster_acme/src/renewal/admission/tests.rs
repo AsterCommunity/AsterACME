@@ -17,8 +17,8 @@ fn record() -> IssueRecord {
         "account_name":"default", "account_id":"account", "directory":"https://ca.example/directory",
         "account_url":"https://ca.example/account/1", "account_thumbprint":"thumbprint",
         "key_algorithm":"ecdsa-p256", "identifiers":["example.com"], "solver_id":"manual_dns",
-        "solver_config":{}, "challenge":"dns-01", "phase":"completed", "new_order_intent_saved":false,
-        "authorizations":[], "finalize_submitted":"not_submitted"
+        "solver_config":{}, "challenge":"dns-01", "lifecycle":{"state":"completed","order_url":"https://ca.example/order"},
+        "authorizations":[]
     })).unwrap();
     record.renewal = Some(RenewalPlan {
         certificate_id: None,
@@ -130,7 +130,8 @@ fn exact_due_time_and_only_local_backoff_are_overridable() {
     }
     current.renewal_retry.as_mut().unwrap().ca_retry_at = Some(now);
     assert!(request(&current, &[], Now, None, now).is_ok());
-    current.renewal_retry.as_mut().unwrap().blocked_reason = Some("unknown outcome".into());
+    current.renewal_retry.as_mut().unwrap().blocked_reason =
+        Some(crate::issuance::BlockedReason::NewOrderOutcomeUnknown);
     assert!(matches!(
         request(&current, &[], Now, None, now),
         Err(IssueError::RenewalAdmission(AdmissionError::Uncertain(_)))
@@ -178,7 +179,7 @@ fn retained_children_block_replay_before_parent_retry_checkpoint_and_select_exac
         retained_validation: vec![],
     };
     let mut child = current.clone();
-    child.phase = aster_acme_core::workflow::IssuancePhase::CreatingOrder;
+    child.lifecycle = crate::issuance::IssueLifecycle::Planned;
     child.operation_id = "b".repeat(43);
     child.renewal_of = Some(previous.clone());
     assert_eq!(
@@ -187,12 +188,16 @@ fn retained_children_block_replay_before_parent_retry_checkpoint_and_select_exac
     );
     for status in [None, Some(408), Some(429), Some(500)] {
         let mut saved = child.clone();
-        saved.new_order_intent_saved = true;
-        saved.creation_failure = status.map(|status| RequestFailure {
-            status,
-            problem: None,
-            retry_at: Some(now + Duration::hours(1)),
-        });
+        saved.lifecycle = status.map_or(
+            crate::issuance::IssueLifecycle::OrderIntentSaved,
+            |status| crate::issuance::IssueLifecycle::CreationFailed {
+                failure: RequestFailure {
+                    status,
+                    problem: None,
+                    retry_at: Some(now + Duration::hours(1)),
+                },
+            },
+        );
         if let Some(status) = status {
             // The retry checkpoint uses the same table: only an unknown result blocks.
             let failure = saved.renewal_failure(now).unwrap();
@@ -207,16 +212,19 @@ fn retained_children_block_replay_before_parent_retry_checkpoint_and_select_exac
             Some(_) => assert!(matches!(error, IssueError::MutationUncertain(_))),
         }
     }
-    child.finalize_rejection = Some(RequestFailure {
-        status: 429,
-        problem: None,
-        retry_at: Some(now + Duration::nanoseconds(1)),
-    });
+    child.lifecycle = crate::issuance::IssueLifecycle::CsrRejected {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+        failure: RequestFailure {
+            status: 429,
+            problem: None,
+            retry_at: Some(now + Duration::nanoseconds(1)),
+        },
+    };
     assert!(matches!(
         request(&current, &[child.clone()], Now, None, now),
         Err(IssueError::Transport(_))
     ));
-    child.finalize_rejection = None;
+    child.lifecycle = crate::issuance::IssueLifecycle::Planned;
     assert!(matches!(
         request(&current, &[child.clone(), child.clone()], Now, None, now),
         Err(IssueError::RenewalAdmission(AdmissionError::Ambiguous))
@@ -238,37 +246,48 @@ fn failed_foreground_renewal_evidence_is_classified_by_the_library() {
         certificate_id: None,
         retained_validation: vec![],
     });
-    saved.phase = aster_acme_core::workflow::IssuancePhase::CreatingOrder;
-    saved.new_order_intent_saved = true;
+    saved.lifecycle = crate::issuance::IssueLifecycle::Planned;
+    saved.lifecycle = crate::issuance::IssueLifecycle::OrderIntentSaved;
     let failure = saved.renewal_failure(now).unwrap();
     assert_eq!(
-        failure.blocked_reason.as_deref(),
+        failure
+            .blocked_reason
+            .map(crate::issuance::BlockedReason::description),
         Some("newOrder may have been accepted but no Location was saved")
     );
-
-    saved.new_order_intent_saved = false;
-    saved.creation_failure = Some(RequestFailure {
-        status: 503,
-        problem: None,
-        retry_at: Some(now + Duration::hours(1)),
-    });
-    saved.finalize_rejection = Some(RequestFailure {
-        status: 400,
-        problem: None,
-        retry_at: Some(now + Duration::hours(2)),
-    });
+    saved.lifecycle = crate::issuance::IssueLifecycle::CreationFailed {
+        failure: RequestFailure {
+            status: 503,
+            problem: None,
+            retry_at: Some(now + Duration::hours(1)),
+        },
+    };
+    let uncertain = saved.renewal_failure(now).unwrap();
+    assert_eq!(uncertain.ca_retry_at, Some(now + Duration::hours(1)));
+    assert_eq!(
+        uncertain.blocked_reason,
+        Some(crate::issuance::BlockedReason::NewOrderOutcomeUnknown)
+    );
+    saved.lifecycle = crate::issuance::IssueLifecycle::CsrRejected {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+        failure: RequestFailure {
+            status: 400,
+            problem: None,
+            retry_at: Some(now + Duration::hours(2)),
+        },
+    };
     saved.poll_wait_source = Some(crate::issuance::PollWaitSource::LocalInterval);
     saved.next_poll_at = Some(now + Duration::hours(3));
     let failure = saved.renewal_failure(now).unwrap();
     assert_eq!(failure.ca_retry_at, Some(now + Duration::hours(2)));
-    assert!(failure.blocked_reason.is_some());
-
-    saved.creation_failure = None;
-    saved.finalize_rejection = None;
+    assert_eq!(failure.blocked_reason, None);
+    saved.lifecycle = crate::issuance::IssueLifecycle::Planned;
     saved.poll_wait_source = Some(crate::issuance::PollWaitSource::RetryAfter);
     let failure = saved.renewal_failure(now).unwrap();
     assert_eq!(failure.ca_retry_at, saved.next_poll_at);
-    saved.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    saved.lifecycle = crate::issuance::IssueLifecycle::Completed {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     assert!(saved.renewal_failure(now).is_none());
 }
 
@@ -321,7 +340,7 @@ fn explicit_key_algorithm_is_an_early_request_that_never_resumes_other_material(
         retained_validation: vec![],
     };
     let mut child = current.clone();
-    child.phase = aster_acme_core::workflow::IssuancePhase::CreatingOrder;
+    child.lifecycle = crate::issuance::IssueLifecycle::Planned;
     child.operation_id = "b".repeat(43);
     child.renewal_of = Some(previous.clone());
     child.key_algorithm = KeyAlgorithm::EcdsaP384;

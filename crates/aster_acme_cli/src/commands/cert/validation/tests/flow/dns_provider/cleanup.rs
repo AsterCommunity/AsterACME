@@ -16,7 +16,7 @@ async fn failed_cleanup_retains_certificate_and_retries_without_any_ca_request()
         panic!("missing completed certificate");
     };
     assert_eq!(cleanup.len(), 1);
-    assert!(record.authorizations[0].cleanup_pending);
+    assert!(record.authorizations[0].publication.cleanup_pending());
     assert!(diagnostics.text().contains("Adding 1 DNS TXT record(s)"));
     assert!(
         diagnostics
@@ -37,7 +37,7 @@ async fn failed_cleanup_retains_certificate_and_retries_without_any_ca_request()
     )
     .await
     .unwrap();
-    assert!(!cleaned.authorizations[0].cleanup_pending);
+    assert!(!cleaned.authorizations[0].publication.cleanup_pending());
     assert_eq!(
         before,
         fixture.server.received_requests().await.unwrap().len()
@@ -54,28 +54,32 @@ async fn failed_cleanup_retains_certificate_and_retries_without_any_ca_request()
 async fn deterministic_bad_csr_rejection_allows_dns_cleanup() {
     let mut fixture = Fixture::new(ValidationMethod::DnsProvider).await;
     let dns = Arc::new(Dns::default());
-    let solver = solver(dns);
+    dns.fail_cleanup.store(true, Ordering::SeqCst);
+    let solver = solver(dns.clone());
     let IssueOutcome::Completed { .. } = run(&mut fixture, &solver, &controls()).await.unwrap()
     else {
         panic!("issuance did not complete");
     };
     let session = fixture.session.as_ref().unwrap();
     let mut saved = session.generation().await.unwrap().record;
-    saved.phase = aster_acme_core::workflow::IssuancePhase::Finalizing;
     saved.order.as_mut().unwrap().status = aster_acme_core::protocol::OrderStatus::Ready;
-    saved.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
-        status: 400,
-        problem: None,
-        retry_at: None,
-    });
-    saved.authorizations[0].cleanup_pending = true;
+    saved.lifecycle = aster_acme::issuance::IssueLifecycle::CsrRejected {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+        failure: aster_acme::issuance::RequestFailure {
+            status: 400,
+            problem: None,
+            retry_at: None,
+        },
+    };
+    assert!(saved.authorizations[0].publication.cleanup_pending());
+    dns.fail_cleanup.store(false, Ordering::SeqCst);
     session.save(&saved).await.unwrap();
     assert!(saved.publication_cleanup_eligible(time::OffsetDateTime::now_utc()));
     let cleaned =
         aster_acme::issuance::publication::cleanup(session.as_ref(), &solver, &execution())
             .await
             .unwrap();
-    assert!(!cleaned.authorizations[0].cleanup_pending);
+    assert!(!cleaned.authorizations[0].publication.cleanup_pending());
 }
 
 #[tokio::test]
@@ -190,9 +194,25 @@ async fn explicit_cleanup_rejects_nonterminal_orders_without_side_effects() {
 fn rewrite_as_alpha4(fixture: &Fixture, chain: bool) {
     let path = fixture.generation.lock().unwrap().join("operation.toml");
     let mut journal: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+    journal.insert("version".into(), 1.into());
+    let op = journal["operation"].as_table_mut().unwrap();
+    let lifecycle = op.remove("lifecycle").unwrap();
+    op.insert("phase".into(), "completed".into());
+    op.insert("order_url".into(), lifecycle["order_url"].clone());
+    op.insert("new_order_intent_saved".into(), true.into());
+    op.insert("finalize_submitted".into(), "submitted".into());
     let mut authorizations: serde_json::Value =
         serde_json::from_str(journal["authorizations_json"].as_str().unwrap()).unwrap();
     for authorization in authorizations.as_array_mut().unwrap() {
+        let publication = authorization
+            .as_object_mut()
+            .unwrap()
+            .remove("publication")
+            .unwrap();
+        authorization["publication_id"] = publication["id"].clone();
+        authorization["publication_plan"] = publication["plan"].clone();
+        authorization["publication_receipt"] = publication["receipt"].clone();
+        authorization["cleanup_pending"] = true.into();
         let plan = authorization["publication_plan"].clone();
         let receipt = authorization["publication_receipt"]
             .as_object_mut()
@@ -220,10 +240,10 @@ async fn an_alpha4_journal_cleans_up_the_planned_owner() {
     else {
         panic!("missing completed certificate");
     };
-    assert!(record.authorizations[0].cleanup_pending);
+    assert!(record.authorizations[0].publication.cleanup_pending());
     let planned = record.authorizations[0]
-        .publication_plan
-        .as_ref()
+        .publication
+        .plan()
         .unwrap()
         .name
         .clone();
@@ -239,7 +259,7 @@ async fn an_alpha4_journal_cleans_up_the_planned_owner() {
     )
     .await
     .unwrap();
-    assert!(!cleaned.authorizations[0].cleanup_pending);
+    assert!(!cleaned.authorizations[0].publication.cleanup_pending());
     assert_eq!(*dns.cleaned_owners.lock().unwrap(), [planned]);
     assert!(dns.records.lock().unwrap().is_empty());
 }

@@ -14,7 +14,7 @@ async fn certificate_removal_deletes_all_generations_keeps_lock_and_account_with
     let slot = fixture.store.slot(&record.name);
     let generation = slot.join(record.generation_name());
     let chain = leaf_for(&generation, &record.identifiers);
-    record.phase = IssuancePhase::Completed;
+    record.lifecycle = promoting();
     session.complete(&record, chain.as_bytes()).await.unwrap();
     drop(session);
     let other = fixture

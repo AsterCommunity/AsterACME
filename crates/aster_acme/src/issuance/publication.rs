@@ -1,10 +1,11 @@
 //! Durable publication plans, provider receipts, and terminal owned-resource cleanup.
 use crate::{
-    challenge::{ChallengeMaterial, PublicationLifetime},
+    challenge::ChallengeMaterial,
     issuance::{AuthorizationRecord, IssueError, IssueRecord},
     solver::{ChallengePublication, ChallengeSolver, ReadyOutcome},
     storage::issuance::{IssueSession, ObservationSession},
 };
+use aster_acme_core::publication::{PublicationEffect, PublicationEvent};
 use aster_acme_core::workflow::SubmissionState;
 
 pub(super) async fn prepare(
@@ -32,6 +33,7 @@ pub(super) async fn prepare(
     }
     let mut updated = record.clone();
     let mut seen = std::collections::BTreeSet::new();
+    let mut changed = false;
     for update in plans {
         if !seen.insert(update.publication_id.clone()) {
             return Err(IssueError::InvalidInput("duplicate DNS plan identity"));
@@ -39,7 +41,7 @@ pub(super) async fn prepare(
         let auth = updated
             .authorizations
             .iter_mut()
-            .find(|auth| auth.publication_id.as_ref() == Some(&update.publication_id))
+            .find(|auth| auth.publication.id() == Some(&update.publication_id))
             .ok_or(IssueError::InvalidInput("unknown DNS plan identity"))?;
         let Some(ChallengeMaterial::Dns01(record)) = &auth.validation_requirement else {
             return Err(IssueError::InvalidInput("DNS route for non-DNS material"));
@@ -51,19 +53,17 @@ pub(super) async fn prepare(
             || (!update.plan.cname_chain.is_empty()
                 && (update.plan.cname_chain.first() != Some(&update.plan.challenge_name)
                     || update.plan.cname_chain.last() != Some(&update.plan.name)))
-            || auth
-                .publication_plan
-                .as_ref()
-                .is_some_and(|old| old != &update.plan)
         {
             return Err(IssueError::InvalidInput(
                 "DNS plan changed saved publication identity",
             ));
         }
-        auth.publication_plan = Some(update.plan);
+        changed |= auth.apply(PublicationEvent::Routed(update.plan))? == PublicationEffect::Persist;
     }
-    session.save(&updated).await?;
-    *record = updated;
+    if changed {
+        session.save(&updated).await?;
+        *record = updated;
+    }
     Ok(())
 }
 
@@ -75,15 +75,16 @@ pub(super) fn publication(auth: &AuthorizationRecord) -> Result<ChallengePublica
     Ok(ChallengePublication {
         identifier,
         publication_id: auth
-            .publication_id
-            .clone()
+            .publication
+            .id()
+            .cloned()
             .ok_or(IssueError::InvalidInput("missing stable publication ID"))?,
         requirement: auth
             .validation_requirement
             .clone()
             .ok_or(IssueError::InvalidInput("missing validation requirement"))?,
-        receipt: auth.publication_receipt.clone(),
-        plan: auth.publication_plan.clone(),
+        receipt: auth.publication.receipt().cloned(),
+        plan: auth.publication.plan().cloned(),
     })
 }
 
@@ -102,8 +103,8 @@ pub(super) fn outstanding_publications(
                     auth.validation_requirement.as_ref() == Some(requirement)
                         && matches!(auth.acknowledgement, SubmissionState::NotSubmitted)
                         && auth
-                            .publication_id
-                            .as_ref()
+                            .publication
+                            .id()
                             .is_some_and(|id| selected.insert(id.clone()))
                 })
                 .ok_or(IssueError::InvalidInput(
@@ -130,28 +131,21 @@ pub(super) fn apply_receipts(
         let auth = next
             .authorizations
             .iter_mut()
-            .find(|auth| auth.publication_id.as_ref() == Some(&update.publication_id))
+            .find(|auth| auth.publication.id() == Some(&update.publication_id))
             .ok_or(IssueError::SolverContract(
                 "publication solver returned an unknown receipt ID",
             ))?;
-        if auth.publication_plan.is_none()
-            || update.receipt.record_id.is_empty()
+        if update.receipt.record_id.is_empty()
             || update.receipt.record_id.len() > 1024
             || update.receipt.record_id.chars().any(char::is_control)
             || auth.validation_requirement.is_none()
-            || auth
-                .publication_receipt
-                .as_ref()
-                .is_some_and(|previous| previous != &update.receipt)
         {
             return Err(IssueError::SolverContract(
                 "publication solver changed a saved provider receipt",
             ));
         }
-        if auth.publication_receipt.is_none() {
-            auth.publication_receipt = Some(update.receipt.clone());
-            changed = true;
-        }
+        changed |= auth.apply(PublicationEvent::Receipt(update.receipt.clone()))?
+            == PublicationEffect::Persist;
     }
     *record = next;
     Ok(changed)
@@ -178,6 +172,16 @@ pub async fn cleanup(
     Ok(record)
 }
 
+fn pending_publications(record: &IssueRecord) -> Result<Vec<ChallengePublication>, IssueError> {
+    record
+        .authorizations
+        .iter()
+        // Incomplete evidence stays pending; never ask a solver to act without material.
+        .filter(|auth| auth.publication.cleanup_pending() && auth.validation_requirement.is_some())
+        .map(publication)
+        .collect()
+}
+
 pub(super) async fn cleanup_saved(
     session: &dyn ObservationSession,
     record: &mut IssueRecord,
@@ -186,19 +190,7 @@ pub(super) async fn cleanup_saved(
 ) -> Result<(), IssueError> {
     execution.check().map_err(IssueError::from)?;
     check_retry(record)?;
-    let pending = record
-        .authorizations
-        .iter()
-        .filter(|auth| auth.cleanup_pending)
-        .filter(|auth| {
-            auth.validation_requirement
-                .as_ref()
-                .is_some_and(|material| {
-                    material.kind().publication_lifetime() == PublicationLifetime::Temporary
-                })
-        })
-        .map(publication)
-        .collect::<Result<Vec<_>, _>>()?;
+    let pending = pending_publications(record)?;
     if pending.is_empty() {
         return Ok(());
     }
@@ -219,19 +211,7 @@ pub(super) async fn cleanup_saved(
             check_retry(record)?;
         }
     }
-    let pending = record
-        .authorizations
-        .iter()
-        .filter(|auth| auth.cleanup_pending)
-        .filter(|auth| {
-            auth.validation_requirement
-                .as_ref()
-                .is_some_and(|material| {
-                    material.kind().publication_lifetime() == PublicationLifetime::Temporary
-                })
-        })
-        .map(publication)
-        .collect::<Result<Vec<_>, _>>()?;
+    let pending = pending_publications(record)?;
     let result = solver.cleanup(&pending, execution).await?;
     if checkpoint(record, solver, &[], result.retry_at)? {
         session.save(record).await?;
@@ -253,11 +233,11 @@ pub(super) async fn cleanup_saved(
         let mut next = record.clone();
         for auth in &mut next.authorizations {
             if auth
-                .publication_id
-                .as_ref()
+                .publication
+                .id()
                 .is_some_and(|id| completed.contains(id))
             {
-                auth.cleanup_pending = false;
+                auth.apply(PublicationEvent::Cleaned)?;
             }
         }
         session.save(&next).await?;
@@ -286,7 +266,7 @@ pub(super) fn checkpoint(
         for auth in record
             .authorizations
             .iter_mut()
-            .filter(|auth| auth.cleanup_pending)
+            .filter(|auth| auth.publication.cleanup_pending())
         {
             if auth
                 .publication_retry_at
@@ -324,17 +304,16 @@ mod tests {
             "directory":"https://ca.example/directory","account_url":"https://ca.example/account/1",
             "account_thumbprint":"a".repeat(43),"key_algorithm":"ecdsa-p256",
             "identifiers":["example.com"],"solver_id":"provider","solver_config":{},
-            "challenge":"dns-01","phase":"authorizing","new_order_intent_saved":true,
+            "challenge":"dns-01","lifecycle":{"state":"authorizing","order_url":"https://ca.example/order"},
             "authorizations":[{
                 "url":"https://ca.example/auth/1",
                 "resource":{"identifier":{"type":"dns","value":"example.com"},"status":"pending","challenges":[]},
                 "challenge_url":null,
                 "validation_requirement":{"method":"dns-01","name":"_acme-challenge.example.com","value":"expected"},
-                "publication_id":"publication-1",
-                "publication_plan":{"publication_id":"publication-1","challenge_name":"_acme-challenge.example.com.","cname_chain":["_acme-challenge.example.com.","target.example.net."],"name":"target.example.net.","value":"expected","ttl_seconds":120},
-                "publication_receipt":null,"publication_retry_at":null,"cleanup_pending":false,
+                "publication":{"state":"routed","id":"publication-1","plan":{"publication_id":"publication-1","challenge_name":"_acme-challenge.example.com.","cname_chain":["_acme-challenge.example.com.","target.example.net."],"name":"target.example.net.","value":"expected","ttl_seconds":120}
+                },"publication_retry_at":null,
                 "acknowledgement":"not_submitted"
-            }],"finalize_submitted":"not_submitted"
+            }]
         })).unwrap()
     }
 
@@ -354,8 +333,8 @@ mod tests {
         let mut saved = record();
         assert!(apply_receipts(&mut saved, &[update()]).unwrap());
         assert_eq!(
-            saved.authorizations[0].publication_receipt,
-            Some(update().receipt)
+            saved.authorizations[0].publication.receipt(),
+            Some(&update().receipt)
         );
         assert!(!apply_receipts(&mut saved, &[update()]).unwrap());
     }
@@ -383,7 +362,7 @@ mod tests {
         ] {
             let mut saved = baseline.clone();
             assert!(apply_receipts(&mut saved, &batch).is_err());
-            assert_eq!(saved.authorizations[0].publication_receipt, None);
+            assert_eq!(saved.authorizations[0].publication.receipt(), None);
         }
     }
 }

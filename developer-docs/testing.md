@@ -33,13 +33,17 @@ python3 scripts/check-precheck-features.py
 
 容器镜像在本地实际构建运行：`docker build -f docker/Dockerfile --build-arg ASTER_BUILD_REVISION=$(git rev-parse HEAD) -t aster-acme:dev .` 后，`docker run --rm aster-acme:dev version` 应报告该 revision；`docker run -d --name aster-acme-check aster-acme:dev` 后用 `docker exec aster-acme-check version`、`docker exec aster-acme-check cert --help` 验证子命令 shim，结束后 `docker rm -f aster-acme-check`。compose 示例用 `docker compose -f docker/docker-compose.yml config` 校验 schema。发布流水线的 cosign/SBOM/manifest 组合由 AsterDrive 规范约束，本地不重放。
 
-证书报告的字节级回归用例位于 `crates/aster_acme_cli/src/commands/cert/render/tests/contract.rs`，快照来自模块拆分前的 `26ef130`，覆盖文本、颜色和 JSON 输出以及对应退出状态；ActionRequired 文本提示有意追加精确 `--operation`，对应两项基准已定点更新。预期路径仅按宿主路径分隔符适配，不修改实际输出；报告有意变更时应先核对 [CLI 契约](cli-contract.md)，不要在结构重构中重新生成快照掩盖差异。
+证书报告的字节级回归用例位于 `crates/aster_acme_cli/src/commands/cert/render/tests/contract.rs`，快照以模块拆分前的 `26ef130` 为基线，#86 只更新九组 JSON 中的签发字段，文本、颜色和退出状态未改，覆盖文本、颜色和 JSON 输出以及对应退出状态；ActionRequired 文本提示有意追加精确 `--operation`，对应两项基准已定点更新。预期路径仅按宿主路径分隔符适配，不修改实际输出；报告有意变更时应先核对 [CLI 契约](cli-contract.md)，不要在结构重构中重新生成快照掩盖差异。
 
 覆盖率由 CI 的 Linux `coverage` 任务收集：先用 `cargo llvm-cov --workspace --all-features --locked --no-fail-fast --no-report` 运行普通测试，再在相同 `CARGO_TARGET_DIR` / `CARGO_LLVM_COV_TARGET_DIR` 中追加账户、PKCS#12 与证书链 PTY 数据，最后以独立步骤运行 `cargo llvm-cov report --lcov --output-path coverage/rust/lcov.info` 导出合并报告，发布摘要并上传 Codecov（flag `rust`）。本地复现需先`rustup component add llvm-tools-preview`并安装`cargo-llvm-cov`；`coverage/`输出不入库。
 
-## S1 部署与晋升回归
+## S2 签发与账户状态机
+
+`cargo test --locked -p aster_acme_core --lib every_` 对照独立迁移矩阵及文档。确认改动后，用 `ASTER_ACME_UPDATE_ISSUANCE_TABLES=1` 重跑更新签发、挑战确认和发布表。`cargo test --locked -p aster_acme_cli_storage alpha4` 检查旧文件的状态、谓词对照与首次保存升级；`cargo test --locked -p aster_acme_cli certificate_reports_match_saved_bytes` 核对完整报告。
 
 `cargo test --locked -p aster_acme_core -p aster_acme -p aster_acme_cli_storage -p aster_acme_cli account` 覆盖账户转换、身份比对、CLI 投影和本地文件。`every_state_event_pair_has_an_exact_result` 逐格比较状态、效果和具体拒绝，再核对[转换表](../crates/aster_acme_core/src/account/transitions.md)。修改规则时先更新独立预期，再用 `ASTER_ACME_UPDATE_ACCOUNT_TABLE=1 cargo test --locked -p aster_acme_core every_state_event_pair_has_an_exact_result` 重新生成并审查差异。`account/tests/alpha4` 中的七份字面量由更换宏之前的 v1 写入器生成；`alpha4_rows_are_read_only_until_save_then_round_trip_in_v2` 检查离线读取不回写、首次保存升级、精确 URL 和再次打开。`python3 scripts/test-account-terminal.py` 单独验证真实终端的同意流程。
+
+## S1 部署与晋升回归
 
 `cargo test -p aster_acme --locked deployment` 覆盖部署状态与事件矩阵；`cargo test -p aster_acme_cli_storage --locked promotion` 覆盖晋升表、W1–W6 崩溃窗口、copy 视图切换、取消后的租约和只读预览。`alpha4_promotions` 用真正的 alpha.4 存储序列化器输出验证 `cert.toml` 字节不变，以及 catalog 提交两侧的 Downloading journal 和 previous 副本恢复。这里只兼容 alpha.4，不对 alpha.2/alpha.3 放宽完整性验证。
 

@@ -85,7 +85,9 @@ async fn external_dns_renewal_uses_the_shared_automatic_deployment_path() {
             .self_signed(&key)
             .unwrap()
             .pem();
-        record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+        record.lifecycle = aster_acme::issuance::IssueLifecycle::Promoting {
+            order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+        };
         let record = session
             .complete(&record, certificate.as_bytes())
             .await
@@ -146,26 +148,22 @@ async fn external_dns_renewal_uses_the_shared_automatic_deployment_path() {
 
 #[tokio::test]
 async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_count() {
-    // Explicit failures take their maximum; poll Retry-After remains the
-    // fallback only when neither failure has a CA-provided deadline.
-    for (
-        cancelled,
-        creation_minutes,
-        finalize_minutes,
-        poll_minutes,
-        poll_is_ca,
-        expected_minutes,
-    ) in [
-        (false, None, None, None, false, None),
-        (true, None, None, None, false, None),
-        (false, None, Some(60), None, false, Some(60)),
-        (false, Some(90), Some(60), None, false, Some(90)),
-        (false, Some(30), Some(60), None, false, Some(60)),
-        (false, Some(30), None, None, false, Some(30)),
-        (false, None, None, Some(45), true, Some(45)),
-        (false, None, None, Some(45), false, None),
-        (false, Some(30), Some(60), Some(90), true, Some(60)),
-        (true, None, Some(60), None, false, None),
+    use aster_acme::issuance::{
+        IssueLifecycle as L,
+        PollWaitSource::{LocalInterval, RetryAfter},
+    };
+    // A CA poll deadline is a fallback only when no refusal carries its own deadline.
+    for (cancelled, creation, csr, poll, expected_minutes) in [
+        (false, None, None, None, None),
+        (true, None, None, None, None),
+        (false, None, Some(60), None, Some(60)),
+        (false, Some(90), None, None, Some(90)),
+        (false, None, Some(60), Some((90, LocalInterval)), Some(60)),
+        (false, Some(30), None, None, Some(30)),
+        (false, None, None, Some((45, RetryAfter)), Some(45)),
+        (false, None, None, Some((45, LocalInterval)), None),
+        (false, None, Some(60), Some((90, RetryAfter)), Some(60)),
+        (true, None, Some(60), None, None),
     ] {
         let temp = tempfile::tempdir().unwrap();
         let store = CliIssueStore::new(temp.path().into());
@@ -185,16 +183,20 @@ async fn renewal_failures_retain_ca_deadlines_but_user_cancellation_does_not_cou
             ),
             retry_at: Some(deadline(minutes)),
         };
-        record.creation_failure = creation_minutes.map(rejection);
-        record.finalize_rejection = finalize_minutes.map(rejection);
-        record.next_poll_at = poll_minutes.map(deadline);
-        record.poll_wait_source = poll_minutes.map(|_| {
-            if poll_is_ca {
-                aster_acme::issuance::PollWaitSource::RetryAfter
-            } else {
-                aster_acme::issuance::PollWaitSource::LocalInterval
-            }
-        });
+        record.lifecycle = match (creation, csr) {
+            (Some(m), None) => L::CreationFailed {
+                failure: rejection(m),
+            },
+            (None, Some(m)) => L::CsrRejected {
+                order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order")
+                    .unwrap(),
+                failure: rejection(m),
+            },
+            (None, None) => L::Planned,
+            (Some(_), Some(_)) => panic!("mutually exclusive failure states"),
+        };
+        record.next_poll_at = poll.map(|(minutes, _)| deadline(minutes));
+        record.poll_wait_source = poll.map(|(_, source)| source);
         attempt.save(&record).await.unwrap();
         let execution = ExecutionContext {
             cancellation: CancellationToken::new(),
@@ -266,7 +268,10 @@ async fn rejected_csr_guidance_names_cert_renew_only_for_renewals() {
     };
     let mut renewal = store.renew_now(&current.name, &account).await.unwrap();
     let mut renewal_record = renewal.generation().await.unwrap().record;
-    renewal_record.finalize_rejection = Some(rejection.clone());
+    renewal_record.lifecycle = aster_acme::issuance::IssueLifecycle::CsrRejected {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+        failure: rejection.clone(),
+    };
     renewal.save(&renewal_record).await.unwrap();
     let (output, _, stderr) = crate::common::session::tests::session(false);
     report_issue_failure(
@@ -299,7 +304,10 @@ async fn rejected_csr_guidance_names_cert_renew_only_for_renewals() {
     };
     let mut first = store.create(&request, &account).await.unwrap();
     let mut first_record = first.generation().await.unwrap().record;
-    first_record.finalize_rejection = Some(rejection);
+    first_record.lifecycle = aster_acme::issuance::IssueLifecycle::CsrRejected {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+        failure: rejection,
+    };
     first.save(&first_record).await.unwrap();
     let (output, _, stderr) = crate::common::session::tests::session(false);
     report_issue_failure(
@@ -357,7 +365,9 @@ async fn renewal_failure_predecessor(
         .signed_by(&key, &issuer)
         .unwrap()
         .pem();
-    current.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    current.lifecycle = aster_acme::issuance::IssueLifecycle::Promoting {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     session.complete(&current, chain.as_bytes()).await.unwrap()
 }
 fn allocation_account() -> aster_acme::account::AccountRecord {
@@ -492,7 +502,9 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
         .self_signed(&key)
         .unwrap()
         .pem();
-    record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    record.lifecycle = aster_acme::issuance::IssueLifecycle::Promoting {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     initial.complete(&record, chain.as_bytes()).await.unwrap();
     drop(initial);
     // Same algorithm: the label keeps the plain form with no previous suffix.
@@ -523,7 +535,9 @@ async fn renewal_log_shows_the_new_key_type_and_the_previous_one_only_when_it_ch
         .self_signed(&same_key)
         .unwrap()
         .pem();
-    same_record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    same_record.lifecycle = aster_acme::issuance::IssueLifecycle::Promoting {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     same.complete(&same_record, same_chain.as_bytes())
         .await
         .unwrap();
@@ -693,7 +707,9 @@ async fn renew_not_due_uses_saved_definition_and_never_contacts_ca_or_creates_a_
     let mut params = CertificateParams::new(vec!["example.com".to_owned()]).unwrap();
     params.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
     params.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(89);
-    record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    record.lifecycle = aster_acme::issuance::IssueLifecycle::Promoting {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     let chain = params.signed_by(&key, &issuer).unwrap().pem();
     session.complete(&record, chain.as_bytes()).await.unwrap();
     drop(session);

@@ -328,7 +328,7 @@ async fn uncertain_new_order_outcome_blocks_automatic_and_manual_new_attempts() 
         .record_renewal_failure(aster_acme::renewal::admission::RenewalFailure {
             occurred_at: OffsetDateTime::now_utc(),
             ca_retry_at: None,
-            blocked_reason: Some("newOrder outcome is uncertain".into()),
+            blocked_reason: Some(aster_acme::issuance::BlockedReason::NewOrderOutcomeUnknown),
         })
         .await
         .unwrap();

@@ -72,7 +72,7 @@ impl ChallengeSolver for Manual {
         let reused = !requirements.is_empty()
             && requirements.iter().all(|requirement| {
                 requirement.kind().publication_lifetime()
-                    == aster_acme::challenge::PublicationLifetime::Persistent
+                    == aster_acme_core::publication::PublicationLifetime::Persistent
                     && self.reusable.contains(requirement)
             });
         match (reused, self.saved, self.interactive, self.yes) {

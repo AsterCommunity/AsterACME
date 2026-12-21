@@ -17,9 +17,11 @@
 )]
 
 pub mod account;
+pub mod issuance;
 pub mod local_name;
 pub mod machine;
 pub mod protocol;
+pub mod publication;
 pub mod renewal;
 pub mod retry;
 pub mod revocation;

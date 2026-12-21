@@ -487,14 +487,18 @@ async fn cleanup_filters_other_solver_foreign_idle_and_nonterminal_requests() {
             "url":"https://ca.example/auth",
             "resource":{"identifier":{"type":"dns","value":"example.com"},"status":"pending","challenges":[]},
             "challenge_url":null,"validation_requirement":null,
-            "cleanup_pending":cleanup_pending,"acknowledgement":"not_submitted"
+            "publication":if cleanup_pending {serde_json::json!({"state":"planned","id":"publication-1"})}else{serde_json::json!({"state":"not_prepared"})},"acknowledgement":"not_submitted"
         }])).unwrap();
         if name != "nonterminal" {
-            record.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
-                status: 400,
-                problem: None,
-                retry_at: None,
-            });
+            record.lifecycle = aster_acme::issuance::IssueLifecycle::CsrRejected {
+                order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order")
+                    .unwrap(),
+                failure: aster_acme::issuance::RequestFailure {
+                    status: 400,
+                    problem: None,
+                    retry_at: None,
+                },
+            };
         }
         session.save(&record).await.unwrap();
     }
@@ -559,16 +563,19 @@ async fn cleanup_records_open_failures_and_continues_to_later_matching_certifica
         };
         let session = issues.create(&request, &account).await.unwrap();
         let mut record = session.generation().await.unwrap().record;
-        record.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
-            status: 400,
-            problem: None,
-            retry_at: None,
-        });
+        record.lifecycle = aster_acme::issuance::IssueLifecycle::CsrRejected {
+            order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+            failure: aster_acme::issuance::RequestFailure {
+                status: 400,
+                problem: None,
+                retry_at: None,
+            },
+        };
         record.authorizations = serde_json::from_value(serde_json::json!([{
             "url":"https://ca.example/auth",
             "resource":{"identifier":{"type":"dns","value":"example.com"},"status":"invalid","challenges":[]},
             "challenge_url":null,"validation_requirement":null,
-            "cleanup_pending":true,"acknowledgement":"not_submitted"
+            "publication":{"state":"planned","id":"publication-1"},"acknowledgement":"not_submitted"
         }])).unwrap();
         session.save(&record).await.unwrap();
         if name == "a-locked" {

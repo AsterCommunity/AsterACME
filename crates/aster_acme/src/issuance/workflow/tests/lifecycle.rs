@@ -17,7 +17,7 @@ async fn discovers_then_drives_protocol_and_always_shuts_down_without_recreating
     );
     assert_eq!(solver.0.load(Ordering::SeqCst), 1);
     let before = f.session.generation().await.unwrap().record;
-    assert!(before.order_url.is_some());
+    assert!(before.lifecycle.order_url().is_some());
     assert!(matches!(
         f.workflow()
             .run(f.identity(), &mut f.session, &solver, &execution(), None)
@@ -106,7 +106,8 @@ async fn uncertain_creation_fails_offline_and_cancelled_expired_inputs_never_dis
         let solver = Solver::default();
         let mut limits = execution();
         if mode == "uncertain" {
-            f.session.0.lock().unwrap().new_order_intent_saved = true;
+            f.session.0.lock().unwrap().lifecycle =
+                crate::issuance::IssueLifecycle::OrderIntentSaved;
         }
         if mode == "cancelled" {
             limits.context.cancellation.cancel();
@@ -143,8 +144,9 @@ async fn inspect_honors_caller_cancellation_and_deadline_without_mutations() {
             .await
             .unwrap();
         let service = IssueService::new(Arc::new(client), f.identity()).unwrap();
-        f.session.0.lock().unwrap().order_url =
-            Some(AcmeUrl::new(&format!("{}/order", f.server.uri())).unwrap());
+        f.session.0.lock().unwrap().lifecycle = crate::issuance::IssueLifecycle::Authorizing {
+            order_url: AcmeUrl::new(&format!("{}/order", f.server.uri())).unwrap(),
+        };
         let before = serde_json::to_value(f.session.generation().await.unwrap().record).unwrap();
         let mut scope = execution().context;
         match mode {
@@ -213,8 +215,9 @@ async fn inspect_returns_cancellation_during_ari_query() {
     let now = time::OffsetDateTime::now_utc();
     {
         let mut record = f.session.generation().await.unwrap().record;
-        record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
-        record.order_url = Some(AcmeUrl::new(&url("/order")).unwrap());
+        record.lifecycle = crate::issuance::IssueLifecycle::Completed {
+            order_url: AcmeUrl::new(&url("/order")).unwrap(),
+        };
         record.renewal = Some(RenewalPlan {
             certificate_id: Some("aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE".into()),
             not_before: now - time::Duration::days(30),
@@ -288,7 +291,9 @@ async fn inspect_returns_cancellation_during_ari_query() {
 async fn expired_pending_order_can_cleanup_publication_before_finalize_was_submitted() {
     let fixture = Fixture::new().await;
     let mut record = fixture.session.generation().await.unwrap().record;
-    record.phase = aster_acme_core::workflow::IssuancePhase::Authorizing;
+    record.lifecycle = crate::issuance::IssueLifecycle::Authorizing {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     record.order = Some(
         serde_json::from_value(serde_json::json!({
             "status":"pending",
@@ -304,8 +309,7 @@ async fn expired_pending_order_can_cleanup_publication_before_finalize_was_submi
         "resource":{"identifier":{"type":"dns","value":"example.com"},"status":"pending","challenges":[]},
         "challenge_url":null,
         "validation_requirement":{"method":"dns-01","name":"_acme-challenge.example.com","value":"expected"},
-        "publication_id":"publication-1",
-        "cleanup_pending":true,
+        "publication":{"state":"planned","id":"publication-1"},
         "acknowledgement":"not_submitted"
     }]))
     .unwrap();

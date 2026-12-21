@@ -74,20 +74,6 @@ pub(crate) fn render(
     }
 }
 
-/// Labels describe execution progress without presenting Rust enum debug output.
-pub(super) fn phase_label(phase: aster_acme_core::workflow::IssuancePhase) -> &'static str {
-    use aster_acme_core::workflow::IssuancePhase;
-    match phase {
-        IssuancePhase::CreatingOrder => "creating order",
-        IssuancePhase::Authorizing => "authorizing domains",
-        IssuancePhase::AwaitingOrderReady => "waiting for order readiness",
-        IssuancePhase::Finalizing => "submitting CSR",
-        IssuancePhase::AwaitingCertificate => "waiting for certificate",
-        IssuancePhase::Downloading => "saving certificate",
-        IssuancePhase::Completed => "completed",
-    }
-}
-
 /// Shared request status for tables and generation selectors; revocation is explicit.
 pub(super) fn request_status(
     record: &IssueRecord,
@@ -97,39 +83,38 @@ pub(super) fn request_status(
     match record.revocation.state() {
         RevocationState::Confirmed => "revoked",
         RevocationState::Pending => "revocation pending",
-        RevocationState::NotRequested if record.creation_failure.is_some() => {
-            let failure = record.creation_failure.as_ref();
-            match failure
-                .and_then(|failure| failure.problem.as_ref())
-                .map(|problem| &problem.kind)
-            {
-                Some(aster_acme_protocol::problem::ProblemKind::RateLimited) => {
-                    return "creation deferred";
+        RevocationState::NotRequested => {
+            use aster_acme::issuance::{
+                IssueLifecycle as L, IssueStatus, TerminalReason, Uncertainty,
+            };
+            match record.status(now) {
+                IssueStatus::Completed
+                    if selection == aster_acme::issuance::Selection::Historical =>
+                {
+                    "completed (historical)"
                 }
-                Some(aster_acme_protocol::problem::ProblemKind::ServerInternal) => {
-                    return "creation unconfirmed";
-                }
-                _ => {}
+                IssueStatus::Completed => "completed",
+                IssueStatus::Terminal(reason) => match reason {
+                    TerminalReason::CreationRefused(_) => "creation rejected",
+                    TerminalReason::CreationDeferred(_) => "creation deferred",
+                    TerminalReason::CsrRejected(_) => "failed (CSR rejected)",
+                    TerminalReason::AuthorizationFailed => "authorization failed",
+                    TerminalReason::OrderInvalid => "order invalid",
+                    TerminalReason::Expired => "expired locally",
+                },
+                IssueStatus::Uncertain(Uncertainty::OutcomeUnknown(_)) => "creation unconfirmed",
+                IssueStatus::Uncertain(Uncertainty::LocationMissing) => "creating order",
+                IssueStatus::Active => match record.lifecycle {
+                    L::Planned | L::OrderIntentSaved | L::CreationFailed { .. } => "creating order",
+                    L::Authorizing { .. } => "authorizing domains",
+                    L::AwaitingOrderReady { .. } => "waiting for order readiness",
+                    L::FinalizeSubmitted { .. } | L::CsrRejected { .. } => "submitting CSR",
+                    L::AwaitingCertificate { .. } => "waiting for certificate",
+                    L::Downloading { .. } | L::Promoting { .. } => "saving certificate",
+                    L::Completed { .. } => "completed",
+                },
             }
-            match failure.map(|failure| failure.status) {
-                Some(408 | 429) => "creation deferred",
-                Some(400..=499) => "creation rejected",
-                _ => "creation unconfirmed",
-            }
         }
-        RevocationState::NotRequested if record.finalize_rejection.is_some() => {
-            "failed (CSR rejected)"
-        }
-        RevocationState::NotRequested if record.expired(now) => "expired locally",
-        RevocationState::NotRequested if record.authorization_failure().is_some() => {
-            "authorization failed"
-        }
-        RevocationState::NotRequested
-            if !record.unfinished() && selection == aster_acme::issuance::Selection::Historical =>
-        {
-            "completed (historical)"
-        }
-        RevocationState::NotRequested => phase_label(record.phase),
     }
 }
 

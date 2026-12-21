@@ -37,7 +37,9 @@ fn samples() -> Vec<(IssueError, AttemptOutcome)> {
             Counted,
         ),
         (
-            IssueError::RenewalAdmission(AdmissionError::Uncertain("unknown".into())),
+            IssueError::RenewalAdmission(AdmissionError::Uncertain(
+                crate::issuance::BlockedReason::NewOrderOutcomeUnknown,
+            )),
             Counted,
         ),
         (
@@ -137,6 +139,14 @@ fn samples() -> Vec<(IssueError, AttemptOutcome)> {
             Counted,
         ),
         (IssueError::CreationUncertain, Counted),
+        (
+            IssueError::Transition(aster_acme_core::issuance::IssuanceRefusal::Unexpected),
+            Counted,
+        ),
+        (
+            IssueError::Acknowledgement(aster_acme_core::workflow::AckRefusal::Unexpected),
+            Counted,
+        ),
         (IssueError::MutationUncertain("unknown"), Counted),
         (IssueError::Expired, Counted),
         (
@@ -222,6 +232,8 @@ fn listed(error: &IssueError) -> bool {
         | IssueError::Store(_)
         | IssueError::AccountStore(_)
         | IssueError::Identifier(_)
+        | IssueError::Transition(_)
+        | IssueError::Acknowledgement(_)
         | IssueError::State(_)
         | IssueError::Deployment(_)
         | IssueError::Challenge(_)
@@ -238,7 +250,7 @@ fn only_cancellation_lease_contention_and_key_type_conflicts_are_not_counted() {
         .filter(|(error, _)| listed(error))
         .map(|(error, _)| std::mem::discriminant(error))
         .collect::<std::collections::HashSet<_>>();
-    assert_eq!(variants.len(), 33);
+    assert_eq!(variants.len(), 35);
     for (error, expected) in &samples {
         assert_eq!(error.attempt_outcome(), *expected, "{error}");
     }

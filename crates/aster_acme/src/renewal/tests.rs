@@ -115,7 +115,7 @@ async fn fixture(endpoint: bool, timeout: Duration) -> (MockServer, Refresher, S
         "key_algorithm":"ecdsa-p256","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"example.com",
         "created_at":"2026-01-01T00:00:00Z","account_name":"default","account_id":"id","account_thumbprint":"key",
         "directory":directory,"account_url":"https://ca.example/account","identifiers":["example.com"],
-        "phase":"completed","new_order_intent_saved":true,"order_url":"https://ca.example/order","finalize_submitted":"submitted","authorizations":[]
+        "lifecycle":{"state":"completed","order_url":"https://ca.example/order"},"authorizations":[]
     })).unwrap();
     let mut current_plan = plan();
     let shift = OffsetDateTime::now_utc() - at(60 * 86400);
@@ -753,7 +753,7 @@ fn renewal_due_requires_current_complete_unrevoked_and_instant_boundary() {
     let mut record: IssueRecord = serde_json::from_value(serde_json::json!({
         "key_algorithm":"ecdsa-p256","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"example.com",
         "created_at":"2026-01-01T00:00:00Z","account_name":"default","account_id":"id","account_thumbprint":"key",
-        "directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],"phase":"completed","new_order_intent_saved":true,"authorizations":[],"finalize_submitted":"submitted"
+        "directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],"lifecycle":{"state":"completed","order_url":"https://ca.example/order"},"authorizations":[]
     })).unwrap();
     let now = OffsetDateTime::now_utc();
     let mut due = plan();
@@ -785,7 +785,8 @@ fn renewal_due_requires_current_complete_unrevoked_and_instant_boundary() {
         &[],
         retry_at + time::Duration::seconds(60)
     ));
-    record.renewal_retry.as_mut().unwrap().blocked_reason = Some("uncertain order".into());
+    record.renewal_retry.as_mut().unwrap().blocked_reason =
+        Some(crate::issuance::BlockedReason::NewOrderOutcomeUnknown);
     assert!(!renewal_due(
         &in_use(record.clone()),
         &[],
@@ -793,10 +794,17 @@ fn renewal_due_requires_current_complete_unrevoked_and_instant_boundary() {
     ));
     record.renewal_retry = None;
     assert!(!renewal_due(&historical(record.clone()), &[], now));
-    record.phase = aster_acme_core::workflow::IssuancePhase::Authorizing;
+    record.lifecycle = crate::issuance::IssueLifecycle::Authorizing {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     assert!(!renewal_due(&in_use(record.clone()), &[], now));
-    record.phase = aster_acme_core::workflow::IssuancePhase::Downloading;
+    record.lifecycle = crate::issuance::IssueLifecycle::Downloading {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     assert!(!renewal_due(&in_use(record.clone()), &[], now));
+    record.lifecycle = crate::issuance::IssueLifecycle::Promoting {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     record.selected_chain = Some(crate::issuance::ChainIdentity {
         dn: "CN=Committed CA".into(),
         common_name: Some("Committed CA".into()),
@@ -807,7 +815,9 @@ fn renewal_due_requires_current_complete_unrevoked_and_instant_boundary() {
         "catalog-committed download needs execution recovery"
     );
     assert!(!renewal_due(&historical(record.clone()), &[], now));
-    record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    record.lifecycle = crate::issuance::IssueLifecycle::Completed {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     for state in [
         aster_acme_core::revocation::RevocationState::Pending,
         aster_acme_core::revocation::RevocationState::Confirmed,

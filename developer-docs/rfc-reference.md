@@ -153,12 +153,13 @@ DNSO 已不作为直接依赖。按需迁入 provider 源码并保留原 MIT 版
 | 结果 | 持久化与恢复策略 |
 | --- | --- |
 | newOrder 201 + Location | 先保存实际URL再解析Order，坏body不丢失恢复入口 |
-| newOrder完整4xx problem或非problem | 保存creation_failure的实际status、problem、绝对retry_at；通常显示creation rejected，408/429显示creation deferred，Order仍not observed；不推荐resume或重复POST |
+| newOrder完整4xx problem或非problem | 保存 `lifecycle.failure` 的实际 status、problem、绝对 retry_at；408/429 显示 creation deferred，其他 4xx 有 Problem 显示 creation rejected，无 Problem 显示 creation unconfirmed，Order仍not observed；不推荐resume或重复POST |
 | newOrder完整5xx/其他非成功HTTP响应 | 保留错误证据，显示creation unconfirmed，不声称永久拒绝；无Location不自动重新创建 |
 | newOrder断网、取消、超时、未完整读到响应 | 保留提交意图，CreationUncertain；不能由本地重建Location |
 | finalize badCSR（4xx，不限定400） | 保存完整失败证据，拒绝恢复固定CSR；Order可仍ready，不伪造invalid或HTTP400 |
 | finalize orderNotReady（RFC要求403） | 保存明确未提交状态及Retry-After，按max_polls/总期限先查询Order；仅再次观察ready才提交相同CSR |
-| finalize其他明确4xx Problem（含429及未知类型） | 重置未提交状态并保存Retry-After；显式恢复先查询Order，保留固定CSR/key |
+| finalize 408/429 | 保留提交意图与 Retry-After，只查询订单（#121） |
+| finalize其他明确4xx Problem（不含408/429） | 重置未提交状态并保存Retry-After；显式恢复先查询Order，保留固定CSR/key |
 | finalize 5xx/传输错误或响应丢失 | 不据此允许重复finalize；恢复只观察Order，保留固定CSR/key |
 | Order invalid | 保存原Order并补充授权challenge problem，终态不恢复；清理本次拥有且未变的publication |
 | Authorization invalid/deactivated/expired/revoked或选中Challenge invalid | 保存实际授权状态和原problem/subproblems，以AuthorizationFailed报告；不伪造Order invalid，不继续ack/finalize或推荐resume；已签发valid订单仍可下载 |

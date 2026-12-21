@@ -51,10 +51,10 @@ async fn progress(daemon: bool, earlier: Option<(KeyAlgorithm, Earlier)>) -> Str
         match end {
             Earlier::Interrupted => {}
             Earlier::Expired => {
-                record.new_order_intent_saved = true;
-                record.order_url = Some(
-                    aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order/1").unwrap(),
-                );
+                record.lifecycle = aster_acme::issuance::IssueLifecycle::Authorizing {
+                    order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order/1")
+                        .unwrap(),
+                };
                 record.order = Some(
                     serde_json::from_value(serde_json::json!({
                         "status": "pending",
@@ -67,11 +67,13 @@ async fn progress(daemon: bool, earlier: Option<(KeyAlgorithm, Earlier)>) -> Str
                 );
             }
             Earlier::Deferred => {
-                record.creation_failure = Some(aster_acme::issuance::RequestFailure {
-                    status: 429,
-                    problem: None,
-                    retry_at: Some(time::OffsetDateTime::UNIX_EPOCH),
-                });
+                record.lifecycle = aster_acme::issuance::IssueLifecycle::CreationFailed {
+                    failure: aster_acme::issuance::RequestFailure {
+                        status: 429,
+                        problem: None,
+                        retry_at: Some(time::OffsetDateTime::UNIX_EPOCH),
+                    },
+                };
             }
         }
         session.save(&record).await.unwrap();

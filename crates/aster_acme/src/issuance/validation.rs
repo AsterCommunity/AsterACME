@@ -15,15 +15,12 @@ pub struct AuthorizationRecord {
     pub challenge_url: Option<AcmeUrl>,
     /// Persisted public material; publication must not change on recovery.
     pub validation_requirement: Option<crate::challenge::ChallengeMaterial>,
-    /// Stable idempotency identity saved before invoking a publication solver.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub publication_id: Option<aster_acme_dns::PublicationId>,
-    /// Exact provider receipt; never contains credentials.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub publication_receipt: Option<aster_acme_dns::PublicationReceipt>,
-    /// Exact DNS route saved before any provider mutation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub publication_plan: Option<aster_acme_dns::DnsRecord>,
+    /// The publication's durable route and ownership evidence.
+    pub publication: aster_acme_core::publication::PublicationState<
+        aster_acme_dns::PublicationId,
+        aster_acme_dns::DnsRecord,
+        aster_acme_dns::PublicationReceipt,
+    >,
     /// Provider retry lower bound, preserved through process restart.
     #[serde(
         default,
@@ -31,8 +28,33 @@ pub struct AuthorizationRecord {
         skip_serializing_if = "Option::is_none"
     )]
     pub publication_retry_at: Option<time::OffsetDateTime>,
-    /// Whether publication cleanup is still pending after CA validation ends.
-    pub cleanup_pending: bool,
     /// Persisted before acknowledging the CA.
     pub acknowledgement: SubmissionState,
+}
+
+impl AuthorizationRecord {
+    pub(super) fn apply(
+        &mut self,
+        event: aster_acme_core::publication::PublicationEvent<
+            aster_acme_dns::PublicationId,
+            aster_acme_dns::DnsRecord,
+            aster_acme_dns::PublicationReceipt,
+        >,
+    ) -> Result<aster_acme_core::publication::PublicationEffect, crate::issuance::IssueError> {
+        use crate::issuance::IssueError;
+        use aster_acme_core::publication::{PublicationRefusal, next};
+        let (state, effect) = next(self.publication.clone(), event).map_err(|error| {
+            IssueError::SolverContract(match error {
+                PublicationRefusal::PlanChanged => "DNS plan changed saved publication identity",
+                PublicationRefusal::ReceiptChanged | PublicationRefusal::ReceiptWithoutPlan => {
+                    "publication solver changed a saved provider receipt"
+                }
+                PublicationRefusal::Unexpected => {
+                    "publication event does not apply to the current state"
+                }
+            })
+        })?;
+        self.publication = state;
+        Ok(effect)
+    }
 }

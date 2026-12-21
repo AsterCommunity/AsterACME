@@ -227,11 +227,15 @@ async fn needed_version(fixture: &LocalFixture, reason: &str) -> (IssueRecord, V
                 .await
                 .unwrap();
             let mut refused = session.generation().await.unwrap().record;
-            refused.finalize_rejection = Some(RequestFailure {
-                status: 403,
-                problem: None,
-                retry_at: None,
-            });
+            refused.lifecycle = aster_acme::issuance::IssueLifecycle::CsrRejected {
+                order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order")
+                    .unwrap(),
+                failure: RequestFailure {
+                    status: 403,
+                    problem: None,
+                    retry_at: None,
+                },
+            };
             session.save(&refused).await.unwrap();
         }
         _ => {}
@@ -248,9 +252,7 @@ async fn needed_version(fixture: &LocalFixture, reason: &str) -> (IssueRecord, V
                 "resource":{"identifier":{"type":"dns","value":"example.com"},"status":"valid","challenges":[]},
                 "challenge_url":null,
                 "validation_requirement":{"method":"dns-01","name":"_acme-challenge.example.com","value":"expected"},
-                "publication_id":"publication-1",
-                "publication_plan":{"publication_id":"publication-1","challenge_name":"_acme-challenge.example.com.","cname_chain":["_acme-challenge.example.com."],"name":"_acme-challenge.example.com.","value":"expected","ttl_seconds":120},
-                "cleanup_pending":true,
+                "publication":{"state":"routed","id":"publication-1","plan":{"publication_id":"publication-1","challenge_name":"_acme-challenge.example.com.","cname_chain":["_acme-challenge.example.com."],"name":"_acme-challenge.example.com.","value":"expected","ttl_seconds":120}},
                 "acknowledgement":"not_submitted"
             }]);
         }
@@ -290,7 +292,7 @@ async fn make_resumable(fixture: &LocalFixture) {
         .unwrap();
     assert_eq!(saved.len(), 1);
     let mut request = saved.remove(0).record;
-    request.finalize_rejection = None;
+    request.lifecycle = aster_acme::issuance::IssueLifecycle::Planned;
     let session = fixture
         .store
         .open(&request.name, &request.operation_id)

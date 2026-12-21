@@ -2,9 +2,8 @@
 use crate::issuance::ViolationKind;
 use crate::{
     challenge::{
-        ChallengeKind, ChallengeMaterial, ChallengeToken, PublicationLifetime,
-        dns_persist::DnsPersistRecord, dns01::Dns01Record, http01::Http01Response,
-        tls_alpn01::TlsAlpn01Response,
+        ChallengeKind, ChallengeMaterial, ChallengeToken, dns_persist::DnsPersistRecord,
+        dns01::Dns01Record, http01::Http01Response, tls_alpn01::TlsAlpn01Response,
     },
     identifier::authorization_identifier,
     issuance::{IssueError, IssueRecord},
@@ -76,14 +75,15 @@ pub(super) fn prepare(
                 {
                     return Err(IssueError::InvalidInput("saved challenge material changed"));
                 }
+                let status = challenge.status.clone();
+                let problem = challenge.error.clone();
                 auth.challenge_url = Some(challenge.url.clone());
                 auth.validation_requirement = Some(requirement.clone());
-                if auth.publication_id.is_none() {
-                    auth.publication_id = Some(publication_id(&record.operation_id, &auth.url)?);
-                }
-                auth.cleanup_pending =
-                    requirement.kind().publication_lifetime() == PublicationLifetime::Temporary;
-                match &challenge.status {
+                auth.apply(aster_acme_core::publication::PublicationEvent::Prepared {
+                    id: publication_id(&record.operation_id, &auth.url)?,
+                    lifetime: requirement.kind().publication_lifetime(),
+                })?;
+                match &status {
                     ChallengeStatus::Pending => {
                         if matches!(auth.acknowledgement, SubmissionState::NotSubmitted) {
                             outstanding.push(requirement);
@@ -93,7 +93,7 @@ pub(super) fn prepare(
                     ChallengeStatus::Invalid => {
                         return Err(IssueError::AuthorizationFailed {
                             status: auth.resource.status.clone(),
-                            problem: challenge.error.clone().map(Box::new),
+                            problem: problem.map(Box::new),
                         });
                     }
                     ChallengeStatus::Unknown(_) => {

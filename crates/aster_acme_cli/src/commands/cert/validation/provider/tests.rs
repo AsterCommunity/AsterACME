@@ -24,7 +24,7 @@ async fn removed_provider_profile_is_a_provider_error_naming_the_profile() {
         "operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"web",
         "created_at":"2026-01-01T00:00:00Z","account_name":"default","account_id":"id","account_thumbprint":"key",
         "directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],
-        "phase":"authorizing","new_order_intent_saved":false,"authorizations":[],"finalize_submitted":"not_submitted"
+        "lifecycle":{"state":"authorizing","order_url":"https://ca.example/order"},"authorizations":[]
     }))
     .unwrap();
     let Err(error) = provider_adapter(

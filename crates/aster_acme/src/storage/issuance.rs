@@ -47,7 +47,9 @@ pub trait IssueSession: ObservationSession {
     /// # Errors
     /// Missing, unsafe or corrupt key material is an error.
     async fn certificate_key(&self) -> Result<Vec<u8>, IssueError>;
-    /// Persist a validated chain then atomically select this generation. Reopening a
+    /// Accept a `Promoting` checkpoint, persist the validated chain and select this
+    /// generation. Call `IssueRecord::committed` only after selection and return
+    /// the durable `Completed` checkpoint. Reopening a
     /// catalog-selected generation with an unfinished final journal write must validate
     /// and finish that same publication without replacing its artifacts. Populate the
     /// returned record's `renewal` with `RenewalPlan::from_certificate` before promotion

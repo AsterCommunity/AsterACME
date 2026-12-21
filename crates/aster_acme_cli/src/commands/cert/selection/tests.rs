@@ -75,8 +75,8 @@ fn saved(id: char, created: &str) -> aster_acme::issuance::IssueRecord {
         "operation_id":id.to_string().repeat(43),"name":"example.com","created_at":created,
         "account_name":"default","account_id":"account","directory":"https://ca.example/directory",
         "account_url":"https://ca.example/account","account_thumbprint":"key","identifiers":["example.com"],
-        "key_algorithm":"ecdsa-p256","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","phase":"creating_order","new_order_intent_saved":false,"order_url":null,"order":null,
-        "authorizations":[],"finalize_submitted":"not_submitted","next_poll_at":null
+        "key_algorithm":"ecdsa-p256","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","lifecycle":{"state":"planned"},"order":null,
+        "authorizations":[],"next_poll_at":null
     })).unwrap()
 }
 
@@ -118,7 +118,9 @@ fn recovery_uses_exact_request_when_ambiguous_and_does_not_guess_newest() {
         )
         .is_err()
     );
-    second.record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    second.record.lifecycle = aster_acme::issuance::IssueLifecycle::Completed {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     assert_eq!(
         select_projected(
             vec![first.clone(), second],
@@ -393,7 +395,9 @@ fn deployment_labels_show_binding_count_without_changing_standard_labels() {
             standard
         );
     }
-    record.record.phase = aster_acme_core::workflow::IssuancePhase::Authorizing;
+    record.record.lifecycle = aster_acme::issuance::IssueLifecycle::Authorizing {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     record.deployments = 0;
     let label = crate::commands::cert::selection::certificate_label(
         &record,
@@ -569,7 +573,9 @@ fn certificate_yes_has_short_and_long_forms_without_implying_force_or_other_perm
 #[test]
 fn selectors_distinguish_revoked_and_unconfirmed_certificate_generations() {
     let mut request = record('a', "2026-01-01T00:00:00Z");
-    request.record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    request.record.lifecycle = aster_acme::issuance::IssueLifecycle::Completed {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     request.record.revocation = crate::commands::cert::render::tests::revocation_in(
         aster_acme_core::revocation::RevocationState::Pending,
     );
@@ -637,7 +643,9 @@ fn selectors_and_table_share_san_summary_and_in_use_marker_with_full_details_ret
 #[test]
 fn managed_inventory_and_default_show_prefer_in_use_without_scheduling_history() {
     let mut old = record('a', "2026-01-01T00:00:00Z");
-    old.record.phase = aster_acme_core::workflow::IssuancePhase::Completed;
+    old.record.lifecycle = aster_acme::issuance::IssueLifecycle::Completed {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+    };
     let mut in_use = old.clone();
     in_use.record.operation_id = "b".repeat(43);
     in_use.selection = Selection::InUse;
@@ -743,17 +751,20 @@ fn historical_list_and_show_are_explicit_and_do_not_conflict_with_exact_operatio
 fn stored_csr_rejection_stays_visible_even_when_order_observation_later_becomes_valid() {
     use aster_acme_protocol::problem::{Problem, ProblemKind};
     let mut request = record('a', "2026-01-01T00:00:00Z");
-    request.record.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
-        status: 400,
-        retry_at: None,
-        problem: Some(Problem {
-            kind: ProblemKind::BadCsr,
-            detail: Some("ECDSA curve P-521 not allowed".into()),
-            instance: None,
-            subproblems: vec![],
-            extensions: serde_json::Map::new(),
-        }),
-    });
+    request.record.lifecycle = aster_acme::issuance::IssueLifecycle::CsrRejected {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+        failure: aster_acme::issuance::RequestFailure {
+            status: 400,
+            retry_at: None,
+            problem: Some(Problem {
+                kind: ProblemKind::BadCsr,
+                detail: Some("ECDSA curve P-521 not allowed".into()),
+                instance: None,
+                subproblems: vec![],
+                extensions: serde_json::Map::new(),
+            }),
+        },
+    };
     let text = crate::commands::cert::render::inspection::show(
         &crate::commands::cert::render::tests::inspected(std::slice::from_ref(&request)),
         crate::common::session::Format::plain(false),
@@ -775,7 +786,7 @@ fn stored_csr_rejection_stays_visible_even_when_order_observation_later_becomes_
     )
     .unwrap();
     assert_eq!(
-        json[0]["finalize_rejection"]["problem"]["type"],
+        json[0]["lifecycle"]["failure"]["problem"]["type"],
         "urn:ietf:params:acme:error:badCSR"
     );
 }

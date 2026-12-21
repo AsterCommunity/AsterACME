@@ -139,17 +139,18 @@ async fn revoked_and_failed_scopes_remove_temporary_files_and_keep_lookalikes() 
     let current = named(&f, "failed.example", true).await;
     let session = f.store.renew_now(&current.name, &f.account).await.unwrap();
     let mut failed = session.generation().await.unwrap().record;
-    failed.new_order_intent_saved = true;
-    failed.creation_failure = Some(aster_acme::issuance::RequestFailure {
-        status: 400,
-        problem: Some(
-            serde_json::from_value(
-                serde_json::json!({"type": "urn:ietf:params:acme:error:malformed"}),
-            )
-            .unwrap(),
-        ),
-        retry_at: None,
-    });
+    failed.lifecycle = IssueLifecycle::CreationFailed {
+        failure: aster_acme::issuance::RequestFailure {
+            status: 400,
+            problem: Some(
+                serde_json::from_value(
+                    serde_json::json!({"type": "urn:ietf:params:acme:error:malformed"}),
+                )
+                .unwrap(),
+            ),
+            retry_at: None,
+        },
+    };
     session.save(&failed).await.unwrap();
     drop(session);
     let generation = f.store.slot(&failed.name).join(failed.generation_name());

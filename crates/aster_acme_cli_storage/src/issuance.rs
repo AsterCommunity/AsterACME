@@ -13,11 +13,11 @@ use aster_acme::storage::query::IssueQuery;
 use aster_acme::{
     account::AccountRecord,
     issuance::{
-        CertificateName, DefinitionIdentity, Generation, IssueError, IssueRecord, IssueRequest,
-        Selection, certificate,
+        CertificateName, DefinitionIdentity, Generation, IssueError, IssueLifecycle, IssueRecord,
+        IssueRequest, Selection, certificate,
     },
 };
-use aster_acme_core::{local_name::ProviderName, workflow::IssuancePhase};
+use aster_acme_core::local_name::ProviderName;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -28,6 +28,7 @@ use std::{
 
 mod deployment;
 mod generation;
+mod legacy;
 pub mod promotion;
 mod publication;
 mod query;
@@ -44,7 +45,7 @@ pub mod removal;
 pub use snapshot::{RenewalPreview, RenewalSnapshot};
 
 const MAX_JOURNAL: usize = 1024 * 1024;
-const JOURNAL_VERSION: u32 = 1;
+const JOURNAL_VERSION: u32 = 2;
 
 /// What storage needs to know about a saved solver: whether it publishes
 /// through a DNS provider profile, and which one. The CLI owns every other
@@ -422,125 +423,42 @@ fn managed_file_present(data: &Path, path: &Path, file: StoreFile) -> Result<boo
 }
 
 fn read_journal(path: &Path) -> Result<IssueRecord, IssueError> {
+    // Dispatch before decoding the operation: a future schema may have no fields in common.
+    #[derive(Deserialize)]
+    struct Header {
+        version: u32,
+    }
     let bytes = read_private(path, MAX_JOURNAL).map_err(file_error(
         journal_data_dir(path),
         &path,
         StoreFile::Journal,
     ))?;
-    let mut stored: Journal = toml::from_str(std::str::from_utf8(&bytes).map_err(|_| {
-        corrupt(
-            journal_data_dir(path),
-            path,
-            StoreFile::Journal,
-            "not UTF-8",
-        )
-    })?)
-    .map_err(|_| {
-        corrupt(
-            journal_data_dir(path),
-            path,
-            StoreFile::Journal,
-            "cannot be parsed",
-        )
-    })?;
+    let invalid = |detail| corrupt(journal_data_dir(path), path, StoreFile::Journal, detail);
+    let text = std::str::from_utf8(&bytes).map_err(|_| invalid("not UTF-8"))?;
+    let header: Header = toml::from_str(text).map_err(|_| invalid("cannot be parsed"))?;
+    let mut stored: Journal = match header.version {
+        1 => legacy::journal_v1(path, text)?,
+        JOURNAL_VERSION => toml::from_str(text).map_err(|_| invalid("cannot be parsed"))?,
+        _ => return Err(invalid("unsupported version")),
+    };
     if let Some(encoded) = stored.order_json {
-        stored.operation.order = Some(serde_json::from_str(&encoded).map_err(|_| {
-            corrupt(
-                journal_data_dir(path),
-                path,
-                StoreFile::Journal,
-                "the order snapshot cannot be parsed",
-            )
-        })?);
+        stored.operation.order = Some(
+            serde_json::from_str(&encoded)
+                .map_err(|_| invalid("the order snapshot cannot be parsed"))?,
+        );
     }
     if let Some(encoded) = stored.authorizations_json {
-        let mut snapshot: serde_json::Value = serde_json::from_str(&encoded).map_err(|_| {
-            corrupt(
-                journal_data_dir(path),
-                path,
-                StoreFile::Journal,
-                "the authorization snapshot cannot be parsed",
-            )
-        })?;
-        upgrade_alpha4_receipts(path, &mut snapshot)?;
-        if has_null_plan_ttl(&snapshot) {
-            return Err(IssueError::from(CertStoreError::NullPublicationTtl {
-                path: crate::issuance::shown(journal_data_dir(path), path),
-            }));
-        }
-        stored.operation.authorizations = serde_json::from_value(snapshot).map_err(|_| {
-            corrupt(
-                journal_data_dir(path),
-                path,
-                StoreFile::Journal,
-                "the authorization snapshot cannot be parsed",
-            )
-        })?;
+        stored.operation.authorizations = serde_json::from_str(&encoded)
+            .map_err(|_| invalid("the authorization snapshot cannot be parsed"))?;
     }
-    if stored.version != JOURNAL_VERSION
-        || !valid_operation_id(&stored.operation.operation_id)
+    if !valid_operation_id(&stored.operation.operation_id)
         || stored.operation.identifiers.is_empty()
         || stored.operation.identifiers.len() > 100
         || stored.operation.authorizations.len() > 100
     {
-        return Err(corrupt(
-            journal_data_dir(path),
-            path,
-            StoreFile::Journal,
-            "unsupported version or invalid identity",
-        ));
+        return Err(invalid("unsupported version or invalid identity"));
     }
     Ok(stored.operation)
-}
-
-/// Receipts written by v0.1.0-alpha.4 repeated the plan's route (`record_name`,
-/// `cname_chain`). The plan is frozen before any write, so check the copy still matches it
-/// and drop it.
-// TODO(v0.1.0-beta.1): remove with alpha.4 journal support.
-fn upgrade_alpha4_receipts(
-    path: &Path,
-    authorizations: &mut serde_json::Value,
-) -> Result<(), IssueError> {
-    let Some(authorizations) = authorizations.as_array_mut() else {
-        return Ok(());
-    };
-    for authorization in authorizations {
-        let plan = authorization.get("publication_plan").cloned();
-        let Some(receipt) = authorization
-            .get_mut("publication_receipt")
-            .and_then(serde_json::Value::as_object_mut)
-        else {
-            continue;
-        };
-        match (receipt.remove("record_name"), receipt.remove("cname_chain")) {
-            (None, None) => {}
-            (Some(name), Some(chain))
-                if plan.as_ref().and_then(|plan| plan.get("name")) == Some(&name)
-                    && plan.as_ref().and_then(|plan| plan.get("cname_chain")) == Some(&chain) => {}
-            _ => {
-                return Err(corrupt(
-                    journal_data_dir(path),
-                    path,
-                    StoreFile::Journal,
-                    "authorizations_json[].publication_receipt record_name and cname_chain do not match publication_plan",
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-// A requested TTL is an integer where 0 is the DNS service default; a null plan TTL was
-// never written by a release, so name the field instead of reporting generic corruption.
-fn has_null_plan_ttl(authorizations: &serde_json::Value) -> bool {
-    authorizations.as_array().is_some_and(|authorizations| {
-        authorizations.iter().any(|authorization| {
-            authorization
-                .get("publication_plan")
-                .and_then(|plan| plan.get("ttl_seconds"))
-                .is_some_and(serde_json::Value::is_null)
-        })
-    })
 }
 
 fn write_journal(path: &Path, record: &IssueRecord) -> Result<(), IssueError> {
@@ -933,7 +851,7 @@ impl CliIssueStore {
                         &record.generation_name(),
                         &publication::NATIVE,
                     )?;
-                } else if matches!(record.phase, IssuancePhase::Completed) {
+                } else if matches!(record.lifecycle, IssueLifecycle::Completed { .. }) {
                     promotion::validate_generation_artifacts(&generation, &record)?;
                 }
             }

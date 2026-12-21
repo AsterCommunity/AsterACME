@@ -74,11 +74,14 @@ async fn refused_renewal(fixture: &Fixture) -> IssueRecord {
         .await
         .unwrap();
     let mut record = session.generation().await.unwrap().record;
-    record.finalize_rejection = Some(aster_acme::issuance::RequestFailure {
-        status: 403,
-        problem: None,
-        retry_at: None,
-    });
+    record.lifecycle = IssueLifecycle::CsrRejected {
+        order_url: order_url(),
+        failure: aster_acme::issuance::RequestFailure {
+            status: 403,
+            problem: None,
+            retry_at: None,
+        },
+    };
     session.save(&record).await.unwrap();
     record
 }
@@ -235,7 +238,9 @@ async fn versions_something_still_needs_outlive_every_retention_count() {
         }
         match reason {
             RetainedReason::UnfinishedRenewal => {
-                renewal.finalize_rejection = None;
+                renewal.lifecycle = IssueLifecycle::Authorizing {
+                    order_url: order_url(),
+                };
                 rewrite(&fixture, &renewal);
             }
             RetainedReason::RevocationUnconfirmed => {
@@ -288,9 +293,8 @@ async fn versions_something_still_needs_outlive_every_retention_count() {
                     "resource":{"identifier":{"type":"dns","value":"example.com"},"status":"valid","challenges":[]},
                     "challenge_url":null,
                     "validation_requirement":{"method":"dns-01","name":"_acme-challenge.example.com","value":"expected"},
-                    "publication_id":"publication-1",
-                    "publication_plan":{"publication_id":"publication-1","challenge_name":"_acme-challenge.example.com.","cname_chain":["_acme-challenge.example.com."],"name":"_acme-challenge.example.com.","value":"expected","ttl_seconds":120},
-                    "cleanup_pending":true,
+                    "publication":{"state":"routed","id":"publication-1",
+                    "plan":{"publication_id":"publication-1","challenge_name":"_acme-challenge.example.com.","cname_chain":["_acme-challenge.example.com."],"name":"_acme-challenge.example.com.","value":"expected","ttl_seconds":120}},
                     "acknowledgement":"not_submitted"
                 }]);
                 versions[0] = serde_json::from_value(json).unwrap();
@@ -364,32 +368,45 @@ async fn only_a_proven_failure_stops_a_renewal_from_protecting_its_predecessor()
     let (past, future) = ("2000-01-01T00:00:00Z", "2099-01-01T00:00:00Z");
     let ends: [End<'_>; 8] = [
         ("order refused", false, &|r| {
-            r.creation_failure = Some(failure(400));
+            r.lifecycle = IssueLifecycle::CreationFailed {
+                failure: failure(400),
+            };
         }),
         ("csr refused", false, &|r| {
-            r.finalize_rejection = Some(failure(403));
+            r.lifecycle = IssueLifecycle::CsrRejected {
+                order_url: order_url(),
+                failure: failure(403),
+            };
         }),
         ("order expired", false, &|r| r.order = order(past)),
         ("resumable", true, &|r| r.order = order(future)),
         ("newOrder without an answer", true, &|r| {
-            r.new_order_intent_saved = true;
+            r.lifecycle = IssueLifecycle::OrderIntentSaved;
         }),
         ("newOrder answered 500", true, &|r| {
-            r.creation_failure = Some(failure(500));
+            r.lifecycle = IssueLifecycle::CreationFailed {
+                failure: failure(500),
+            };
         }),
         ("newOrder answered 429", true, &|r| {
-            r.creation_failure = Some(failure(429));
+            r.lifecycle = IssueLifecycle::CreationFailed {
+                failure: failure(429),
+            };
         }),
         ("finalize without an answer", true, &|r| {
             r.order = order(past);
-            r.finalize_submitted = SubmissionState::Submitted;
+            r.lifecycle = IssueLifecycle::FinalizeSubmitted {
+                order_url: order_url(),
+            };
         }),
     ];
     let fixture = fixture().await;
     let old = issued(&fixture, 1).await.remove(0);
     let mut renewal = refused_renewal(&fixture).await;
     completed_generation(&fixture).await;
-    renewal.finalize_rejection = None;
+    renewal.lifecycle = IssueLifecycle::Authorizing {
+        order_url: order_url(),
+    };
     for (end, protects, apply) in ends {
         let mut renewal = renewal.clone();
         apply(&mut renewal);
@@ -621,7 +638,7 @@ async fn temporary_files_of_an_interrupted_write_are_deleted_with_their_version(
 async fn a_promotion_interrupted_before_its_last_write_is_completed_by_the_next_lease() {
     let fixture = fixture().await;
     let mut versions = issued(&fixture, 3).await;
-    versions[2].phase = IssuancePhase::Downloading;
+    versions[2].lifecycle = promoting();
     rewrite(&fixture, &versions[2]);
     // Every command taking the certificate lease finishes the committed journal
     // before it decides anything, so the finished generation no longer protects
@@ -642,10 +659,10 @@ async fn a_promotion_interrupted_before_its_last_write_is_completed_by_the_next_
         .slot(&versions[2].name)
         .join(versions[2].generation_name())
         .join("operation.toml");
-    assert_eq!(
-        read_journal(&journal).unwrap().phase,
-        IssuancePhase::Completed
-    );
+    assert!(matches!(
+        read_journal(&journal).unwrap().lifecycle,
+        IssueLifecycle::Completed { .. }
+    ));
 }
 
 #[cfg(unix)]

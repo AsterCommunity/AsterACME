@@ -9,7 +9,7 @@ use crate::issuance::{
 };
 use aster_acme::issuance::ChainSelection;
 use aster_acme::storage::issuance::StoreFile;
-use aster_acme_core::workflow::IssuancePhase;
+
 use std::path::Path;
 
 /// Executes forward promotion effects for one generation and records their checkpoint.
@@ -47,14 +47,13 @@ impl<'a> PromotionRun<'a> {
                 persist_generation_artifacts(self.generation, self.chain, self.key)
             }
             PromotionEffect::StageJournal => {
-                self.record.phase = IssuancePhase::Downloading;
                 write_journal(&self.generation.join("operation.toml"), self.record)
             }
             PromotionEffect::PublishView => publication::NATIVE.publish(self.slot, self.record),
             PromotionEffect::CommitCatalog => commit_catalog(self.slot, self.record),
             PromotionEffect::SettleView => publication::NATIVE.remove_previous(self.slot),
             PromotionEffect::CompleteJournal => {
-                self.record.phase = IssuancePhase::Completed;
+                self.record.committed()?;
                 write_journal(&self.generation.join("operation.toml"), self.record)
             }
             PromotionEffect::RestoreView => {

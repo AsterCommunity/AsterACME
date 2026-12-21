@@ -5,7 +5,8 @@ use crate::issuance::chain::ChainSelector;
 use crate::issuance::progress::{IssueEvent, IssueObserver};
 use crate::issuance::service::response::{certificate_url, parse_order, require_status, schedule};
 use crate::issuance::{
-    IssueError, IssueExecution, IssueIdentity, IssueOutcome, IssueRecord, ProfileError,
+    IssueError, IssueExecution, IssueIdentity, IssueLifecycle, IssueOutcome, IssueRecord,
+    ProfileError,
 };
 use crate::solver::ChallengeSolver;
 use crate::storage::issuance::IssueSession;
@@ -13,7 +14,6 @@ use crate::transport::{AcmeClient, AcmeResponse, SubmissionOutcome};
 use aster_acme_core::{
     machine::{OrderAction, order_action},
     protocol::OrderStatus,
-    workflow::IssuancePhase,
 };
 use aster_acme_protocol::url::AcmeUrl;
 use std::{sync::Arc, time::Duration};
@@ -91,10 +91,10 @@ impl IssueService {
         let mut record = session.generation().await?.record;
         self.check_identity(&record)?;
         let url = record
-            .order_url
-            .clone()
+            .lifecycle
+            .order_url()
             .ok_or(IssueError::CreationUncertain)?;
-        let response = execution.run(self.post(&url, b"")).await??;
+        let response = execution.run(self.post(url, b"")).await??;
         require_status(&response, reqwest::StatusCode::OK, ViolationKind::Order)?;
         record.order = Some(parse_order(&response, &record)?);
         let urls = record
@@ -122,20 +122,29 @@ impl IssueService {
         execution: &IssueExecution,
     ) -> Result<IssueOutcome, IssueError> {
         let mut record = session.generation().await?.record;
-        tracing::debug!(operation_id = %record.operation_id, phase = ?record.phase, new_order_intent_saved = record.new_order_intent_saved, has_order_url = record.order_url.is_some(), finalize = ?record.finalize_submitted, method = record.challenge.as_str(), "Loaded issuance checkpoint");
+        tracing::debug!(
+            lifecycle = record.lifecycle.label(),
+            method = record.challenge.as_str(),
+            "Loaded issuance checkpoint"
+        );
 
         self.restore_publication(session, &mut record, solver, execution)
             .await?;
         let mut last_order_status = None;
         let mut polls = 0_u32;
-        if matches!(record.phase, IssuancePhase::Completed) {
-            let record = self
-                .plan_renewal_after_commit(session, record, &execution.context)
-                .await;
-            return self.completed(session, record, solver, execution).await;
-        }
-        if record.order_url.is_none() {
-            self.create(session, &mut record, execution).await?;
+        match record.lifecycle {
+            IssueLifecycle::Completed { .. } => {
+                let record = self
+                    .plan_renewal_after_commit(session, record, &execution.context)
+                    .await;
+                return self.completed(session, record, solver, execution).await;
+            }
+            IssueLifecycle::Planned
+            | IssueLifecycle::OrderIntentSaved
+            | IssueLifecycle::CreationFailed { .. } => {
+                self.create(session, &mut record, execution).await?;
+            }
+            _ => {}
         }
         loop {
             execution.context.check()?;
@@ -155,16 +164,13 @@ impl IssueService {
                 limit: execution.max_polls,
             });
             let url = record
-                .order_url
-                .clone()
+                .lifecycle
+                .order_url()
                 .ok_or(IssueError::CreationUncertain)?;
-            let response = execution.context.run(self.post(&url, b"")).await??;
+            let response = execution.context.run(self.post(url, b"")).await??;
             require_status(&response, reqwest::StatusCode::OK, ViolationKind::Order)?;
-            record.order = Some(parse_order(&response, &record)?);
-            let order = record
-                .order
-                .clone()
-                .ok_or(IssueError::InvalidInput("missing order"))?;
+            let order = parse_order(&response, &record)?;
+            record.order = Some(order.clone());
             schedule(&mut record, &response, execution.poll_interval);
             session.save(&record).await?;
             if last_order_status.as_ref() != Some(&order.status) {
@@ -186,15 +192,9 @@ impl IssueService {
                 .iter()
                 .map(|auth| auth.resource.status.clone())
                 .collect::<Vec<_>>();
-            let observations = match &order.status {
-                OrderStatus::Pending => None,
-                OrderStatus::Ready
-                | OrderStatus::Processing
-                | OrderStatus::Valid
-                | OrderStatus::Invalid
-                | OrderStatus::Unknown(_) => Some(statuses.as_slice()),
-            };
-            let action = order_action(&order.status, observations, record.finalize_submitted)?;
+            let observations =
+                (order.status != OrderStatus::Pending).then_some(statuses.as_slice());
+            let action = order_action(&order.status, observations, record.lifecycle.finalize())?;
             match action {
                 OrderAction::ResolveAuthorizations => {
                     if let Some(records) = self
@@ -232,7 +232,7 @@ impl IssueService {
             return Err(IssueError::InvalidInput("poll interval must be nonzero"));
         }
         self.check_identity(record)?;
-        if !record.new_order_intent_saved && record.order_url.is_none() {
+        if matches!(record.lifecycle, crate::issuance::IssueLifecycle::Planned) {
             record
                 .challenge
                 .validate_directory(&self.client.directory().meta)?;

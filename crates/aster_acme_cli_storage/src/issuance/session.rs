@@ -1,6 +1,6 @@
 //! Locked generation reads, durable updates and certificate promotion.
 use crate::issuance::{
-    IssuancePhase, IssueError, IssueRecord, Session, certificate, check_material, generation_of,
+    IssueError, IssueLifecycle, IssueRecord, Session, certificate, check_material, generation_of,
     promotion, read_generations, read_journal, read_private, selection, write_journal,
 };
 use crate::issuance::{corrupt, file_error};
@@ -196,6 +196,14 @@ fn complete_generation(
     mut record: IssueRecord,
     chain: &[u8],
 ) -> Result<IssueRecord, IssueError> {
+    if !matches!(record.lifecycle, IssueLifecycle::Promoting { .. }) {
+        return Err(corrupt(
+            data_dir(slot),
+            generation.join("operation.toml"),
+            StoreFile::Journal,
+            "an incomplete generation cannot be promoted",
+        ));
+    }
     check_material(generation, &record)?;
     let config = selection(slot)?;
     let selected = config.cert.in_use.as_deref() == Some(record.operation_id.as_str());
@@ -250,14 +258,6 @@ fn complete_generation(
                 generation.join("operation.toml"),
                 StoreFile::Journal,
                 "the renewal plan is inconsistent",
-            ));
-        }
-        if !matches!(record.phase, IssuancePhase::Completed) {
-            return Err(corrupt(
-                data_dir(slot),
-                generation.join("operation.toml"),
-                StoreFile::Journal,
-                "an incomplete generation cannot be promoted",
             ));
         }
         if config.cert.in_use.as_deref()

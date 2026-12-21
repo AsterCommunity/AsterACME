@@ -19,6 +19,12 @@
 
 ### 变更
 
+- **签发生命周期（破坏性变更，#86）** — 升级前备份数据目录。CLI 可读取 v0.1.0-alpha.4 的 `operation.toml`，读取本身不改写文件。下次保存改写为版本 2，alpha.4 无法打开。不要让新旧版本共用同一目录。
+  - Rust 与 `cert show/issue/renew --json`：`IssueRecord.lifecycle` 取代 `phase`、`new_order_intent_saved`、`creation_failure`、`order_url`、`finalize_submitted` 和 `finalize_rejection`。用 `lifecycle.order_url()`、`failure()`、`finalize()` 和 `record.status(now)` 代替 `IssuancePhase` 和分散标志。`AuthorizationRecord.publication` 取代 `publication_id`、`publication_plan`、`publication_receipt`、`cleanup_pending`。清理后保留 ID 与回执，移除路由。`PublicationLifetime` 移至 `aster_acme_core::publication`。
+  - `IssueSession::complete` 接收 `Promoting`，适配器须先选中世代，再调用 `record.committed()` 并保存 `Completed`。`IssueError` 新增 `Transition` 和 `Acknowledgement`。`RenewalFailure`、`RenewalRetryState`、`AdmissionError::Uncertain` 以 `BlockedReason` 取代自由文本，JSON 使用 `new_order_location_missing`、`new_order_outcome_unknown` 或 `retry_deadline_overflow`。
+  - 存储 API 的 `CatalogObservation.lifecycle` 取代 `phase`。生命周期携带 HTTP 证据，`CatalogObservation` 和 `SlotObservation` 不再实现 `PartialEq` 或 `Eq`。
+  - `cert list` 与恢复共用响应分类：除 408/429 外，无 Problem 的 4xx 为结果未确认，带 Problem 的 4xx 为拒绝。订单无效和授权失败优先于本地过期。保存 Location 后即使还没有可解析的订单正文也显示授权阶段。调试日志只显示生命周期名称，不输出其内容。
+
 - **账户生命周期和存储（破坏性变更，#87）** — 升级前请备份数据目录。CLI 只读打开 v0.1.0-alpha.4 的 `account.toml` v1 不会改写文件；下次保存写入 v2（`[account.lifecycle]`），**alpha.4 无法再读取**。未知版本和缺少 URL 的已注册 v1 账户会报错并点名 `account.toml`。账户 CLI 输出和退出码不变。
   - Rust：`AccountRecord.lifecycle` 取代 `state`、`account_url`、`deactivation` 和 `key_rotation`，用 `lifecycle.url()`、`lifecycle.rotation()` 读取。`LocalAccount` 同样以 `lifecycle` 取代三个状态字段。`last_status` 仍是独立的 CA 观察。`account_action` 改接收操作、生命周期引用和可选状态引用。`account::next` 取代 `observed_deactivation`，删除 `AccountRecordState`、`DeactivationState`。`AcmeAccount.recovery: Recovery` 取代 `recovered: bool`。`AccountError::IdentityMismatch` 携带 `MismatchKind`，新增 `AccountError::Transition` 和 `AccountStateError::Unexpected`，区分内部错误与非法 CA 响应。
 

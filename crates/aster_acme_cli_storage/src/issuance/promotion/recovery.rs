@@ -7,8 +7,8 @@ use crate::issuance::promotion::observe::{SlotObservation, plan, refusal_error};
 use crate::issuance::promotion::verify::verify_plan;
 use crate::issuance::promotion::verify_committed;
 use crate::issuance::{IssueError, IssueRecord, corrupt, data_dir, publication, write_journal};
+use aster_acme::issuance::IssueLifecycle;
 use aster_acme::storage::issuance::StoreFile;
-use aster_acme_core::workflow::IssuancePhase;
 use std::path::Path;
 
 /// Result of reconciling one slot under its certificate lease.
@@ -133,7 +133,7 @@ pub(in crate::issuance) fn reconcile(
             Recovery::Settle => visible.remove_previous(slot)?,
             Recovery::Complete { record } => {
                 let mut record = *record;
-                record.phase = IssuancePhase::Completed;
+                record.committed()?;
                 write_journal(
                     &slot.join(record.generation_name()).join("operation.toml"),
                     &record,
@@ -180,7 +180,7 @@ pub(in crate::issuance) fn require_completed(
 ) -> Result<IssueRecord, IssueError> {
     require_settled(slot, visible)?;
     let completed = verify_committed(slot, generation, visible)?;
-    if completed.phase != IssuancePhase::Completed {
+    if !matches!(completed.lifecycle, IssueLifecycle::Completed { .. }) {
         return Err(incomplete_cause(slot, generation));
     }
     Ok(completed)

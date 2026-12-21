@@ -18,7 +18,7 @@ async fn renewal_fallback_and_ari_selection_survive_reopen_without_new_get_or_ke
         .join(record.generation_name());
     let key_bytes = fs::read(generation.join("private-key.pk8")).unwrap();
     let leaf = leaf_for(&generation, &record.identifiers);
-    record.phase = IssuancePhase::Completed;
+    record.lifecycle = promoting();
     let saved = session.complete(&record, leaf.as_bytes()).await.unwrap();
     let fallback = saved.renewal.as_ref().unwrap();
     assert_eq!(fallback.source, RenewalSource::Fallback);
@@ -197,7 +197,7 @@ async fn certificate_algorithm_is_fixed_in_definition_journal_recovery_and_new_r
         assert!(reopened.save(&mutated).await.is_err());
         let mut issued = record.clone();
         let chain = leaf_for(&generation, &record.identifiers);
-        issued.phase = IssuancePhase::Completed;
+        issued.lifecycle = promoting();
         reopened.complete(&issued, chain.as_bytes()).await.unwrap();
         drop(reopened);
         // Preparing a renewal uses the existing key choice, with new fixed material.
@@ -787,7 +787,7 @@ async fn renewal_rejects_missing_or_changed_replaces_echo_without_redoing_new_or
                 .is_err()
         );
         let saved = session.generation().await.unwrap().record;
-        assert!(saved.order_url.is_some());
+        assert!(saved.lifecycle.order_url().is_some());
         assert!(saved.submitted_replaces.is_some());
         drop(session);
         let RenewalPreparation::Ready { mut session, .. } = fixture

@@ -17,6 +17,7 @@ mod generation;
 mod record;
 mod request;
 mod retry;
+mod status;
 mod validation;
 
 pub use chain::{
@@ -28,11 +29,13 @@ pub use error::{
     PublicationError, ViolationKind,
 };
 pub use generation::{Generation, Selection};
-pub use record::{DefinitionIdentity, GenerationIdentity, IssueRecord};
+pub use record::{DefinitionIdentity, GenerationIdentity, IssueLifecycle, IssueRecord};
 pub use request::{CertificateName, IssueRequest};
 pub use retry::{
-    NotResumable, PollWaitSource, RenewalPredecessor, RenewalRetryState, RequestFailure,
+    BlockedReason, NotResumable, PollWaitSource, RenewalPredecessor, RenewalRetryState,
+    RequestFailure,
 };
+pub use status::{IssueStatus, TerminalReason, Uncertainty};
 pub use validation::AuthorizationRecord;
 
 /// One invocation's controls; deadlines are monotonic and never persisted as Instants.

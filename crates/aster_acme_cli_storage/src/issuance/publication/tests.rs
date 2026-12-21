@@ -13,7 +13,7 @@ fn generation(slot: &Path, letter: char) -> IssueRecord {
         "key_algorithm":"ecdsa-p256","challenge":"dns-01","solver_config":{},"solver_id":"manual_dns","operation_id":letter.to_string().repeat(43),"name":"example.com",
         "created_at":"2026-01-01T00:00:00Z","account_name":"default","account_id":"id","account_thumbprint":"key",
         "directory":"https://ca.example/directory","account_url":"https://ca.example/account","identifiers":["example.com"],
-        "phase":"completed","new_order_intent_saved":true,"authorizations":[],"finalize_submitted":"submitted"
+        "lifecycle":{"state":"completed","order_url":"https://ca.example/order/1"},"authorizations":[]
     })).unwrap();
     let path = slot.join(record.generation_name());
     fs::create_dir(&path).unwrap();
@@ -82,7 +82,7 @@ fn link_recovery_restores_actual_catalog_selection_after_uncommitted_promotion()
             .unwrap()
     );
     let mut interrupted = first.clone();
-    interrupted.phase = crate::issuance::IssuancePhase::Downloading;
+    interrupted.lifecycle = crate::issuance::tests::promoting();
     write_journal(
         &slot.join(first.generation_name()).join("operation.toml"),
         &interrupted,
@@ -197,7 +197,7 @@ fn interrupted_copy_swaps_roll_back_to_catalog_selection_at_each_directory_bound
     publication.remove(&slot.join("in_use")).unwrap();
     publication.publish(&slot, &first).unwrap();
     let mut interrupted = first.clone();
-    interrupted.phase = crate::issuance::IssuancePhase::Downloading;
+    interrupted.lifecycle = crate::issuance::tests::promoting();
     write_journal(
         &slot.join(first.generation_name()).join("operation.toml"),
         &interrupted,

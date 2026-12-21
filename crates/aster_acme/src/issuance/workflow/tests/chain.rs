@@ -191,11 +191,10 @@ async fn a_resumed_concrete_selection_uses_its_saved_fingerprint_to_disambiguate
         .await;
     {
         let mut saved = f.session.0.lock().unwrap();
-        saved.phase = aster_acme_core::workflow::IssuancePhase::Downloading;
-        saved.order_url = Some(aster_acme_protocol::url::AcmeUrl::new(&order_url).unwrap());
+        saved.lifecycle = crate::issuance::IssueLifecycle::Downloading {
+            order_url: aster_acme_protocol::url::AcmeUrl::new(&order_url).unwrap(),
+        };
         saved.order = Some(serde_json::from_value(order).unwrap());
-        saved.new_order_intent_saved = true;
-        saved.finalize_submitted = aster_acme_core::workflow::SubmissionState::Submitted;
     }
     let alternate = crate::issuance::chain::chain_identity(&f.alternate_chain).unwrap();
     set_selection(
@@ -307,8 +306,8 @@ async fn an_unmatched_one_time_selection_fails_closed_before_interactive_fallbac
     assert_eq!(f.count("/finalize").await, 1);
     assert_eq!(f.count("/create").await, 1);
     assert!(matches!(
-        f.session.0.lock().unwrap().phase,
-        aster_acme_core::workflow::IssuancePhase::Downloading
+        f.session.0.lock().unwrap().lifecycle,
+        crate::issuance::IssueLifecycle::Downloading { .. }
     ));
 }
 
@@ -624,10 +623,10 @@ async fn completion_failure_leaves_the_issued_order_resumable() {
         IssueError::InvalidInput("injected completion failure")
     ));
     let saved = f.session.generation().await.unwrap().record;
-    assert_eq!(
-        saved.phase,
-        aster_acme_core::workflow::IssuancePhase::Downloading
-    );
+    assert!(matches!(
+        saved.lifecycle,
+        crate::issuance::IssueLifecycle::Downloading { .. }
+    ));
     assert!(saved.selected_chain.is_none());
     assert!(f.session.1.lock().unwrap().is_none());
     assert!(!f.observer.stages.lock().unwrap().contains(&"saved"));

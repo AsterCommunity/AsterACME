@@ -43,7 +43,10 @@ pub(super) fn choose(
                         summary: None,
                         at: Some(record.created_at),
                         status: Some(
-                            if record.new_order_intent_saved && record.order_url.is_none() {
+                            if matches!(
+                                record.lifecycle,
+                                aster_acme::issuance::IssueLifecycle::OrderIntentSaved
+                            ) {
                                 "creating order (result unconfirmed)"
                             } else {
                                 crate::commands::cert::render::request_status(
@@ -122,8 +125,7 @@ mod tests {
             "challenge":"http-01","solver_id":"manual_http","solver_config":{},"key_algorithm":"ecdsa-p256",
             "operation_id":letter.to_string().repeat(43),"name":format!("web-{letter}"),"created_at":"2026-01-01T00:00:00Z",
             "account_name":"default","account_id":"id","account_thumbprint":"key","directory":"https://ca.example/directory",
-            "account_url":"https://ca.example/account","identifiers":["example.com"],"phase":"authorizing",
-            "new_order_intent_saved":true,"order_url":"https://ca.example/order/1","order":null,"authorizations":[],"finalize_submitted":"not_submitted"
+            "account_url":"https://ca.example/account","identifiers":["example.com"],"lifecycle":{"state":"authorizing","order_url":"https://ca.example/order/1"},"order":null,"authorizations":[]
         })).unwrap()
     }
 

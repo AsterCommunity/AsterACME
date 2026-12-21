@@ -2,7 +2,7 @@
 //!
 //! A generation moves from validated artifacts to the catalog selection in
 //! ordered effects. Crashes leave only disk-observable combinations of catalog
-//! selection, visible view and journal phase. The exported transition table
+//! selection, visible view and journal lifecycle. The exported transition table
 //! [`next`] handles the durable promotion states; storage derives crash actions
 //! from its disk observations before applying that same table.
 //!

@@ -18,15 +18,41 @@ pub struct RenewalPredecessor {
     pub retained_validation: Vec<ChallengeMaterial>,
 }
 
-/// Why the next CA query must wait. This records the winning deadline, not an
-/// unparsed HTTP header; a minimum delay still avoids a zero-delay busy loop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PollWaitSource {
-    /// The CA's Retry-After deadline won over the configured interval.
-    RetryAfter,
-    /// The configured polling interval applied; the CA gave no usable deadline.
-    LocalInterval,
+aster_forge_macros::str_enum! {
+    /// Source of the saved deadline, not an unparsed HTTP header.
+    pub enum PollWaitSource {
+        /// The CA's deadline won over the configured interval.
+        RetryAfter => "retry_after",
+        /// The configured polling interval applied.
+        LocalInterval => "local_interval",
+    }
+}
+
+aster_forge_macros::str_enum! {
+    /// A durable barrier to automatic renewal, independent of its human wording.
+    pub enum BlockedReason {
+        /// No usable Location was saved.
+        NewOrderLocationMissing => "new_order_location_missing",
+        /// A response did not establish the order's outcome.
+        NewOrderOutcomeUnknown => "new_order_outcome_unknown",
+        /// No representable retry deadline.
+        RetryDeadlineOverflow => "retry_deadline_overflow",
+    }
+}
+impl BlockedReason {
+    /// Human diagnostic; never used for classification.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::NewOrderLocationMissing => {
+                "newOrder may have been accepted but no Location was saved"
+            }
+            Self::NewOrderOutcomeUnknown => {
+                "newOrder response does not establish whether the CA accepted the order"
+            }
+            Self::RetryDeadlineOverflow => "retry deadline overflow",
+        }
+    }
 }
 
 /// Why a saved request is not resumed. This alone does not prove that the CA
@@ -138,7 +164,7 @@ pub struct RenewalRetryState {
     pub ca_retry_at: Option<time::OffsetDateTime>,
     /// A mutation outcome that cannot safely be replayed automatically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub blocked_reason: Option<String>,
+    pub blocked_reason: Option<BlockedReason>,
 }
 
 impl RenewalRetryState {
@@ -169,7 +195,7 @@ impl RenewalRetryState {
         previous: Option<&Self>,
         now: time::OffsetDateTime,
         ca_retry_at: Option<time::OffsetDateTime>,
-        blocked_reason: Option<String>,
+        blocked_reason: Option<BlockedReason>,
     ) -> Self {
         let base = aster_acme_core::retry::Backoff {
             failures: previous.map_or(0, |state| state.failures),
@@ -180,9 +206,13 @@ impl RenewalRetryState {
             Err(_) => (base.failures.saturating_add(1), None),
         };
         let blocked_reason = previous
-            .and_then(|state| state.blocked_reason.clone())
+            .and_then(|state| state.blocked_reason)
             .or(blocked_reason)
-            .or_else(|| retry_at.is_none().then(|| "retry deadline overflow".into()));
+            .or_else(|| {
+                retry_at
+                    .is_none()
+                    .then_some(BlockedReason::RetryDeadlineOverflow)
+            });
         Self {
             failures,
             retry_at: blocked_reason.is_none().then_some(retry_at).flatten(),

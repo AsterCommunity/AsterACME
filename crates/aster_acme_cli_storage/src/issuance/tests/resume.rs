@@ -35,7 +35,7 @@ async fn order_and_authorization_extension_nulls_roundtrip_through_journal() {
                 }],
                 "x-ca-evidence":[null]
             },
-            "cleanup_pending":false,
+            "publication":{"state":"not_prepared"},
             "acknowledgement":"not_submitted"
         }))
         .unwrap(),
@@ -61,8 +61,7 @@ async fn order_and_authorization_extension_nulls_roundtrip_through_journal() {
         serde_json::to_value(&record.authorizations).unwrap(),
     );
 
-    // Version-one journals written before JSON snapshots stored authorization
-    // objects inline. Keep reading that layout when the snapshot is absent.
+    // In the absence of a JSON snapshot, the operation holds its own authorizations.
     let mut legacy = restored;
     legacy.order = None;
     legacy.authorizations[0].resource.challenges.clear();
@@ -130,7 +129,7 @@ async fn manual_dns_yields_then_resumes_to_validated_certificate_without_recreat
         .store
         .slot(&initial.name)
         .join(initial.generation_name());
-    assert_current_journal_schema(&generation, true, true);
+    assert_current_journal_schema(&generation, "authorizing", true);
     let key_before = fs::read(generation.join("private-key.pk8")).unwrap();
     let csr_before = fs::read(generation.join("request.der")).unwrap();
     let chain = leaf_for(&generation, &initial.identifiers);
@@ -193,7 +192,7 @@ async fn manual_dns_yields_then_resumes_to_validated_certificate_without_recreat
         fs::read_to_string(generation.join("fullchain.pem")).unwrap(),
         chain
     );
-    assert_current_journal_schema(&generation, true, true);
+    assert_current_journal_schema(&generation, "completed", true);
     assert_eq!(
         selection(&fixture.store.slot(&initial.name))
             .unwrap()
@@ -203,7 +202,10 @@ async fn manual_dns_yields_then_resumes_to_validated_certificate_without_recreat
     );
     let saved = restarted.query(IssueQuery::default()).await.unwrap();
     assert_eq!(saved.len(), 1);
-    assert!(matches!(saved[0].record.phase, IssuancePhase::Completed));
+    assert!(matches!(
+        saved[0].record.lifecycle,
+        IssueLifecycle::Completed { .. }
+    ));
     assert!(saved[0].record.certificate_not_after().is_some());
 }
 
@@ -254,9 +256,9 @@ async fn cancellation_and_pending_finalization_never_replay_a_mutation() {
         .await
         .unwrap();
     let mut record = session.generation().await.unwrap().record;
-    record.new_order_intent_saved = true;
-    record.order_url =
-        Some(AcmeUrl::new(&format!("{}/order/custom", fixture.server.uri())).unwrap());
+    record.lifecycle = IssueLifecycle::FinalizeSubmitted {
+        order_url: AcmeUrl::new(&format!("{}/order/custom", fixture.server.uri())).unwrap(),
+    };
     record.order = Some(
         serde_json::from_value(order(
             &fixture.server,
@@ -265,7 +267,6 @@ async fn cancellation_and_pending_finalization_never_replay_a_mutation() {
         ))
         .unwrap(),
     );
-    record.finalize_submitted = SubmissionState::Submitted;
     session.save(&record).await.unwrap();
     drop(session);
     Mock::given(method("POST"))
@@ -359,9 +360,10 @@ async fn unsafe_material_and_unknown_journal_versions_fail_without_replacing_fil
     fs::remove_file(&csr).unwrap();
     atomic_write(&csr, &backup).unwrap();
     let journal = generation.join("operation.toml");
-    let version_one = fs::read_to_string(&journal).unwrap();
-    let legacy_fields = version_one.replacen("new_order_intent_saved", "creation_submitted", 1);
-    assert_ne!(legacy_fields, version_one);
+    let version_two = fs::read_to_string(&journal).unwrap();
+    let legacy_fields =
+        version_two.replacen("[operation]", "[operation]\ncreation_submitted = true", 1);
+    assert_ne!(legacy_fields, version_two);
     atomic_write(&journal, legacy_fields.as_bytes()).unwrap();
     assert!(matches!(
         fixture.store.query(IssueQuery::default()).await,
@@ -371,8 +373,8 @@ async fn unsafe_material_and_unknown_journal_versions_fail_without_replacing_fil
         }))
     ));
     assert_eq!(fs::read_to_string(&journal).unwrap(), legacy_fields);
-    atomic_write(&journal, version_one.as_bytes()).unwrap();
-    let text = version_one.replacen("version = 1", "version = 99", 1);
+    atomic_write(&journal, version_two.as_bytes()).unwrap();
+    let text = version_two.replacen("version = 2", "version = 99", 1);
     atomic_write(&journal, text.as_bytes()).unwrap();
     assert!(matches!(
         fixture.store.query(IssueQuery::default()).await,
@@ -623,8 +625,8 @@ async fn rejected_fixed_csr_survives_restart_even_when_another_request_completes
     let rejected = session.generation().await.unwrap().record;
     assert_eq!(
         rejected
-            .finalize_rejection
-            .as_ref()
+            .lifecycle
+            .failure()
             .unwrap()
             .problem
             .as_ref()
@@ -634,7 +636,7 @@ async fn rejected_fixed_csr_survives_restart_even_when_another_request_completes
         Some("ECDSA curve P-521 not allowed")
     );
     drop(session);
-    complete_shared_order_with_p384(&fixture, stage, rejected.order_url.as_ref().unwrap()).await;
+    complete_shared_order_with_p384(&fixture, stage, rejected.lifecycle.order_url().unwrap()).await;
     let requests_before = ca_requests(&fixture).await;
     let mut restarted = fixture
         .store
@@ -738,6 +740,6 @@ async fn complete_shared_order_with_p384(
     else {
         panic!("second request should complete")
     };
-    assert_eq!(completed.order_url.as_ref(), Some(expected_order));
+    assert_eq!(completed.lifecycle.order_url(), Some(expected_order));
     drop(second);
 }

@@ -25,8 +25,7 @@ fn record(day: usize, letter: char) -> IssueRecord {
         "account_name":"default","account_id":"id","account_thumbprint":"key",
         "directory":"https://ca.example/directory","account_url":"https://ca.example/account",
         "identifiers":["example.com"],
-        "phase":"completed","new_order_intent_saved":true,"authorizations":[],
-        "finalize_submitted":"submitted"
+        "lifecycle":{"state":"completed","order_url":"https://ca.example/order/1"},"authorizations":[]
     }))
     .unwrap()
 }

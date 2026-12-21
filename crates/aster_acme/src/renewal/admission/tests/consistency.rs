@@ -6,16 +6,16 @@ use crate::issuance::{
     RequestFailure, Selection,
 };
 use crate::renewal::admission::tests::{checkpoint, record};
-use crate::renewal::admission::{self, ChildEvidence, RenewalAdmission};
+use crate::renewal::admission::{self, RenewalAdmission};
 use aster_acme_core::renewal::RenewalTiming::{Now, Scheduled};
 use aster_acme_core::revocation::RevocationState;
-use aster_acme_core::workflow::IssuancePhase;
+
 use time::{Duration, OffsetDateTime};
 
 /// An unfinished renewal of `parent` that can be resumed.
 fn child(parent: &IssueRecord, id: char) -> IssueRecord {
     let mut child = parent.clone();
-    child.phase = IssuancePhase::CreatingOrder;
+    child.lifecycle = crate::issuance::IssueLifecycle::Planned;
     child.operation_id = id.to_string().repeat(43);
     child.renewal_of = Some(RenewalPredecessor {
         operation_id: parent.operation_id.clone(),
@@ -39,15 +39,20 @@ fn failure(status: u16, retry_at: Option<OffsetDateTime>) -> RequestFailure {
 fn children(parent: &IssueRecord, later: OffsetDateTime) -> Vec<(&'static str, Vec<IssueRecord>)> {
     let resumable = child(parent, 'b');
     let mut no_location = child(parent, 'b');
-    no_location.new_order_intent_saved = true;
+    no_location.lifecycle = crate::issuance::IssueLifecycle::OrderIntentSaved;
     let mut unknown = child(parent, 'b');
-    unknown.new_order_intent_saved = true;
-    unknown.creation_failure = Some(failure(500, None));
+    unknown.lifecycle = crate::issuance::IssueLifecycle::CreationFailed {
+        failure: failure(500, None),
+    };
     let mut finalize_refused = child(parent, 'b');
-    finalize_refused.finalize_rejection = Some(failure(429, Some(later)));
+    finalize_refused.lifecycle = crate::issuance::IssueLifecycle::CsrRejected {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+        failure: failure(429, Some(later)),
+    };
     let mut creation_refused = child(parent, 'b');
-    creation_refused.new_order_intent_saved = true;
-    creation_refused.creation_failure = Some(failure(429, Some(later)));
+    creation_refused.lifecycle = crate::issuance::IssueLifecycle::CreationFailed {
+        failure: failure(429, Some(later)),
+    };
     let mut polling = child(parent, 'b');
     polling.poll_wait_source = Some(PollWaitSource::RetryAfter);
     polling.next_poll_at = Some(later);
@@ -70,14 +75,23 @@ fn snapshots() -> Vec<Generation> {
         failures: 1,
         retry_at: at,
         ca_retry_at: ca_at,
-        blocked_reason: blocked.map(str::to_owned),
+        blocked_reason: blocked.map(|_| crate::issuance::BlockedReason::NewOrderOutcomeUnknown),
     };
     let mut snapshots = Vec::new();
     for selection in [Selection::InUse, Selection::Historical] {
         for phase in [
-            IssuancePhase::Completed,
-            IssuancePhase::Downloading,
-            IssuancePhase::Authorizing,
+            crate::issuance::IssueLifecycle::Completed {
+                order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order")
+                    .unwrap(),
+            },
+            crate::issuance::IssueLifecycle::Promoting {
+                order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order")
+                    .unwrap(),
+            },
+            crate::issuance::IssueLifecycle::Authorizing {
+                order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order")
+                    .unwrap(),
+            },
         ] {
             for revocation in [
                 RevocationState::NotRequested,
@@ -92,16 +106,16 @@ fn snapshots() -> Vec<Generation> {
                 ] {
                     for plan in [true, false] {
                         let mut current = base.clone();
-                        current.phase = phase;
+                        current.lifecycle = phase.clone();
                         current.revocation = crate::tests::revocation_in(revocation);
                         current.renewal_retry = backoff.clone();
-                        current.selected_chain = (phase == IssuancePhase::Downloading).then(|| {
-                            crate::issuance::ChainIdentity {
-                                dn: "CN=Committed CA".into(),
-                                common_name: None,
-                                fingerprint_sha256: "ab".repeat(32),
-                            }
-                        });
+                        current.selected_chain =
+                            matches!(phase, crate::issuance::IssueLifecycle::Promoting { .. })
+                                .then(|| crate::issuance::ChainIdentity {
+                                    dn: "CN=Committed CA".into(),
+                                    common_name: None,
+                                    fingerprint_sha256: "ab".repeat(32),
+                                });
                         if !plan {
                             current.renewal = None;
                         }
@@ -143,7 +157,7 @@ fn the_scheduler_and_the_backoff_checkpoint_agree_on_every_snapshot_and_child() 
                     crate::renewal::renewal_due(snapshot, &generations, now),
                     "{name}: {:?} {:?} {now}",
                     snapshot.selection,
-                    snapshot.record.phase
+                    snapshot.record.lifecycle
                 );
             }
         }
@@ -161,7 +175,9 @@ fn the_scheduler_and_the_backoff_checkpoint_agree_on_every_snapshot_and_child() 
     assert!(checkpoint(&current, &resumable, Scheduled, None, early).is_some());
     // A blocking one is not due after renew_at, and nothing is written for it.
     let mut unknown = child(&current, 'b');
-    unknown.creation_failure = Some(failure(500, None));
+    unknown.lifecycle = crate::issuance::IssueLifecycle::CreationFailed {
+        failure: failure(500, None),
+    };
     let blocking = [unknown];
     let after = renew_at + Duration::days(1);
     assert!(!crate::renewal::renewal_due(&generation, &blocking, after));
@@ -188,13 +204,13 @@ fn a_key_change_is_an_early_request_for_admission_and_the_backoff_checkpoint() {
                 written(Scheduled, Some(other)),
                 written(Now, None),
                 "{:?} {now}",
-                current.phase
+                current.lifecycle
             );
             assert_eq!(
                 written(Scheduled, Some(current.key_algorithm)),
                 written(Scheduled, None),
                 "{:?} {now}",
-                current.phase
+                current.lifecycle
             );
             let start = |timing, key| {
                 matches!(
@@ -227,7 +243,7 @@ fn child_evidence_matches_the_written_table_for_admission_and_checkpoint() {
     let mut cases = Vec::new();
     cases.push(("resumable", child(&current, 'b'), Barrier::None, None, None));
     let mut saved = child(&current, 'b');
-    saved.new_order_intent_saved = true;
+    saved.lifecycle = crate::issuance::IssueLifecycle::OrderIntentSaved;
     cases.push((
         "no order location",
         saved,
@@ -236,8 +252,9 @@ fn child_evidence_matches_the_written_table_for_admission_and_checkpoint() {
         Some(no_location),
     ));
     let mut saved = child(&current, 'b');
-    saved.new_order_intent_saved = true;
-    saved.creation_failure = Some(failure(500, Some(later)));
+    saved.lifecycle = crate::issuance::IssueLifecycle::CreationFailed {
+        failure: failure(500, Some(later)),
+    };
     // Unknown wins over its own Retry-After, which is still kept for backoff.
     cases.push((
         "unknown newOrder",
@@ -247,8 +264,9 @@ fn child_evidence_matches_the_written_table_for_admission_and_checkpoint() {
         Some(unknown_order),
     ));
     let mut saved = child(&current, 'b');
-    saved.new_order_intent_saved = true;
-    saved.creation_failure = Some(failure(429, Some(later)));
+    saved.lifecycle = crate::issuance::IssueLifecycle::CreationFailed {
+        failure: failure(429, Some(later)),
+    };
     cases.push((
         "newOrder refused",
         saved,
@@ -257,8 +275,9 @@ fn child_evidence_matches_the_written_table_for_admission_and_checkpoint() {
         None,
     ));
     let mut saved = child(&current, 'b');
-    saved.new_order_intent_saved = true;
-    saved.creation_failure = Some(failure(429, Some(earlier)));
+    saved.lifecycle = crate::issuance::IssueLifecycle::CreationFailed {
+        failure: failure(429, Some(earlier)),
+    };
     cases.push((
         "newOrder refusal elapsed",
         saved,
@@ -267,7 +286,10 @@ fn child_evidence_matches_the_written_table_for_admission_and_checkpoint() {
         None,
     ));
     let mut saved = child(&current, 'b');
-    saved.finalize_rejection = Some(failure(400, Some(later)));
+    saved.lifecycle = crate::issuance::IssueLifecycle::CsrRejected {
+        order_url: aster_acme_protocol::url::AcmeUrl::new("https://ca.example/order").unwrap(),
+        failure: failure(400, Some(later)),
+    };
     cases.push((
         "finalize refused",
         saved,
@@ -275,28 +297,12 @@ fn child_evidence_matches_the_written_table_for_admission_and_checkpoint() {
         Some(later),
         None,
     ));
+    // Equality ends the CA barrier, including at sub-second precision.
     let mut saved = child(&current, 'b');
-    saved.new_order_intent_saved = true;
-    saved.creation_failure = Some(failure(500, None));
-    saved.finalize_rejection = Some(failure(400, Some(later)));
-    // A pending finalize refusal is reported before the unknown newOrder.
-    cases.push((
-        "finalize before unknown",
-        saved,
-        Barrier::CaRefusal,
-        Some(later),
-        Some(unknown_order),
-    ));
-    let mut saved = child(&current, 'b');
-    saved.creation_failure = Some(failure(429, Some(now + Duration::hours(1))));
-    saved.finalize_rejection = Some(failure(400, Some(later)));
-    cases.push((
-        "later refusal kept",
-        saved,
-        Barrier::CaRefusal,
-        Some(later),
-        None,
-    ));
+    saved.lifecycle = crate::issuance::IssueLifecycle::CreationFailed {
+        failure: failure(429, Some(now)),
+    };
+    cases.push(("deadline reached", saved, Barrier::None, Some(now), None));
     let mut saved = child(&current, 'b');
     saved.poll_wait_source = Some(PollWaitSource::RetryAfter);
     saved.next_poll_at = Some(later);
@@ -307,8 +313,7 @@ fn child_evidence_matches_the_written_table_for_admission_and_checkpoint() {
     saved.next_poll_at = Some(later);
     cases.push(("local poll interval", saved, Barrier::None, None, None));
     for (name, saved, barrier, ca_retry_at, blocked) in cases {
-        let evidence = ChildEvidence::classify(&saved);
-        let observed = match evidence.barrier(now) {
+        let observed = match admission::barrier(saved.status(now), now) {
             None => Barrier::None,
             Some(IssueError::CreationUncertain) => Barrier::CreationUncertain,
             Some(IssueError::MutationUncertain(_)) => Barrier::MutationUncertain,
@@ -318,6 +323,12 @@ fn child_evidence_matches_the_written_table_for_admission_and_checkpoint() {
         assert_eq!(observed, barrier, "{name}");
         let failure = saved.renewal_failure(now).unwrap();
         assert_eq!(failure.ca_retry_at, ca_retry_at, "{name}");
-        assert_eq!(failure.blocked_reason.as_deref(), blocked, "{name}");
+        assert_eq!(
+            failure
+                .blocked_reason
+                .map(crate::issuance::BlockedReason::description),
+            blocked,
+            "{name}"
+        );
     }
 }

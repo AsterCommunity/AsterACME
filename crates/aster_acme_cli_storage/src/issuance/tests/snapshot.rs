@@ -154,7 +154,7 @@ async fn an_unreadable_history_fails_only_its_own_certificate() {
     ));
 }
 
-// A crash after the catalog commit leaves in_use at Downloading. `renew`
+// A crash after the catalog commit leaves in_use at Promoting. `renew`
 // finishes that download before admission; the preview verifies it read-only
 // and reaches the same decision, and a corrupt download fails both.
 #[tokio::test]
@@ -166,7 +166,7 @@ async fn the_preview_of_a_committed_download_matches_renew() {
             .store
             .slot(&committed.name)
             .join(committed.generation_name());
-        committed.phase = IssuancePhase::Downloading;
+        committed.lifecycle = promoting();
         let now = time::OffsetDateTime::now_utc();
         committed.renewal.as_mut().unwrap().renew_at = if due {
             now - time::Duration::seconds(1)
@@ -183,6 +183,15 @@ async fn the_preview_of_a_committed_download_matches_renew() {
             .renewal_snapshot(&committed.name)
             .await
             .and_then(|snapshot| snapshot.preview(&request, &fixture.account, now));
+        assert!(
+            matches!(
+                read_journal(&generation.join("operation.toml"))
+                    .unwrap()
+                    .lifecycle,
+                IssueLifecycle::Promoting { .. }
+            ),
+            "preview must not write the committed journal"
+        );
         let renewed = fixture
             .store
             .renew(&committed.name, &request, &fixture.account)
@@ -368,4 +377,59 @@ async fn due_reports_an_inconsistent_view_like_admission() {
         "{due_error:?}"
     );
     assert_eq!(due_error.to_string(), preview_error.to_string());
+}
+
+#[tokio::test]
+async fn a_selected_download_without_promotion_evidence_is_not_a_committed_snapshot() {
+    let fixture = fixture().await;
+    let mut record = completed_generation(&fixture).await;
+    let path = fixture
+        .store
+        .slot(&record.name)
+        .join(record.generation_name())
+        .join("operation.toml");
+    record.lifecycle = IssueLifecycle::Downloading {
+        order_url: order_url(),
+    };
+    for version in [1, 2] {
+        for missing in ["selected_chain", "renewal"] {
+            let mut incomplete = record.clone();
+            if missing == "renewal" {
+                incomplete.renewal = None;
+            } else {
+                incomplete.selected_chain = None;
+            }
+            write_journal(&path, &incomplete).unwrap();
+            if version == 1 {
+                let mut legacy: toml::Table =
+                    std::fs::read_to_string(&path).unwrap().parse().unwrap();
+                legacy.insert("version".into(), 1.into());
+                let operation = legacy["operation"].as_table_mut().unwrap();
+                let lifecycle = operation.remove("lifecycle").unwrap();
+                operation.insert("phase".into(), "downloading".into());
+                operation.insert("order_url".into(), lifecycle["order_url"].clone());
+                operation.insert("new_order_intent_saved".into(), true.into());
+                operation.insert("finalize_submitted".into(), "submitted".into());
+                atomic_write(&path, toml::to_string(&legacy).unwrap().as_bytes()).unwrap();
+            }
+            assert!(matches!(
+                read_journal(&path).unwrap().lifecycle,
+                IssueLifecycle::Downloading { .. }
+            ));
+            let before = std::fs::read(&path).unwrap();
+            let result = fixture.store.renewal_snapshot(&record.name).await;
+            assert!(
+                matches!(
+                    result,
+                    Err(IssueError::Store(CertStoreError::Corrupt {
+                        file: StoreFile::Journal,
+                        detail: "in_use names a generation outside publication",
+                        ..
+                    }))
+                ),
+                "selected v{version} download missing {missing}: {result:?}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
 }

@@ -108,7 +108,9 @@ async fn new_order_error_matrix_is_persisted_losslessly_and_never_replayed() {
                 .is_err()
         );
         let saved = session.generation().await.unwrap().record;
-        let failure = saved.creation_failure.as_ref().unwrap();
+        let IssueLifecycle::CreationFailed { failure } = &saved.lifecycle else {
+            panic!("expected a creation failure")
+        };
         assert_eq!(failure.status, status);
         assert_eq!(
             failure.problem.as_ref().map(|p| &p.kind),
@@ -116,7 +118,7 @@ async fn new_order_error_matrix_is_persisted_losslessly_and_never_replayed() {
         );
         let retry = assert_creation_metadata(failure, kind.is_some());
         assert!(saved.order.is_none());
-        assert!(saved.order_url.is_none());
+        assert!(saved.lifecycle.order_url().is_none());
         assert!(!saved.resume_candidate());
         assert!(!saved.matches_unfinished_request(
             &request,
@@ -144,7 +146,8 @@ async fn new_order_error_matrix_is_persisted_losslessly_and_never_replayed() {
                 .await
                 .unwrap()
                 .record
-                .creation_failure
+                .lifecycle
+                .failure()
                 .unwrap()
                 .retry_at,
             Some(retry)
@@ -186,7 +189,9 @@ async fn bad_csr_uses_actual_non400_status_and_survives_restart() {
             .is_err()
     );
     let record = session.generation().await.unwrap().record;
-    let failure = record.finalize_rejection.as_ref().unwrap();
+    let IssueLifecycle::CsrRejected { failure, .. } = &record.lifecycle else {
+        panic!("expected a rejected CSR")
+    };
     assert_eq!(failure.status, 403);
     assert!(failure.retry_at.is_some());
     assert_eq!(failure.problem.as_ref().unwrap().kind, ProblemKind::BadCsr);
@@ -259,14 +264,14 @@ async fn order_not_ready_403_queries_order_before_resubmitting_and_respects_poll
         ));
         let saved = session.generation().await.unwrap().record;
         assert_eq!(
-            saved.finalize_submitted,
+            saved.lifecycle.finalize(),
             if permanent {
                 aster_acme_core::workflow::SubmissionState::NotSubmitted
             } else {
                 aster_acme_core::workflow::SubmissionState::Submitted
             }
         );
-        assert!(saved.finalize_rejection.is_none());
+        assert!(saved.lifecycle.failure().is_none());
         let requests = fixture.server.received_requests().await.unwrap();
         let sequence = requests
             .iter()
@@ -323,7 +328,8 @@ async fn finalize_transient_or_unknown_errors_do_not_authorize_replay() {
                 .await
                 .unwrap()
                 .record
-                .finalize_rejection
+                .lifecycle
+                .failure()
                 .is_none()
         );
         assert!(matches!(
@@ -700,14 +706,14 @@ async fn finalize_refusals_preserve_retry_deadline_and_transient_submission_unce
         );
         let saved = session.generation().await.unwrap().record;
         assert_eq!(
-            saved.finalize_submitted,
+            saved.lifecycle.finalize(),
             if matches!(status, 408 | 429) {
                 SubmissionState::Submitted
             } else {
                 SubmissionState::NotSubmitted
             }
         );
-        assert!(saved.finalize_rejection.is_none());
+        assert!(saved.lifecycle.failure().is_none());
         assert!(
             saved.next_poll_at.unwrap()
                 > time::OffsetDateTime::now_utc() + time::Duration::seconds(110)

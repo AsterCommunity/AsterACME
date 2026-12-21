@@ -1,7 +1,7 @@
 //! CA response parsing, retry scheduling and completed snapshots.
 use crate::issuance::ViolationKind;
 use crate::issuance::{IssueError, IssueOutcome, IssueRecord};
-use crate::{challenge::PublicationLifetime, identifier::Identifier, transport::AcmeResponse};
+use crate::{identifier::Identifier, transport::AcmeResponse};
 use aster_acme_core::protocol::OrderStatus;
 use aster_acme_protocol::{order::OrderObject, url::AcmeUrl};
 use std::time::Duration;
@@ -141,11 +141,8 @@ pub(super) fn completed(record: IssueRecord) -> IssueOutcome {
     let cleanup = record
         .authorizations
         .iter()
-        .filter(|auth| auth.cleanup_pending)
+        .filter(|auth| auth.publication.cleanup_pending())
         .filter_map(|auth| auth.validation_requirement.clone())
-        .filter(|requirement| {
-            requirement.kind().publication_lifetime() == PublicationLifetime::Temporary
-        })
         .collect();
     IssueOutcome::Completed {
         record: Box::new(record),
@@ -175,9 +172,7 @@ mod tests {
             "key_algorithm": "ecdsa-p256",
             "identifiers": ["example.com"],
             "profile": profile,
-            "phase": "authorizing",
-            "new_order_intent_saved": true,
-            "finalize_submitted": "not_submitted",
+            "lifecycle":{"state":"authorizing","order_url":"https://ca.example/order"},
             "authorizations": []
         }))
         .unwrap()

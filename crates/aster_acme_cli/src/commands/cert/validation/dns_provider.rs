@@ -159,7 +159,7 @@ impl ProviderDns {
         for publication in publications {
             let plan = publication.plan.as_ref().ok_or(IssueError::from(
                 PublicationError::Configuration {
-                    field: "authorizations_json[].publication_plan",
+                    field: "authorizations_json[].publication.plan",
                     detail: "missing saved DNS publication route",
                 },
             ))?;
@@ -236,7 +236,7 @@ impl ChallengeSolver for ProviderDns {
                     .plan
                     .clone()
                     .ok_or(IssueError::from(PublicationError::Configuration {
-                        field: "authorizations_json[].publication_plan",
+                        field: "authorizations_json[].publication.plan",
                         detail: "missing propagation route",
                     }))
             })
@@ -300,7 +300,7 @@ impl ChallengeSolver for ProviderDns {
                     continue;
                 }
                 report.failure = Some(IssueError::from(PublicationError::Configuration {
-                    field: "authorizations_json[].publication_receipt",
+                    field: "authorizations_json[].publication.receipt",
                     detail: "DNS publication has no recovered cleanup receipt",
                 }));
                 continue;
@@ -308,7 +308,7 @@ impl ChallengeSolver for ProviderDns {
             let Some(plan) = publication.plan.clone() else {
                 if report.failure.is_none() {
                     report.failure = Some(IssueError::from(PublicationError::Configuration {
-                        field: "authorizations_json[].publication_plan",
+                        field: "authorizations_json[].publication.plan",
                         detail: "missing saved cleanup route",
                     }));
                 }
@@ -427,7 +427,7 @@ impl DnsPublication for ProviderDns {
                     })?;
                     let target = chain.last().cloned().ok_or(IssueError::from(
                         PublicationError::Configuration {
-                            field: "authorizations_json[].publication_plan.cname_chain",
+                            field: "authorizations_json[].publication.plan.cname_chain",
                             detail: "empty DNS route",
                         },
                     ))?;

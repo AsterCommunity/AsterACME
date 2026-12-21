@@ -1,10 +1,12 @@
 //! Explicit key algorithm changes on renewal: admission barriers, conflicts and history.
+use crate::issuance::selection;
+use crate::issuance::tests::promoting;
 use crate::issuance::tests::renewal;
 use crate::issuance::tests::{
     Dns, Fixture, completed_generation, execution, fixture, leaf_for, mount_flow, ready,
 };
-use crate::issuance::{IssuancePhase, selection};
 use aster_acme::crypto::key_algorithm::KeyAlgorithm;
+use aster_acme::issuance::IssueLifecycle;
 use aster_acme::issuance::{IssueError, RenewalRetryState};
 use aster_acme::renewal::admission::AdmissionError;
 use aster_acme::storage::issuance::IssueStore;
@@ -314,7 +316,9 @@ async fn explicit_key_change_respects_admission_barriers_before_material() {
                     failures: 1,
                     retry_at: None,
                     ca_retry_at: None,
-                    blocked_reason: Some("newOrder outcome unknown".into()),
+                    blocked_reason: Some(
+                        aster_acme::issuance::BlockedReason::NewOrderOutcomeUnknown,
+                    ),
                 });
             },
             |error| {
@@ -414,7 +418,7 @@ async fn completed_key_change_promotes_p384_and_definition_drives_future_renewal
         KeyAlgorithm::EcdsaP256
     );
     let chain = leaf_for(&slot.join(record.generation_name()), &record.identifiers);
-    record.phase = IssuancePhase::Completed;
+    record.lifecycle = promoting();
     session.complete(&record, chain.as_bytes()).await.unwrap();
     drop(session);
     // Promotion writes in_use and the promoted generation's algorithm together.
@@ -515,7 +519,10 @@ async fn ca_rejected_key_change_leaves_automatic_renewal_on_the_saved_algorithm(
         "{error}"
     );
     let rejected = session.generation().await.unwrap().record;
-    assert!(rejected.finalize_rejection.is_some());
+    assert!(matches!(
+        rejected.lifecycle,
+        IssueLifecycle::CsrRejected { .. }
+    ));
     // The CLI checkpoints the failed attempt on in_use, as after any renewal failure.
     let failure = rejected
         .renewal_failure(time::OffsetDateTime::now_utc())

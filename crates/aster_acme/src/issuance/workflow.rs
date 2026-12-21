@@ -106,7 +106,10 @@ impl Workflow {
         advice: Option<&dyn OrderAdvice>,
     ) -> Result<IssueOutcome, IssueError> {
         let saved = session.generation().await?.record;
-        tracing::debug!(operation_id = %saved.operation_id, phase = ?saved.phase, new_order_intent_saved = saved.new_order_intent_saved, has_order_url = saved.order_url.is_some(), "Checking saved request before CA discovery");
+        tracing::debug!(
+            lifecycle = saved.lifecycle.label(),
+            "Checking saved request before CA discovery"
+        );
         // Offline checks first: a request that cannot run never contacts the CA.
         saved.check_recovery(time::OffsetDateTime::now_utc())?;
         if saved.challenge != solver.kind() {
@@ -140,8 +143,7 @@ impl Workflow {
         // A previously submitted newOrder is not a new request. Do not add DNS
         // dependencies or rerun advice when reconciling its remote outcome.
         if let Some(advice) = advice
-            && !saved.new_order_intent_saved
-            && saved.order_url.is_none()
+            && matches!(saved.lifecycle, crate::issuance::IssueLifecycle::Planned)
         {
             execution
                 .context

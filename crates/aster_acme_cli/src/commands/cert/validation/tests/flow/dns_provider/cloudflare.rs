@@ -262,8 +262,8 @@ async fn native_provider_survives_lost_response_and_restart_then_validates_and_c
     assert!(run(&mut fixture, &first, &controls()).await.is_err());
     assert_eq!(fixture.count("/dns-challenge").await, 0);
     let before = fixture.saved().await;
-    assert!(before.authorizations[0].publication_plan.is_some());
-    assert!(before.authorizations[0].publication_receipt.is_none());
+    assert!(before.authorizations[0].publication.plan().is_some());
+    assert!(before.authorizations[0].publication.receipt().is_none());
     fixture.reopen().await;
     let restored = solver(cloud.clone(), fixture.temp.path(), custom());
     let IssueOutcome::Completed { record, .. } =
@@ -272,8 +272,8 @@ async fn native_provider_survives_lost_response_and_restart_then_validates_and_c
         panic!("native issuance did not finish")
     };
     assert_eq!(
-        record.authorizations[0].publication_id,
-        before.authorizations[0].publication_id
+        record.authorizations[0].publication.id(),
+        before.authorizations[0].publication.id()
     );
     assert_eq!(cloud.writes.load(Ordering::SeqCst), 1);
     assert_eq!(cloud.deletes.load(Ordering::SeqCst), 1);
@@ -783,8 +783,8 @@ async fn cancellation_after_native_api_success_resumes_from_the_checkpoint_witho
     // The create is saved by the provider checkpoint; the receipt waits for the exact
     // record to be read back, which cancellation stops before it is sent.
     let saved = fixture.saved().await;
-    assert!(saved.authorizations[0].publication_plan.is_some());
-    assert!(saved.authorizations[0].publication_receipt.is_none());
+    assert!(saved.authorizations[0].publication.plan().is_some());
+    assert!(saved.authorizations[0].publication.receipt().is_none());
     assert_eq!(fixture.count("/dns-challenge").await, 0);
     cloud.cancel_after_write.store(false, Ordering::SeqCst);
     fixture.reopen().await;

@@ -21,8 +21,8 @@ async fn saved_publication_ttl_survives_profile_changes_and_lost_response_reconc
     let saved = fixture.saved().await;
     assert_eq!(
         saved.authorizations[0]
-            .publication_plan
-            .as_ref()
+            .publication
+            .plan()
             .unwrap()
             .ttl_seconds,
         RequestedTtl::from(300)
@@ -46,13 +46,11 @@ async fn saved_publication_ttl_survives_profile_changes_and_lost_response_reconc
     else {
         panic!("not completed")
     };
+    assert!(record.authorizations[0].publication.plan().is_none());
+    assert!(record.authorizations[0].publication.receipt().is_some());
     assert_eq!(
-        record.authorizations[0]
-            .publication_plan
-            .as_ref()
-            .unwrap()
-            .ttl_seconds,
-        RequestedTtl::from(300)
+        *dns.received_ttls.lock().unwrap(),
+        [RequestedTtl::from(300); 2]
     );
     assert_eq!(dns.writes.load(Ordering::SeqCst), 1);
 }
@@ -68,7 +66,7 @@ async fn frozen_service_default_plan_resumes_without_requesting_a_ttl() {
     first.ttl_seconds = RequestedTtl::ServiceDefault;
     assert!(run(&mut fixture, &first, &controls()).await.is_err());
     let saved = fixture.saved().await;
-    let plan = saved.authorizations[0].publication_plan.as_ref().unwrap();
+    let plan = saved.authorizations[0].publication.plan().unwrap();
     assert_eq!(plan.ttl_seconds, RequestedTtl::ServiceDefault);
     assert_eq!(serde_json::to_value(plan).unwrap()["ttl_seconds"], 0);
     fixture.reopen().await;
@@ -79,17 +77,11 @@ async fn frozen_service_default_plan_resumes_without_requesting_a_ttl() {
     else {
         panic!("not completed")
     };
+    assert!(record.authorizations[0].publication.plan().is_none());
+    assert!(record.authorizations[0].publication.receipt().is_some());
     assert_eq!(
-        record.authorizations[0]
-            .publication_plan
-            .as_ref()
-            .unwrap()
-            .ttl_seconds,
-        RequestedTtl::ServiceDefault
+        *dns.received_ttls.lock().unwrap(),
+        [RequestedTtl::ServiceDefault; 2]
     );
-    // Cleanup has removed the remote record by now, so check what every present
-    // call actually received: the lost first call and the reconciling retry.
-    let received = dns.received_ttls.lock().unwrap().clone();
-    assert_eq!(received, [RequestedTtl::ServiceDefault; 2]);
     assert_eq!(dns.writes.load(Ordering::SeqCst), 1);
 }

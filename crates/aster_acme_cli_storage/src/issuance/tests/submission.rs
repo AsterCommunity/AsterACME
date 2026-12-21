@@ -75,12 +75,12 @@ async fn service(fixture: &Fixture, step: Step) -> Issuance {
 
 fn marker(record: &IssueRecord, step: Step) -> bool {
     match step {
-        Step::NewOrder => record.new_order_intent_saved,
+        Step::NewOrder => !matches!(record.lifecycle, IssueLifecycle::Planned),
         Step::Acknowledge => record
             .authorizations
             .iter()
             .any(|authorization| authorization.acknowledgement == SubmissionState::Submitted),
-        Step::Finalize => record.finalize_submitted == SubmissionState::Submitted,
+        Step::Finalize => record.lifecycle.finalize() == SubmissionState::Submitted,
     }
 }
 
