@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Cloudflare ADPP 示例 0.2.0（回执破坏性变更）** — TXT 标记使用完整发布身份，返回绑定 zone 的不透明回执，拒绝借用其他发布的同值记录。清理复核远端记录及其备注，不凭旧版裸记录 ID 删除。[升级前核对未完成发布](examples/dns-providers/README.md)。内置后端和 ADPP v1 字段不变。
+
 - **续期重试 API（破坏性变更）** — `RenewalRetryState::after_failure` 改为 `RenewalRetryState::next(previous, RenewalFailure { occurred_at, ca_retry_at, blocked_reason })`，不改变签发日志格式。
 
 - **签发生命周期（破坏性变更，#86）** — 升级前备份数据目录。CLI 可读取 v0.1.0-alpha.4 的 `operation.toml`，读取本身不改写文件。下次保存改写为版本 2，alpha.4 无法打开。不要让新旧版本共用同一目录。

@@ -5,6 +5,7 @@
 """
 
 import importlib.util
+from unittest.mock import patch
 import json
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qsl
 
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "cloudflare_adpp.py"
 SPEC = importlib.util.spec_from_file_location("cloudflare_adpp", SCRIPT_PATH)
@@ -62,7 +64,7 @@ class MockCloudflareHandler(BaseHTTPRequestHandler):
         fragment = self.path.split("?", 1)
         if len(fragment) < 2:
             return {}
-        return dict(pair.split("=", 1) for pair in fragment[1].split("&") if "=" in pair)
+        return dict(parse_qsl(fragment[1]))
 
     # ---- 路由 ----
 
@@ -86,11 +88,13 @@ class MockCloudflareHandler(BaseHTTPRequestHandler):
             zone_id = segments[3]
             records = [dict(record) for record in state.records.get(zone_id, {}).values()
                        if record.get("type") == query.get("type")
-                       and record.get("name") == query.get("name")]
+                       and ("name" not in query or record.get("name") == query["name"])
+                       and ("comment.startswith" not in query or
+                            (record.get("comment") or "").startswith(query["comment.startswith"]))]
             page = int(query.get("page", "1"))
             return self._send(200, {
                 "success": True, "result": records,
-                "result_info": {"page": page, "total_pages": 1, "count": len(records)}})
+                "result_info": {"page": page, "total_pages": state.total_pages, "count": len(records)}})
         if (segments[:3] == ["client", "v4", "zones"] and len(segments) == 6
                 and segments[4] == "dns_records"):
             zone_id, record_id = segments[3], segments[5]
@@ -119,7 +123,17 @@ class MockCloudflareHandler(BaseHTTPRequestHandler):
                 return self._send(429, {"success": False, "errors": [
                     {"code": 813, "message": "Rate limit exceeded"}]},
                     extra_headers={"Retry-After": "30"})
+            if state.server_error:
+                return self._send(503, {"success": False, "errors": [{"code": 9000, "message": TEST_TOKEN}]})
             body = self._body()
+            if state.concurrent_create is not None:
+                # Deterministic interleaving: the competing record lands after
+                # our list but before the service processes our POST.
+                competing = state.concurrent_create
+                state.records[zone_id][competing["id"]] = competing
+                state.concurrent_create = None
+                return self._send(400, {"success": False, "errors": [
+                    {"code": 81057, "message": "duplicate"}]})
             state.create_bodies.append(body)
             state.create_counter += 1
             record_id = "cf-record-{0}".format(state.create_counter)
@@ -156,6 +170,9 @@ class MockState:
         self.create_counter = 0
         self.create_bodies = []
         self.fail_next_create = False
+        self.concurrent_create = None
+        self.total_pages = 1
+        self.server_error = False
         self.ambiguous_zone_names = {}
         self.requests = []
 
@@ -275,6 +292,153 @@ class CloudflareAdppTest(unittest.TestCase):
         self.assertIsNone(response["error"])
         self.assertEqual(self.state.create_bodies[1]["ttl"], 60)
 
+    def present(self, entry, **custom):
+        request = {"protocol": cloudflare_adpp.PROTOCOL_ID, "version": 1,
+                   "request_id": "req-present", "action": "present",
+                   "context": self.context(**custom), "records": [entry]}
+        return self.run_request(request)["results"][0]
+
+    def test_competing_publications_must_not_borrow_or_clean_each_others_value(self):
+        first = self.entry("a" * 127 + "1")
+        second = self.entry("a" * 127 + "2")
+        receipt = self.present(first)
+        self.assertEqual(receipt["ownership"], "created")
+        self.assertEqual(self.present(first), receipt)
+        result = self.present(second)
+        self.assertEqual(result["status"], "error", "foreign publication was borrowed")
+        self.assertEqual(result["error"]["code"], "record_conflict")
+        self.assertEqual(len(self.state.create_bodies), 1)
+        self.assertLessEqual(len(self.state.create_bodies[0]["comment"]), 100)
+        second.update(record_id=receipt["record_id"], ownership="created")
+        denied = self.run_request(self.cleanup_request(second))["results"][0]
+        self.assertEqual(denied["error"]["code"], "record_not_owned")
+        self.assertEqual(len(self.records_by_id()), 1)
+
+    def test_same_owner_distinct_values_are_independent_and_tuple_changes_conflict(self):
+        first = self.entry("pub-one")
+        receipt = self.present(first)
+        for changed in [self.entry("pub-one", value="other"), self.entry("pub-one", ttl=180),
+                        self.entry("pub-one", name="_acme-challenge.other.example.com.")]:
+            with self.subTest(changed=changed):
+                result = self.present(changed)
+                self.assertEqual(result["status"], "error", "publication was retargeted")
+                self.assertEqual(result["error"]["code"], "record_conflict")
+        sibling = self.entry("pub-two", value="other")
+        self.assertEqual(self.present(sibling)["ownership"], "created")
+        first.update(record_id=receipt["record_id"], ownership="created")
+        self.assertEqual(self.run_request(self.cleanup_request(first))["results"][0]["status"], "removed")
+        self.assertEqual([item["content"] for item in self.records_by_id().values()], ["other"])
+
+    def test_cleanup_rejects_a_changed_comment_even_if_id_and_value_still_match(self):
+        entry = self.entry("pub-own")
+        receipt = self.present(entry)
+        entry.update(record_id=receipt["record_id"], ownership="created")
+        record = next(iter(self.records_by_id().values()))
+        record["comment"] = "managed elsewhere"
+        result = self.run_request(self.cleanup_request(entry))["results"][0]
+        self.assertEqual(result["status"], "error", "changed marker allowed deletion")
+        self.assertEqual(result["error"]["code"], "record_not_owned")
+        self.assertIn(record["id"], self.records_by_id())
+
+    def test_cleanup_is_bound_to_the_original_zone_and_object(self):
+        entry = self.entry("pub-zone")
+        receipt = self.present(entry)
+        entry.update(record_id=receipt["record_id"], ownership="created")
+        self.assertNotIn("zone-example", receipt["record_id"])
+        self.state.records["zone-net"] = self.state.records["zone-example"].copy()
+        request = self.cleanup_request(entry)
+        request["context"] = self.context(zone_id="zone-net")
+        result = self.run_request(request)["results"][0]
+        self.assertEqual(result["status"], "error", "colliding ID in a different zone allowed deletion")
+        self.assertEqual(result["error"]["code"], "record_not_owned")
+        self.assertEqual(self.state.records["zone-net"], self.state.records["zone-example"])
+
+    def test_duplicate_create_reconciles_own_marker_but_rejects_competitor(self):
+        original = self.entry("winner")
+        receipt = self.present(original)
+        region = self.state.records["zone-example"]
+        self.state.concurrent_create = region.pop("cf-record-1")
+        self.assertEqual(self.present(original), receipt)
+        self.state.concurrent_create = region.pop("cf-record-1")
+        conflict = self.present(self.entry("loser"))
+        self.assertEqual(conflict["status"], "error", "borrowed the winner after duplicate create")
+        self.assertEqual(conflict["error"]["code"], "record_conflict")
+        self.assertEqual(len(region), 1)
+
+    def test_server_failure_after_dispatch_is_unknown_and_does_not_echo_secrets(self):
+        self.state.server_error = True
+        result = self.present(self.entry("server-failure"))
+        self.assertEqual(result["error"]["side_effect"], "unknown")
+        self.assertNotIn(TEST_TOKEN, json.dumps(result))
+
+    def test_disagreeing_lists_and_unmarked_create_do_not_confirm_publication(self):
+        entry = self.entry("conflict")
+        self.present(entry)
+        original = list(self.records_by_id().values())
+        with patch.object(cloudflare_adpp.CloudflareClient, "list_txt", side_effect=[original, []]):
+            result = self.present(entry)
+        self.assertEqual(result["error"]["code"], "record_conflict")
+        self.assertEqual(len(self.state.create_bodies), 1)
+        with patch.object(cloudflare_adpp.CloudflareClient, "call", side_effect=[
+            {"result": [], "result_info": {"total_pages": 1}},
+            {"result": [], "result_info": {"total_pages": 1}},
+            {"result": {"id": "wrong"}},
+        ]):
+            result = self.present(entry, zone_id="zone-example")
+        self.assertEqual(result["error"]["side_effect"], "unknown")
+
+    def test_unrelated_not_found_does_not_complete_cleanup(self):
+        entry = self.entry("pub-404")
+        receipt = self.present(entry)
+        entry.update(record_id=receipt["record_id"], ownership="created")
+        error = cloudflare_adpp.CloudflareApiError("internal_error", "missing zone", 404, provider_code="7003")
+        request = self.cleanup_request(entry)
+        request["context"] = self.context(zone_id="zone-example")
+        with patch.object(cloudflare_adpp.CloudflareClient, "call", side_effect=error):
+            result = self.run_request(request)["results"][0]
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(len(self.records_by_id()), 1)
+
+    def test_legacy_marker_and_unscoped_receipt_fail_closed(self):
+        publication = "x" * 43
+        entry = self.entry(publication)
+        self.state.records["zone-example"]["legacy"] = {
+            "id": "legacy", "type": "TXT", "name": "_acme-challenge.example.com",
+            "content": "digest-value", "comment": publication}
+        result = self.present(entry)
+        self.assertEqual(result["status"], "error", "legacy marker was borrowed")
+        self.assertEqual(result["error"]["code"], "record_conflict")
+        entry.update(record_id="legacy", ownership="created")
+        cleanup = self.run_request(self.cleanup_request(entry))["results"][0]
+        self.assertEqual(cleanup["error"]["code"], "record_not_owned")
+        self.assertIn("legacy", self.records_by_id())
+
+    def test_incomplete_listing_does_not_authorize_creation(self):
+        self.state.total_pages = cloudflare_adpp.LIST_MAX_PAGES + 1
+        result = self.present(self.entry("incomplete"))
+        self.assertEqual(result["status"], "error", "wrote after incomplete listing")
+        self.assertEqual(result["error"]["code"], "provider_unavailable")
+        self.assertEqual(self.state.create_bodies, [])
+
+    def test_cleanup_rejects_another_object_at_the_saved_endpoint(self):
+        entry = self.entry("object")
+        receipt = self.present(entry)
+        entry.update(record_id=receipt["record_id"], ownership="created")
+        record = next(iter(self.records_by_id().values()))
+        record["id"] = "different-object"
+        result = self.run_request(self.cleanup_request(entry))["results"][0]
+        self.assertEqual(result["status"], "error", "wrong object ID was deleted")
+        self.assertEqual(result["error"]["code"], "record_not_owned")
+        self.assertEqual(len(self.records_by_id()), 1)
+
+    def test_invalid_identity_is_rejected_before_provider_io(self):
+        for identity in ["x" * 129, "", "bad/id", "not ascii ☁"]:
+            with self.subTest(identity=identity):
+                request = self.cleanup_request(self.entry(identity))
+                response = self.run_request(request)
+                self.assertEqual(response["error"]["code"], "invalid_request")
+                self.assertEqual(self.state.requests, [])
+
     def test_present_create_then_cleanup_removes(self):
         request = {"protocol": "com.astercosm.acme.adpp", "version": 1,
                    "request_id": "req-1", "action": "present",
@@ -285,8 +449,9 @@ class CloudflareAdppTest(unittest.TestCase):
         result = response["results"][0]
         self.assertEqual(result["status"], "present")
         self.assertEqual(result["ownership"], "created")
-        record = self.records_by_id()[result["record_id"]]
-        self.assertEqual(record["comment"], "pub-one")
+        record = next(iter(self.records_by_id().values()))
+        self.assertTrue(record["comment"].startswith("asteracme-"))
+        self.assertTrue(result["record_id"].endswith(":" + record["id"]))
         self.assertEqual(record["content"], "digest-value")
         self.assertEqual(record["ttl"], 120)
 
@@ -407,10 +572,10 @@ class CloudflareAdppTest(unittest.TestCase):
                                      "version": 1, "request_id": "req-o1",
                                      "action": "present", "context": self.context(),
                                      "records": [entry]})
-        record_id = response["results"][0]["record_id"]
+        record_id = next(iter(self.records_by_id()))
         # 篡改记录内容：所有权不再可证明，必须失败且不删除。
         self.state.records["zone-example"][record_id]["content"] = "someone-else"
-        entry["record_id"] = record_id
+        entry["record_id"] = response["results"][0]["record_id"]
         entry["ownership"] = "created"
         cleanup = self.run_request(self.cleanup_request(entry))
         self.assertEqual(cleanup["results"][0]["status"], "error")
@@ -482,6 +647,24 @@ class SubprocessSmokeTest(unittest.TestCase):
             self.assertEqual(response["request_id"], "req-sub")
             self.assertIsNone(response["error"])
             self.assertEqual(response["results"][0]["ownership"], "created")
+            # A second executable invocation has no memory of the first one.
+            # Reconcile a lost response from the marker alone, then clean up.
+            receipt = response["results"][0]
+            for action in ("present", "cleanup"):
+                request["request_id"] = "next-" + action
+                request["action"] = action
+                if action == "cleanup":
+                    request["records"][0].update(record_id=receipt["record_id"], ownership="created")
+                again = subprocess.run([interpreter, str(SCRIPT_PATH)], input=json.dumps(request).encode(),
+                                       capture_output=True, timeout=30, check=True)
+                self.assertNotIn(TEST_TOKEN.encode(), again.stdout + again.stderr)
+                result = json.loads(again.stdout)["results"][0]
+                if action == "present":
+                    self.assertEqual(result, receipt)
+                    self.assertEqual(state.create_counter, 1)
+                else:
+                    self.assertEqual(result["status"], "removed")
+                    self.assertFalse(state.records["zone-example"])
         finally:
             server.shutdown()
             server.server_close()
