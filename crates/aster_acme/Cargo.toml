@@ -16,6 +16,10 @@ readme = "README.md"
 default = []
 precheck = []
 precheck-http = ["precheck"]
+# Test-support for local ACME-server integration tests (tests/pebble): same
+# naming rule as Forge. Only dev-dependencies and CI select it, never a normal
+# dependency; the default build excludes it entirely.
+test-support = []
 
 [dependencies]
 tracing.workspace = true
@@ -50,6 +54,12 @@ toml.workspace = true
 wiremock.workspace = true
 clap.workspace = true
 tempfile.workspace = true
+aster_forge_test.workspace = true
+testcontainers.workspace = true
+
+[[test]]
+name = "pebble"
+required-features = ["test-support"]
 
 [lints]
 workspace = true

@@ -335,14 +335,44 @@ impl Default for TransportOptions {
 /// applications. Cloning this handle shares the lazily constructed Forge/reqwest
 /// pool; it does not construct another HTTP client. Account identity, nonce state
 /// and request policy remain per ACME client.
+///
+/// Production pools use the platform trust roots exclusively. The only way to add
+/// server trust roots is the test-scoped `testing_with_trusted_certificates`
+/// constructor behind the `test-support` feature, which production builds
+/// never enable.
 #[derive(Clone, Default)]
-pub struct HttpPool(std::sync::Arc<tokio::sync::OnceCell<aster_forge_http::HttpClient>>);
+pub struct HttpPool {
+    /// Additional server trust roots applied when this pool builds its HTTP client.
+    /// Empty for every production construction path.
+    roots: std::sync::Arc<[reqwest::Certificate]>,
+    client: std::sync::Arc<tokio::sync::OnceCell<aster_forge_http::HttpClient>>,
+}
 
 impl HttpPool {
     async fn client(&self) -> Result<&aster_forge_http::HttpClient, TransportError> {
-        self.0
-            .get_or_try_init(|| async { crate::http_client::build() })
+        self.client
+            .get_or_try_init(|| async { crate::http_client::build(self.roots.as_ref()) })
             .await
+    }
+
+    /// Builds a pool that additionally trusts the given server certificates, for
+    /// local ACME-server integration tests such as
+    /// [Pebble](https://github.com/letsencrypt/pebble).
+    ///
+    /// Certificate and hostname verification stays fully enabled: the roots extend
+    /// the trust anchor set, and there is no API to disable validation or to send
+    /// plain HTTP where the transport policy forbids it. The constructor exists only
+    /// under the `test-support` feature; production code must keep
+    /// [`HttpPool::default`] with its platform roots.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn testing_with_trusted_certificates(
+        roots: impl IntoIterator<Item = reqwest::Certificate>,
+    ) -> Self {
+        Self {
+            roots: std::sync::Arc::from(roots.into_iter().collect::<Vec<_>>()),
+            client: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+        }
     }
 
     /// Discover a CA using verified TLS, without redirects or automatic mutation retries.

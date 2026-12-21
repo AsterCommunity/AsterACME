@@ -15,14 +15,22 @@ use crate::transport::TransportError;
 /// by the shorter of that deadline and the pool's ten-second connect limit.
 /// System proxy policy is retained.
 ///
+/// `roots` adds server trust anchors without weakening certificate or hostname
+/// verification. It is supplied only by the `test-support` pool constructor
+/// for local ACME servers such as Pebble and stays empty on every production path.
+///
 /// # Errors
 /// Reports reqwest client configuration failures. Request-specific agents are validated separately.
-pub(crate) fn build() -> Result<HttpClient, TransportError> {
-    HttpClient::builder()
+pub(crate) fn build(roots: &[reqwest::Certificate]) -> Result<HttpClient, TransportError> {
+    let mut builder = HttpClient::builder()
         .without_read_timeout()
         .without_total_timeout()
         .connect_timeout(Duration::from_secs(10))
-        .user_agent(concat!("AsterACME/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("AsterACME/", env!("CARGO_PKG_VERSION")));
+    for certificate in roots {
+        builder = builder.add_root_certificate(certificate.clone());
+    }
+    builder
         .build()
         .map_err(|_| TransportError::ClientConfiguration)
 }
@@ -71,6 +79,24 @@ mod tests {
             ..TransportOptions::default()
         };
         assert!(options.validate().is_ok());
-        assert!(build().is_ok());
+        assert!(build(&[]).is_ok());
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn testing_roots_are_accepted_without_weakening_configuration() {
+        // A self-signed throwaway certificate; only its parse/acceptance matters here.
+        let key = rcgen::KeyPair::generate().expect("test key generation");
+        let mut params =
+            rcgen::CertificateParams::new(Vec::<String>::new()).expect("empty SAN list is valid");
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let certificate = params
+            .self_signed(&key)
+            .expect("self-signed test certificate");
+        let root = reqwest::Certificate::from_pem(certificate.pem().as_bytes())
+            .expect("PEM root certificate");
+        assert!(build(&[root]).is_ok());
+        // The production shape stays a distinct call: no roots, platform validation.
+        assert!(build(&[]).is_ok());
     }
 }

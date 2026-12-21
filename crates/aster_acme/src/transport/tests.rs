@@ -612,10 +612,10 @@ async fn pool_clones_reuse_tcp_connections_without_sharing_account_policy_or_non
         }
     });
     let pool = HttpPool::default();
-    assert!(pool.0.get().is_none());
+    assert!(pool.client.get().is_none());
     // Keep system proxies out of the socket-count fixture: a proxy may close
     // its upstream connection independently of reqwest pool reuse.
-    pool.0
+    pool.client
         .set(
             aster_forge_http::HttpClient::builder()
                 .no_proxy()
@@ -672,7 +672,7 @@ async fn shared_pool_keeps_request_deadlines_independent_and_initializes_lazily(
             .await
             .is_err()
     );
-    assert!(pool.0.get().is_none());
+    assert!(pool.client.get().is_none());
     let (server, _) = server(local_options()).await;
     let url = AcmeUrl::new(&format!("{}/directory", server.uri())).unwrap();
     let shared = pool.clone();
@@ -694,7 +694,7 @@ async fn shared_pool_keeps_request_deadlines_independent_and_initializes_lazily(
         matches!(short, Err(TransportError::Network(failure)) if failure.kind == crate::transport::NetworkFailureKind::Timeout)
     );
     assert_eq!(long.unwrap().status, StatusCode::OK);
-    assert!(pool.0.get().is_some());
+    assert!(pool.client.get().is_some());
 }
 
 #[cfg(feature = "precheck-http")]

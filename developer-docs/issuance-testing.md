@@ -20,9 +20,19 @@ TLS-ALPN使用真正的loopback TLS握手推进mock ACME订单，覆盖两域名
 
 CLI 解析/选择测试验证 -d/-a/-n/-c/-f、resume 与新申请参数互斥、operation 仅用于恢复、order 无写命令、JSON 多候选不猜最新、申请时间输出。独立 CLI/PTY 进程验收结果以最终执行记录为准，不把库测试声称为人工公网 DNS 验证。
 
+## Pebble 端到端集成层（2026-12-22）
+
+`cargo test -p aster_acme --features test-support --locked --test pebble` 在 Docker 中起 `ghcr.io/letsencrypt/pebble`（`PEBBLE_VA_ALWAYS_VALID=1`），覆盖协议交互与失败路径的第三层证据：
+
+- 完整签发链路走真实 TLS 与真实 ACME 协议序列：directory、注册、newOrder、challenge 触发、finalize、证书下载；transport 通过 `HttpPool::testing_with_trusted_certificates`（`test-support` feature，非默认）信任测试自签的 Pebble TLS 根，证书与主机名校验全程开启。断言签发叶证书 SAN 精确匹配请求标识、issuer 属于 Pebble 签发链、有效期已生效。
+- badNonce 失败路径：`PEBBLE_WFE_NONCEREJECT=100` 时 Pebble 拒绝每个 POST。`bad_nonce_retries: 0` 断言首次拒绝以 `badNonce` problem 分类上报；`bad_nonce_retries: 3` 断言重试循环逐个消耗响应 nonce 并在有界次数内以同类拒绝终止，不悬挂、不无界循环。"拒绝后重试成功"的正路径仍由进程内 transport 测试覆盖——Pebble 没有"只拒一次"模式。
+- authz 复用：`PEBBLE_AUTHZREUSE=100` 下第二个 order 的授权观察不得出现 pending 态（复用的授权在 order 响应中已 valid，工作流直接跳过轮询），首个 order 的 pending→valid 观察作为对照保留在主场景。
+
+边界：VA 短路使 challenge 不做真实网络验证；未覆盖 challtestsrv DNS/HTTP 仿真、EAB、吊销与 ARI；无 Docker 的环境自动跳过。该层不改变平台验收边界，CI 由独立的 `e2e-pebble` workflow 可选执行。
+
 ## 尚未验收
 
-未执行 Pebble、真实断电注入、Windows ACL 或硬件密钥。真实 CA staging 签发、Cloudflare provider 自动写入与完整公网传播已有用户实测验收（见[Cloudflare ADPP 实测验收](#cloudflare-adpp-实测staging签发验收2026-11-16)）；provider 中断恢复、preexisting TXT 保留、dns_external 续期、CNAME 委派与其他厂商 provider 仍单独验收。相邻证书签名验证不代表公众信任路径验证；客户端不会将 staging 根加入系统。ARI续期计划、TLS-ALPN-01和账户签名吊销有本地mock/存储/loopback TLS验收；周期调度的当前契约见[生命周期](certificate-lifecycle.md)。
+未执行真实断电注入、Windows ACL 或硬件密钥。真实 CA staging 签发、Cloudflare provider 自动写入与完整公网传播已有用户实测验收（见[Cloudflare ADPP 实测验收](#cloudflare-adpp-实测staging签发验收2026-11-16)）；provider 中断恢复、preexisting TXT 保留、dns_external 续期、CNAME 委派与其他厂商 provider 仍单独验收。相邻证书签名验证不代表公众信任路径验证；客户端不会将 staging 根加入系统。ARI续期计划、TLS-ALPN-01和账户签名吊销有本地mock/存储/loopback TLS验收；周期调度的当前契约见[生命周期](certificate-lifecycle.md)。
 
 部署专项使用临时目录、真实证书产物与 Rust 测试子进程，覆盖当前版本发布、同版本幂等跳过、续期后新版本/密钥发布及绑定保留、多目标失败继续、非零退出有界重试、启动失败、超时/取消检查点和不自动重放、发布失败后显式恢复、租约与续期/移除互斥、移除绑定保留发布文件。渲染测试覆盖空列表、全部状态配色与可见宽度对齐、控制字符转义、单次及批量 JSON/退出码和命令参数不回显；存储测试覆盖目录/精确路径、非法参数和链接拒绝。PTY 另验证无名称选择（Enter）和取消（Escape）；这些均不代表真实 nginx/systemd 或 Windows 服务 reload 验收。
 
