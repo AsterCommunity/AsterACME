@@ -126,7 +126,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **CA 重试期限** — ARI 发现失败或建议不可用时，取六小时重查计划与限幅后的 CA 期限中较晚者。服务器错误带有效 `Retry-After` 时不立即重试。轮询提示为零或已过期时，100 毫秒防忙循环延迟记为本地等待，不阻塞续期。续期前任退避写入中断后，新订单仍遵守已过期子申请保存的 CA 期限。
+- **CA 重试期限** — ARI 发现失败或建议不可用时，取六小时重查计划与限幅后的 CA 期限中较晚者。服务器错误带有效 `Retry-After` 时不立即重试。ARI 在保存意图和每次重试等待后、发出 GET 前复核证书是否已过期。Rust 调用方匹配 core 刷新枚举时须处理 `Event::Expired` 和 `Effect::SkipExpired`。轮询提示为零或已过期时，100 毫秒防忙循环延迟记为本地等待，不阻塞续期。续期前任退避写入中断后，新订单仍遵守已过期子申请保存的 CA 期限。
 
 - **延后的证书签发（#121）** — `finalize` 收到 HTTP 408 或 429 后遵守 `Retry-After`，重新查询同一订单，仅在 CA 返回 `ready` 时再次提交原 CSR。仍受总期限与轮询上限约束。延期后不能仅凭本地过期执行 `cert remove --failed` 或清理验证材料。网络超时、响应丢失和 5xx 不授权重放。
 - **替换 nonce 时保留订单拒绝证据（#122）** — CA 以 `badNonce` 拒绝 `newOrder` 且本地未能准备好替换请求时，日志保存原拒绝和等待下限。续期可在退避后重新规划，`cert remove --failed` 可清理失败申请。已保存的未知结果不追溯改判。

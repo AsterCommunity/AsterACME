@@ -10,6 +10,7 @@ fn every_refresh_attempt_preserves_the_server_floor_and_retry_budget() {
         E::DiscoveryFailed(None),
         E::DiscoveryFailed(at),
         E::Begin,
+        E::Expired,
         E::Transient,
         E::Failed(None),
         E::Failed(at),
@@ -27,6 +28,7 @@ fn every_refresh_attempt_preserves_the_server_floor_and_retry_budget() {
         for event in events {
             let expected = if let Some(retry) = transient {
                 match event {
+                    E::Expired => Ok((Finished, F::SkipExpired)),
                     E::Transient => Ok(retry),
                     E::Failed(hint) => Ok((Finished, F::Retain(hint))),
                     E::Advice(plan, hint) => Ok((Finished, F::Apply(plan, hint))),

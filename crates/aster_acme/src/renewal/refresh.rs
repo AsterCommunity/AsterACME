@@ -102,6 +102,7 @@ impl<'a> RefreshCycle<'a> {
                         execution,
                         None,
                         Event::DiscoveryFailed(hint),
+                        OffsetDateTime::now_utc,
                     )
                     .await?;
                     return Err(error);
@@ -110,7 +111,14 @@ impl<'a> RefreshCycle<'a> {
             self.clients.insert(key, client.clone());
             client
         };
-        refresh_discovered(&client, session, generation, execution).await
+        refresh_discovered(
+            &client,
+            session,
+            generation,
+            execution,
+            OffsetDateTime::now_utc,
+        )
+        .await
     }
 }
 
@@ -122,13 +130,14 @@ pub(crate) async fn refresh_discovered(
     session: &dyn ObservationSession,
     mut generation: Generation,
     execution: &ExecutionContext,
+    clock: impl Fn() -> OffsetDateTime,
 ) -> Result<RefreshResult, IssueError> {
     if generation.record.directory != *client.directory_url() {
         return Err(IssueError::InvalidInput("renewal directory mismatch"));
     }
     // Discovery may consume enough time to cross certificate expiry. The
     // lease prevents competing writers, but cannot freeze wall-clock time.
-    if !refresh_due(&generation, OffsetDateTime::now_utc()) {
+    if !refresh_due(&generation, clock()) {
         return Ok(RefreshResult {
             status: RefreshStatus::Skipped,
             generation,
@@ -141,6 +150,7 @@ pub(crate) async fn refresh_discovered(
             execution,
             None,
             Event::Unavailable,
+            clock,
         )
         .await?;
         return Ok(RefreshResult { status, generation });
@@ -161,6 +171,7 @@ pub(crate) async fn refresh_discovered(
         execution,
         Some((client, &url)),
         Event::Begin,
+        clock,
     )
     .await?;
     Ok(RefreshResult { status, generation })
@@ -172,18 +183,21 @@ async fn execute(
     execution: &ExecutionContext,
     query: Option<(&AcmeClient, &aster_acme_protocol::url::AcmeUrl)>,
     mut event: Event<RenewalPlan>,
+    clock: impl Fn() -> OffsetDateTime,
 ) -> Result<RefreshStatus, IssueError> {
     let mut state = State::Due;
     let status = loop {
         let (advanced, effect) =
             next(state, event).map_err(|_| IssueError::InvalidInput("invalid ARI transition"))?;
         state = advanced;
-        let now = OffsetDateTime::now_utc();
+        let now = clock();
         let plan = record
             .renewal
             .as_mut()
             .ok_or(IssueError::InvalidInput("missing renewal plan"))?;
+        let expires = plan.not_after;
         match effect {
+            Effect::SkipExpired => break RefreshStatus::Skipped,
             Effect::Unavailable | Effect::DiscoveryFailed(_) => {
                 let fallback = now.saturating_add(time::Duration::hours(6));
                 let status = if let Effect::DiscoveryFailed(hint) = effect {
@@ -232,13 +246,20 @@ async fn execute(
                 };
             }
         }
+        // Both the intent write and a retry wait can cross notAfter. The
+        // saved next_check_at applies to a future invocation, not this one.
+        execution.check().map_err(IssueError::from)?;
+        if clock() >= expires {
+            event = Event::Expired;
+            continue;
+        }
         let (client, url) = query.ok_or(IssueError::InvalidInput("missing ARI endpoint"))?;
         let result = execution.run(client.get(url)).await?;
         let plan = record
             .renewal
             .as_mut()
             .ok_or(IssueError::InvalidInput("missing renewal plan"))?;
-        event = observe(plan, result, OffsetDateTime::now_utc());
+        event = observe(plan, result, clock());
     };
     Ok(status)
 }
