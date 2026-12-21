@@ -29,14 +29,14 @@ Unlisted pairs return `Unexpected`. Payloads are illustrative.
 | `Finalizing { order_url: "location", previous: Authorizing }` | `FinalizeAccepted` | `Ok((Settled(AwaitingCertificate { order_url: "location" }), Persist))` |
 | `Finalizing { order_url: "location", previous: Authorizing }` | `FinalizeRefused` | `Ok((Settled(AwaitingOrderReady { order_url: "location" }), Persist))` |
 | `Finalizing { order_url: "location", previous: Authorizing }` | `CsrRejected("saved failure")` | `Ok((Settled(CsrRejected { order_url: "location", failure: "saved failure" }), Persist))` |
-| `Finalizing { order_url: "location", previous: Authorizing }` | `Deferred` | `Ok((Settled(FinalizeSubmitted { order_url: "location" }), Persist))` |
+| `Finalizing { order_url: "location", previous: Authorizing }` | `Deferred` | `Ok((Settled(AwaitingOrderReady { order_url: "location" }), Persist))` |
 | `Finalizing { order_url: "location", previous: Authorizing }` | `Unsent` | `Ok((Settled(Authorizing { order_url: "location" }), Nothing))` |
 | `Finalizing { order_url: "location", previous: Authorizing }` | `IntentFailed` | `Ok((Settled(Authorizing { order_url: "location" }), Persist))` |
 | `Finalizing { order_url: "location", previous: Authorizing }` | `Unknown` | `Ok((Settled(FinalizeSubmitted { order_url: "location" }), Nothing))` |
 | `Finalizing { order_url: "location", previous: AwaitingOrderReady }` | `FinalizeAccepted` | `Ok((Settled(AwaitingCertificate { order_url: "location" }), Persist))` |
 | `Finalizing { order_url: "location", previous: AwaitingOrderReady }` | `FinalizeRefused` | `Ok((Settled(AwaitingOrderReady { order_url: "location" }), Persist))` |
 | `Finalizing { order_url: "location", previous: AwaitingOrderReady }` | `CsrRejected("saved failure")` | `Ok((Settled(CsrRejected { order_url: "location", failure: "saved failure" }), Persist))` |
-| `Finalizing { order_url: "location", previous: AwaitingOrderReady }` | `Deferred` | `Ok((Settled(FinalizeSubmitted { order_url: "location" }), Persist))` |
+| `Finalizing { order_url: "location", previous: AwaitingOrderReady }` | `Deferred` | `Ok((Settled(AwaitingOrderReady { order_url: "location" }), Persist))` |
 | `Finalizing { order_url: "location", previous: AwaitingOrderReady }` | `Unsent` | `Ok((Settled(AwaitingOrderReady { order_url: "location" }), Nothing))` |
 | `Finalizing { order_url: "location", previous: AwaitingOrderReady }` | `IntentFailed` | `Ok((Settled(AwaitingOrderReady { order_url: "location" }), Persist))` |
 | `Finalizing { order_url: "location", previous: AwaitingOrderReady }` | `Unknown` | `Ok((Settled(FinalizeSubmitted { order_url: "location" }), Nothing))` |

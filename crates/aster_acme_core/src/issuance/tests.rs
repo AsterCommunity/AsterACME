@@ -97,7 +97,7 @@ fn every_issuance_pair_has_one_exact_result() {
         permit(flight, E::FinalizeAccepted, &waiting, Persist);
         permit(flight, E::FinalizeRefused, &ready, Persist);
         permit(flight, E::CsrRejected(failure), &rejected, Persist);
-        permit(flight, E::Deferred, &sent, Persist);
+        permit(flight, E::Deferred, &ready, Persist);
         permit(flight, E::Unknown, &sent, Nothing);
     }
     for s in [&auth, &ready, &sent, &waiting, &downloading, &promoting] {

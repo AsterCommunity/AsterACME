@@ -20,7 +20,7 @@ pub enum IssuanceState<U, F> {
         /// Exact order Location.
         order_url: U,
     },
-    /// Finalization was explicitly refused; query before retrying.
+    /// Finalization was refused or deferred; query before retrying.
     AwaitingOrderReady {
         /// Exact order Location.
         order_url: U,
@@ -177,7 +177,7 @@ pub enum IssuanceEvent<U, F> {
     FinalizeRefused,
     /// Explicit rejection of this CSR.
     CsrRejected(F),
-    /// Deferred finalization retains its submission intent.
+    /// HTTP 408 or 429: wait for the next order observation before retrying.
     Deferred,
     /// Preparation failed before the intent write.
     Unsent,
@@ -300,14 +300,11 @@ pub fn next<U, F>(
         (Finalizing { order_url, .. }, E::FinalizeAccepted) => {
             (S::AwaitingCertificate { order_url }, Persist)
         }
-        (Finalizing { order_url, .. }, E::FinalizeRefused) => {
+        (Finalizing { order_url, .. }, E::FinalizeRefused | E::Deferred) => {
             (S::AwaitingOrderReady { order_url }, Persist)
         }
         (Finalizing { order_url, .. }, E::CsrRejected(failure)) => {
             (S::CsrRejected { order_url, failure }, Persist)
-        }
-        (Finalizing { order_url, .. }, E::Deferred) => {
-            (S::FinalizeSubmitted { order_url }, Persist)
         }
         (Finalizing { order_url, .. }, E::Unknown) => (S::FinalizeSubmitted { order_url }, Nothing),
         (

@@ -666,7 +666,7 @@ async fn uncertain_acknowledgement_retry_after_survives_reopen_and_blocks_early_
 }
 
 #[tokio::test]
-async fn finalize_refusals_preserve_retry_deadline_and_transient_submission_uncertainty() {
+async fn finalize_deferrals_and_refusals_preserve_the_retry_floor_across_restart() {
     for (status, kind) in [
         (408, ProblemKind::Connection),
         (429, ProblemKind::RateLimited),
@@ -697,21 +697,33 @@ async fn finalize_refusals_preserve_retry_deadline_and_transient_submission_unce
             .create(&request(), &fixture.account)
             .await
             .unwrap();
-        assert!(
-            fixture
-                .service
-                .run(session.as_mut(), &Dns(true), &execution())
-                .await
-                .is_err()
-        );
+        let controls = IssueExecution {
+            max_polls: 1,
+            ..execution()
+        };
+        let result = fixture
+            .service
+            .run(session.as_mut(), &Dns(true), &controls)
+            .await;
+        if matches!(status, 408 | 429) {
+            assert!(matches!(
+                result,
+                Err(IssueError::PollLimit {
+                    completed: 1,
+                    limit: 1
+                })
+            ));
+        } else {
+            assert!(matches!(result, Err(IssueError::Transport(_))));
+        }
         let saved = session.generation().await.unwrap().record;
+        assert!(matches!(
+            saved.lifecycle,
+            IssueLifecycle::AwaitingOrderReady { .. }
+        ));
         assert_eq!(
-            saved.lifecycle.finalize(),
-            if matches!(status, 408 | 429) {
-                SubmissionState::Submitted
-            } else {
-                SubmissionState::NotSubmitted
-            }
+            saved.poll_wait_source,
+            Some(aster_acme::issuance::PollWaitSource::RetryAfter)
         );
         assert!(saved.lifecycle.failure().is_none());
         assert!(
@@ -728,12 +740,14 @@ async fn finalize_refusals_preserve_retry_deadline_and_transient_submission_unce
         let mut limits = execution();
         limits.context.deadline =
             aster_acme::solver::Deadline::At(Instant::now() + Duration::from_millis(100));
-        assert!(
-            fixture
-                .service
-                .run(reopened.as_mut(), &Dns(true), &limits)
-                .await
-                .is_err()
+        let result = fixture
+            .service
+            .run(reopened.as_mut(), &Dns(true), &limits)
+            .await;
+        assert!(matches!(result, Err(IssueError::TimedOut)));
+        assert_eq!(
+            reopened.generation().await.unwrap().record.next_poll_at,
+            saved.next_poll_at
         );
         assert_eq!(ca_requests(&fixture).await, before);
     }

@@ -22,6 +22,7 @@ mod query_view;
 mod removal_recovery;
 mod renew;
 mod requested_ttl;
+mod resubmission;
 mod resume;
 mod retry;
 mod revocation;
