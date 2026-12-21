@@ -260,7 +260,7 @@ Webroot在成功签发或已保存CA明确invalid订单后清理本次拥有且�
 
 INFO显示实际监听启动/停止，DEBUG提示转发要求；建议性公网HTTP预检保持限时非阻塞。成功、invalid、取消、总期限和轮询上限均关闭监听并回收连接；恢复重建原挑战响应但不重复ack。单次监听最多64个活动连接，每连接最多5秒，HTTP响应只提供已保存域名/路径的GET、不写文件；TLS listener只提供保存的挑战证书。服务仅存活于当前调用，所有终态关闭监听和连接。
 
-RFC错误证据与恢复：newOrder完整错误响应保存 `lifecycle.failure`（实际status、problem、绝对retry_at），不伪造Order invalid；创建拒绝/408或429延后/5xx未确认均不进入无URL恢复候选，不重发newOrder。finalize 的 408/429 先按 Retry-After 等待并查询，只在订单再次 ready 时重发同一 CSR；其余明确的 badCSR 拒绝按实际 4xx 状态保存；orderNotReady明确拒绝后先查询订单，只有再次ready才提交相同CSR，轮询预算仍约束。授权invalid/deactivated/expired/revoked及选中challenge invalid保留具体problem并拒绝恢复，已valid订单仍可下载。具体RFC映射与未覆盖能力见[错误状态核对](rfc-reference.md)。`cert show/issue/renew --json` 中签发记录以 `lifecycle.state` 区分阶段；`creation_failed` 和 `csr_rejected` 使用 `lifecycle.failure`。授权的 `publication.state` 标记发布阶段，`cleaned` 可保留回执；`renewal_retry.blocked_reason` 使用下划线枚举值。`cert list` 通过 `status(now)` 判定错误标签，不从 Problem 类型重判。
+RFC错误证据与恢复：newOrder完整错误响应保存 `lifecycle.failure`（实际status、problem、绝对retry_at），不伪造Order invalid；创建拒绝/408或429延后/5xx未确认均不进入无URL恢复候选，不重发newOrder。finalize 的 408/429 保存 `lifecycle.state = "finalize_deferred"`，先按 Retry-After 等待并查询，只在订单再次 ready 时重发同一 CSR；其余明确的 badCSR 拒绝按实际 4xx 状态保存；orderNotReady明确拒绝后先查询订单，只有再次ready才提交相同CSR，轮询预算仍约束。授权invalid/deactivated/expired/revoked及选中challenge invalid保留具体problem并拒绝恢复，已valid订单仍可下载。具体RFC映射与未覆盖能力见[错误状态核对](rfc-reference.md)。`cert show/issue/renew --json` 中签发记录以 `lifecycle.state` 区分阶段；`creation_failed` 和 `csr_rejected` 使用 `lifecycle.failure`。授权的 `publication.state` 标记发布阶段，`cleaned` 可保留回执；`renewal_retry.blocked_reason` 使用下划线枚举值。`cert list` 通过 `status(now)` 判定错误标签，不从 Problem 类型重判。
 
 ## 证书链选择（RFC 8555 §7.4.2）
 
@@ -311,7 +311,7 @@ CAA建议性检查：issue/renew在首次newOrder前按directory的meta.caaIdent
 
 预检为编译期可选能力：CLI的默认precheck feature启用CAA/TXT/HTTP建议性观察，`--no-default-features`构建不调用这些预检，仍保留CA正式验证与正常签发。嵌入者直接使用库的feature-gated Runner与检查器，不需要CLI，也不会由IssueService隐式增加DNS/HTTP观察请求。
 
-`cert remove NAME --failed`清理该名称下明确失败且不可恢复的未签发申请；终端省略NAME时只从失败候选中选择，非交互必须给出名称。creation明确4xx拒绝（排除408/429）、固定CSR被拒、order/authorization终态和订单过期可匹配；已签发、in_use、可恢复以及远端结果未知的申请保留。筛选由IssueRecord规则与storage查询提供，执行持锁重验；需确认或--yes，不访问CA，也不自动删除DNS/webroot材料或部署副本。
+`cert remove NAME --failed`清理该名称下明确失败且不可恢复的未签发申请；终端省略NAME时只从失败候选中选择，非交互必须给出名称。creation明确4xx拒绝（排除408/429）、固定CSR被拒、order/authorization终态和确认没有待定 finalize 的过期订单可匹配；已签发、in_use、可恢复以及远端结果未知的申请保留。筛选由IssueRecord规则与storage查询提供，执行持锁重验；需确认或--yes，不访问CA，也不自动删除DNS/webroot材料或部署副本。
 
 人工验证确认由独立crossterm读取线程执行，复用inquire的y/yes与n/no解析、默认否，支持可见输入、退格/删除及光标编辑。线程以最多50ms间隔轮询操作期限、取消和shutdown；终端空闲时无需按键也会结束。Esc/Ctrl-C取消执行，deadline或shutdown不冒充用户取消。读取线程自行恢复raw mode后再被join，终端IO/恢复失败不报告确认成功；其他普通CLI交互仍使用inquire。
 

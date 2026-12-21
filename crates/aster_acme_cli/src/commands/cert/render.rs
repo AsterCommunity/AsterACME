@@ -108,6 +108,7 @@ pub(super) fn request_status(
                     L::Planned | L::OrderIntentSaved | L::CreationFailed { .. } => "creating order",
                     L::Authorizing { .. } => "authorizing domains",
                     L::AwaitingOrderReady { .. } => "waiting for order readiness",
+                    L::FinalizeDeferred { .. } => "finalization deferred",
                     L::FinalizeSubmitted { .. } | L::CsrRejected { .. } => "submitting CSR",
                     L::AwaitingCertificate { .. } => "waiting for certificate",
                     L::Downloading { .. } | L::Promoting { .. } => "saving certificate",

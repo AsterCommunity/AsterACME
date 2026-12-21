@@ -70,7 +70,7 @@ aster-acme cert show --operation OPERATION-ID
 aster-acme cert remove example-cert --failed --yes
 ```
 
-`--failed` 只删除**明确失败且不可恢复**的未签发申请:订单创建被 CA 明确 4xx 拒绝、固定 CSR 被拒(badCSR)、订单/授权进入终态、订单已过期。网络超时、408/429 限流、结果未知的申请保留,不误删。它不访问 CA、不自动清理 DNS 或 webroot 材料,也保留已签发版本。
+`--failed` 只删除**明确失败且不可恢复**的未签发申请:订单创建被 CA 明确 4xx 拒绝、固定 CSR 被拒(badCSR)、订单/授权进入终态，或订单已过期且没有待定的 `finalize`。HTTP 408 或 429 延期后，仅凭本地过期不能删除申请或清理验证材料。结果未知的申请也会保留。它不访问 CA、不自动清理 DNS 或 webroot 材料,也保留已签发版本。
 
 ## 调试诊断
 

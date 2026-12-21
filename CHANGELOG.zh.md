@@ -21,6 +21,7 @@
 
 - **签发生命周期（破坏性变更，#86）** — 升级前备份数据目录。CLI 可读取 v0.1.0-alpha.4 的 `operation.toml`，读取本身不改写文件。下次保存改写为版本 2，alpha.4 无法打开。不要让新旧版本共用同一目录。
   - Rust 与 `cert show/issue/renew --json`：`IssueRecord.lifecycle` 取代 `phase`、`new_order_intent_saved`、`creation_failure`、`order_url`、`finalize_submitted` 和 `finalize_rejection`。用 `lifecycle.order_url()`、`failure()`、`finalize()` 和 `record.status(now)` 代替 `IssuancePhase` 和分散标志。`AuthorizationRecord.publication` 取代 `publication_id`、`publication_plan`、`publication_receipt`、`cleanup_pending`。清理后保留 ID 与回执，移除路由。`PublicationLifetime` 移至 `aster_acme_core::publication`。
+  - `machine::order_action` 改用 `lifecycle.finalize()` 返回的 `issuance::FinalizeState`，不再接受 `workflow::SubmissionState`。匹配 `IssuanceState` 和 `FinalizeOrigin` 时需处理 `FinalizeDeferred`。签发日志和 CLI JSON 使用 `lifecycle.state = "finalize_deferred"`。
   - `IssueSession::complete` 接收 `Promoting`，适配器须先选中世代，再调用 `record.committed()` 并保存 `Completed`。`IssueError` 新增 `Transition` 和 `Acknowledgement`。`RenewalFailure`、`RenewalRetryState`、`AdmissionError::Uncertain` 以 `BlockedReason` 取代自由文本，JSON 使用 `new_order_location_missing`、`new_order_outcome_unknown` 或 `retry_deadline_overflow`。
   - 存储 API 的 `CatalogObservation.lifecycle` 取代 `phase`。生命周期携带 HTTP 证据，`CatalogObservation` 和 `SlotObservation` 不再实现 `PartialEq` 或 `Eq`。
   - `cert list` 与恢复共用响应分类：除 408/429 外，无 Problem 的 4xx 为结果未确认，带 Problem 的 4xx 为拒绝。订单无效和授权失败优先于本地过期。保存 Location 后即使还没有可解析的订单正文也显示授权阶段。调试日志只显示生命周期名称，不输出其内容。
@@ -117,7 +118,7 @@
 
 ### 修复
 
-- **延后的证书签发（#121）** — `finalize` 收到 HTTP 408 或 429 后遵守 `Retry-After`，重新查询同一订单，仅在 CA 返回 `ready` 时再次提交原 CSR。仍受总期限与轮询上限约束。网络超时、响应丢失和 5xx 不授权重放。
+- **延后的证书签发（#121）** — `finalize` 收到 HTTP 408 或 429 后遵守 `Retry-After`，重新查询同一订单，仅在 CA 返回 `ready` 时再次提交原 CSR。仍受总期限与轮询上限约束。延期后不能仅凭本地过期执行 `cert remove --failed` 或清理验证材料。网络超时、响应丢失和 5xx 不授权重放。
 - **替换 nonce 时保留订单拒绝证据（#122）** — CA 以 `badNonce` 拒绝 `newOrder` 且本地未能准备好替换请求时，日志保存原拒绝和等待下限。续期可在退避后重新规划，`cert remove --failed` 可清理失败申请。已保存的未知结果不追溯改判。
 
 - **单张不可读证书不再让整个维护周期失败（#126）** — ARI 刷新、自动续期和部署重试改为逐份读取证书，只跳过保存状态读不出的证书（例如损坏的 `cert.toml` 或 `in_use` journal）。ARI 以 `unreadable` 报告其名称和类型化存储错误（不写 `operation_id`）；续期与部署报告把它显示为带诊断和提示的失败项，其他证书仍完成该阶段。需要该证书租约的命令仍报告自身错误。库 API 破坏性变更：`IssueStore` 新增 `certificate_names`；`maintenance::Entry::operation_id` 改为 `Option<String>`；`maintenance::Outcome` 新增 `Unreadable { stage, error }`；`AutomaticTasks::renew`/`deploy` 接收不可读列表及新的 `maintenance::StageKind`、`maintenance::Unreadable`。

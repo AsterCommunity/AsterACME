@@ -168,7 +168,7 @@ renew 只接受托管名称（位置 NAME / -n 互斥），缺省在终端选择
 
 批量显示收敛为一次结果表，不再展示重复本地计划表和逐项Checking renewal日志。仅有实际续期/恢复工作时先简报数量，执行时保持原进度；全部未到期时用“certificates checked; none due for renewal.”总结，混合结果只列非零计数，JSON仍完整。库存和执行结果按托管名称统一排序。
 
-失败申请清理：`cert remove NAME --failed`只选择未签发、非in_use且存在不可恢复失败证据的generation。不能用“非resume候选”直接授权删除：newOrder响应丢失、无problem的4xx、408/429/5xx仍保留，已valid但尚未下载的订单也保留。storage在删除租约内用同一规则重新筛选，并沿用未知用户文件保护。
+失败申请清理：`cert remove NAME --failed`只选择未签发、非in_use且存在不可恢复失败证据的generation。不能用“非resume候选”直接授权删除：newOrder响应丢失、无problem的4xx、408/429/5xx仍保留，已valid但尚未下载的订单也保留。`finalize` 延期后，过期的本地订单快照不能证明 CA 未签发，既不允许据此删除世代，也不允许据此清理验证材料。storage在删除租约内用同一规则重新筛选，并沿用未知用户文件保护。
 
 
 ### 自动续期准入

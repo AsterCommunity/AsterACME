@@ -181,3 +181,196 @@ async fn bad_nonce_without_replacement_releases_renewal_and_allows_failed_cleanu
         1
     );
 }
+
+async fn defer_once(f: &Fixture, status: u16) -> (IssueRecord, Arc<AtomicUsize>) {
+    let stage = mount_flow(f).await;
+    stage.store(2, Ordering::SeqCst);
+    Mock::given(method("POST"))
+        .and(path("/finalize/custom"))
+        .respond_with(ResponseTemplate::new(status).insert_header("Retry-After", "0"))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&f.server)
+        .await;
+    let mut session = f.store.create(&request(), &f.account).await.unwrap();
+    let controls = IssueExecution {
+        max_polls: 1,
+        ..execution()
+    };
+    let result = f.service.run(session.as_mut(), &Dns(true), &controls).await;
+    assert!(matches!(
+        result,
+        Err(IssueError::PollLimit {
+            completed: 1,
+            limit: 1
+        })
+    ));
+    let saved = session.generation().await.unwrap().record;
+    assert_eq!(
+        saved.order.as_ref().unwrap().status,
+        aster_acme_core::protocol::OrderStatus::Ready
+    );
+    (saved, stage)
+}
+
+#[tokio::test]
+async fn reopened_deferral_downloads_a_valid_order_without_replaying_finalize() {
+    let f = fixture().await;
+    let (saved, stage) = defer_once(&f, 408).await;
+    stage.store(3, Ordering::SeqCst);
+    let generation = f.store.slot(&saved.name).join(saved.generation_name());
+    let chain = leaf_for(&generation, &saved.identifiers);
+    Mock::given(method("POST"))
+        .and(path("/certificate"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(chain, "application/pem-certificate-chain"),
+        )
+        .expect(1)
+        .mount(&f.server)
+        .await;
+    let mut session = f
+        .store
+        .open(&saved.name, &saved.operation_id)
+        .await
+        .unwrap();
+    let outcome = f
+        .service
+        .run(session.as_mut(), &Dns(true), &execution())
+        .await
+        .unwrap();
+    assert!(matches!(outcome, IssueOutcome::Completed { .. }));
+    let requests = f.server.received_requests().await.unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.url.path() == "/finalize/custom")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn refusing_a_retry_after_restart_does_not_settle_the_deferred_attempt() {
+    let f = fixture().await;
+    let (saved, _) = defer_once(&f, 429).await;
+    Mock::given(method("POST"))
+        .and(path("/finalize/custom"))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .set_body_json(serde_json::json!({"type": ProblemKind::OrderNotReady})),
+        )
+        .expect(1)
+        .mount(&f.server)
+        .await;
+    let mut session = f
+        .store
+        .open(&saved.name, &saved.operation_id)
+        .await
+        .unwrap();
+    let controls = IssueExecution {
+        max_polls: 1,
+        ..execution()
+    };
+    let outcome = f.service.run(session.as_mut(), &Dns(true), &controls).await;
+    assert!(matches!(
+        outcome,
+        Err(IssueError::PollLimit {
+            completed: 1,
+            limit: 1
+        })
+    ));
+    let record = session.generation().await.unwrap().record;
+    let expiry = record.order.as_ref().unwrap().expires.unwrap();
+    assert!(
+        !record.failed_unresumable(expiry),
+        "refusing the retry cannot settle the first POST"
+    );
+    assert!(!record.publication_cleanup_eligible(expiry));
+}
+
+async fn expired_deferral(f: &Fixture, status: u16) -> IssueRecord {
+    let (mut saved, _) = defer_once(f, status).await;
+    let session = f
+        .store
+        .open(&saved.name, &saved.operation_id)
+        .await
+        .unwrap();
+    // Move the saved observation behind the current clock without another CA observation.
+    saved.order.as_mut().unwrap().expires = Some(OffsetDateTime::UNIX_EPOCH);
+    session.save(&saved).await.unwrap();
+    saved
+}
+
+#[tokio::test]
+async fn expired_order_after_a_deferred_finalize_keeps_the_request_and_its_material() {
+    let f = fixture().await;
+    let saved = expired_deferral(&f, 429).await;
+    let generation = f.store.slot(&saved.name).join(saved.generation_name());
+    let files = ["operation.toml", "request.der", "private-key.pk8"];
+    let before = files.map(|file| fs::read(generation.join(file)).unwrap());
+    let reopened = f
+        .store
+        .open(&saved.name, &saved.operation_id)
+        .await
+        .unwrap();
+    let observed = reopened.generation().await.unwrap().record;
+    assert!(observed.expired(OffsetDateTime::now_utc()));
+    drop(reopened);
+    let requests_before = ca_requests(&f).await;
+    let removal = f
+        .store
+        .prepare_removal(&saved.name, RemovalScope::Failed)
+        .await
+        .unwrap();
+    assert_eq!(
+        removal.generations(),
+        0,
+        "expiry alone must not authorize deletion after a finalize deferral"
+    );
+    removal.remove().await.unwrap();
+    assert_eq!(
+        files.map(|file| fs::read(generation.join(file)).unwrap()),
+        before
+    );
+    assert_eq!(ca_requests(&f).await, requests_before);
+
+    let results = f
+        .store
+        .query(IssueQuery {
+            failed_at: Some(OffsetDateTime::now_utc()),
+            ..IssueQuery::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        results.is_empty(),
+        "offline failed selection must also retain the request"
+    );
+}
+
+#[tokio::test]
+async fn expired_order_after_a_deferred_finalize_does_not_authorize_publication_cleanup() {
+    let f = fixture().await;
+    let saved = expired_deferral(&f, 408).await;
+    let session = f
+        .store
+        .open(&saved.name, &saved.operation_id)
+        .await
+        .unwrap();
+    let result = aster_acme::issuance::publication::cleanup(
+        session.as_ref(),
+        &Dns(true),
+        &execution().context,
+    )
+    .await;
+    assert!(
+        matches!(
+            result,
+            Err(IssueError::InvalidInput(
+                "cleanup requires a terminal CA outcome and the saved solver"
+            ))
+        ),
+        "expiry alone must not authorize cleanup after a finalize deferral"
+    );
+}

@@ -837,8 +837,19 @@ fn observation_precedence_and_missing_problem_use_the_recovery_labels() {
     let mut record = detailed_record();
     let now = record.created_at;
     let order_url = record.lifecycle.order_url().unwrap().clone();
-    record.lifecycle = IssueLifecycle::Authorizing { order_url };
+    record.lifecycle = IssueLifecycle::FinalizeDeferred {
+        order_url: order_url.clone(),
+    };
     let mut order = record.order.take().unwrap();
+    assert_eq!(
+        request_status(&record, Selection::Historical, now),
+        "finalization deferred"
+    );
+    assert_eq!(
+        serde_json::to_value(&record).unwrap()["lifecycle"]["state"],
+        "finalize_deferred"
+    );
+    record.lifecycle = IssueLifecycle::Authorizing { order_url };
     assert_eq!(
         request_status(&record, Selection::Historical, now),
         "authorizing domains"

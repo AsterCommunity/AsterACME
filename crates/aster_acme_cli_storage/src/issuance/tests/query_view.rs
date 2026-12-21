@@ -1,4 +1,5 @@
 use crate::issuance::tests::*;
+use aster_acme_core::issuance::FinalizeState;
 
 #[test]
 fn saved_solvers_name_their_provider_profile_and_keep_unknown_values_readable() {
@@ -57,7 +58,7 @@ async fn order_inspection_only_observes_and_preserves_pending_publication_state(
         .await
         .unwrap();
     assert_eq!(observed.operation_id, record.operation_id);
-    assert_eq!(observed.lifecycle.finalize(), SubmissionState::NotSubmitted);
+    assert_eq!(observed.lifecycle.finalize(), FinalizeState::NotSubmitted);
     for authorization in &observed.authorizations {
         assert_eq!(authorization.acknowledgement, SubmissionState::NotSubmitted);
         assert!(authorization.validation_requirement.is_some());

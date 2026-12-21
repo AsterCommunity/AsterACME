@@ -3,6 +3,7 @@
 use crate::issuance::tests::*;
 use aster_acme::crypto::{CryptoError, JwsSigner, jwk::Jwk};
 use aster_acme::issuance::IssueRecord;
+use aster_acme_core::issuance::FinalizeState;
 use aster_acme_core::workflow::SubmissionState;
 use std::sync::{Arc, atomic::AtomicBool};
 
@@ -80,7 +81,7 @@ fn marker(record: &IssueRecord, step: Step) -> bool {
             .authorizations
             .iter()
             .any(|authorization| authorization.acknowledgement == SubmissionState::Submitted),
-        Step::Finalize => record.lifecycle.finalize() == SubmissionState::Submitted,
+        Step::Finalize => record.lifecycle.finalize() != FinalizeState::NotSubmitted,
     }
 }
 

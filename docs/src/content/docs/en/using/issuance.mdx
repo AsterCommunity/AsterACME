@@ -70,7 +70,7 @@ If the CA defers `finalize` with HTTP 408 or 429, the client waits for `Retry-Af
 aster-acme cert remove example-cert --failed --yes
 ```
 
-`--failed` removes only **clearly failed, unrecoverable** unfinished applications: order creation explicitly rejected with 4xx by the CA, the fixed CSR rejected (badCSR), terminal order/authorization states, and expired orders. Applications with network timeouts, 408/429 rate limiting, or unknown outcomes are kept. The command never touches the CA, never cleans DNS or webroot material on its own, and preserves issued generations.
+`--failed` removes only **clearly failed, unrecoverable** unfinished applications: order creation explicitly rejected with 4xx by the CA, the fixed CSR rejected (badCSR), terminal order/authorization states, and expired orders with no outstanding `finalize`. After an HTTP 408 or 429 deferral, local expiry alone cannot authorize deletion or cleanup of validation material. Requests with unknown outcomes are kept. The command never touches the CA, never cleans DNS or webroot material on its own, and preserves issued generations.
 
 ## Debug diagnostics
 

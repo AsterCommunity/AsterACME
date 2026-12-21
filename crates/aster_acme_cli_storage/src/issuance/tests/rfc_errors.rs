@@ -1,6 +1,7 @@
 //! [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555) error responses are evidence, not synthesized order states.
 use crate::issuance::tests::*;
 use aster_acme::crypto::JwsSigner as _;
+use aster_acme_core::issuance::FinalizeState;
 use aster_acme_protocol::problem::ProblemKind;
 
 fn assert_saved_response(
@@ -266,11 +267,14 @@ async fn order_not_ready_403_queries_order_before_resubmitting_and_respects_poll
         assert_eq!(
             saved.lifecycle.finalize(),
             if permanent {
-                aster_acme_core::workflow::SubmissionState::NotSubmitted
+                FinalizeState::NotSubmitted
             } else {
-                aster_acme_core::workflow::SubmissionState::Submitted
+                FinalizeState::Submitted
             }
         );
+        let expiry = saved.order.as_ref().unwrap().expires.unwrap();
+        assert_eq!(saved.failed_unresumable(expiry), permanent);
+        assert_eq!(saved.publication_cleanup_eligible(expiry), permanent);
         assert!(saved.lifecycle.failure().is_none());
         let requests = fixture.server.received_requests().await.unwrap();
         let sequence = requests
@@ -718,8 +722,9 @@ async fn finalize_deferrals_and_refusals_preserve_the_retry_floor_across_restart
         }
         let saved = session.generation().await.unwrap().record;
         assert!(matches!(
-            saved.lifecycle,
-            IssueLifecycle::AwaitingOrderReady { .. }
+            (status, &saved.lifecycle),
+            (408 | 429, IssueLifecycle::FinalizeDeferred { .. })
+                | (400 | 403, IssueLifecycle::AwaitingOrderReady { .. })
         ));
         assert_eq!(
             saved.poll_wait_source,
@@ -745,10 +750,10 @@ async fn finalize_deferrals_and_refusals_preserve_the_retry_floor_across_restart
             .run(reopened.as_mut(), &Dns(true), &limits)
             .await;
         assert!(matches!(result, Err(IssueError::TimedOut)));
-        assert_eq!(
-            reopened.generation().await.unwrap().record.next_poll_at,
-            saved.next_poll_at
-        );
+        let restored = reopened.generation().await.unwrap().record;
+        assert_eq!(restored.lifecycle.finalize(), saved.lifecycle.finalize());
+        assert_eq!(restored.lifecycle.order_url(), saved.lifecycle.order_url());
+        assert_eq!(restored.next_poll_at, saved.next_poll_at);
         assert_eq!(ca_requests(&fixture).await, before);
     }
 }
