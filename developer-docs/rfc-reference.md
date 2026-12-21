@@ -121,7 +121,7 @@ CLI 使用 `cert issue -c dns_persist`，首次人工发布并确认，后续 `r
 
 ### 请求结果和 TTL 原文核对（2026-11-18）
 
-- [RFC 9110 §15.5.9](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.9) 的 408 表示未在服务端等待期间收到完整请求，允许客户端重新发送；[RFC 6585 §4](https://www.rfc-editor.org/rfc/rfc6585.html#section-4) 的 429 表示限流，可携带 Retry-After。它们不必然证明原操作已生效。本项目统一采用保守恢复策略：408/429 不作为解除已提交证据的明确拒绝，吊销保留 Pending，challenge ack/finalize 保留 Submitted，并保存收到的查询等待下限；不把暂时性响应当作可清理申请的终态证据。
+- [RFC 9110 §15.5.9](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.9) 的 408 表示未在服务端等待期间收到完整请求，允许客户端重新发送；[RFC 6585 §4](https://www.rfc-editor.org/rfc/rfc6585.html#section-4) 的 429 表示限流，可携带 Retry-After。它们不必然证明原操作已生效。408/429 属于延后，不作为可清理申请的终态证据。吊销保留 Pending，challenge ack 保留 Submitted；finalize 保存等待下限，重新查询后仅对 ready 订单重试同一 CSR。未收到 HTTP 响应的本地超时不是 HTTP 408。
 - [RFC 8555 §6.6](https://www.rfc-editor.org/rfc/rfc8555.html#section-6.6) 要求限流错误类型并建议提供 Retry-After；[§7.6](https://www.rfc-editor.org/rfc/rfc8555.html#section-7.6) 规定吊销成功为 200，已吊销示例为 400/alreadyRevoked。已有不确定尝试不能被后来一次明确拒绝抹除。
 - [RFC 2181 §8](https://www.rfc-editor.org/rfc/rfc2181.html#section-8) 允许 TTL 0 到 2³¹−1；本项目接受这一范围，后端可施加厂商限制；Profile 中的 0 不指定 TTL：DNS 服务有文档化默认值时省略字段；没有时发送该服务所有套餐都接受的文档值（DNSPod 600）。TTL 是缓存上限，不是本地传播等待或 CA 验证成功的保证。
 
@@ -158,12 +158,12 @@ DNSO 已不作为直接依赖。按需迁入 provider 源码并保留原 MIT 版
 | newOrder断网、取消、超时、未完整读到响应 | 保留提交意图，CreationUncertain；不能由本地重建Location |
 | finalize badCSR（4xx，不限定400） | 保存完整失败证据，拒绝恢复固定CSR；Order可仍ready，不伪造invalid或HTTP400 |
 | finalize orderNotReady（RFC要求403） | 保存明确未提交状态及Retry-After，按max_polls/总期限先查询Order；仅再次观察ready才提交相同CSR |
-| finalize 408/429 | 保留提交意图与 Retry-After，只查询订单（#121） |
+| finalize 408/429 | 保存 `AwaitingOrderReady` 和 Retry-After，按原轮询预算等待并查询，仅再次观察 ready 后重提固定 CSR（#121） |
 | finalize其他明确4xx Problem（不含408/429） | 重置未提交状态并保存Retry-After；显式恢复先查询Order，保留固定CSR/key |
 | finalize 5xx/传输错误或响应丢失 | 不据此允许重复finalize；恢复只观察Order，保留固定CSR/key |
 | Order invalid | 保存原Order并补充授权challenge problem，终态不恢复；清理本次拥有且未变的publication |
 | Authorization invalid/deactivated/expired/revoked或选中Challenge invalid | 保存实际授权状态和原problem/subproblems，以AuthorizationFailed报告；不伪造Order invalid，不继续ack/finalize或推荐resume；已签发valid订单仍可下载 |
-| badNonce | transport在有限预算内用替换nonce重签；预算耗尽不推断请求成功 |
+| badNonce | transport 仅使用拒绝响应自带的替换 nonce 有限重签；准备失败且未发出替换 POST 时，newOrder 保存该次明确拒绝，不把准备错误当作 CA 响应（#122） |
 | accountDoesNotExist | 账户查找明确不存在后才允许注册；不由任意401猜测 |
 | alreadyRevoked | 吊销400+该problem可确认已吊销，文件保留；与账户停用分开 |
 | alreadyReplaced | RFC9773 §5明确409，newOrder错误证据保留；不移除replaces绕过，不建议恢复不存在的Order |

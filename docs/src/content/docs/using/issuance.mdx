@@ -62,6 +62,8 @@ aster-acme cert show --operation OPERATION-ID
 
 时间字段区分**订单状态**与**证书到期**;列表和详情的 NEXT RENEWAL 来自续期计划(见[续期与 ARI](/using/renewal/))。
 
+如果 CA 以 HTTP 408 或 429 延后 `finalize`，客户端会按 `Retry-After` 或轮询间隔等待，再查询订单。只有订单再次返回 `ready` 才会重发同一份 CSR。本地超时或响应丢失不会触发重发。轮询次数耗尽时，请恢复原申请，不要另下订单。
+
 ## 清理失败申请
 
 ```sh

@@ -18,7 +18,7 @@ IssueRequest保存域名集合、账户、密钥算法及固定验证实现/配�
 
 [签发迁移](../../crates/aster_acme_core/src/issuance/transitions.md)、[挑战确认](../../crates/aster_acme_core/src/workflow/transitions.md)和[发布检查点](../../crates/aster_acme_core/src/publication/transitions.md)由核心 `next()` 生成。下载后以 `Promoting` 交给 `IssueSession::complete`；存储写入链和恢复检查点，沿用世代晋升状态机，目录提交后才用 `committed()` 补写 `Completed`。`Cleaned` 不再用于发布，保留 ID 与已有回执用于排查，不保留路由。`publication_retry_at` 独立于发布阶段。
 
-1. newOrder前保存创建意图；201响应先保存Location再解析body。无URL且结果不确定时拒绝自动再下单。
+1. newOrder前保存创建意图；201响应先保存Location再解析body。无 URL 且结果不确定时拒绝自动再下单。若 `badNonce` 已明确拒绝请求，且缺少替换 nonce 或重签准备失败，`CreationFailed` 记录原 HTTP 状态、Problem 和等待下限，不记录本地准备错误；调用方仍收到完整 `RetryPreparation`。只有后续续期可按准入规则另开世代，不在原世代重放。
 1. profile（draft-ietf-acme-profiles，https://datatracker.ietf.org/doc/html/draft-ietf-acme-profiles）属于请求定义：newOrder提交单数`profile`字段，按directory广告校验可用性（未广告或metadata缺失即拒绝，CA拒绝原样保留）；显式`--profile`优先于账户默认，已保存证书定义固定原选择，元数据漂移不触发隐式替换，订单回显不同profile按身份不一致拒绝。
 2. 保存全部验证材料后调用ready；返回false产生action_required。人工方式首次脚本执行先展示材料，后续显式确认。
 3. ack在发送前一刻保存Submitted，发送前失败不留下Submitted。明确4xx Problem拒绝时恢复NotSubmitted供下次显式调用重试；超时/传输错误/5xx保留Submitted，不重放。newOrder意图与finalize的Submitted同样只在发送前一刻保存。
@@ -88,4 +88,4 @@ DNS solver的正常取消由拥有子进程的runner处理，服务不从外层�
 
 `issuance::publication::cleanup`可在无ACME客户端/账户密钥时重试已确认终态的清理；逐条保存成功结果，保留失败条目。尚无回执但有保存计划时按原ID对账再清理；未知CA结果禁止调用。它不把本地文件删除当DNS清理。
 
-challenge ack/finalize 的结构化 408/429 保留 Submitted，并保存 Retry-After 作为下一次查询下限；其他明确 4xx 仍按对应端点规则处理。HTTP 拒绝分类共享于 transport，协议特有 Problem 转换仍归各自流程，原文依据见 [RFC 核对](../rfc-reference.md#请求结果和-ttl-原文核对2026-11-18)。
+HTTP 408/429（无论是否带 Problem）保留 challenge ack 的 `Submitted`，但 `finalize` 回到 `AwaitingOrderReady`。两者都保存 `Retry-After` 下限；`finalize` 在当前轮询预算内等待并重新查询，只有新观察到 `ready` 才提交原 CSR。网络超时和 5xx 保留 `FinalizeSubmitted`，只查询不重发；其他明确 4xx 仍按对应端点规则处理。HTTP 拒绝分类共享于 transport，协议特有 Problem 转换仍归各自流程，原文依据见 [RFC 核对](../rfc-reference.md#请求结果和-ttl-原文核对2026-11-18)。

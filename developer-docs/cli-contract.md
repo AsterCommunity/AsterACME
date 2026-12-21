@@ -260,7 +260,7 @@ Webroot在成功签发或已保存CA明确invalid订单后清理本次拥有且�
 
 INFO显示实际监听启动/停止，DEBUG提示转发要求；建议性公网HTTP预检保持限时非阻塞。成功、invalid、取消、总期限和轮询上限均关闭监听并回收连接；恢复重建原挑战响应但不重复ack。单次监听最多64个活动连接，每连接最多5秒，HTTP响应只提供已保存域名/路径的GET、不写文件；TLS listener只提供保存的挑战证书。服务仅存活于当前调用，所有终态关闭监听和连接。
 
-RFC错误证据与恢复：newOrder完整错误响应保存 `lifecycle.failure`（实际status、problem、绝对retry_at），不伪造Order invalid；创建拒绝/408或429延后/5xx未确认均不进入无URL恢复候选，不重发newOrder。finalize badCSR按实际4xx状态保存；orderNotReady明确拒绝后先查询订单，只有再次ready才提交相同CSR，轮询预算仍约束。授权invalid/deactivated/expired/revoked及选中challenge invalid保留具体problem并拒绝恢复，已valid订单仍可下载。具体RFC映射与未覆盖能力见[错误状态核对](rfc-reference.md)。`cert show/issue/renew --json` 中签发记录以 `lifecycle.state` 区分阶段；`creation_failed` 和 `csr_rejected` 使用 `lifecycle.failure`。授权的 `publication.state` 标记发布阶段，`cleaned` 可保留回执；`renewal_retry.blocked_reason` 使用下划线枚举值。`cert list` 通过 `status(now)` 判定错误标签，不从 Problem 类型重判。
+RFC错误证据与恢复：newOrder完整错误响应保存 `lifecycle.failure`（实际status、problem、绝对retry_at），不伪造Order invalid；创建拒绝/408或429延后/5xx未确认均不进入无URL恢复候选，不重发newOrder。finalize 的 408/429 先按 Retry-After 等待并查询，只在订单再次 ready 时重发同一 CSR；其余明确的 badCSR 拒绝按实际 4xx 状态保存；orderNotReady明确拒绝后先查询订单，只有再次ready才提交相同CSR，轮询预算仍约束。授权invalid/deactivated/expired/revoked及选中challenge invalid保留具体problem并拒绝恢复，已valid订单仍可下载。具体RFC映射与未覆盖能力见[错误状态核对](rfc-reference.md)。`cert show/issue/renew --json` 中签发记录以 `lifecycle.state` 区分阶段；`creation_failed` 和 `csr_rejected` 使用 `lifecycle.failure`。授权的 `publication.state` 标记发布阶段，`cleaned` 可保留回执；`renewal_retry.blocked_reason` 使用下划线枚举值。`cert list` 通过 `status(now)` 判定错误标签，不从 Problem 类型重判。
 
 ## 证书链选择（RFC 8555 §7.4.2）
 
