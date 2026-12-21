@@ -33,7 +33,15 @@ description: 默认位置、目录布局、config.toml、备份与迁移。
 
 **账户文件升级不可降级。** 当前版本支持读取 v0.1.0-alpha.4 的 `account.toml`（版本 1）。离线 `account list` 和 `account show` 不改文件。下一次保存账户时写入版本 2，alpha.4 无法读取。升级前停掉 daemon，备份整个数据目录；不要只替换元数据或手改 `version`，尤其在停用或换钥结果未确认时。
 
-每个签发世代的 `operation.toml` 也只能单向升级。读取 alpha.4 的 v1 日志不会改写文件，下一次保存写入 v2。解析 `cert show`、`cert issue` 或 `cert renew` JSON 的脚本应读取 `lifecycle.state` 和 `authorizations[].publication.state`；`renewal_retry.blocked_reason` 改为稳定标识，不再是英文句子。
+每个签发世代的 `operation.toml` 也只能单向升级。读取 alpha.4 的 v1 日志不会改写文件，下一次保存写入 v2。
+
+脚本解析证书 JSON 时，先按命令找到签发记录，再读取状态：
+
+- `cert show --json` 返回数组，逐项读取 `lifecycle.state` 和 `authorizations[].publication.state`。
+- `cert issue --json` 或 `cert renew --json` 的单次结果如果带有签发记录，读取 `operation.lifecycle.state` 和 `operation.authorizations[].publication.state`。这包括 `action_required`、`completed` 和 `not_due` 结果。
+- 批量续期的记录位于 `results[].result.operation`。跳过或失败的条目可能没有签发记录，先检查 `result` 和 `operation` 是否存在，再读取相同字段。
+
+签发记录中的 `renewal_retry.blocked_reason` 若存在，值为稳定标识，不再是英文句子。
 
 ## config.toml
 

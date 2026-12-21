@@ -33,7 +33,15 @@ State lives in the platform directory for `com.astercosm.acme` by default:
 
 **Account file upgrades are one-way.** This version reads `account.toml` version 1 from v0.1.0-alpha.4. Offline `account list` and `account show` leave it untouched. The next account save writes version 2, which alpha.4 cannot read. Stop the daemon and back up the entire data directory before upgrading. Do not replace metadata alone or edit `version`, especially while deactivation or key rollover is unconfirmed.
 
-The same downgrade limit applies to each `operation.toml` issuance journal. A v1 journal from alpha.4 can be read without conversion on disk. The next save writes v2. Scripts consuming `cert show`, `cert issue` or `cert renew` JSON should read `lifecycle.state` and `authorizations[].publication.state`; `renewal_retry.blocked_reason` now contains a stable identifier, not an English sentence.
+The same downgrade limit applies to each `operation.toml` issuance journal. Reading a v1 journal from alpha.4 leaves the file unchanged. The next save writes v2.
+
+For scripts that consume certificate JSON, locate the operation before reading its state:
+
+- `cert show --json` returns an array. Read `lifecycle.state` and `authorizations[].publication.state` on each element.
+- A single `cert issue --json` or `cert renew --json` result with an operation uses `operation.lifecycle.state` and `operation.authorizations[].publication.state`. This includes `action_required`, `completed` and `not_due` results.
+- For batch renewal, look under `results[].result.operation`. Check that `result` and `operation` exist before reading the same fields; skipped or failed entries may not have an operation.
+
+Within the operation, `renewal_retry.blocked_reason`, when present, is a stable identifier rather than an English sentence.
 
 ## config.toml
 

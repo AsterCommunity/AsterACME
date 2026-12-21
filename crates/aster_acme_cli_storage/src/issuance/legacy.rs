@@ -1,5 +1,4 @@
 //! Read the v0.1.0-alpha.4 journal without changing the file. All writes use v2.
-// TODO(v0.1.0-beta.1): remove this module and its predicate comparison tests.
 use crate::issuance::{
     IssueError, IssueLifecycle, IssueRecord, Journal, corrupt, journal_data_dir, shown,
 };
@@ -41,17 +40,17 @@ impl V1Operation {
     fn lifecycle(self) -> Option<(IssueLifecycle, toml::Table)> {
         use IssueLifecycle as L;
         let Some(order_url) = self.order_url else {
-            let state = if let Some(failure) = self.creation_failure {
-                L::CreationFailed { failure }
-            } else if self.new_order_intent_saved {
-                L::OrderIntentSaved
-            } else if matches!(self.phase, Phase::CreatingOrder)
-                && self.finalize_submitted == SubmissionState::NotSubmitted
-                && self.finalize_rejection.is_none()
+            // A newOrder intent or failure cannot explain a later phase or CSR evidence.
+            if !matches!(self.phase, Phase::CreatingOrder)
+                || self.finalize_submitted != SubmissionState::NotSubmitted
+                || self.finalize_rejection.is_some()
             {
-                L::Planned
-            } else {
                 return None;
+            }
+            let state = match self.creation_failure {
+                Some(failure) => L::CreationFailed { failure },
+                None if self.new_order_intent_saved => L::OrderIntentSaved,
+                None => L::Planned,
             };
             return Some((state, self.rest));
         };
@@ -173,6 +172,7 @@ fn authorization(
         .ok_or_else(|| invalid("inconsistent publication state"))
 }
 
+// TODO(v0.1.0-beta.1): remove this module and its predicate comparison tests.
 pub(super) fn journal_v1(path: &Path, text: &str) -> Result<Journal, IssueError> {
     let invalid = |detail| corrupt(journal_data_dir(path), path, StoreFile::Journal, detail);
     let stored: Journal<V1Operation> =

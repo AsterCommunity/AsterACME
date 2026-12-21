@@ -391,31 +391,13 @@ fn unreachable_publication_rows_name_the_journal_and_leave_it_untouched() {
 }
 
 #[test]
-fn unknown_versions_and_unreachable_issuance_rows_name_the_journal_without_upgrading_it() {
+fn unknown_versions_and_invalid_headers_name_the_journal_without_upgrading_it() {
     for version in [0, 3] {
         let (root, path) = saved_journal(&format!("version = {version}\n[future]\n"));
         assert_corrupt(root.path(), &path, "unsupported version");
         let (root, path) =
             saved_journal(&ALPHA4_ORDER.replace("version = 1", &format!("version = {version}")));
         assert_corrupt(root.path(), &path, "unsupported version");
-    }
-    let missing = r#"phase = "authorizing"
-new_order_intent_saved = false
-authorizations = []
-finalize_submitted = "not_submitted"
-"#;
-    for fields in [
-        missing.to_owned(),
-        missing
-            .replace("authorizing", "creating_order")
-            .replace("not_submitted", "submitted"),
-        format!(
-            "{}\n[operation.finalize_rejection]\nstatus = 403\n",
-            missing.replace("authorizing", "creating_order")
-        ),
-    ] {
-        let (root, path) = saved_journal(&journal(&fields));
-        assert_corrupt(root.path(), &path, "inconsistent issuance state");
     }
     let (root, path) = saved_journal(&ALPHA4_ORDER.replace("authorizing", "preparing_account"));
     assert_corrupt(root.path(), &path, "cannot be parsed");
@@ -477,4 +459,34 @@ fn version_two_never_interprets_legacy_or_unknown_values() {
         &path,
         "the authorization snapshot cannot be parsed",
     );
+}
+
+#[test]
+fn missing_location_never_hides_an_inconsistent_phase_or_finalize_evidence() {
+    for (intent, failure) in [
+        (false, ""),
+        (true, ""),
+        (true, "[operation.creation_failure]\nstatus = 429\n"),
+    ] {
+        for (phase, submitted, rejection) in [
+            ("authorizing", "not_submitted", ""),
+            ("completed", "not_submitted", ""),
+            ("creating_order", "submitted", ""),
+            (
+                "creating_order",
+                "not_submitted",
+                "[operation.finalize_rejection]\nstatus = 403\n",
+            ),
+        ] {
+            let fields = format!(
+                r#"phase = "{phase}"
+new_order_intent_saved = {intent}
+authorizations = []
+finalize_submitted = "{submitted}"
+{failure}{rejection}"#
+            );
+            let (root, path) = saved_journal(&journal(&fields));
+            assert_corrupt(root.path(), &path, "inconsistent issuance state");
+        }
+    }
 }
