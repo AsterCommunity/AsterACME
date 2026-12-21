@@ -5,7 +5,7 @@ title: "RFC 0005: Renewal admission and retry deadlines"
 | Field | Value |
 | --- | --- |
 | Number | RFC 0005 |
-| Status | Accepted |
+| Status | Implemented |
 | Date | 2026-12-21 |
 | Tracking issue | [#146](https://github.com/AsterCommunity/AsterACME/issues/146) |
 | Decision | [2026-12-21](https://github.com/AsterCommunity/AsterACME/pull/147#issuecomment-7914685836) |
@@ -39,3 +39,9 @@ Counted failures back off for 1, 10 and 100 minutes, then once per day. `--now` 
 ## Compatibility and acceptance
 
 Reuse the plan and generation journals, not a new schedule file. Test just before, at and after deadlines, including lost responses, restart, cancellation, repeated invocations and clock precision. Check the [ARI table](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme_core/src/renewal/refresh/transitions.md), [backoff table](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme/src/issuance/retry/transitions.md) and [leased retry tests](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme_cli_storage/src/issuance/tests/retry.rs). See [renewal and ARI](/en/using/renewal/) for operator examples.
+
+## Implementation and verification
+
+The ARI executor checks the clock before each GET, after saving intent or waiting for a short retry. At expiry it stops and retains the plan. A controlled-clock regression expires the certificate before GET 1, 2 or 3 and observes exactly 0, 1 or 2 requests.
+
+[Refresh executor](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme/src/renewal/refresh.rs) · [Clock tests](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme/src/renewal/tests.rs) · [Isolation tests](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_cli_storage/src/issuance/tests/maintenance/isolation.rs) · [PR #148](https://github.com/AsterCommunity/AsterACME/pull/148) · [CI checks](https://github.com/AsterCommunity/AsterACME/pull/148/checks)

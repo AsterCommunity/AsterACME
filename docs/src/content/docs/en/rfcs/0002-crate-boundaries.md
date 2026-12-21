@@ -5,7 +5,7 @@ title: "RFC 0002: Crate boundaries and public contracts"
 | Field | Value |
 | --- | --- |
 | Number | RFC 0002 |
-| Status | Accepted |
+| Status | Implemented |
 | Date | 2026-12-21 |
 | Tracking issue | [#143](https://github.com/AsterCommunity/AsterACME/issues/143) |
 | Decision | [2026-12-21](https://github.com/AsterCommunity/AsterACME/pull/147#issuecomment-7914685836) |
@@ -56,3 +56,9 @@ Production code uses no `unsafe` and does not handle recoverable errors with pan
 This RFC introduces no API or disk format. Exercise the [embedded issuance example](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme/examples/embedded_issuance.rs), library builds without the CLI, optional prechecks off by default, individual vendors and the CLI combinations. Preview and locked execution must agree on an identical snapshot and refuse stale input. Dependency checks alone cannot establish policy ownership.
 
 Evidence: [storage ownership #6](https://github.com/AsterCommunity/AsterACME/issues/6), [shared solver identities #141](https://github.com/AsterCommunity/AsterACME/pull/141). Next: [state machines and side effects](/en/rfcs/0003-workflow-evidence/).
+
+## Implementation and verification
+
+Cargo metadata checks direct workspace edges against each non-CLI member’s allowed dependencies. Isolated builds also run the embedding example against a loopback CA with independent adapters. CLI and persisted spellings are compared across all seven validation methods.
+
+[Dependency guard](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/scripts/check-precheck-features.py) · [Embedding tests](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme/examples/embedded_issuance/tests.rs) · [Solver IDs](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_cli/src/commands/cert/validation/tests/method_golden.rs) · [PR #148](https://github.com/AsterCommunity/AsterACME/pull/148) · [CI checks](https://github.com/AsterCommunity/AsterACME/pull/148/checks)

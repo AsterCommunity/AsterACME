@@ -5,7 +5,7 @@ title: "RFC 0003: State machines and evidence for side effects"
 | Field | Value |
 | --- | --- |
 | Number | RFC 0003 |
-| Status | Accepted |
+| Status | Implemented |
 | Date | 2026-12-21 |
 | Tracking issue | [#144](https://github.com/AsterCommunity/AsterACME/issues/144) |
 | Decision | [2026-12-21](https://github.com/AsterCommunity/AsterACME/pull/147#issuecomment-7914685836) |
@@ -40,6 +40,12 @@ The native DNS host starts at `Unarmed(Unknown)` when loading a prior checkpoint
 
 ## Compatibility and acceptance
 
-Do not infer deferral from older journals lacking response evidence. For new machines, compare each state/event pair with an independent oracle for resulting state, effect and refusal. Generate tables from `next` after verification. Mutate each new rule and exercise interruption before and after writes, session close, reopen and exact request counts. Existing matrices for revocation and deployment do not mean all older tables are generated.
+Do not infer deferral from older journals lacking response evidence. For new machines, compare each state/event pair with an independent oracle for resulting state, effect and refusal. Generate tables from `next` after verification. Mutate each new rule and exercise interruption before and after writes, session close, reopen and exact request counts. The revocation, deployment and promotion tables now use the same test-driven approach. Vendor-specific decisions keep independent matrices.
 
 Inspect the [issuance table](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme_core/src/issuance/transitions.md), [DNS dispatch table](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme_dns/src/operation/dispatch/transitions.md) and [restart tests](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme_cli_storage/src/issuance/tests/resubmission.rs). See also [RFC 0004](/en/rfcs/0004-durable-recovery/) and [RFC 0005](/en/rfcs/0005-renewal-scheduling/).
+
+## Implementation and verification
+
+The 40 revocation pairs distinguish initial submission from a retry with an outstanding intent. The independent oracle checks the binding, original request time and outcome before writing the table. Issuance and acknowledgements test deferrals, refusals and unknown results separately.
+
+[Revocation](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_core/src/revocation.rs) · [Transition table](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_core/src/revocation/transitions.md) · [Restart tests](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_cli_storage/src/issuance/tests/resubmission.rs) · [PR #148](https://github.com/AsterCommunity/AsterACME/pull/148) · [CI checks](https://github.com/AsterCommunity/AsterACME/pull/148/checks)

@@ -5,7 +5,7 @@ title: "RFC 0003: 状态机与副作用证据"
 | 字段 | 值 |
 | --- | --- |
 | 编号 | RFC 0003 |
-| 状态 | Accepted |
+| 状态 | Implemented |
 | 日期 | 2026-12-21 |
 | 跟踪 issue | [#144](https://github.com/AsterCommunity/AsterACME/issues/144) |
 | 批准记录 | [2026-12-21](https://github.com/AsterCommunity/AsterACME/pull/147#issuecomment-7914685836) |
@@ -40,6 +40,12 @@ title: "RFC 0003: 状态机与副作用证据"
 
 ## 兼容与验收
 
-不从缺少响应证据的旧日志猜测延期。对新状态机逐格比较独立预期与实际状态、效果和拒绝，测试在核对后从 `next` 生成表。对每条新规则做变异检查，并覆盖写入前后中断、关闭会话、重新打开及精确请求次数。已有吊销、部署等矩阵不等于所有旧表都自动生成了。
+不从缺少响应证据的旧日志猜测延期。对新状态机逐格比较独立预期与实际状态、效果和拒绝，测试在核对后从 `next` 生成表。对每条新规则做变异检查，并覆盖写入前后中断、关闭会话、重新打开及精确请求次数。吊销、部署和晋升也从独立矩阵核对过的实际转换生成表，厂商内部决策仍使用各自的领域矩阵。
 
 检查 [签发转换表](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme_core/src/issuance/transitions.md)、[DNS 派发表](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme_dns/src/operation/dispatch/transitions.md)、[恢复测试](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme_cli_storage/src/issuance/tests/resubmission.rs)。另见 [RFC 0004](/rfcs/0004-durable-recovery/) 和 [RFC 0005](/rfcs/0005-renewal-scheduling/)。
+
+## 实施与验证
+
+吊销的 40 个组合区分首次提交与已有未确认意图下的重试。独立预期核对绑定、原始请求时间和结果后才写入转换表。签发与挑战分别覆盖延期、明确拒绝和未知结果。
+
+[吊销实现](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_core/src/revocation.rs) · [转换表](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_core/src/revocation/transitions.md) · [重启回归](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_cli_storage/src/issuance/tests/resubmission.rs) · [PR #148](https://github.com/AsterCommunity/AsterACME/pull/148) · [CI 检查](https://github.com/AsterCommunity/AsterACME/pull/148/checks)

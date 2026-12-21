@@ -41,15 +41,19 @@ python3 scripts/check-precheck-features.py
 
 `python3 scripts/check-doc-links.py` 同时检查 [RFC 登记](rfc/README.md)与中英文页元数据。`python3 -m unittest discover -s scripts/tests` 覆盖缺页、登记错误和状态漂移。在 `docs/` 运行 `bun install --frozen-lockfile`、`bun run docs:build` 检查实际页面和站内链接。外部引用、提案批准与实施证据仍需评审。
 
+`python3 scripts/check-precheck-features.py` 检查工作区依赖方向和独立 feature，包含存储的无默认 feature / `clap`、CLI 单独 `precheck` 和各厂商组合。它还用 `cargo test --locked -p aster_acme --no-default-features --example embedded_issuance` 实际运行嵌入示例测试。单独的 workspace 默认测试不会执行示例里的测试函数。
+
 ## S2 签发与账户状态机
 
-`cargo test --locked -p aster_acme_core -p aster_acme -p aster_acme_cli_storage -p aster_acme_dns --lib -- every_refresh_attempt every_predecessor_barrier every_confirmation_consumes every_dispatch_preserves` 覆盖 ARI 45 格、续期退避 20 格、删除确认 24 格、DNS 派发 20 格。先修改独立预期，再加 `ASTER_ACME_UPDATE_ISSUANCE_TABLES=1` 运行同一命令并审查生成表。文件回归见 `issuance/tests/{retry,removal_recovery}.rs`，HTTP 失败重查与取消边界见 `renewal/tests.rs`。
+`cargo test --locked -p aster_acme_core -p aster_acme -p aster_acme_cli_storage -p aster_acme_dns --lib -- every_refresh_attempt every_predecessor_barrier every_confirmation_consumes every_dispatch_preserves` 覆盖 ARI 50 格、续期退避 20 格、删除确认 24 格、DNS 派发 20 格。先修改独立预期，再加 `ASTER_ACME_UPDATE_ISSUANCE_TABLES=1` 运行同一命令并审查生成表。文件回归见 `issuance/tests/{retry,removal_recovery}.rs`，HTTP 失败重查与取消边界见 `renewal/tests.rs`。
 
 `cargo test --locked -p aster_acme_core --lib every_` 对照独立迁移矩阵及文档。确认改动后，用 `ASTER_ACME_UPDATE_ISSUANCE_TABLES=1` 重跑更新签发、挑战确认和发布表。`cargo test --locked -p aster_acme_cli_storage alpha4` 检查旧文件的状态、谓词对照与首次保存升级；`cargo test --locked -p aster_acme_cli certificate_reports_match_saved_bytes` 核对完整报告。
 
 `cargo test --locked -p aster_acme_core -p aster_acme -p aster_acme_cli_storage -p aster_acme_cli account` 覆盖账户转换、身份比对、CLI 投影和本地文件。`every_state_event_pair_has_an_exact_result` 逐格比较状态、效果和具体拒绝，再核对[转换表](../crates/aster_acme_core/src/account/transitions.md)。修改规则时先更新独立预期，再用 `ASTER_ACME_UPDATE_ACCOUNT_TABLE=1 cargo test --locked -p aster_acme_core every_state_event_pair_has_an_exact_result` 重新生成并审查差异。`account/tests/alpha4` 中的七份字面量由更换宏之前的 v1 写入器生成；`alpha4_rows_are_read_only_until_save_then_round_trip_in_v2` 检查离线读取不回写、首次保存升级、精确 URL 和再次打开。`python3 scripts/test-account-terminal.py` 单独验证真实终端的同意流程。
 
 ## S1 部署与晋升回归
+
+`cargo test --locked --lib -p aster_acme_core -p aster_acme -p aster_acme_cli_storage -- every_state_event_pair every_legal_row` 同时检查[吊销](../crates/aster_acme_core/src/revocation/transitions.md)、[部署](../crates/aster_acme/src/deployment/transitions.md)、[晋升](../crates/aster_acme_cli_storage/src/issuance/promotion/transitions.md)。确认独立预期后加 `ASTER_ACME_UPDATE_ISSUANCE_TABLES=1` 重跑，再去掉该变量核对。分别覆盖 40、465、28 个状态和事件组合；生成文档省略 `Unexpected`，部署表展示代表性载荷，重复入队、溢出及恢复前快照另有精确断言。
 
 `cargo test -p aster_acme --locked deployment` 覆盖部署状态与事件矩阵；`cargo test -p aster_acme_cli_storage --locked promotion` 覆盖晋升表、W1–W6 崩溃窗口、copy 视图切换、取消后的租约和只读预览。`alpha4_promotions` 用真正的 alpha.4 存储序列化器输出验证 `cert.toml` 字节不变，以及 catalog 提交两侧的 Downloading journal 和 previous 副本恢复。这里只兼容 alpha.4，不对 alpha.2/alpha.3 放宽完整性验证。
 

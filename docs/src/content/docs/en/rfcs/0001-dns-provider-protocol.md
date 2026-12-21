@@ -24,3 +24,5 @@ For `cleanup`, a `preexisting` value stays. Even a `created` receipt cannot auth
 ## Evidence
 
 The workspace contains the executable adapter, profiles, routing and receipt storage. The original real-DNS and staging interoperability gates are separate from local tests. Status remains `Accepted`. See the [provider guide](/en/admin/dns-providers/) and [host write permissions in RFC 0003](/en/rfcs/0003-workflow-evidence/).
+
+The [acceptance record](https://github.com/AsterCommunity/AsterACME/blob/main/developer-docs/issuance-testing.md#adpp-验收证据边界) distinguishes the historical Cloudflare staging test from local checks of current code. This verification did not repeat live DNS writes or CA issuance.
