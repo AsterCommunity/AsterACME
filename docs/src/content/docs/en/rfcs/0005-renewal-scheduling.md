@@ -42,6 +42,6 @@ Reuse the plan and generation journals, not a new schedule file. Test just befor
 
 ## Implementation and verification
 
-The ARI executor checks the clock before each GET, after saving intent or waiting for a short retry. At expiry it stops and retains the plan. A controlled-clock regression expires the certificate before GET 1, 2 or 3 and observes exactly 0, 1 or 2 requests.
+The ARI executor checks the clock before each GET, after saving intent or waiting for a short retry. Expiry before intent writes nothing. Expiry during the intent save restores the previous query history if no GET ran. A real failure remains recorded when a later retry is skipped. A controlled-clock regression expires the certificate before GET 1, 2 or 3 and observes exactly 0, 1 or 2 requests.
 
 [Refresh executor](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme/src/renewal/refresh.rs) · [Clock tests](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme/src/renewal/tests.rs) · [Isolation tests](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_cli_storage/src/issuance/tests/maintenance/isolation.rs) · [PR #148](https://github.com/AsterCommunity/AsterACME/pull/148) · [CI checks](https://github.com/AsterCommunity/AsterACME/pull/148/checks)

@@ -6,7 +6,8 @@ Unlisted pairs return `Unexpected`. Payloads are illustrative.
 | `Due` | `DiscoveryFailed(None)` | `Ok((Finished, DiscoveryFailed(None)))` |
 | `Due` | `DiscoveryFailed(Some(1970-01-01 0:00:00.0 +00:00:00))` | `Ok((Finished, DiscoveryFailed(Some(1970-01-01 0:00:00.0 +00:00:00))))` |
 | `Due` | `Begin` | `Ok((First, SaveIntent))` |
-| `First` | `Expired` | `Ok((Finished, SkipExpired))` |
+| `Due` | `Expired` | `Ok((Finished, SkipExpired))` |
+| `First` | `Expired` | `Ok((Finished, RestoreUnsent))` |
 | `First` | `Transient` | `Ok((Second, RetryIn(1)))` |
 | `First` | `Failed(None)` | `Ok((Finished, Retain(None)))` |
 | `First` | `Failed(Some(1970-01-01 0:00:00.0 +00:00:00))` | `Ok((Finished, Retain(Some(1970-01-01 0:00:00.0 +00:00:00))))` |

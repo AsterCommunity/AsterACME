@@ -925,45 +925,4 @@ async fn directory_retry_hint_delays_discovery_without_claiming_an_ari_get() {
     assert!(p.last_query_failed);
 }
 
-#[tokio::test]
-async fn ari_rechecks_expiry_before_each_get_without_losing_the_saved_plan() {
-    use crate::renewal::refresh::RefreshStatus;
-    for allowed in 0..=2 {
-        let (server, service, session) = fixture(true, Duration::from_secs(5)).await;
-        let generation = session.generation().await.unwrap();
-        let initial = generation.record.renewal.as_ref().unwrap().clone();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let observed = calls.clone();
-        Mock::given(method("GET"))
-            .and(path("/custom/renewal/aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE"))
-            .respond_with(move |_: &wiremock::Request| {
-                observed.fetch_add(1, Ordering::SeqCst);
-                ResponseTemplate::new(503)
-            })
-            .mount(&server)
-            .await;
-        // Expire at the write boundary or after a particular HTTP response,
-        // independently of runner speed. The first `allowed` requests are valid.
-        let clock = || {
-            if session.saves.load(Ordering::SeqCst) != 0 && calls.load(Ordering::SeqCst) >= allowed
-            {
-                initial.not_after
-            } else {
-                initial.not_after - time::Duration::nanoseconds(1)
-            }
-        };
-        let result = refresh_discovered(&service.0, &session, generation, &execution(15), clock)
-            .await
-            .unwrap();
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            allowed,
-            "GET after certificate expiry"
-        );
-        assert_eq!(result.status, RefreshStatus::Skipped);
-        assert_eq!(session.saves.load(Ordering::SeqCst), 1);
-        let saved = session.record.lock().await.renewal.clone().unwrap();
-        assert_eq!(saved.renew_at, initial.renew_at);
-        assert_eq!(Some(saved), result.generation.record.renewal);
-    }
-}
+mod expiry;

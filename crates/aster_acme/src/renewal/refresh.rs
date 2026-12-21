@@ -186,17 +186,40 @@ async fn execute(
     clock: impl Fn() -> OffsetDateTime,
 ) -> Result<RefreshStatus, IssueError> {
     let mut state = State::Due;
+    let initial = record
+        .renewal
+        .as_ref()
+        .ok_or(IssueError::InvalidInput("missing renewal plan"))?;
+    let prior = (
+        initial.last_checked_at,
+        initial.next_check_at,
+        initial.last_query_failed,
+    );
     let status = loop {
-        let (advanced, effect) =
-            next(state, event).map_err(|_| IssueError::InvalidInput("invalid ARI transition"))?;
-        state = advanced;
         let now = clock();
         let plan = record
             .renewal
             .as_mut()
             .ok_or(IssueError::InvalidInput("missing renewal plan"))?;
         let expires = plan.not_after;
+        if matches!(event, Event::Begin) && now >= expires {
+            event = Event::Expired;
+        }
+        let (advanced, effect) =
+            next(state, event).map_err(|_| IssueError::InvalidInput("invalid ARI transition"))?;
+        state = advanced;
         match effect {
+            Effect::RestoreUnsent => {
+                // Restore only the fields changed by SaveIntent. A failed restore
+                // must reach the caller, which reads back the durable checkpoint.
+                (
+                    plan.last_checked_at,
+                    plan.next_check_at,
+                    plan.last_query_failed,
+                ) = prior;
+                session.save(record).await?;
+                break RefreshStatus::Skipped;
+            }
             Effect::SkipExpired => break RefreshStatus::Skipped,
             Effect::Unavailable | Effect::DiscoveryFailed(_) => {
                 let fallback = now.saturating_add(time::Duration::hours(6));
@@ -248,11 +271,11 @@ async fn execute(
         }
         // Both the intent write and a retry wait can cross notAfter. The
         // saved next_check_at applies to a future invocation, not this one.
-        execution.check().map_err(IssueError::from)?;
         if clock() >= expires {
             event = Event::Expired;
             continue;
         }
+        execution.check().map_err(IssueError::from)?;
         let (client, url) = query.ok_or(IssueError::InvalidInput("missing ARI endpoint"))?;
         let result = execution.run(client.get(url)).await?;
         let plan = record

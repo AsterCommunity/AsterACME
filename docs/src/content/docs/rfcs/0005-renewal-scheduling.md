@@ -42,6 +42,6 @@ title: "RFC 0005: 续期准入与重试期限"
 
 ## 实施与验证
 
-ARI 执行器在保存意图和每次短重试等待后、发送 GET 前重新取时。恰好到期即停止，保留已有计划。固定时钟回归分别在第 1、2、3 次请求前到期，断言实际 GET 数为 0、1、2。
+ARI 执行器在保存意图和每次短重试等待后、发送 GET 前重新取时。意图写入前过期不写盘；若过期发生在意图写入期间而未发出 GET，则恢复原查询记录。已发出 GET 的失败记录在重试时过期仍保留。固定时钟回归分别在第 1、2、3 次请求前到期，断言实际 GET 数为 0、1、2。
 
 [刷新执行器](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme/src/renewal/refresh.rs) · [时钟边界](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme/src/renewal/tests.rs) · [隔离测试](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_cli_storage/src/issuance/tests/maintenance/isolation.rs) · [PR #148](https://github.com/AsterCommunity/AsterACME/pull/148) · [CI 检查](https://github.com/AsterCommunity/AsterACME/pull/148/checks)

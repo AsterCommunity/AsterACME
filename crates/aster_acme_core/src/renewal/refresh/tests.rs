@@ -28,6 +28,7 @@ fn every_refresh_attempt_preserves_the_server_floor_and_retry_budget() {
         for event in events {
             let expected = if let Some(retry) = transient {
                 match event {
+                    E::Expired if state == First => Ok((Finished, F::RestoreUnsent)),
                     E::Expired => Ok((Finished, F::SkipExpired)),
                     E::Transient => Ok(retry),
                     E::Failed(hint) => Ok((Finished, F::Retain(hint))),
@@ -37,6 +38,7 @@ fn every_refresh_attempt_preserves_the_server_floor_and_retry_budget() {
             } else if state == Due {
                 match event {
                     E::Begin => Ok((First, F::SaveIntent)),
+                    E::Expired => Ok((Finished, F::SkipExpired)),
                     E::Unavailable => Ok((Finished, F::Unavailable)),
                     E::DiscoveryFailed(hint) => Ok((Finished, F::DiscoveryFailed(hint))),
                     _ => Err(Unexpected),
