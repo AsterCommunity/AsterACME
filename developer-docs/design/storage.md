@@ -4,16 +4,30 @@
 
 ## 标准库优先与桌面平台存储
 
-最低 Rust 1.99 已覆盖 1.89 稳定的 File::try_lock/unlock；账户/配置租约与 panic 报告锁均使用标准库，移除 aster-fs 的 workspace/成员/lockfile 依赖。FileLease 仍负责显式释放，配置有限等待、取消后持锁完成写入及对象外置锁路径不变。AsterFs [#4](https://github.com/AsterCommunity/AsterFs/issues/4) 固定生态职责：补充标准库缺口而非封装每个 std::fs 操作，不承担 fs2/fs4 接口兼容义务；[#3](https://github.com/AsterCommunity/AsterFs/issues/3) 跟踪可信目录安全打开。模块顶部 TODO 标明尚未上游交付的身份/链接检查及持久化能力。
+最低 Rust 1.99.1 已覆盖 1.89 稳定的 File::try_lock/unlock；账户/配置租约与 panic 报告锁均使用标准库，移除 aster-fs 的 workspace/成员/lockfile 依赖。FileLease 仍负责显式释放，配置有限等待、取消后持锁完成写入及对象外置锁路径不变。AsterFs [#4](https://github.com/AsterCommunity/AsterFs/issues/4) 固定生态职责：补充标准库缺口而非封装每个 std::fs 操作，不承担 fs2/fs4 接口兼容义务；[#3](https://github.com/AsterCommunity/AsterFs/issues/3) 跟踪可信目录安全打开。模块顶部 TODO 标明尚未上游交付的身份/链接检查及持久化能力。
 
 state_file 集中必要平台差异。Unix 复用 Forge 的目录描述符 IO 并保留 owner、单链接和 0700/0600 检查；Windows 使用标准库读写/替换及最小 winapi-util 句柄信息查询，拒绝 reparse point/托管文件硬链接，不管理 ACL。Windows 原子文件替换前同步文件；目录仅验证可访问，不把缺少目录 flush 的实现冒充 Unix 的目录持久化保证。普通 IO 和锁不要求依赖 AsterFs。平台检查 future API 真正交付后再替换临时适配。
 
-世代晋升与恢复由 `issuance::promotion` 的显式状态机（`Promotion`、`PromotionEvent`、`PromotionEffect`、`next()`）承担：`observe()` 只读采集 catalog 选中世代、视图与 journal 生命周期，`plan()` 由观察一次推导出状态与视图动作（`RecoveryPlan`/`ViewAction`），`verify_plan()` 与 `restore` 消费同一份计划，`recovery()` 给出唯一恢复决定，`reconcile()` 与只读预测 `view_matches_after_reconcile()` 共用这一决定。视图归属只有一个判据：`Publication::owned()` 要求副本完整匹配该世代产物，用于继续当作内容使用的视图；`owned_for_removal()` 允许删除中断后缺失的文件，但仍要求链接/标记指向本槽位 journal 所属世代、只含受管条目且现存产物字节等于该世代，用于 `publish` 替换、`restore` 删除与 `remove_previous`，因此部分删除的副本在下一次协调可续做而非永久 `Unverified`。空副本目录视为可恢复；非本工具写入或内容不一致的视图报错保留、绝不删除。Copy 发布把活动视图保留为 `.in_use.previous` 回滚副本前，若它是 catalog 当前选中世代，必须先通过完整 `owned()` 校验；部分副本只能作为删除或重建的依据，不能作为回滚副本。`reconcile()` 在每个证书租约获取时执行视图还原/副本清理/校验并补写已提交代的 `Completed` journal（先校验源产物与恢复后实际保留的副本，再修改视图或删除 previous；校验失败为不写盘且不阻断租约的 `Unverified`）。槽位本身是链接或重解析点时在任何视图读取前拒绝。无 `in_use` 选择时，只有目标经 `owned_for_removal()` 证明属于本槽位、journal 仍为 `Promoting` 且产物校验通过的未提交晋升才撤下视图，其他目标保留并报 `Unverified`。仅在恢复需要重建视图或安装暂存副本时检查暂存路径；补写已提交日志、清理备份或把已有备份移回活动路径不动暂存目录。暂存副本用 `symlink_metadata` 检查、不跟随符号链接：空目录可恢复，链接按目标名核对，含非受管内容报错；部分 `.generation` 标记只在没有制品时接受，完整标记下现存制品必须是该世代源文件的字节前缀。历史清理保留仍被 `.in_use.previous` 视图引用的世代（`previous_view`），直到协调结算该视图。执行模式打开选中世代时使用该协调结果并补完 journal，未验证或不完整即拒绝；正向晋升发布新世代前要求该槽位恢复为 `Settled`，恢复无法验证的槽位不会被新世代覆盖；只读与删除入口不受此限制。`complete()` 按同一转换表执行 W1 写产物→W2 写 `Promoting` journal→W3 发布视图→W4 提交 catalog→W5 清理 previous 副本→W6 写 Completed journal；W4 返回错误时按磁盘上的实际 catalog 还原视图后返回原错误。阻塞恢复任务持有证书租约，等待方取消也不会提前释放；完整且匹配的暂存副本能继续两次 rename 之间中断的修复。视图机制仍归 `issuance/publication`（`publish`/`restore`/`remove_previous`/`target`/`matches`/`owned`），不再各自判断恢复分支。
+世代晋升与恢复由 `issuance::promotion` 的显式状态机（`Promotion`、`PromotionEvent`、`PromotionEffect`、`next()`）承担：`observe()` 只读采集 catalog 选中世代、视图与 journal 生命周期，`plan()` 由观察一次推导出状态与视图动作（`RecoveryPlan`/`ViewAction`），`verify_plan()` 与 `restore` 消费同一份计划，`recovery()` 给出唯一恢复决定，`reconcile()` 与只读预测 `view_matches_after_reconcile()` 共用这一决定。
+
+视图归属按用途区分：`Publication::owned()` 要求副本完整匹配该世代产物，用于继续当作内容使用的视图；`owned_for_removal()` 允许删除中断后缺失的文件，但仍要求链接/标记指向本槽位 journal 所属世代、只含受管条目且现存产物字节等于该世代，用于 `publish` 替换、`restore` 删除与 `remove_previous`，因此部分删除的副本在下一次协调可续做而非永久 `Unverified`。空副本目录视为可恢复；非本工具写入或内容不一致的视图报错保留、绝不删除。Copy 发布把活动视图保留为 `.in_use.previous` 回滚副本前，若它是 catalog 当前选中世代，必须先通过完整 `owned()` 校验；部分副本只能作为删除或重建的依据，不能作为回滚副本。
+
+普通证书租约通过 `CliIssueStore::lease` 触发 `reconcile()`，执行视图还原/副本清理/校验并补写已提交代的 `Completed` journal（先校验源产物与恢复后实际保留的副本，再修改视图或删除 previous；校验失败为不写盘且不阻断租约的 `Unverified`）。槽位本身是链接或重解析点时在任何视图读取前拒绝。无 `in_use` 选择时，只有目标经 `owned_for_removal()` 证明属于本槽位、journal 仍为 `Promoting` 且产物校验通过的未提交晋升才撤下视图，其他目标保留并报 `Unverified`。仅在恢复需要重建视图或安装暂存副本时检查暂存路径；补写已提交日志、清理备份或把已有备份移回活动路径不动暂存目录。暂存副本用 `symlink_metadata` 检查、不跟随符号链接：空目录可恢复，链接按目标名核对，含非受管内容报错；部分 `.generation` 标记只在没有制品时接受，完整标记下现存制品必须是该世代源文件的字节前缀。历史清理保留仍被 `.in_use.previous` 视图引用的世代（`previous_view`），直到协调结算该视图。执行模式打开选中世代时使用该协调结果并补完 journal，未验证或不完整即拒绝；正向晋升发布新世代前要求该槽位恢复为 `Settled`，恢复无法验证的槽位不会被新世代覆盖；只读与删除入口不受此限制。
+
+`complete()` 按同一转换表执行 W1 写产物→W2 写 `Promoting` journal→W3 发布视图→W4 提交 catalog→W5 清理 previous 副本→W6 写 Completed journal；W4 返回错误时按磁盘上的实际 catalog 还原视图后返回原错误。阻塞恢复任务持有证书租约，等待方取消也不会提前释放；完整且匹配的暂存副本能继续两次 rename 之间中断的修复。视图机制仍归 `issuance/publication`（`publish`/`restore`/`remove_previous`/`target`/`matches`/`owned`），不再各自判断恢复分支。
 
 Windows in_use 是完整副本目录，含 fullchain.pem/cert.pem/ca.pem/private-key.pem 与 .generation 所有权标记；Unix 保持相对符号链接。先在同级 .in_use-<operation> 准备全部文件，再把旧目录保留到 .in_use.previous，最后把完整新目录改名为 in_use。catalog 提交前保留旧副本；持证书锁重启后按已保存选择回滚或清理。它有两次 rename 间的可见空隙，属于可恢复切换，不保证外部读取者跨平台无间隙或原子交换。私有stage直接写确定名称并同步，部分marker仅接受当前generation前缀，部分产物可在重启时重建；不产生随机atomic_write临时文件。未知用户内容不删除，失败不逐个覆写正在使用的四个文件。
 
 本地托管名称使用跨平台纯校验，拒绝路径转义、Windows 设备名和尾点；DNS 通配符仍在 identifiers 中，自动托管名使用 wildcard- 前缀，不能把 * 放进 Windows 路径。平台原生 CI 矩阵覆盖 Linux/macOS/Windows；交叉编译只证明构建与类型，运行结果需另行确认。
 
+
+### 删除恢复不是晋升恢复
+
+`prepare_removal` 对 `--all` 直接取得证书锁，不要求先恢复已经删除的 `in_use` 目标。它读取原标记、现存配置和世代，再按[删除确认表](../../crates/aster_acme_cli_storage/src/issuance/removal/recovery/transitions.md)复核确认时的标记。缺少配置且仍有世代，必须有本范围的 `all` 标记才允许恢复；无标记、无配置且无世代只尝试移除空目录。`--history` 使用 `.removed` 改名流程，不继承 `--all` 的许可。设计理由见 [RFC 0004](../../docs/src/content/docs/rfcs/0004-durable-recovery.md)。
+
+### 版本边界
+
+`cert.toml` 是选择目录，`operation.toml` 是世代日志，不能通过替换单个文件降级。`account.toml` 和 `operation.toml` 的兼容读取只承诺 alpha.4 v1；只读解析不写回，后续保存写 v2。文件布局与升级操作见[备份与迁移](../../docs/src/content/docs/admin/data-dir.mdx)。
 
 ## 存储查询与资源边界
 

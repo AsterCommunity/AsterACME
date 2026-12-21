@@ -36,11 +36,13 @@ aster-acme cert renew --all
 
 按托管名称顺序执行;一项失败继续后续项。开头一行(`Renewing N certificates; M not due.`)在不做任何修改的前提下执行与续期相同的检查，会失败的证书计为 `K cannot be renewed (see results)`,已保存状态读不出的证书会连同错误单独列出。未到期的返回 not_due,人工验证方式的被跳过并单独计数,首次人工材料仍返回待办。人类输出是一张汇总表;JSON 输出一份完整报告:`partial_failure` 退出 1,全部完成退出 0,取消退出 130。
 
+证书过期后不再查询 ARI，仍按续期准入规则判断是否可以申请下一代。如果续期中断，原申请已保存的 CA 下限仍可能阻止新订单，即使前任的退避记录尚未写完。`Retry-After: 0` 后的 100 毫秒最小轮询间隔是本地保护，不是 CA 对新订单的限制。详见 [RFC 0005](/rfcs/0005-renewal-scheduling/)。
+
 ## daemon 自动续期准入
 
 常驻 daemon 与 `daemon run-once` 只自动续期满足全部条件的证书:
 
-- 当前使用(in_use)、已完成、未吊销、未过期、需要续期：续期时间已到，或存在本地退避已过、可恢复的未完成续期；被 CA Retry-After 或结果未知的上次尝试阻塞时不续期
+- 当前使用（`in_use`）且获准续期：续期时间已到，或存在本地退避已过、可恢复的未完成续期；被 CA Retry-After 或结果未知的上次尝试阻塞时不续期
 - 验证实现属于:`webroot`、`standalone`、`tls_alpn`、`dns_provider`;`dns_persist` 仅当长期 TXT 与已签发前任完全一致时免确认复用
 - `manual_dns`、`manual_http` 报告为 `manual validation` 跳过,不创建续期世代
 

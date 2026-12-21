@@ -16,6 +16,8 @@
 
 宿主通过 `operation::dispatch::next` 区分上次调用留下的副作用证据和本次的写许可。读取旧检查点从 `Unarmed(Unknown)` 开始；本次 `save` 成功后才可派发一次写请求。读请求不消耗许可，过期的写请求消耗许可但不派发，也不清除既有不确定性。厂商返回的明确证据与宿主本地失败分别处理，详见[派发表](../../crates/aster_acme_dns/src/operation/dispatch/transitions.md)。
 
+对外的 [AsterACME RFC 0001](../rfc/dns-provider-protocol/0001-asteracme-dns-provider-protocol.md) 定义 ADPP 进程契约；[RFC 0003](../../docs/src/content/docs/rfcs/0003-workflow-evidence.md) 讨论宿主派发。不能拿原生后端检查点替代进程回执。
+
 ## 身份与格式
 
 - 后端类型：`com.astercosm.acme.dns.cloudflare`、`com.astercosm.acme.dns.aliyun`、`com.astercosm.acme.dns.tencent-cloud`、`com.astercosm.acme.dns.huawei-cloud`、`com.astercosm.acme.adpp`。

@@ -5,12 +5,13 @@ description: Project positioning, protocol support, CA boundaries, and licensing
 
 AsterACME is AsterCommunity's certificate infrastructure project: an embeddable Rust ACME client and CLI. It proxies no traffic and terminates no TLS — it manages the certificate lifecycle and publishes artifacts as regular files.
 
-## Design stance
+## How to interpret an operation's result
 
-- **Recovery first**: remote operations persist intent first; interruptions continue from checkpoints; outcome-uncertain operations are never replayed automatically
-- **Fixed material per generation**: recovery never generates replacement keys or CSRs; audit records keep both keys and logs
-- **Explicit boundaries**: local observations are never presented as remote state; advisory prechecks are never presented as CA validation; deployment status is never presented as service health
-- **Pure library kernel**: core has no network/file/runtime dependencies, protocol owns named wire types, and embedders can replace storage, signers, and solvers
+- **Did the CA receive the request?** Order creation, challenge acknowledgements, key rollover and revocation save intent before sending. A lost response does not prove failure. A saved observation is not the CA's current state.
+- **Which certificate is in use?** A name can have several generations, each with a fixed key and CSR. `cert.toml` selects the generation; `in_use` provides the file view.
+- **Has the service loaded it?** Issuance, file publication and reload have separate checkpoints. Deployment does not establish service health. Inspect the service if reload is uncertain.
+
+See [issuance recovery](/en/using/issuance/) and [the data directory](/en/admin/data-dir/) for operations. The [AsterACME RFCs](/en/rfcs/) explain design decisions and approval status.
 
 ## Protocol support
 
@@ -39,15 +40,9 @@ Account and certificate keys are chosen independently from one shared set: ecdsa
 
 ## Crate layout
 
-```text
-crates/
-├── aster_acme_core/          # pure decisions: state machines, admission, no IO
-├── aster_acme_protocol/      # named ACME wire types and encoding
-├── aster_acme/               # orchestration: account/issuance/renewal/revocation services, maintenance
-├── aster_acme_cli_storage/   # file layout, leases, atomic IO, typed queries
-├── aster_acme_cli/           # interaction, output sessions, process boundaries
-└── aster_acme_dns_*          # DNS solver, built-in Cloudflare, ADPP transport
-```
+`aster_acme` provides the embedding entry points, using pure decisions from `aster_acme_core` and wire models from `aster_acme_protocol`. `aster_acme_cli` handles interaction and host execution. `aster_acme_cli_storage` provides files, leases and recovery. `aster_acme_validation` supplies optional CAA and DNS prechecks.
+
+`aster_acme_dns` defines records, receipts and host dispatch. `aster_acme_dns_builtin` provides the Cloudflare, Alibaba Cloud, Tencent Cloud and Huawei Cloud backends. `aster_acme_dns_http` executes HTTP, `aster_acme_dns_resolver` handles resolution and `aster_acme_dns_adpp` connects external executables. See the [dependency diagram in RFC 0002](/en/rfcs/0002-crate-boundaries/).
 
 The HTTP stack reuses AsterForge/rustls/AWS-LC with no OpenSSL dependency. Embedding entry points and crate boundaries are described in the in-repo [architecture overview](https://github.com/AsterCommunity/AsterACME/blob/main/developer-docs/architecture.md).
 

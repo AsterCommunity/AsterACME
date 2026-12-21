@@ -2,6 +2,8 @@
 
 本项目提供 Rust ACME 客户端及证书生命周期自动化。本文是规范索引、当前覆盖范围和设计检查表；列入索引不表示已实现，也不以摘要替代 RFC 原文中的 MUST、SHOULD 和 MAY。
 
+本页引用 IETF RFC 和草案。项目内部提案与批准状态另见 [AsterACME RFC 目录](../docs/src/content/docs/rfcs/index.md)，两者编号互不相干。
+
 规范目录核对日期：2026-11-10；DNS Persist与吊销专项核对日期：2026-11-14。协议解释以 RFC 原文、勘误和后续更新为准；CA 的实际支持范围另行验证。
 
 ## 1. 核心规范与阅读顺序
@@ -127,7 +129,7 @@ CLI 使用 `cert issue -c dns_persist`，首次人工发布并确认，后续 `r
 
 ## 6. DNS provider 复用来源
 
-外部命令接口草案：[RFC 0001：AsterACME DNS Provider Protocol (ADPP)](rfc/dns-provider-protocol/0001-asteracme-dns-provider-protocol.md)。该RFC已接受；实现、测试和真实DNS/CA互操作证据仍分别记录。
+外部命令接口契约：[AsterACME RFC 0001：AsterACME DNS Provider Protocol (ADPP)](rfc/dns-provider-protocol/0001-asteracme-dns-provider-protocol.md)。该RFC已接受；实现、测试和真实DNS/CA互操作证据仍分别记录。
 
 参考 [AptS-1547/dns-orchestrator](https://github.com/AptS-1547/dns-orchestrator) 中独立的 `dns-orchestrator-provider` crate。调查时本地 manifest 为 0.1.2、MIT，支持 Cloudflare、阿里云、DNSPod 和华为云，并提供记录查询、创建、删除等接口。
 

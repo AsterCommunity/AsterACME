@@ -181,7 +181,7 @@ aster-acme cert deploy add example-cert -n java \
 - [容器运行](https://acme.docs.astercosm.com/admin/docker/)
 - [CLI 命令参考](https://acme.docs.astercosm.com/reference/cli/)
 - [开发文档](developer-docs/README.md)：项目契约、任务路由、架构、crate 归属与测试
-- [RFC 参考](developer-docs/rfc-reference.md)与[更新日志](CHANGELOG.zh.md)
+- [AsterACME 架构 RFC](https://acme.docs.astercosm.com/rfcs/) · [IETF 协议参考](developer-docs/rfc-reference.md) · [更新日志](CHANGELOG.zh.md)
 
 状态默认保存在 `com.astercosm.acme` 的平台目录；可通过 `--data-dir PATH` 或 `ASTER_ACME_DATA_DIR` 指定其他根目录（命令行参数优先）。`list/show` 默认离线；`--json` 禁止交互，只输出一份结构化结果。
 

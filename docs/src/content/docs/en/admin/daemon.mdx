@@ -5,8 +5,8 @@ description: daemon run, daemon run-once, systemd, cron, and failure retries.
 
 Unattended maintenance lives in the `daemon` command group. Each maintenance cycle does four things in order:
 
-1. **ARI refresh** — refresh ARI suggestions for in-use, completed, non-revoked certificates whose check deadline has passed
-2. **Automatic renewal** — renew certificates that are due and satisfy the [admission rules](/en/using/renewal/)
+1. **ARI refresh** — refresh advice for current, completed, unrevoked, unexpired certificates with an ARI ID when their check is due
+2. **Automatic renewal** — renew due certificates or resume unfinished renewals under the [admission rules](/en/using/renewal/)
 3. **Deployment retry** — republish bindings whose deployment failed (publish/reload) and whose retry deadline has passed
 4. **Cleanup** — delete certificate generations beyond the retention count, see [Automatic cleanup](#automatic-cleanup-of-old-generations)
 
@@ -71,7 +71,7 @@ Boot startup, restart policy, and log collection belong to the system service ma
 
 ## Auto-renewal admission
 
-The daemon auto-renews only certificates that are in use, completed, not revoked, not expired, and due, with a validation implementation of `webroot`, `standalone`, `tls_alpn`, or `dns_provider`; `dns_persist` only when reusing a long-lived TXT identical to the predecessor. `manual_dns` and `manual_http` are marked skipped in the report.
+Expiry stops ARI refresh, not renewal itself. [Renewal admission](/en/using/renewal/) determines eligibility. Manual validation is reported as skipped. An unreadable certificate affects only its own entry; if the directory cannot be listed, the candidate set is unavailable.
 
 Concurrent foreground `cert renew` runs are safe: file locks ensure only one side creates a renewal generation.
 

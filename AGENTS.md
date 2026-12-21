@@ -8,7 +8,7 @@ AsterACME是可嵌入的Rust ACME客户端与CLI。全局身份和工程流程�
 2. 按[任务路由](developer-docs/task-routing.md)定位本次代码、owner文档和验证入口，不机械通读所有文档。
 3. 检查branch、HEAD和worktree；review与历史结论必须对应当前代码。修改前沿调用链读相邻实现和测试。
 
-架构归属见[架构概览](developer-docs/architecture.md)，完整目录见[文档索引](developer-docs/README.md)。命令语义查[CLI契约](developer-docs/cli-contract.md)，协议查[RFC索引](developer-docs/rfc-reference.md)，Rust约定查[Rust与依赖](developer-docs/rust-guidelines.md)。
+架构归属见[架构概览](developer-docs/architecture.md)，完整目录见[文档索引](developer-docs/README.md)。命令语义查[CLI契约](developer-docs/cli-contract.md)，跨 crate 设计与恢复边界先查[AsterACME RFC](developer-docs/rfc/README.md)，提案不覆盖已批准契约；互联网协议查[IETF 规范索引](developer-docs/rfc-reference.md)，Rust约定查[Rust与依赖](developer-docs/rust-guidelines.md)。
 
 ## 硬约束
 

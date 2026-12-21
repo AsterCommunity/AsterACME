@@ -76,6 +76,8 @@ aster-acme account rotate-key default -k ecdsa-p384
 
 换钥走 ACME keyChange 流程:先保存意图再发请求,网络中断后不自动重放;新密钥类型缺省沿用原类型。轮换事务保存双钥及日志,**明确未发送**与**结果未知**分开;`--yes` 确认轮换或对账已保存的换钥事务。
 
+换钥停在 `Pending` 时，使用已保存的新钥对账；`Confirmed` 表示只需完成本地提交。不要删除暂存密钥或手改 `account.toml`。参见[数据目录与备份](/admin/data-dir/)。
+
 ## 停用与删除
 
 ```sh

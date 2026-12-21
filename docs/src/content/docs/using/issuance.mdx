@@ -45,7 +45,7 @@ aster-acme cert issue --resume example-cert --operation FULL-OPERATION-ID
 - 人工验证(manual_dns/manual_http)在恢复时先重新展示待发布材料;`--yes` 只在材料已展示过后确认,不会把没见过的材料当已发布
 - 进入终态失败的订单(invalid)不再参与恢复;错误详情用 `cert show` 查看
 
-**结果不确定不自动重放**:比如创建订单后响应丢失,AsterACME 保留"创建不确定"状态而不是盲目再下一单;恢复时按保存的证据对账。
+**先看本地证据，再决定下一步。** `newOrder` 响应丢失、没有可用的 Location 时，不能靠 `--resume` 再发一次。若 CA 已明确以 `badNonce` 拒绝，且替代请求未能准备好，日志保留此次拒绝及等待期限；两者不是同一种失败。每次恢复有新的调用预算，沿用原密钥、CSR 和已保存的 CA 等待下限。
 
 ## 查看证书
 

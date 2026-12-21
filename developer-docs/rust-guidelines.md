@@ -1,5 +1,7 @@
 # Rust 与依赖约定
 
+跨 crate 决策与例外按 [AsterACME RFC 流程](rfc/README.md)评审。下列约定针对当前源码；外部依赖项目的 RFC 不自动成为本项目规范。
+
 ## 所有权与依赖
 
 - stable、edition 2024；每个crate显式声明版本，包/目录用下划线，可执行文件为aster-acme。

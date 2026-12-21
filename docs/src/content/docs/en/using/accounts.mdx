@@ -76,6 +76,8 @@ aster-acme account rotate-key default -k ecdsa-p384
 
 Rotation follows the ACME keyChange flow: intent is persisted before the request, and network interruptions do not auto-replay. The new key type defaults to the current one. The rotation transaction keeps both keys and its log; **explicitly-not-sent** and **outcome-unknown** are tracked separately. `--yes` confirms a rotation or reconciles a saved rotation transaction.
 
+While rollover is `Pending`, reconcile using the saved new key. `Confirmed` needs only the local commit. Do not delete staged keys or edit `account.toml` by hand. See [data directory and backups](/en/admin/data-dir/).
+
 ## Deactivation and removal
 
 ```sh

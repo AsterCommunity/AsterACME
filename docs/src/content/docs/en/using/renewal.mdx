@@ -36,11 +36,13 @@ aster-acme cert renew --all
 
 Processes managed certificates in name order; one failure does not stop the rest. The opening line (`Renewing N certificates; M not due.`) runs the same checks as the renewals without changing anything, and counts certificates that will fail as `K cannot be renewed (see results)`; a certificate whose saved state cannot be read is named with its error. Undue certificates report not_due, manual-validation certificates are skipped and counted separately, and first-time manual material still comes back as a pending action. Human output is one summary table; JSON emits a single report: `partial_failure` exits 1, full completion exits 0, cancellation exits 130.
 
+Expiry stops ARI queries but does not itself prevent renewal. After an interruption, a CA deadline on the unfinished request can still block a new order even if the predecessor's backoff was never saved. The 100 ms minimum poll delay after `Retry-After: 0` is local, not a CA limit on new orders. See [RFC 0005](/en/rfcs/0005-renewal-scheduling/).
+
 ## Daemon auto-renewal admission
 
 The resident daemon and `daemon run-once` auto-renew only certificates that satisfy every condition:
 
-- Currently in use, completed, not revoked, not expired, and due for renewal: its renewal time has passed, or an unfinished renewal can be resumed after its local backoff; never while a CA Retry-After or an uncertain earlier attempt blocks it
+- The current (`in_use`) generation is eligible for renewal: its renewal time has passed, or an unfinished renewal can be resumed after its local backoff; never while a CA Retry-After or an uncertain earlier attempt blocks it
 - Validation implementation in: `webroot`, `standalone`, `tls_alpn`, `dns_provider`; `dns_persist` only when reusing a long-lived TXT identical to the issued predecessor
 - `manual_dns` and `manual_http` are reported as `manual validation` skipped — no renewal generation is created
 

@@ -1,4 +1,6 @@
-# 证书续期计划与吊销
+# 证书续期计划、吊销与本地删除
+
+本页描述当前行为。设计理由见 [RFC 0004：持久化与恢复](../docs/src/content/docs/rfcs/0004-durable-recovery.md) 和 [RFC 0005：续期调度](../docs/src/content/docs/rfcs/0005-renewal-scheduling.md)。
 
 已实现 RFC 9773 的 RenewalInfo、持久化计划、cert renew 单次续期，以及 RFC 8555 §7.6 的账户／证书私钥签名吊销。`daemon run-once`提供一次维护周期；`daemon run`以前台常驻方式重复该周期，不安装或修改系统服务。每个data-dir只允许一个常驻daemon，具体开机启动、重启和日志收集交给系统服务管理器。
 
@@ -156,7 +158,7 @@ renew 只接受托管名称（位置 NAME / -n 互斥），缺省在终端选择
 
 普通证书名称选择器统一显示名称/SAN摘要/UTC申请时间/本地状态，不显示重复in_use标记；普通show也不重复Current字段。显式历史、删除或吊销的版本选择标记in use，历史/精确operation详情显示In use: yes/no，删除确认仍说明清空in_use的影响；JSON和存储继续保留current。账户及证书行展示由common/selection::ChoiceLabel统一，交互身份仍使用独立索引。
 
-人工发布继续资格来自已持久化的TXT要求，而非--resume或new_order_intent_saved参数；早于TXT准备的中断即使带--yes恢复，也先返回新待办，不暗中通知CA。
+人工发布继续资格来自已持久化的 TXT 要求，而非 `--resume` 或仅保存了订单意图的 `OrderIntentSaved` 状态；早于TXT准备的中断即使带--yes恢复，也先返回新待办，不暗中通知CA。
 
 ## 批量续期
 
