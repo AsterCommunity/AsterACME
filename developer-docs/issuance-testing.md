@@ -273,6 +273,14 @@ CLI/文件集成回归使用生产preparation事务和真实journal：删除整�
 
 没有读取或写入真实DNS凭据、修改系统DNS、调用公网provider API、新建staging订单或执行证书吊销。未执行Linux/Windows原生测试，未vendor、patch或升级Hickory。真实provider/域名/CA staging的发布、续期、预存TXT保留、故障恢复和清理仍需分别验收；RFC维持Accepted，不将本地实现状态冒充Implemented验收。
 
+## ADPP 验收证据边界
+
+[RFC 0001 的九个验收项](rfc/dns-provider-protocol/0001-asteracme-dns-provider-protocol.md#acceptance-gates)区分实现、离线验证及真实互操作。下列命令不使用运营凭据：
+
+- `cargo test --locked -p aster_acme_dns_adpp --all-targets`：协议字段、关联与逐项结果、敏感值脱敏、进程退出、限额、取消和期限。`tests/process.rs` 是独立进程测试，不能只看库测试数。
+- `python3 -m unittest discover -s examples/dns-providers/tests`：示例的模拟 API、重复 present、部分失败、预存 TXT 和精确清理。`cargo test --locked -p aster_acme_cli dns_provider` 按具体适配器检查回执保存和重启；原生后端测试不能单独证明外部进程互操作。
+- 下节的历史验收证明当时的 Cloudflare 示例、通配符与同 owner 多值及权威 NS 清理，不代表当前版本已经在真实 DNS 和 staging CA 上复测。复核时应记录代码版本和环境，分别核对发布时的 DNS 观察、CA 验证结果、清理后的权威 NS 查询和未关联值保留；记录不得包含密钥、凭据或 `provider_custom`。未获明确授权不得运行公网写操作。
+
 ## Cloudflare ADPP 实测staging签发验收（2026-11-16）
 
 来源为用户终端执行记录，与本页 loopback/本地证据分开。环境：macOS，`test.849239.xyz` 托管于 Cloudflare，Let's Encrypt staging directory，一方示例 provider `examples/dns-providers/cloudflare_adpp.py`（标准库 Python，`/usr/bin/python3` 绝对解释器直执行），Profile `cf-test`，证书 `cf-e2e`，SAN 为 `test.849239.xyz` 与 `*.test.849239.xyz`。

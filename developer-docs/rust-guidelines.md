@@ -4,6 +4,8 @@
 
 ## 所有权与依赖
 
+[依赖边界检查](../scripts/check-precheck-features.py)读取 Cargo 声明的包名和依赖边，按 [RFC 0002](../docs/src/content/docs/rfcs/0002-crate-boundaries.md) 限制工作区成员间的直接普通和构建依赖，包括可选、别名及当前平台未启用的依赖。CLI 负责组合其他成员。新增 crate 时明确声明允许的依赖。此规则不限制测试依赖、不替代第三方 feature 审计，也不能证明业务决策没有被复制。
+
 - stable、edition 2024；每个crate显式声明版本，包/目录用下划线，可执行文件为aster-acme。
 - 版本、来源、features只定义在根workspace.dependencies，成员只写workspace=true，唯一例外是dev-dependencies的tokio可加test-util（测试用可控时钟，check-dependency-features保证它不进生产构建）；增加依赖使用cargo add，再核对根表和策略脚本。
 - 禁止 `use super` / `use super::...` 隐式导入（含测试），改用 `crate::` 实际所有者路径；明确的 `super::module::Item` 路径可以保留，不做机械改写。内部API不保留旧路径转发别名。禁止生产 `unsafe`；各crate根通过 `cfg_attr(not(test), deny(...))` 禁止生产unwrap/expect/panic/unreachable/unimplemented/todo，这些不是workspace lint。

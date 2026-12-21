@@ -24,3 +24,5 @@ ADPP v1 以 `com.astercosm.acme.adpp` 标识协议。客户端直接启动受信
 ## 实施证据
 
 仓库包含外部适配器、Profile、路由和回执存储。原文要求的真实 DNS 与 staging 互操作验收独立于本地测试；状态仍是 `Accepted`。参见 [Provider 使用指南](/admin/dns-providers/) 和 [RFC 0003 的宿主写许可](/rfcs/0003-workflow-evidence/)。
+
+[验收记录](https://github.com/AsterCommunity/AsterACME/blob/main/developer-docs/issuance-testing.md#adpp-验收证据边界)区分历史 Cloudflare staging 测试和当前版本的本地测试。此次没有重新执行真实 DNS 写入或 CA 签发。

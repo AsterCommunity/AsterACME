@@ -5,7 +5,7 @@ title: "RFC 0004: Journals, promotion and removal"
 | Field | Value |
 | --- | --- |
 | Number | RFC 0004 |
-| Status | Accepted |
+| Status | Implemented |
 | Date | 2026-12-21 |
 | Tracking issue | [#145](https://github.com/AsterCommunity/AsterACME/issues/145) |
 | Decision | [2026-12-21](https://github.com/AsterCommunity/AsterACME/pull/147#issuecomment-7914685836) |
@@ -39,3 +39,9 @@ External deployment does not switch `in_use`. Prepare all regular files, replace
 Preserve the `account.toml` and `operation.toml` boundary: reading alpha.4 v1 does not itself rewrite it. The next save writes v2, which the older release cannot read. This is not a promise to read all historical formats. See [backups and migration](/en/admin/data-dir/).
 
 Check the [promotion matrix](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme_cli_storage/src/issuance/promotion/tests.rs), [interrupted removal tests](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme_cli_storage/src/issuance/tests/removal_recovery.rs) and [deployment matrix](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme/src/deployment/tests.rs). Exercise both sides of commit, cancellation while waiting on a lease, stale snapshots, links and copies, unsafe configuration and uncertain reloads. Platform guarantees require native tests, not just cross-compilation.
+
+## Implementation and verification
+
+Promotion checks effect order across 28 pairs. The 465 deployment pairs distinguish ordinary spawn failure from failure with an earlier uncertain reload. Tests exercise alpha.4 artifacts, both sides of catalog commit, changed markers and retained material.
+
+[Promotion](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_cli_storage/src/issuance/promotion/transitions.md) · [Deployment](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme/src/deployment/transitions.md) · [Released fixtures](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_cli_storage/src/issuance/tests/alpha4_promotions.rs) · [Removal recovery](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_cli_storage/src/issuance/tests/removal_recovery.rs) · [PR #148](https://github.com/AsterCommunity/AsterACME/pull/148) · [CI checks](https://github.com/AsterCommunity/AsterACME/pull/148/checks)

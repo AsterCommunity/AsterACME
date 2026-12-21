@@ -5,7 +5,7 @@ title: "RFC 0004: 日志、世代晋升与删除"
 | 字段 | 值 |
 | --- | --- |
 | 编号 | RFC 0004 |
-| 状态 | Accepted |
+| 状态 | Implemented |
 | 日期 | 2026-12-21 |
 | 跟踪 issue | [#145](https://github.com/AsterCommunity/AsterACME/issues/145) |
 | 批准记录 | [2026-12-21](https://github.com/AsterCommunity/AsterACME/pull/147#issuecomment-7914685836) |
@@ -39,3 +39,9 @@ Unix 使用相对链接，Windows 使用可恢复副本。不能承诺整组文�
 保持 `account.toml` 和 `operation.toml` 的边界：读取 alpha.4 的 v1 本身不重写，下一次保存写 v2，旧版不能降级读取。这不是对所有历史格式的承诺。用户操作见[备份与迁移](/admin/data-dir/)。
 
 对照[晋升矩阵](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme_cli_storage/src/issuance/promotion/tests.rs)、[中断恢复](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme_cli_storage/src/issuance/tests/removal_recovery.rs)和[部署矩阵](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme/src/deployment/tests.rs)。必须覆盖提交两侧、锁等待取消、陈旧快照、链接和副本、不安全配置和 reload 结果未知。平台保证要有原生验证，交叉编译不能替代。
+
+## 实施与验证
+
+晋升按 28 个状态与事件组合核对效果顺序。部署矩阵覆盖 465 个组合，包括普通启动失败与已有 reload 不确定性下的失败。恢复测试使用 alpha.4 文件，分别覆盖选择提交前后、标记变化和受管文件保留。
+
+[晋升表](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_cli_storage/src/issuance/promotion/transitions.md) · [部署表](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme/src/deployment/transitions.md) · [旧版恢复](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_cli_storage/src/issuance/tests/alpha4_promotions.rs) · [删除确认](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_cli_storage/src/issuance/tests/removal_recovery.rs) · [PR #148](https://github.com/AsterCommunity/AsterACME/pull/148) · [CI 检查](https://github.com/AsterCommunity/AsterACME/pull/148/checks)

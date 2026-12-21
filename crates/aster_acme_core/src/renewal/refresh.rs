@@ -27,6 +27,8 @@ pub enum Event<A> {
     Begin,
     /// Valid advice, with or without a valid next-check hint.
     Advice(A, Option<OffsetDateTime>),
+    /// The certificate reached its expiry boundary before a GET.
+    Expired,
     /// A timeout or server error with no retry hint.
     Transient,
     /// No usable advice; a supplied lower bound still applies.
@@ -46,6 +48,10 @@ pub enum Effect<A> {
     RetryIn(u8),
     /// Apply advice without treating a missing hint as a successful schedule.
     Apply(A, Option<OffsetDateTime>),
+    /// Undo provisional query evidence when the first GET never started.
+    RestoreUnsent,
+    /// Stop without another GET or a new write.
+    SkipExpired,
     /// Do not discard a longer deadline even if the response was unusable.
     Retain(Option<OffsetDateTime>),
 }
@@ -64,6 +70,8 @@ pub fn next<A>(state: State, event: Event<A>) -> Result<(State, Effect<A>), Unex
         (Due, Event::Unavailable) => (Finished, Effect::Unavailable),
         (Due, Event::DiscoveryFailed(at)) => (Finished, Effect::DiscoveryFailed(at)),
         (Due, Event::Begin) => (First, Effect::SaveIntent),
+        (First, Event::Expired) => (Finished, Effect::RestoreUnsent),
+        (Due | Second | Last, Event::Expired) => (Finished, Effect::SkipExpired),
         (First, Event::Transient) => (Second, Effect::RetryIn(1)),
         (Second, Event::Transient) => (Last, Effect::RetryIn(2)),
         (Last, Event::Transient) => (Finished, Effect::Retain(None)),

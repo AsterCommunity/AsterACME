@@ -73,22 +73,7 @@ pub enum PromotionRefusal {
 
 /// Transition table for generation promotion and reconciliation.
 ///
-/// ```text
-/// State                  | Event        | Next state                         | Effects
-/// Prepared               | Promote      | Prepared                           | WriteArtifacts
-/// Prepared               | Applied      | ArtifactsWritten                   | StageJournal
-/// ArtifactsWritten       | Applied      | Staged                             | PublishView
-/// Staged                 | Applied      | ViewPublished                      | CommitCatalog
-/// ViewPublished          | Applied      | CatalogCommitted                   | SettleView
-/// ViewPublished          | CommitFailed | ViewPublished, then reclassified   | RestoreView
-/// CatalogCommitted       | Applied      | ViewSettled                        | CompleteJournal
-/// ViewSettled            | Applied      | Completed                          | —
-/// CatalogCommitted       | Promote / Reconcile | ViewSettled                 | SettleView
-/// ViewSettled            | Promote / Reconcile | Completed                   | VerifyCommitted, CompleteJournal
-/// Completed              | Promote / Reconcile | Completed                   | —
-/// ViewPublished          | Reconcile    | ViewPublished, then reclassified   | RestoreView
-/// anything else          | any          | Err(Unexpected), state unchanged   | —
-/// ```
+#[doc = include_str!("transitions.md")]
 ///
 /// Reconcile rows re-observe and classify after each effect; their returned
 /// state is provisional when the next state depends on the resulting disk.

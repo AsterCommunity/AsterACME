@@ -24,40 +24,9 @@ pub enum ReloadPlan {
 /// transient state always comes from a legal transition; [`DeploymentMachine::persisted`]
 /// exposes the durable checkpoint.
 ///
-/// ```text
-/// State / condition                                | Event                  | Next state / effect
-/// Idle(c), barrier                                 | Queued(g)              | Err(UncertainReload)
-/// Idle(c), !barrier, c.gen=g, Deployed             | Queued(g)              | Idle(pending=None); Persist iff pending was Some
-/// Idle(c), !barrier, c.gen=g or c.pending=g        | Queued(g)              | Idle(c); Nothing
-/// Idle(c), !barrier, other                         | Queued(g)              | Idle(pending=g, retry_at=None); Persist
-/// Idle(c), barrier                                 | Reconfigured           | Idle(c); Nothing
-/// Idle(c), !barrier                                | Reconfigured           | Idle(Configured, gen/pending=None, attempts=0, last_error=None, backoff kept); Persist
-/// Idle(c), !barrier                                | PublishStarted(g)      | Publishing(g, before=c, obs(Publishing,0,None)); Persist
-/// Idle(c), barrier                                 | PublishStarted(g)      | Publishing(g, before=c, checkpoint=c); Nothing
-/// Publishing                                       | NotStarted             | Idle(before); Persist iff checkpoint != before
-/// Publishing, !barrier                             | PublishFailed(e,at)    | Idle(PublishFailed, attempts=0, last_error=e, after_failure(at)); Persist (overflow RetryOverflow)
-/// Publishing, barrier                              | PublishFailed(e,at)    | Idle(checkpoint); Nothing
-/// Publishing, !barrier                             | Published(Absent)      | Idle(obs(Deployed,0,None)); Persist
-/// Publishing, barrier                              | Published(Absent)      | Idle(checkpoint); Nothing
-/// Publishing, !barrier                             | Published(Configured)  | Published(g, obs(PublicationComplete,0,None)); Persist
-/// Publishing, barrier                              | Published(Configured)  | Published(g, checkpoint); Nothing
-/// Published, !barrier, phase=PublicationComplete   | ReloadDeferred(e,at)   | Idle(obs(PublicationComplete,0,e) retry_at=at); Persist
-/// Published, barrier                               | ReloadDeferred(e,at)   | Idle(checkpoint); Nothing
-/// Published (expected next n)                      | ReloadStarted(n≥1)     | Reloading(g, n, before=checkpoint, obs(Reloading,n,None)); Persist
-/// Reloading                                        | NotStarted             | Published(g, before); Persist
-/// Reloading, before barrier                        | ReloadSpawnFailed(e)   | Idle(before); Persist
-/// Reloading, before !barrier                       | ReloadSpawnFailed(e)   | Published(g, obs(ReloadFailed,n,e)); Persist
-/// Reloading                                        | ReloadSucceeded        | Idle(obs(Deployed,n,None)); Persist
-/// Reloading                                        | ReloadFailed(e)        | Published(g, obs(ReloadFailed,n,e)); Persist
-/// Reloading                                        | ReloadUnobservable(e)  | Idle(obs(ReloadUncertain,n,e)); Persist
-/// Published, phase=ReloadFailed                    | GaveUp(at,error)       | Idle(after_failure(at), keep prior last_error or use error); Persist (overflow RetryOverflow)
-/// anything else                                    | any                    | Err(Unexpected)
-/// ```
-///
-/// `obs(g,P,n,e)` sets generation=g, clears pending, phase=P, attempts=n and
-/// `last_error=e`; it resets backoff iff the generation differs or P is Deployed.
-/// The expected next reload attempt is `attempts + 1` after `ReloadFailed` and
-/// `1` otherwise (a new round, including one after a reload barrier).
+/// See [`next`] for the checked transitions. A new generation or a successful
+/// deployment resets backoff. A retry after `ReloadFailed` increments the
+/// attempt number; a new round starts at one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeploymentMachine {
     pub(in crate::deployment) state: MachineState,
@@ -208,6 +177,13 @@ pub enum DeploymentRefusal {
 }
 
 /// Next state and required write for one deployment event.
+///
+/// Queueing an already pending generation is a no-op. Requeueing a deployed
+/// generation only clears a stale pending entry. An uncertain reload blocks
+/// automatic queueing, not explicit reconciliation. A failed spawn restores
+/// any earlier uncertainty, since the new command never ran.
+///
+#[doc = include_str!("transitions.md")]
 ///
 /// # Errors
 /// Returns [`DeploymentRefusal::UncertainReload`] for queueing under a reload

@@ -83,10 +83,16 @@ impl Refresher {
         execution: &ExecutionContext,
     ) -> Result<IssueRecord, IssueError> {
         let generation = session.generation().await?;
-        Ok(refresh_discovered(&self.0, session, generation, execution)
-            .await?
-            .generation
-            .record)
+        Ok(refresh_discovered(
+            &self.0,
+            session,
+            generation,
+            execution,
+            OffsetDateTime::now_utc,
+        )
+        .await?
+        .generation
+        .record)
     }
 }
 
@@ -918,3 +924,5 @@ async fn directory_retry_hint_delays_discovery_without_claiming_an_ari_get() {
     assert_eq!(p.last_checked_at, None);
     assert!(p.last_query_failed);
 }
+
+mod expiry;

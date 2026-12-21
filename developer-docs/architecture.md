@@ -58,14 +58,14 @@ CLI 的 `cert::execute` 负责命令分发，`execute/{issuance,transaction,fore
 |---|---|---|
 | 账户注册、停用、换钥 | [account](../crates/aster_acme_core/src/account/transitions.md) | `AccountService`；换钥确认只补本地 commit |
 | 签发、挑战通知、发布 | [issuance](../crates/aster_acme_core/src/issuance/transitions.md)、[workflow](../crates/aster_acme_core/src/workflow/transitions.md)、[publication](../crates/aster_acme_core/src/publication/transitions.md) | `IssueService`；延期允许新观察后重试，不证明未签发 |
-| 吊销 | [revocation::next](../crates/aster_acme_core/src/revocation.rs) | `RevocationService`；后一次请求被拒绝不能清除先前 pending |
-| 部署、晋升 | [deployment](../crates/aster_acme/src/deployment/machine.rs)、[promotion](../crates/aster_acme_cli_storage/src/issuance/promotion/machine.rs) | 部署会话持锁提交；晋升预览和执行共用恢复计划 |
+| 吊销 | [revocation::next](../crates/aster_acme_core/src/revocation/transitions.md) | `RevocationService`；后一次请求被拒绝不能清除先前 pending |
+| 部署、晋升 | [deployment](../crates/aster_acme/src/deployment/transitions.md)、[promotion](../crates/aster_acme_cli_storage/src/issuance/promotion/transitions.md) | 部署会话持锁提交；晋升预览和执行共用恢复计划 |
 | ARI 查询 | [refresh::next](../crates/aster_acme_core/src/renewal/refresh/transitions.md) | `renewal::refresh`；失败响应也可能提供重查下限 |
 | 续期退避 | [RenewalRetryState::next](../crates/aster_acme/src/issuance/retry/transitions.md) | `renewal::admission` 合并子申请证据；`issuance::retry` 仅在租约内更新前任 |
 | 本地删除确认 | [removal::recovery::next](../crates/aster_acme_cli_storage/src/issuance/removal/recovery/transitions.md) | `CertificateRemoval` 复核标记，`--history` 仍走独立目录改名协议 |
 | DNS 宿主派发 | [operation::dispatch::next](../crates/aster_acme_dns/src/operation/dispatch/transitions.md) | `RegisteredProvider`；厂商的单记录与 RRset [决策](design/dns-backends.md)不决定宿主写许可 |
 
-不要把所有 `match` 都当作缺失的状态机。`IssueRecord::status` 和 `renewal::admission::evaluate` 是对同一时刻快照的分类，不自行写入；`core::machine` 从新观察选择订单、授权与挑战动作。CLI 的常驻清理范围 `CleanupScope::after` 是上轮报告的内存投影，重启即全量扫描；Webroot 的文件归属判断、监听器退避和交互确认属于适配器，不能证明 CA 已处理请求。吊销、部署、晋升和供应商内部决策有独立矩阵测试，未共用签发的 Markdown 表生成器。
+不要把所有 `match` 都当作缺失的状态机。`IssueRecord::status` 和 `renewal::admission::evaluate` 是对同一时刻快照的分类，不自行写入；`core::machine` 从新观察选择订单、授权与挑战动作。CLI 的常驻清理范围 `CleanupScope::after` 是上轮报告的内存投影，重启即全量扫描；Webroot 的文件归属判断、监听器退避和交互确认属于适配器，不能证明 CA 已处理请求。吊销、部署与晋升的独立矩阵测试从实际转换结果生成 Markdown，见[验证命令](testing.md#s1-部署与晋升回归)。供应商内部决策保留各自的领域矩阵。
 
 ### 一次重启如何判断下一步
 

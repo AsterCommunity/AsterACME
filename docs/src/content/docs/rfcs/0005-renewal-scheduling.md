@@ -5,7 +5,7 @@ title: "RFC 0005: 续期准入与重试期限"
 | 字段 | 值 |
 | --- | --- |
 | 编号 | RFC 0005 |
-| 状态 | Accepted |
+| 状态 | Implemented |
 | 日期 | 2026-12-21 |
 | 跟踪 issue | [#146](https://github.com/AsterCommunity/AsterACME/issues/146) |
 | 批准记录 | [2026-12-21](https://github.com/AsterCommunity/AsterACME/pull/147#issuecomment-7914685836) |
@@ -39,3 +39,9 @@ title: "RFC 0005: 续期准入与重试期限"
 ## 兼容与验收
 
 复用现有计划和世代日志，不新增独立调度文件。验证期限前、恰好到期和期限后，覆盖丢失响应、进程重启、取消、重复运行和本地时钟精度。检查 [ARI 转换表](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme_core/src/renewal/refresh/transitions.md)、[退避表](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme/src/issuance/retry/transitions.md)和[持锁重试测试](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme_cli_storage/src/issuance/tests/retry.rs)。操作示例见[续期与 ARI](/using/renewal/)。
+
+## 实施与验证
+
+ARI 执行器在保存意图和每次短重试等待后、发送 GET 前重新取时。意图写入前过期不写盘；若过期发生在意图写入期间而未发出 GET，则恢复原查询记录。已发出 GET 的失败记录在重试时过期仍保留。固定时钟回归分别在第 1、2、3 次请求前到期，断言实际 GET 数为 0、1、2。
+
+[刷新执行器](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme/src/renewal/refresh.rs) · [时钟边界](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme/src/renewal/tests.rs) · [隔离测试](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_cli_storage/src/issuance/tests/maintenance/isolation.rs) · [PR #148](https://github.com/AsterCommunity/AsterACME/pull/148) · [CI 检查](https://github.com/AsterCommunity/AsterACME/pull/148/checks)

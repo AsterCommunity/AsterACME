@@ -10,12 +10,12 @@ description: 查找架构决策、提出修订、区分维护者批准与实施�
 | 编号 | 决策 | 状态 | 跟踪 issue |
 | --- | --- | --- | --- |
 | [0001](/rfcs/0001-dns-provider-protocol/) | DNS Provider 协议（ADPP） | Accepted | — |
-| [0002](/rfcs/0002-crate-boundaries/) | Crate 边界与公共契约 | Accepted | [#143](https://github.com/AsterCommunity/AsterACME/issues/143) |
-| [0003](/rfcs/0003-workflow-evidence/) | 状态机与副作用证据 | Accepted | [#144](https://github.com/AsterCommunity/AsterACME/issues/144) |
-| [0004](/rfcs/0004-durable-recovery/) | 日志、世代晋升与删除 | Accepted | [#145](https://github.com/AsterCommunity/AsterACME/issues/145) |
-| [0005](/rfcs/0005-renewal-scheduling/) | 续期准入与重试期限 | Accepted | [#146](https://github.com/AsterCommunity/AsterACME/issues/146) |
+| [0002](/rfcs/0002-crate-boundaries/) | Crate 边界与公共契约 | Implemented | [#143](https://github.com/AsterCommunity/AsterACME/issues/143) |
+| [0003](/rfcs/0003-workflow-evidence/) | 状态机与副作用证据 | Implemented | [#144](https://github.com/AsterCommunity/AsterACME/issues/144) |
+| [0004](/rfcs/0004-durable-recovery/) | 日志、世代晋升与删除 | Implemented | [#145](https://github.com/AsterCommunity/AsterACME/issues/145) |
+| [0005](/rfcs/0005-renewal-scheduling/) | 续期准入与重试期限 | Implemented | [#146](https://github.com/AsterCommunity/AsterACME/issues/146) |
 
-0001 在采用跟踪单流程前已接受，保留原编号和原文。维护者于 [2026-12-21 批准 RFC 0002–0005](https://github.com/AsterCommunity/AsterACME/pull/147#issuecomment-7914685836)。批准确立了设计契约；实施与验收进度分别记录在跟踪单中。
+0001 在采用跟踪单流程前已接受，保留原编号和原文。维护者于 [2026-12-21 批准 RFC 0002–0005](https://github.com/AsterCommunity/AsterACME/pull/147#issuecomment-7914685836)。批准确立了设计契约；实施和验收见 [#148](https://github.com/AsterCommunity/AsterACME/pull/148) 和各份 RFC 的证据链接。ADPP 互操作验收单独跟踪。
 
 ## 什么时候需要 RFC？
 

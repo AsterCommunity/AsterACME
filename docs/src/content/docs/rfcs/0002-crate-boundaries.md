@@ -5,7 +5,7 @@ title: "RFC 0002: Crate 边界与公共契约"
 | 字段 | 值 |
 | --- | --- |
 | 编号 | RFC 0002 |
-| 状态 | Accepted |
+| 状态 | Implemented |
 | 日期 | 2026-12-21 |
 | 跟踪 issue | [#143](https://github.com/AsterCommunity/AsterACME/issues/143) |
 | 批准记录 | [2026-12-21](https://github.com/AsterCommunity/AsterACME/pull/147#issuecomment-7914685836) |
@@ -56,3 +56,9 @@ aster_acme ──────→ aster_acme_protocol ─────→ aster_ac
 本 RFC 不新增 API 或存储格式。以 [嵌入式签发示例](https://github.com/AsterCommunity/AsterACME/blob/main/crates/aster_acme/examples/embedded_issuance.rs) 为用例，检查不依赖 CLI 的库构建、默认关闭的可选预检、单厂商构建和 CLI 组合。预览与持锁执行对同一快照必须一致，过时快照必须被拒绝。依赖检查不替代业务归属审查。
 
 依据：[存储职责 #6](https://github.com/AsterCommunity/AsterACME/issues/6)、[统一 solver 身份 #141](https://github.com/AsterCommunity/AsterACME/pull/141)。下一步：[状态机与副作用证据](/rfcs/0003-workflow-evidence/)。
+
+## 实施与验证
+
+工作区依赖方向由 Cargo 元数据检查，CLI 以外的成员逐一声明允许的直接依赖。独立构建同时运行嵌入示例，验证替换存储、签名和 solver 后仍能使用同一签发流程。持久 ID 与 CLI 参数按七种验证方法对照。
+
+[依赖检查](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/scripts/check-precheck-features.py) · [嵌入测试](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme/examples/embedded_issuance/tests.rs) · [Solver ID](https://github.com/AsterCommunity/AsterACME/blob/c0e61f99bb032a8d29fc357ed93a12d3ee8662ee/crates/aster_acme_cli/src/commands/cert/validation/tests/method_golden.rs) · [PR #148](https://github.com/AsterCommunity/AsterACME/pull/148) · [CI 检查](https://github.com/AsterCommunity/AsterACME/pull/148/checks)

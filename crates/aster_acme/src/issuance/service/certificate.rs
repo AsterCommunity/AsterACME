@@ -303,6 +303,7 @@ impl IssueService {
             session,
             generation,
             execution,
+            time::OffsetDateTime::now_utc,
         )
         .await?
         .generation

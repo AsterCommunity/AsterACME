@@ -1,4 +1,5 @@
 use crate::revocation::*;
+use std::fmt::Write as _;
 use time::OffsetDateTime;
 
 // Days after 2026-01-01T00:00:00Z.
@@ -128,17 +129,29 @@ fn expected(state: &str, event: &str) -> Outcome {
 #[test]
 fn every_state_event_pair_matches_the_transition_table() {
     let mut checked = 0;
+    let mut rows = String::new();
     for (state_name, state) in states() {
         for (event_name, event) in events() {
+            let actual = next(state.clone(), event);
             assert_eq!(
-                next(state.clone(), event),
+                actual,
                 expected(state_name, event_name),
                 "{state_name} x {event_name}"
             );
             checked += 1;
+            let result = match actual {
+                Ok((Machine::Settled(record), effect)) => {
+                    format!("{:?} / {effect:?}", record.state())
+                }
+                Ok((Machine::InFlight { .. }, effect)) => format!("InFlight / {effect:?}"),
+                Err(RevocationRefusal::Unexpected) => continue,
+                Err(refusal) => format!("Err({refusal:?})"),
+            };
+            writeln!(rows, "| `{state_name}` | `{event_name}` | `{result}` |").unwrap();
         }
     }
     assert_eq!(checked, 40);
+    crate::tests::check_table("revocation", &rows);
 }
 
 #[test]

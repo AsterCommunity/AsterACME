@@ -134,27 +134,42 @@ fn states() -> Vec<DeploymentMachine> {
             },
         });
     }
-    for phase in [DeploymentPhase::Reloading, DeploymentPhase::ReloadUncertain] {
+    for phase in [
+        DeploymentPhase::PublicationComplete,
+        DeploymentPhase::ReloadFailed,
+        DeploymentPhase::Reloading,
+        DeploymentPhase::ReloadUncertain,
+    ] {
         let mut before = checkpoint();
         before.phase = phase;
         before.backoff = Backoff::default();
-        let mut checkpoint = before.clone();
-        checkpoint.phase = DeploymentPhase::Reloading;
-        checkpoint.attempts = 2;
-        states.push(DeploymentMachine {
-            state: MachineState::Reloading {
+        let attempt = if phase == DeploymentPhase::ReloadFailed {
+            2
+        } else {
+            1
+        };
+        let published = DeploymentMachine {
+            state: MachineState::Published {
                 generation: "current".into(),
-                attempt: NonZeroU8::new(2).unwrap(),
-                before,
-                checkpoint,
+                checkpoint: before,
             },
-        });
+        };
+        let (reloading, effect) = next(
+            published,
+            DeploymentEvent::ReloadStarted {
+                attempt: NonZeroU8::new(attempt).unwrap(),
+            },
+        )
+        .unwrap();
+        assert_eq!(effect, DeploymentEffect::Persist);
+        states.push(reloading);
     }
     states
 }
 
 #[test]
 fn every_state_event_pair_is_accepted_or_refused_without_mutation() {
+    let mut table = transitions::Table::new();
     for state in states() {
         for event in events() {
             let before = state.clone();
@@ -164,6 +179,7 @@ fn every_state_event_pair_is_accepted_or_refused_without_mutation() {
                 accepts(&state, &event),
                 "{state:?} {event:?}"
             );
+            table.row(&state, &event, &result);
             match result {
                 Ok((next_state, effect)) => {
                     if matches!(event, DeploymentEvent::PublishFailed { .. }) {
@@ -200,6 +216,7 @@ fn every_state_event_pair_is_accepted_or_refused_without_mutation() {
             }
         }
     }
+    table.check();
 }
 
 fn accepts(state: &DeploymentMachine, event: &DeploymentEvent) -> bool {
@@ -300,9 +317,11 @@ fn invariants(before: &DeploymentMachine, after: &DeploymentMachine, event: &Dep
             );
         }
         DeploymentEvent::ReloadSpawnFailed { .. } => {
-            if let MachineState::Reloading { .. } = &before.state {
-                if old.phase.reload_uncertain() {
-                    assert!(barrier(after));
+            if let MachineState::Reloading { before: prior, .. } = &before.state {
+                // The in-flight checkpoint is always Reloading; only the prior
+                // checkpoint can distinguish a new attempt from reconciliation.
+                if prior.phase.reload_uncertain() {
+                    assert_eq!(next, prior);
                 } else {
                     assert_eq!(next.phase, DeploymentPhase::ReloadFailed);
                 }
@@ -930,3 +949,4 @@ pub(super) fn observation(
 }
 
 mod admission;
+mod transitions;
