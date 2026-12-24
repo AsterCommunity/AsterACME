@@ -9,7 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Pebble revocation, ARI, key rollover, EAB and renewal scenarios (#152, #153)** — `cargo test -p aster_acme --features test-support --locked --test pebble` now mounts a generated Pebble server configuration (explicit `retryAfter` 5/3 and optional EAB keys) and covers account-kid and certificate-JWK revocation with Pebble management status and exact `alreadyRevoked`/invalid-signature problems; ARI discovery, future window outside the current instant and revoked immediate window; account `keyChange` rollover with new-key issuance and old-key rejection; EAB missing/valid/invalid-HMAC registration; same-name renewal admission/promotion and key-algorithm changes keeping the old generation; CA Retry-After polling waits with persisted deadlines; and renewal failure `ca_retry_at` recording with resumption after the CA deadline.
+- **Order authorization lists may reorder (#152)** — order observations compare authorization URLs as a set, accepting reordered arrays (RFC 8555 §7.4 permits ordering changes and Pebble shuffles them) while changed URL sets and `finalize` URLs stay protocol violations.
+
 ### Fixed
+
 
 - **Breaking: Challenge listener binding (#157, #158)** — `cert issue -c standalone` and `-c tls_alpn` expand wildcard `--listen-address` values (`0.0.0.0` and `[::]`) into independent IPv4 and IPv6 sockets with `IPV6_V6ONLY` forced on the IPv6 socket. The default `0.0.0.0` listeners therefore now bind both IPv4 and IPv6; when another process occupies the port on IPv6, the wildcard bind fails as a whole even if IPv4 is free, instead of falling back to IPv4 only. Both available stacks bind before the CA acknowledgement; any other bind failure aborts before acknowledgement, and a missing address family is skipped. Unix sockets set `SO_REUSEADDR` so a restart can rebind during `TIME_WAIT`. Non-wildcard addresses bind unchanged.
 - **Loopback HTTP transport boundary (#161)** — `TransportOptions::allow_loopback_http` documentation now states that `AcmeUrl` already rejects plaintext URLs for every host other than numeric loopback literals; a test pins that plaintext hosts such as `insecure.example` and `localhost` are rejected while `127.0.0.0/8` and `::1` are accepted.

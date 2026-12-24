@@ -82,13 +82,25 @@ pub(super) fn parse_order(
             "CA order identifiers, authorization URLs or expiry are invalid",
         ));
     }
-    if let Some(previous) = &record.order
-        && (previous.finalize != order.finalize || previous.authorizations != order.authorizations)
-    {
-        return Err(IssueError::ProtocolViolation(
-            ViolationKind::Order,
-            "order's immutable resource URLs changed",
-        ));
+    // RFC 8555 §7.4 allows the server to reorder arrays; compare authorization
+    // URLs as a set while still rejecting a changed URL set or finalize URL.
+    if let Some(previous) = &record.order {
+        let previous_authz = previous
+            .authorizations
+            .iter()
+            .map(AcmeUrl::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        let current_authz = order
+            .authorizations
+            .iter()
+            .map(AcmeUrl::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        if previous.finalize != order.finalize || previous_authz != current_authz {
+            return Err(IssueError::ProtocolViolation(
+                ViolationKind::Order,
+                "order's immutable resource URLs changed",
+            ));
+        }
     }
     // RFC 9773 section 5 requires the exact submitted predecessor on every order
     // observation. Use durable request identity even if directory capabilities change.
@@ -232,6 +244,69 @@ mod tests {
         assert_eq!(
             poll_deadline(now, None, fallback),
             (now + time::Duration::seconds(5), LocalInterval)
+        );
+    }
+
+    #[test]
+    fn order_authorization_lists_may_reorder_without_changing_urls() {
+        let mut record = record_with_profile(None);
+        record.identifiers = vec![
+            crate::identifier::Identifier::new("a.example").unwrap(),
+            crate::identifier::Identifier::new("b.example").unwrap(),
+        ];
+        let response = |authz: [&str; 2], finalize: &str| AcmeResponse {
+            status: reqwest::StatusCode::OK,
+            headers: reqwest::header::HeaderMap::new(),
+            body: serde_json::to_vec(&json!({
+                "status": "pending",
+                "expires": "2099-01-01T00:00:00Z",
+                "identifiers": [
+                    {"type": "dns", "value": "a.example"},
+                    {"type": "dns", "value": "b.example"}
+                ],
+                "authorizations": authz,
+                "finalize": finalize
+            }))
+            .unwrap(),
+        };
+        // RFC 8555 §7.4 explicitly allows servers to reorder order arrays.
+        let previous = parse_order(
+            &response(
+                ["https://ca.example/authz/1", "https://ca.example/authz/2"],
+                "https://ca.example/finalize",
+            ),
+            &record,
+        )
+        .unwrap();
+        record.order = Some(previous);
+        parse_order(
+            &response(
+                ["https://ca.example/authz/2", "https://ca.example/authz/1"],
+                "https://ca.example/finalize",
+            ),
+            &record,
+        )
+        .unwrap();
+        // A changed set or finalize URL is still an immutable identity change.
+        assert!(
+            parse_order(
+                &response(
+                    ["https://ca.example/authz/1", "https://ca.example/authz/3"],
+                    "https://ca.example/finalize",
+                ),
+                &record,
+            )
+            .is_err()
+        );
+        assert!(
+            parse_order(
+                &response(
+                    ["https://ca.example/authz/1", "https://ca.example/authz/2"],
+                    "https://ca.example/other-finalize",
+                ),
+                &record,
+            )
+            .is_err()
         );
     }
 

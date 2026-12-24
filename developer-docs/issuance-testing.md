@@ -28,11 +28,26 @@ CLI 解析/选择测试验证 -d/-a/-n/-c/-f、resume 与新申请参数互斥�
 - badNonce 失败路径：`PEBBLE_WFE_NONCEREJECT=100` 时 Pebble 拒绝每个 POST。`bad_nonce_retries: 0` 断言首次拒绝以 `badNonce` problem 分类上报；`bad_nonce_retries: 3` 断言重试循环逐个消耗响应 nonce 并在有界次数内以同类拒绝终止，不悬挂、不无界循环。"拒绝后重试成功"的正路径仍由进程内 transport 测试覆盖——Pebble 没有"只拒一次"模式。
 - authz 复用：`PEBBLE_AUTHZREUSE=100` 下第二个 order 的授权观察不得出现 pending 态（复用的授权在 order 响应中已 valid，工作流直接跳过轮询），首个 order 的 pending→valid 观察作为对照保留在主场景。
 
-边界：VA 短路使 challenge 不做真实网络验证；未覆盖 challtestsrv DNS/HTTP 仿真、EAB、吊销与 ARI；无 Docker 的环境自动跳过。该层不改变平台验收边界，CI 由独立的 `e2e-pebble` workflow 可选执行。
+边界：VA 短路使 challenge 不做真实网络验证；challtestsrv DNS/HTTP 仿真仍未覆盖（阶段 2 见 #151）；EAB、吊销、ARI、账户换钥与续期场景见下节；无 Docker 的环境自动跳过。该层不改变平台验收边界，CI 由独立的 `e2e-pebble` workflow 可选执行。
+
+### Pebble 阶段 1 协议面与续期场景（2026-12-25）
+
+`harness` 现在为每个实例生成并挂载 `/test/config/pebble-config.json`（`retryAfter` order 5 / authz 3，以及按需的 `externalAccountBindingRequired` 与 `externalAccountMACKeys`），暴露管理接口 HTTPS 15000。新增场景（全部复用 `PEBBLE_VA_ALWAYS_VALID=1`、真实 TLS 与内存 store）：
+
+- **吊销（#152）**：签发后分别以账户 `kid` 与证书公钥 JWK 调用 `revokeCert`；两种路径均本地确认并让 Pebble `cert-status-by-serial` 返回 `Revoked` 与精确 `Reason`（Superseded / KeyCompromise）。已吊销重吊以 Pebble `alreadyRevoked` problem 分类；新会话重新请求也由客户端归类为 `Confirmed`。原始 JWS 负路径断言无效签名返回 `malformed`、另一有效密钥的 JWK 返回 `unauthorized`，且不改变证书状态。
+- **ARI（#152）**：发现 `renewalInfo` 端点并确认签发后计划来自真实 ARI 查询（`source=ari`、证书 ID、Pebble 建议窗口位于当前时刻之后，`next_check_at` 约 6 小时后），此时刷新跳过且 `renewal_due` 为 false（窗口外）。吊销后再次查询得到 Pebble 的立即窗口（过去的一小时区间），计划改为在该窗口内取样且 `renewal_due` 为 true（窗口内）。Pebble 每次打乱 order 的授权 URL 数组，`parse_order` 现在按集合比较授权 URL，同时保留 `finalize` 与集合变化为协议违规（单元测试覆盖）。
+- **账户换钥（#152）**：注册后 `keyChange` 从 P-256 轮换到 P-384；新钥可继续通过真实 CA 签发证书，旧 thumbprint 不再解析本地记录，旧钥签名的账户请求被 Pebble 以 `malformed` 拒绝。
+- **EAB（#152）**：自定义配置开启 `externalAccountBindingRequired`，directory 发现 `externalAccountRequired=true`；缺凭证注册本地返回 `ExternalAccountRequired`；正确 HMAC 注册成功并持久化有效账户；错误 HMAC 由 Pebble 返回 HTTP 403 `unauthorized` problem。
+- **同名续期（#153）**：首次证书的 ARI 计划未到期时 Scheduled 准入返回 `NotDue` 且不写世代；`Now` 准入创建带 `renewal_of` 固定键/CSR 的第二个世代，晋升前旧 `in_use` 保持选中；Pebble 签出第二张证书并携带 `replaces` 后新世代晋升，旧世代保留为历史且链不变，旧 operation 的 `expected_in_use` 被拒绝为 `Stale`。
+- **换钥算法续期（#153）**：即使 Scheduled，指定 P-256 也会立即创建设定为 P-256 的新世代；Pebble 签发 P-256 证书后晋升，旧 P-384 世代与证书链保留。
+- **CA Retry-After（#153）**：显式配置 order 5 / authz 3，在多标识签发中同时观察到来源为 `RetryAfter` 的等待事件（约 3s 与 5s）、真实等待时长不小于对应延迟，且持久化检查点的 `next_poll_at` 与保存时间差落在配置窗口内；本地 500ms 轮询间隔没有缩短 CA 期限。
+- **续期失败与恢复（#153）**：续期 finalize 收到真实 Retry-After 后注入本地保存失败，错误按 `Counted` 计入；失败记录的 `renewal_failure` 提取 `ca_retry_at` 等于已保存 `next_poll_at`，写回旧 `in_use` 世代（`failures=1`、`retry_at=+60s`、`ca_retry_at` 保留）。立即续期被 `CaBackoff` 拒绝；期限过后恢复同一子世代且固定 key/CSR 不变，最终下载并晋升。
+
+边界：仍用 `PEBBLE_VA_ALWAYS_VALID=1` 短路 VA，challenge 不做真实网络验证（阶段 2 见 #151）；续期失败注入发生在真实 CA Retry-After 后的本地适配器保存边界；不替代真实 CA staging 或公网 DNS 验收。
 
 ## 尚未验收
 
-未执行真实断电注入、Windows ACL 或硬件密钥。真实 CA staging 签发、Cloudflare provider 自动写入与完整公网传播已有用户实测验收（见[Cloudflare ADPP 实测验收](#cloudflare-adpp-实测staging签发验收2026-11-16)）；provider 中断恢复、preexisting TXT 保留、dns_external 续期、CNAME 委派与其他厂商 provider 仍单独验收。相邻证书签名验证不代表公众信任路径验证；客户端不会将 staging 根加入系统。ARI续期计划、TLS-ALPN-01和账户签名吊销有本地mock/存储/loopback TLS验收；周期调度的当前契约见[生命周期](certificate-lifecycle.md)。
+未执行真实断电注入、Windows ACL 或硬件密钥。真实 CA staging 签发、Cloudflare provider 自动写入与完整公网传播已有用户实测验收（见[Cloudflare ADPP 实测验收](#cloudflare-adpp-实测staging签发验收2026-11-16)）；provider 中断恢复、preexisting TXT 保留、dns_external 续期、CNAME 委派与其他厂商 provider 仍单独验收。相邻证书签名验证不代表公众信任路径验证；客户端不会将 staging 根加入系统。ARI续期计划、TLS-ALPN-01和账户签名吊销有本地mock/存储/loopback TLS验收，吊销、ARI、账户换钥与 EAB 另有 Pebble 端到端层（见上节）；周期调度的当前契约见[生命周期](certificate-lifecycle.md)。
 
 部署专项使用临时目录、真实证书产物与 Rust 测试子进程，覆盖当前版本发布、同版本幂等跳过、续期后新版本/密钥发布及绑定保留、多目标失败继续、非零退出有界重试、启动失败、超时/取消检查点和不自动重放、发布失败后显式恢复、租约与续期/移除互斥、移除绑定保留发布文件。渲染测试覆盖空列表、全部状态配色与可见宽度对齐、控制字符转义、单次及批量 JSON/退出码和命令参数不回显；存储测试覆盖目录/精确路径、非法参数和链接拒绝。PTY 另验证无名称选择（Enter）和取消（Escape）；这些均不代表真实 nginx/systemd 或 Windows 服务 reload 验收。
 

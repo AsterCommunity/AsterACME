@@ -1,4 +1,4 @@
-//! In-memory account, issuance and challenge adapters for the Pebble scenarios.
+//! In-memory account, issuance, revocation and challenge adapters for the Pebble scenarios.
 //!
 //! Everything here is volatile and single-threaded by design: protocol state
 //! and retry decisions stay inside `aster_acme`, so the scenarios exercise the
@@ -6,34 +6,39 @@
 
 use std::sync::{Arc, Mutex};
 
+pub mod issuance;
+pub mod revocation;
+
 use aster_acme::{
     account::AccountRecord,
     challenge::{ChallengeKind, ChallengeMaterial},
     crypto::{JwsSigner, key::SoftwareSigningKey, key_algorithm::KeyAlgorithm},
     identifier::Identifier,
-    issuance::{
-        CertificateName, Generation, IssueError, IssueRecord, IssueRequest, PublicationError,
-        RenewalRetryState, Selection, certificate,
-    },
+    issuance::{IssueError, PublicationError},
     solver::{
         ChallengePublication, ChallengeSolver, CleanupOutcome, ExecutionContext, PublicationReport,
         ReadyOutcome,
     },
-    storage::{
-        account::{AccountKeyStore, AccountLease, AccountStore, AccountStoreError, KeyAccess},
-        issuance::{IssueSession, IssueStore, ObservationSession, RenewalPreparation},
-        query::IssueQuery,
+    storage::account::{
+        AccountKeyStore, AccountLease, AccountRotation, AccountRotationStore, AccountStore,
+        AccountStoreError, KeyAccess,
     },
 };
+use aster_acme_core::account::KeyRotationPhase;
 use aster_acme_protocol::url::AcmeUrl;
 use async_trait::async_trait;
-use zeroize::Zeroizing;
 
 /// One volatile account: a generated key and at most one stored record.
 #[derive(Default)]
 pub struct AccountState {
+    inner: Arc<AccountInner>,
+}
+
+#[derive(Default)]
+struct AccountInner {
     signer: Mutex<Option<Arc<SoftwareSigningKey>>>,
     record: Mutex<Option<AccountRecord>>,
+    staged: Mutex<Option<Arc<SoftwareSigningKey>>>,
 }
 
 fn store_error(message: &'static str) -> AccountStoreError {
@@ -60,6 +65,7 @@ impl AccountStore for AccountState {
         thumbprint: &str,
     ) -> Result<Option<AccountRecord>, AccountStoreError> {
         let record = self
+            .inner
             .record
             .lock()
             .map_err(|_| store_error("account state unavailable"))?;
@@ -77,6 +83,7 @@ impl AccountStore for AccountState {
         _lease: &Arc<dyn AccountLease>,
     ) -> Result<(), AccountStoreError> {
         let signer = self
+            .inner
             .signer
             .lock()
             .map_err(|_| store_error("account key unavailable"))?;
@@ -91,6 +98,7 @@ impl AccountStore for AccountState {
             return Err(store_error("account record does not match its key"));
         }
         *self
+            .inner
             .record
             .lock()
             .map_err(|_| store_error("account state unavailable"))? = Some(record.clone());
@@ -107,6 +115,7 @@ impl AccountKeyStore for AccountState {
         access: KeyAccess,
     ) -> Result<Arc<dyn JwsSigner>, AccountStoreError> {
         let mut signer_slot = self
+            .inner
             .signer
             .lock()
             .map_err(|_| store_error("account key unavailable"))?;
@@ -123,6 +132,7 @@ impl AccountKeyStore for AccountState {
                 .and_then(|jwk| jwk.thumbprint())
                 .map_err(|_| store_error("account key identity is unavailable"))?;
             *self
+                .inner
                 .record
                 .lock()
                 .map_err(|_| store_error("account state unavailable"))? = Some(
@@ -137,17 +147,141 @@ impl AccountKeyStore for AccountState {
     }
 }
 
-/// One issued generation with its fixed key, CSR and, once complete, chain.
-#[derive(Default)]
-pub struct IssuedGenerations {
-    pub generations: Mutex<Vec<GenerationState>>,
-    pub chain: Mutex<Vec<u8>>,
+struct MemoryRotation {
+    state: Arc<AccountInner>,
+    record: AccountRecord,
+    old: Arc<SoftwareSigningKey>,
 }
 
-pub struct GenerationState {
-    pub record: IssueRecord,
-    pub key: Zeroizing<Vec<u8>>,
-    pub csr: Vec<u8>,
+#[async_trait]
+impl AccountRotationStore for AccountState {
+    async fn rotation(
+        &self,
+        directory: &AcmeUrl,
+    ) -> Result<Box<dyn AccountRotation>, AccountStoreError> {
+        let record = self
+            .inner
+            .record
+            .lock()
+            .map_err(|_| store_error("account state unavailable"))?
+            .clone()
+            .ok_or_else(|| store_error("account record is missing"))?;
+        if record.directory_url != *directory {
+            return Err(store_error("account directory changed"));
+        }
+        let old = self
+            .inner
+            .signer
+            .lock()
+            .map_err(|_| store_error("account key unavailable"))?
+            .clone()
+            .ok_or_else(|| store_error("account key is missing"))?;
+        let thumbprint = old
+            .jwk()
+            .and_then(|jwk| jwk.thumbprint())
+            .map_err(|_| store_error("account key identity is unavailable"))?;
+        if thumbprint != record.key_thumbprint {
+            return Err(store_error("account key does not match its record"));
+        }
+        Ok(Box::new(MemoryRotation {
+            state: self.inner.clone(),
+            record,
+            old,
+        }))
+    }
+}
+
+#[async_trait]
+impl AccountRotation for MemoryRotation {
+    fn record(&self) -> AccountRecord {
+        self.record.clone()
+    }
+
+    fn old_signer(&self) -> Arc<dyn JwsSigner> {
+        self.old.clone()
+    }
+
+    async fn stage(
+        &self,
+        algorithm: Option<KeyAlgorithm>,
+    ) -> Result<Arc<dyn JwsSigner>, AccountStoreError> {
+        let mut staged = self
+            .state
+            .staged
+            .lock()
+            .map_err(|_| store_error("staged key unavailable"))?;
+        if let Some(key) = staged.as_ref() {
+            if algorithm.is_some_and(|choice| choice != key.algorithm()) {
+                return Err(store_error(
+                    "requested algorithm differs from the staged rotation key",
+                ));
+            }
+            return Ok(key.clone());
+        }
+        let key = Arc::new(
+            SoftwareSigningKey::generate(algorithm.unwrap_or(self.old.algorithm()))
+                .map_err(|_| store_error("cannot generate rotation key"))?,
+        );
+        *staged = Some(key.clone());
+        Ok(key)
+    }
+
+    async fn save(&self, record: &AccountRecord) -> Result<(), AccountStoreError> {
+        if record.directory_url != self.record.directory_url
+            || record.account_id != self.record.account_id
+            || record.key_thumbprint != self.record.key_thumbprint
+        {
+            return Err(store_error("rotation record changed account identity"));
+        }
+        *self
+            .state
+            .record
+            .lock()
+            .map_err(|_| store_error("account state unavailable"))? = Some(record.clone());
+        Ok(())
+    }
+
+    async fn commit(&self, record: &AccountRecord) -> Result<(), AccountStoreError> {
+        let rotation = record
+            .lifecycle
+            .rotation()
+            .filter(|rotation| rotation.phase == KeyRotationPhase::Confirmed)
+            .ok_or_else(|| store_error("key rotation is not confirmed"))?;
+        let staged = self
+            .state
+            .staged
+            .lock()
+            .map_err(|_| store_error("staged key unavailable"))?
+            .clone()
+            .ok_or_else(|| store_error("staged rotation key is missing"))?;
+        let thumbprint = staged
+            .jwk()
+            .and_then(|jwk| jwk.thumbprint())
+            .map_err(|_| store_error("staged key identity is unavailable"))?;
+        if thumbprint != rotation.new_thumbprint {
+            return Err(store_error("staged key does not match rotation journal"));
+        }
+        let committed = record
+            .clone()
+            .committed_rotation(staged.algorithm())
+            .map_err(|_| store_error("key rotation is not confirmed"))?;
+        *self
+            .state
+            .signer
+            .lock()
+            .map_err(|_| store_error("account key unavailable"))? = Some(staged);
+        *self
+            .state
+            .record
+            .lock()
+            .map_err(|_| store_error("account state unavailable"))? = Some(committed);
+        *self
+            .state
+            .staged
+            .lock()
+            .map_err(|_| store_error("staged key unavailable"))? = None;
+        Ok(())
+    }
 }
 
 /// Loads or generates the scenario account key for a directory.
@@ -165,274 +299,6 @@ pub async fn account_signer(state: &AccountState, directory: &AcmeUrl) -> Arc<dy
 /// Builds the single DNS identifier every scenario issues for.
 pub fn scenario_identifier() -> Identifier {
     Identifier::new(crate::harness::SCENARIO_DOMAIN).expect("scenario identifier")
-}
-
-/// The volatile issue store behind every scenario.
-pub struct IssueStoreState {
-    state: Arc<IssuedGenerations>,
-}
-
-impl IssueStoreState {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            state: Arc::new(IssuedGenerations::default()),
-        }
-    }
-
-    /// The stored certificate chain of the completed generation.
-    #[must_use]
-    pub fn chain(&self) -> Vec<u8> {
-        self.state.chain.lock().expect("issue chain lock").clone()
-    }
-}
-
-impl Default for IssueStoreState {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-fn issue_error(message: &'static str) -> IssueError {
-    IssueError::InvalidInput(message)
-}
-
-struct IssueStoreSession {
-    state: Arc<IssuedGenerations>,
-    name: CertificateName,
-    operation_id: String,
-}
-
-impl IssueStoreSession {
-    fn with_generation<T>(
-        &self,
-        apply: impl FnOnce(&mut GenerationState) -> Result<T, IssueError>,
-    ) -> Result<T, IssueError> {
-        let mut generations = self
-            .state
-            .generations
-            .lock()
-            .map_err(|_| issue_error("issue state unavailable"))?;
-        let generation = generations
-            .iter_mut()
-            .find(|generation| {
-                generation.record.name == self.name
-                    && generation.record.operation_id == self.operation_id
-            })
-            .ok_or_else(|| issue_error("issue generation not found"))?;
-        apply(generation)
-    }
-
-    fn snapshot(record: IssueRecord) -> Generation {
-        let selection = if record.unfinished() {
-            Selection::Historical
-        } else {
-            Selection::InUse
-        };
-        Generation {
-            record,
-            selection,
-            deployments: 0,
-        }
-    }
-}
-
-#[async_trait]
-impl ObservationSession for IssueStoreSession {
-    async fn generation(&self) -> Result<Generation, IssueError> {
-        self.with_generation(|generation| Ok(Self::snapshot(generation.record.clone())))
-    }
-
-    async fn save(&self, record: &IssueRecord) -> Result<(), IssueError> {
-        self.with_generation(|generation| {
-            generation.record = record.clone();
-            Ok(())
-        })
-    }
-}
-
-#[async_trait]
-impl IssueSession for IssueStoreSession {
-    async fn certificate_key(&self) -> Result<Vec<u8>, IssueError> {
-        self.with_generation(|generation| Ok(generation.key.to_vec()))
-    }
-
-    async fn csr(&self) -> Result<Vec<u8>, IssueError> {
-        self.with_generation(|generation| Ok(generation.csr.clone()))
-    }
-
-    async fn complete(
-        &self,
-        record: &IssueRecord,
-        chain: &[u8],
-    ) -> Result<IssueRecord, IssueError> {
-        self.with_generation(|generation| {
-            certificate::validate(chain, &generation.key, &record.identifiers)
-                .map_err(|error| IssueError::InvalidInput(error.0))?;
-            let renewal = aster_acme::renewal::RenewalPlan::from_certificate(chain)?;
-            let mut completed = record.clone();
-            completed.renewal = Some(renewal);
-            completed.committed()?;
-            generation.record = completed.clone();
-            *self
-                .state
-                .chain
-                .lock()
-                .map_err(|_| issue_error("chain store unavailable"))? = chain.to_vec();
-            Ok(completed)
-        })
-    }
-
-    async fn record_renewal_failure(
-        &self,
-        _failure: aster_acme::renewal::admission::RenewalFailure,
-    ) -> Result<RenewalRetryState, IssueError> {
-        Err(issue_error(
-            "renewal failure recording is out of scenario scope",
-        ))
-    }
-}
-
-#[async_trait]
-impl IssueStore for IssueStoreState {
-    async fn create(
-        &self,
-        request: &IssueRequest,
-        account: &AccountRecord,
-    ) -> Result<Box<dyn IssueSession>, IssueError> {
-        request.validate()?;
-        let material = certificate::generate(&request.identifiers, request.key_algorithm)?;
-        let operation_id = format!(
-            "pebble-e2e-{}",
-            time::OffsetDateTime::now_utc().unix_timestamp_nanos()
-        );
-        let record = IssueRecord::initial(
-            request.clone(),
-            account,
-            operation_id.clone(),
-            None,
-            time::OffsetDateTime::now_utc(),
-        )?;
-        let mut generations = self
-            .state
-            .generations
-            .lock()
-            .map_err(|_| issue_error("issue state unavailable"))?;
-        if generations
-            .iter()
-            .any(|generation| generation.record.name == request.name)
-        {
-            return Err(IssueError::NameAlreadyExists(request.name.clone()));
-        }
-        generations.push(GenerationState {
-            record,
-            key: material.key,
-            csr: material.csr,
-        });
-        drop(generations);
-        Ok(Box::new(IssueStoreSession {
-            state: self.state.clone(),
-            name: request.name.clone(),
-            operation_id,
-        }))
-    }
-
-    async fn renew(
-        &self,
-        _name: &CertificateName,
-        _request: &aster_acme::renewal::admission::RenewalRequest,
-        _account: &AccountRecord,
-    ) -> Result<RenewalPreparation, IssueError> {
-        Err(issue_error("renewal is out of scenario scope"))
-    }
-
-    async fn open(
-        &self,
-        name: &CertificateName,
-        operation_id: &str,
-    ) -> Result<Box<dyn IssueSession>, IssueError> {
-        self.session(name, operation_id)
-            .map(|session| Box::new(session) as Box<dyn IssueSession>)
-    }
-
-    async fn observe(
-        &self,
-        name: &CertificateName,
-        operation_id: &str,
-    ) -> Result<Box<dyn ObservationSession>, IssueError> {
-        self.session(name, operation_id)
-            .map(|session| Box::new(session) as Box<dyn ObservationSession>)
-    }
-
-    async fn certificate_names(&self) -> Result<Vec<CertificateName>, IssueError> {
-        let generations = self
-            .state
-            .generations
-            .lock()
-            .map_err(|_| issue_error("issue state unavailable"))?;
-        let mut names = generations
-            .iter()
-            .map(|generation| generation.record.name.clone())
-            .collect::<Vec<_>>();
-        names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-        names.dedup();
-        Ok(names)
-    }
-
-    async fn query(&self, query: IssueQuery) -> Result<Vec<Generation>, IssueError> {
-        let generations = self
-            .state
-            .generations
-            .lock()
-            .map_err(|_| issue_error("issue state unavailable"))?;
-        let records = generations
-            .iter()
-            .map(|generation| generation.record.clone())
-            .collect::<Vec<_>>();
-        Ok(query
-            .view
-            .project(
-                generations
-                    .iter()
-                    .map(|generation| Generation {
-                        record: generation.record.clone(),
-                        selection: if generation.record.unfinished() {
-                            Selection::Historical
-                        } else {
-                            Selection::InUse
-                        },
-                        deployments: 0,
-                    })
-                    .collect(),
-            )?
-            .into_iter()
-            .filter(|generation| query.matches(generation, &records))
-            .collect())
-    }
-}
-
-impl IssueStoreState {
-    fn session(
-        &self,
-        name: &CertificateName,
-        operation_id: &str,
-    ) -> Result<IssueStoreSession, IssueError> {
-        let generations = self
-            .state
-            .generations
-            .lock()
-            .map_err(|_| issue_error("issue state unavailable"))?;
-        if !generations.iter().any(|generation| {
-            generation.record.name == *name && generation.record.operation_id == operation_id
-        }) {
-            return Err(issue_error("issue generation not found"));
-        }
-        Ok(IssueStoreSession {
-            state: self.state.clone(),
-            name: name.clone(),
-            operation_id: operation_id.to_owned(),
-        })
-    }
 }
 
 /// Publication-less HTTP-01 solver: Pebble's VA accepts every challenge, so

@@ -44,7 +44,7 @@ python3 scripts/check-workspace-deps.py
 
 最终账户 URL：`https://acme-staging-v02.api.letsencrypt.org/acme/acct/368234863`。测试目录：`/private/tmp/asteracme-staging-account-20261110`；其中私钥不进入仓库。临时目录可能被系统清理，不作为长期账户备份。早期测试身份文件消失后只读恢复正确报错；最终使用新测试身份重新验收。
 
-本次不申请证书，不验证 DNS/HTTP challenge，不验证生产 CA，不验证真实 CA 的 EAB（EAB 由本地测试验证）。账户协议交互另由 Pebble 端到端层覆盖注册与 badNonce 拒绝路径（见[签发测试](issuance-testing.md#pebble-端到端集成层2026-12-22)）；真实 staging 交互、本地故障模拟与 Pebble 层是三层独立证据。
+本次不申请证书，不验证 DNS/HTTP challenge，不验证生产 CA，不验证真实 CA 的 EAB（EAB 的本地 mock 与 Pebble 阶段 1 层分别覆盖）。账户协议交互另由 Pebble 端到端层覆盖注册、badNonce 拒绝、EAB 缺/有效/无效凭证与 `keyChange` 换钥路径（见[签发测试](issuance-testing.md#pebble-阶段-1-协议面与续期场景2026-12-25)）；真实 staging 交互、本地故障模拟与 Pebble 层是三层独立证据。
 
 CLI 新参数另以原有 staging 账户完成 `account show --user-agent`（当时默认联网；现在需 `--verify`） 和本地 `account switch default` 验收，未创建新账户。当前本地测试共 59 项，新增默认目录、选择持久化/竞争/超时/损坏、条款变更和 User-Agent 传输覆盖；CLI 进程检查验证缺失密钥时的可操作文本、JSON stderr 和退出码。
 
