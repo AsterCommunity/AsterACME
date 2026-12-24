@@ -1033,9 +1033,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     for requirement in &cleanup {
         println!("retain manual validation material: {requirement:?}");
     }
-    println!(
-        "note: this run used a temporary data directory; the files above are removed on exit"
-    );
+    println!("note: this run used a temporary data directory; the files above are removed on exit");
     Ok(())
 }
 
