@@ -41,11 +41,17 @@ pub use validation::AuthorizationRecord;
 /// One invocation's controls; deadlines are monotonic and never persisted as Instants.
 pub struct IssueExecution {
     /// Maximum order-poll rounds in this invocation; excludes discovery and mutations.
+    /// Must be 1..=1000. Hitting the limit fails the invocation with `PollLimit`
+    /// while the order stays valid: resume the saved request to continue, and the
+    /// round count restarts from zero.
     pub max_polls: u32,
-    /// Cancellation and overall execution budget.
+    /// Cancellation and overall execution budget. Expiry ends the invocation, not
+    /// the order: the record sits at its last durable checkpoint and can be resumed.
     pub context: ExecutionContext,
 
-    /// Default polling delay when the CA omits Retry-After.
+    /// Default polling delay when the CA omits Retry-After. Must be nonzero. A CA
+    /// `Retry-After` overrides this delay — its deadline is persisted on the record
+    /// and honored again after a resume — and `poll_interval` never shortens it.
     pub poll_interval: Duration,
 }
 

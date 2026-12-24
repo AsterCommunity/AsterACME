@@ -1,4 +1,32 @@
 //! DNS publication records, provider contracts and policy-owned failures.
+//!
+//! # Wiring a DNS-01 issuance
+//!
+//! 1. Build a [`backend::ProviderRegistry`], either from the backends linked into
+//!    the binary ([`backend::ProviderRegistry::linked`]) or explicitly with
+//!    [`backend::ProviderRegistry::new`] for injected third-party implementations.
+//! 2. Validate configuration once with
+//!    [`backend::ProviderRegistry::bind`]; the returned [`backend::Binding`] is
+//!    part of the certificate definition and must be persisted with it — later
+//!    runs verify against it.
+//! 3. At issuance time, build the provider with
+//!    [`backend::ProviderRegistry::provider`], passing the saved binding as
+//!    `expected`: a configuration that no longer binds to the same remote scope
+//!    fails with [`backend::BindingError::Changed`] instead of silently writing to
+//!    another zone or account. The host timeout stays within 1..=300 seconds.
+//! 4. Expose the provider through the issuing crate's DNS solver side
+//!    (`DnsPublication` in `aster_acme`), and carry the same stable solver
+//!    identity in `IssueRequest::solver_id` on every run: a saved request only
+//!    resumes for a run reporting the same solver ID, solver configuration,
+//!    challenge, key algorithm and account bindings. `solver_config` is persisted
+//!    with the request and interpreted only by the caller — keep credentials out
+//!    of it; they flow through the provider host's credential reader instead.
+//! 5. `linked()` sees only backends actually linked into this binary; a backend
+//!    whose feature flag is off fails closed as unavailable rather than falling
+//!    back silently.
+//!
+//! External executables integrate through the `aster-acme-dns-adpp` adapter
+//! instead of implementing [`DnsProvider`] directly.
 
 #![cfg_attr(
     not(test),
