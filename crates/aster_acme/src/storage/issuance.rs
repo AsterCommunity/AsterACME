@@ -73,6 +73,24 @@ pub trait IssueSession: ObservationSession {
 }
 
 /// Object-safe generation storage contract for files, databases and embedded services.
+///
+/// # Selecting create, renew, or open
+///
+/// Callers decide from the saved records — queried with [`IssueQuery`] on
+/// [`crate::storage::query::IssueView::Managed`] — instead of keeping their own
+/// order state:
+///
+/// 1. No record for the name: [`Self::create`] starts the first issuance.
+/// 2. A record that is [`IssueRecord::unfinished`] and
+///    [`IssueRecord::resume_candidate`] is reopened with [`Self::open`]. A `Planned`
+///    record — one that crashed before its order existed — starts its order on
+///    reopen; an in-flight order keeps its authorizations and the CA's rate-limit
+///    budget, so `create` is never a fallback for a resumable record.
+/// 3. Unfinished but not a resume candidate: [`IssueRecord::check_recovery`] surfaces
+///    the saved CA diagnostic, and [`Self::renew`] replaces the request.
+/// 4. [`Self::create`] reporting [`IssueError::NameAlreadyExists`] means a record for
+///    that name already exists: query it and decide by its state instead of falling
+///    back blindly.
 #[async_trait]
 pub trait IssueStore: Send + Sync {
     /// Create a new managed certificate and its first fixed key/CSR generation.
@@ -89,9 +107,21 @@ pub trait IssueStore: Send + Sync {
     /// certificate lease, applying [`crate::renewal::admission::evaluate`] to the
     /// live snapshot before creating keys or any remote side effect.
     ///
+    /// [`RenewalPreparation::Ready`] hands the session to
+    /// [`crate::issuance::workflow::Workflow::run`] exactly like a first issuance.
+    /// When `run` fails, classify the error with
+    /// [`crate::renewal::admission::RenewalFailure`] and persist the retry deadline
+    /// through [`IssueSession::record_renewal_failure`] while this session's lease
+    /// is still held — without that write the predecessor never records backoff and
+    /// every maintenance cycle retries the CA. Cancellation, lease contention and
+    /// key-algorithm conflicts must not count toward that backoff
+    /// ([`IssueError::attempt_outcome`]); every other failure counts once.
+    ///
     /// # Errors
     /// Rejects a stale `expected_in_use`, changed account bindings, the admission
-    /// barriers and persistence failures. `NotDue` writes nothing.
+    /// barriers and persistence failures. `NotDue` writes nothing. A CA-imposed
+    /// retry deadline cannot be bypassed, including by an explicit immediate
+    /// renewal request.
     async fn renew(
         &self,
         name: &CertificateName,
@@ -135,8 +165,11 @@ pub trait IssueStore: Send + Sync {
 /// A renewal check can legitimately finish without a new generation.
 pub enum RenewalPreparation {
     /// The `in_use` generation is not due; no request or key artifacts were created.
+    /// A normal result, not an error: the returned record is the unchanged
+    /// predecessor and the next check repeats the admission decision.
     NotDue(Box<IssueRecord>),
-    /// A new or resumed generation.
+    /// A new or resumed generation; run it through
+    /// [`crate::issuance::workflow::Workflow::run`] like a first issuance.
     Ready {
         /// The generation with its exclusive lease.
         session: Box<dyn IssueSession>,

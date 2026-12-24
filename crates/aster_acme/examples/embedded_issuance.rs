@@ -986,44 +986,56 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         },
         poll_interval: POLL_INTERVAL,
     };
-    let outcome = workflow
-        .run(
-            IssueIdentity {
-                account: account_record,
-                signer,
-            },
-            session.as_mut(),
-            &solver,
-            &execution,
-            None,
-        )
-        .await?;
+    // ActionRequired is a normal result, not a failure: publish the returned
+    // material, then resume by re-running the same session. The embedded webroot
+    // solver always reports Ready, so this loop exists to demonstrate the contract
+    // for solvers that hand material to an external process.
+    let completed = loop {
+        match workflow
+            .run(
+                IssueIdentity {
+                    account: account_record.clone(),
+                    signer: Arc::clone(&signer),
+                },
+                session.as_mut(),
+                &solver,
+                &execution,
+                None,
+            )
+            .await?
+        {
+            IssueOutcome::Completed { record, cleanup } => break (record, cleanup),
+            IssueOutcome::ActionRequired { record, records } => {
+                for requirement in &records {
+                    println!("pending validation material: {requirement:?}");
+                }
+                println!(
+                    "serve the material above; resume re-runs this session (operation {})",
+                    record.operation_id
+                );
+                // A real embedder waits for its own readiness signal instead of a
+                // terminal prompt; the blocking read is fine for a teaching binary.
+                print!("press Enter to resume once the material is served: ");
+                std::io::Write::flush(&mut std::io::stdout())?;
+                let mut served = String::new();
+                std::io::stdin().read_line(&mut served)?;
+            }
+        }
+    };
 
-    match outcome {
-        IssueOutcome::Completed { record, cleanup } => {
-            let generation = artifact_paths(data_dir.path(), &record.name);
-            println!("issued certificate {}", record.name.as_str());
-            println!("artifacts: {}", generation.display());
-            for file in ["fullchain.pem", "cert.pem", "ca.pem", "private-key.pem"] {
-                println!("  {}", generation.join(file).display());
-            }
-            for requirement in &cleanup {
-                println!("retain manual validation material: {requirement:?}");
-            }
-            println!(
-                "note: this run used a temporary data directory; the files above are removed on exit"
-            );
-        }
-        IssueOutcome::ActionRequired { record, records } => {
-            for requirement in &records {
-                println!("pending validation material: {requirement:?}");
-            }
-            println!(
-                "serve the material above; this in-memory example cannot resume after process exit ({})",
-                record.operation_id
-            );
-        }
+    let (record, cleanup) = completed;
+    let generation = artifact_paths(data_dir.path(), &record.name);
+    println!("issued certificate {}", record.name.as_str());
+    println!("artifacts: {}", generation.display());
+    for file in ["fullchain.pem", "cert.pem", "ca.pem", "private-key.pem"] {
+        println!("  {}", generation.join(file).display());
     }
+    for requirement in &cleanup {
+        println!("retain manual validation material: {requirement:?}");
+    }
+    println!(
+        "note: this run used a temporary data directory; the files above are removed on exit"
+    );
     Ok(())
 }
 

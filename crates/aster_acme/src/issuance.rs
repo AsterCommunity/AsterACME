@@ -53,6 +53,13 @@ pub struct IssueExecution {
 /// The owned snapshot is boxed to avoid inlining the full journal into each async result.
 pub enum IssueOutcome {
     /// Caller must publish the method-specific requirements then resume.
+    ///
+    /// Resuming means re-running [`crate::issuance::workflow::Workflow::run`] with
+    /// the same session in this process, or reopening the generation with
+    /// [`crate::storage::issuance::IssueStore::open`] after a restart. This is a
+    /// normal `Ok` outcome, not a failure: the saved order stays valid, and
+    /// abandoning it to create a new one burns its authorizations and the CA's
+    /// rate-limit budget.
     ActionRequired {
         /// Durable issuance record to resume once publications are in place.
         record: Box<IssueRecord>,
@@ -63,7 +70,9 @@ pub enum IssueOutcome {
     Completed {
         /// Durable issuance record holding the saved certificate.
         record: Box<IssueRecord>,
-        /// Manual cleanup instructions the caller may apply independently.
+        /// Publication requirements the solver could not confirm cleaning. The
+        /// library has already cleaned its own publication state through the
+        /// solver; what remains is caller-side material to keep or remove.
         cleanup: Vec<crate::challenge::ChallengeMaterial>,
     },
 }
