@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Shared Forge crates back on published alpha versions** — `aster_forge_http`, `aster_forge_utils`, `aster_forge_panic` and `aster_forge_process` use `=0.1.0-alpha.5`, `aster_forge_macros` uses `=0.1.0-alpha.2`, and `aster_forge_test` uses `=0.1.0-alpha.6`; `testcontainers` follows its 0.29 requirement (bollard 0.22), and the AsterForge git revision pin and the `deny.toml` git-source allowance are removed. These temporary Forge alpha releases carry the shared behavior the pinned revision provided until Forge 0.1.0-beta.1 is published.
+
 - **Cloudflare ADPP example 0.2.0 (breaking receipt change)** — TXT claims use the full publication identity and return a zone-bound opaque receipt. Competing claims are refused. Cleanup verifies the current record and comment, and refuses unscoped legacy receipts. [Review outstanding publications before upgrading](examples/dns-providers/README.md). The built-in backend and ADPP v1 fields are unchanged.
 
 - **Renewal retry API (breaking)** — Replace `RenewalRetryState::after_failure` with `RenewalRetryState::next(previous, RenewalFailure { occurred_at, ca_retry_at, blocked_reason })`. The saved journal shape is unchanged.
