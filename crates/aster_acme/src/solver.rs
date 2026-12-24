@@ -60,9 +60,10 @@ pub struct PublicationReport<T> {
     pub receipts: Vec<PublicationReceiptUpdate>,
     /// Earliest permitted retry after a provider rate limit.
     ///
-    /// Saved by merging with any stored deadline (the later wins) and then blocks
-    /// all further solver invocations — preparation, restore, readiness and cleanup
-    /// alike — until it passes, surviving process restarts. Returning a deadline
+    /// Saved by merging with any stored deadline (the later wins) and enforced
+    /// before later solver calls — the next round's preparation, restore, and
+    /// cleanup — surviving process restarts. Within the invocation that reported
+    /// it, `wait_ready` still runs after a `Ready` outcome. Returning a deadline
     /// farther out than the provider actually imposes wedges publication until then.
     pub retry_at: Option<time::OffsetDateTime>,
 }
@@ -219,19 +220,23 @@ pub enum SolverError {
 /// 2. [`Self::ready`] publishes material. Returned receipts and `retry_at` are
 ///    persisted before the report outcome is inspected, so successful records survive
 ///    a failure elsewhere in the same call.
-/// 3. A `ReadyOutcome::Ready` from a [`DnsPublication`] solver is accepted only when
-///    every publication returned a receipt; otherwise the invocation fails as
-///    `SolverContract` and the CA is never acknowledged.
+/// 3. A `ReadyOutcome::Ready` from a [`DnsPublication`] solver is accepted only
+///    when, after persisting the report's receipts and merging them with receipts
+///    already persisted for this round, every outstanding publication carries one;
+///    otherwise the invocation fails as `SolverContract` and the CA is never
+///    acknowledged.
 /// 4. [`Self::wait_ready`] runs the read-only readiness policy, only after receipts
 ///    are durable.
 /// 5. The caller acknowledges the challenge only after `wait_ready` succeeds.
 ///
-/// [`Self::restore`] replaces steps 1–5 when a pending order is resumed: preparation
-/// runs first, then `restore` restarts invocation-local services without
-/// re-acknowledging the CA. [`Self::cleanup`] runs only after a terminal CA outcome
-/// (order valid or invalid); while cleaning up, the framework may call [`Self::ready`]
-/// again to recover a saved plan whose receipt never arrived, so `ready` must be
-/// idempotent and tolerate a cleanup-context invocation.
+/// A resumed pending order first re-runs preparation and [`Self::restore`] to
+/// restart invocation-local services; already-acknowledged challenges are not
+/// acknowledged again, while challenges still pending confirmation continue
+/// through the sequence above. [`Self::cleanup`] runs after a terminal CA outcome
+/// (order valid or invalid) or a failed authorization; while cleaning up, the
+/// framework may call [`Self::ready`] again to recover a saved plan whose receipt
+/// never arrived, so `ready` must be idempotent and tolerate a cleanup-context
+/// invocation.
 #[async_trait]
 pub trait ChallengeSolver: Send + Sync {
     /// Protocol method implemented by this adapter; checked before network mutations.
@@ -272,9 +277,10 @@ pub trait ChallengeSolver: Send + Sync {
     /// May be invoked again from a later cleanup to recover a saved plan whose
     /// receipt never arrived, so implementations must be idempotent about already
     /// published records. A `ReadyOutcome::Ready` from a [`DnsPublication`] solver
-    /// is only believed when every requested publication carries a receipt in
-    /// [`PublicationReport::receipts`]; a receipt-less `Ready` fails the invocation
-    /// as `SolverContract` before the CA sees anything.
+    /// is only believed when, after merging [`PublicationReport::receipts`] with
+    /// receipts already persisted for this round, every outstanding publication
+    /// carries one; a `Ready` that leaves a receipt missing fails the invocation as
+    /// `SolverContract` before the CA sees anything.
     ///
     /// # Errors
     /// Returned through [`ReadyOutcome::Failed`] for publication failures;
@@ -324,8 +330,10 @@ pub trait DnsPublication: Send + Sync {
     /// The returned plan must not change the saved publication identity: each update
     /// keeps the supplied `publication_id`, the exact ACME-derived TXT value and
     /// canonical challenge name, and a non-empty `cname_chain` starts at the challenge
-    /// name and ends at the record name. Duplicate or unknown publication IDs, or any
-    /// identity change, are rejected as `InvalidInput` and nothing is persisted.
+    /// name and ends at the record name. Duplicate or unknown publication IDs are
+    /// rejected as `InvalidInput` before anything is validated against the saved
+    /// routes; a plan that changes an already-saved route is refused as
+    /// `SolverContract`. In both cases nothing is persisted.
     ///
     /// # Errors
     /// Returns planning failures; plans are only persisted when every update is valid.

@@ -256,9 +256,10 @@ pub trait OperationFactory: Send + Sync {
 ///
 /// Implementations should enforce the same request bounds as the shipped executor:
 /// body at most 1 MiB, URL at most 8192 bytes, total header bytes at most 64 KiB,
-/// and a canonical `https:` URL without credentials or fragment. The bounds exist so
-/// a compromised or buggy provider cannot point credential-bearing requests at
-/// arbitrary targets.
+/// and a canonical `https:` URL without credentials or fragment. These are format
+/// and resource limits, not destination authorization — a compliant request can
+/// still carry credentials to any HTTPS host — so destination trust comes from the
+/// configured backend, not from these bounds.
 #[async_trait]
 pub trait HttpExecutor: Send + Sync {
     /// Perform one provider API request within the execution deadline.

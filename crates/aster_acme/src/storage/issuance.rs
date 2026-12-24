@@ -86,8 +86,11 @@ pub trait IssueSession: ObservationSession {
 ///    record — one that crashed before its order existed — starts its order on
 ///    reopen; an in-flight order keeps its authorizations and the CA's rate-limit
 ///    budget, so `create` is never a fallback for a resumable record.
-/// 3. Unfinished but not a resume candidate: [`IssueRecord::check_recovery`] surfaces
-///    the saved CA diagnostic, and [`Self::renew`] replaces the request.
+/// 3. Unfinished but not a resume candidate: [`IssueRecord::check_recovery`]
+///    surfaces the saved CA diagnostic. With a completed `in_use` generation,
+///    [`Self::renew`] replaces the request; without one — a dead first issuance —
+///    `renew` refuses and the caller reconciles explicitly instead, for example by
+///    removing the dead request or resuming it after operator action.
 /// 4. [`Self::create`] reporting [`IssueError::NameAlreadyExists`] means a record for
 ///    that name already exists: query it and decide by its state instead of falling
 ///    back blindly.
