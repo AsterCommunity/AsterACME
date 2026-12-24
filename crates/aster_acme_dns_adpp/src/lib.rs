@@ -4,6 +4,38 @@
 //! This crate validates ADPP framing and maps failures into host errors and
 //! side-effect uncertainty. Incomplete cleanup is always a wait failure, even
 //! when the direct child produced a valid response and exited successfully.
+//!
+//! # Response contract
+//!
+//! A response with a top-level `error` is a request-level refusal: accepted when
+//! its correlation fields match the request, `results` is empty, the error is
+//! well-formed, and its `side_effect` is `None` — the provider rejected the whole
+//! request without touching records. Otherwise the results must cover exactly the
+//! requested publication IDs — no missing and no duplicate entries — and each
+//! result matches its action:
+//!
+//! - `Present` action with `Present` status: a non-empty `record_id` of at most
+//!   [`MAX_RECORD_ID_BYTES`] bytes without control characters, plus ownership
+//!   information, and no error.
+//! - `Cleanup` action with `Removed`, `Retained` or `AlreadyAbsent` status: no
+//!   `record_id`, no ownership, no error.
+//! - `Error` status under either action: a valid `error`, and no `record_id` or
+//!   ownership.
+//!
+//! Malformed responses surface as `InternalError` with `SideEffect::Unknown`,
+//! because the host cannot tell what an executable that answers them did to the
+//! zone. A well-formed request-level error is not a violation — it is the
+//! supported way to refuse an entire request.
+//!
+//! # Request contract
+//!
+//! Requests handed to the executable always satisfy: protocol and version match
+//! this crate's constants; `request_id` and `provider_instance_id` are non-empty,
+//! at most 128 bytes, and restricted to ASCII alphanumerics, `-` and `_`; 1..=100
+//! records with distinct publication IDs; TXT values are non-empty and at most
+//! 255 bytes; TTL is absent or 1..=2147483647 seconds; owner names are absolute
+//! (trailing dot). `Present` records carry no `record_id` or ownership;
+//! `Cleanup` records carry both.
 
 #![cfg_attr(
     not(test),

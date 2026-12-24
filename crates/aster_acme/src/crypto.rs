@@ -46,6 +46,10 @@ pub trait JwsSigner: Send + Sync {
     fn algorithm(&self) -> KeyAlgorithm;
     /// Public JWK matching the signing key.
     ///
+    /// Must return the same key on every call for one signer instance: persisted
+    /// account records bind to its thumbprint, and a signer whose `jwk` drifts
+    /// breaks that binding.
+    ///
     /// # Errors
     /// Reports key-access or encoding failures.
     fn jwk(&self) -> Result<Jwk, CryptoError>;

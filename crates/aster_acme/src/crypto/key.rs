@@ -30,6 +30,12 @@ impl SoftwareSigningKey {
 
     /// Load supported PKCS#8 DER, validating the actual curve or RSA modulus size.
     ///
+    /// Accepts only a complete PKCS#8 `PrivateKeyInfo`: trailing bytes after the DER
+    /// object are rejected, and legacy SEC1 or PKCS#1 encodings are rejected even
+    /// though some generic loaders accept them. EC keys must use P-256, P-384 or
+    /// P-521; RSA keys exactly 2048, 3072, 4096 or 8192 bits; Ed25519 is accepted
+    /// as-is. [`Self::to_pkcs8`] writes PKCS#8 v1, so a loaded key round-trips.
+    ///
     /// # Errors
     /// Rejects corrupt, unsupported and inconsistent keys.
     pub fn from_pkcs8(bytes: &[u8]) -> Result<Self, CryptoError> {

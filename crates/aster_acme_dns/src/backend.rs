@@ -107,6 +107,8 @@ pub enum BackendImplementation {
 /// A configuration decoded once into its remote scope and its implementation.
 pub struct Configured {
     /// Stable, non-sensitive remote scope; credential rotation must not change it.
+    /// The host rejects an empty binding, one over 4096 bytes, or one containing
+    /// control characters.
     pub binding: String,
     /// Operation implementation built from the same decoded configuration.
     pub implementation: BackendImplementation,

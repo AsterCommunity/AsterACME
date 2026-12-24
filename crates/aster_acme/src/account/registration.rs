@@ -23,6 +23,16 @@ impl AccountService {
     /// The account record is persisted before the first `newAccount` request. A timeout may
     /// leave the server mutation uncertain; this method deliberately keeps that intent.
     ///
+    /// The returned [`AcmeAccount`] is the protocol view. Issuance binds through
+    /// [`IssueIdentity`](crate::issuance::IssueIdentity), which needs the persisted
+    /// [`AccountRecord`]: load it back with
+    /// [`AccountStore::load`](crate::storage::account::AccountStore::load) using the
+    /// exact directory and the signer's `jwk().thumbprint()`, then pass record and
+    /// signer together. [`crate::issuance::service::IssueService::new`] verifies all
+    /// four bindings — record usability, directory URL, thumbprint and key
+    /// algorithm — and rejects any mismatch, so a signer injected here must be the
+    /// same key the record was persisted with.
+    ///
     /// # Errors
     /// Reports invalid contacts, consent/EAB requirements, storage, crypto, or ACME failures.
     pub async fn register_or_recover(

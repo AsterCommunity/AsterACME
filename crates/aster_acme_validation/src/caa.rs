@@ -61,6 +61,11 @@ pub struct Report {
 #[async_trait]
 pub trait Lookup: Send + Sync {
     /// Query one absolute owner name, following DNS aliases per [RFC 1034](https://datatracker.ietf.org/doc/html/rfc1034).
+    ///
+    /// Names arrive with their trailing dot (`example.com.`), exactly as the DNS
+    /// wire format writes them. The evaluator may call this repeatedly for one
+    /// report: when a query returns no properties, it walks one label up the tree
+    /// and queries the parent, until a name answers or the tree top is reached.
     /// # Errors
     /// Reports DNS failures, including alias loops and DNSSEC failures.
     async fn lookup(&self, name: &str) -> Result<Vec<Property>, LookupError>;
