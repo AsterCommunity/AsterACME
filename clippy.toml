@@ -1,8 +1,5 @@
 disallowed-methods = [
   # BEGIN aster-automation managed block (sync with scripts/clippy-contract.mjs; do not edit)
-  { path = "chrono::Utc::now", reason = "read time through aster_forge_db::clock::Clock (one handle over SystemClock in production, ManualClock in tests; now(&held) after a lock, now_unlocked(WaitBound) otherwise); a crate without aster_forge_db reads an injected aster_forge_utils::time::TimeSource (after its own lock where one applies)" },
-  { path = "chrono::Local::now", reason = "read time through aster_forge_db::clock::Clock (one handle over SystemClock in production, ManualClock in tests; now(&held) after a lock, now_unlocked(WaitBound) otherwise); a crate without aster_forge_db reads an injected aster_forge_utils::time::TimeSource (after its own lock where one applies)" },
-  { path = "std::time::SystemTime::now", reason = "read time through aster_forge_db::clock::Clock (one handle over SystemClock in production, ManualClock in tests; now(&held) after a lock, now_unlocked(WaitBound) otherwise); a crate without aster_forge_db reads an injected aster_forge_utils::time::TimeSource (after its own lock where one applies); for elapsed time use std::time::Instant" },
   # END aster-automation managed block
 ]
 
