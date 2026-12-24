@@ -4,7 +4,15 @@
 //! and retry decisions stay inside `aster_acme`, so the scenarios exercise the
 //! full service stack without durable-recovery semantics.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    task::JoinHandle,
+};
 
 pub mod issuance;
 pub mod revocation;
@@ -299,6 +307,103 @@ pub async fn account_signer(state: &AccountState, directory: &AcmeUrl) -> Arc<dy
 /// Builds the single DNS identifier every scenario issues for.
 pub fn scenario_identifier() -> Identifier {
     Identifier::new(crate::harness::SCENARIO_DOMAIN).expect("scenario identifier")
+}
+
+/// Deterministic HTTP-01 solver: serves the derived key authorization on a
+/// host-reachable listener after a fixed delay, keeping Pebble's authorization
+/// observably pending for the Retry-After assertion.
+pub struct DelayedHttp01Solver {
+    key_authorization: Arc<Mutex<Option<String>>>,
+    task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl DelayedHttp01Solver {
+    /// Start accepting Pebble's validation request on `listener` and respond
+    /// with the derived key authorization after `delay`.
+    pub fn start(listener: tokio::net::TcpListener, delay: Duration) -> Self {
+        let key_authorization: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let served = key_authorization.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let served = served.clone();
+                tokio::spawn(async move {
+                    let mut request = [0_u8; 2048];
+                    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut request))
+                        .await;
+                    tokio::time::sleep(delay).await;
+                    let body = served
+                        .lock()
+                        .ok()
+                        .and_then(|value| value.clone())
+                        .unwrap_or_default();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        Self {
+            key_authorization,
+            task: Mutex::new(Some(task)),
+        }
+    }
+
+    /// Stop accepting validation requests.
+    pub fn stop(&self) {
+        if let Ok(mut task) = self.task.lock()
+            && let Some(task) = task.take()
+        {
+            task.abort();
+        }
+    }
+}
+
+#[async_trait]
+impl ChallengeSolver for DelayedHttp01Solver {
+    fn kind(&self) -> ChallengeKind {
+        ChallengeKind::Http01
+    }
+
+    async fn ready(
+        &self,
+        publications: &[ChallengePublication],
+        _execution: &ExecutionContext,
+    ) -> Result<PublicationReport<ReadyOutcome>, IssueError> {
+        for publication in publications {
+            let ChallengeMaterial::Http01(response) = &publication.requirement else {
+                return Err(PublicationError::Material {
+                    target: publication.requirement.target(),
+                    detail: "delayed scenario solver received non-HTTP-01 material",
+                }
+                .into());
+            };
+            *self
+                .key_authorization
+                .lock()
+                .map_err(|_| IssueError::InvalidInput("delayed scenario solver unavailable"))? =
+                Some(response.key_authorization.as_str().to_owned());
+        }
+        Ok(PublicationReport::new(ReadyOutcome::Ready))
+    }
+
+    async fn cleanup(
+        &self,
+        publications: &[ChallengePublication],
+        _execution: &ExecutionContext,
+    ) -> Result<CleanupOutcome, IssueError> {
+        Ok(CleanupOutcome {
+            completed: publications
+                .iter()
+                .map(|publication| publication.publication_id.clone())
+                .collect(),
+            failure: None,
+            retry_at: None,
+        })
+    }
 }
 
 /// Publication-less HTTP-01 solver: Pebble's VA accepts every challenge, so

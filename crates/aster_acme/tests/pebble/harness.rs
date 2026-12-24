@@ -19,6 +19,8 @@ use testcontainers::{
 
 /// The DNS identifier Pebble issues for in every scenario.
 pub const SCENARIO_DOMAIN: &str = "e2e.pebble.test";
+/// Hostname mapped to the Docker host gateway for real HTTP-01 validation scenarios.
+pub const CHALLENGE_HOST: &str = "challenge-host.pebble.test";
 /// Pebble rejects **every** POST when `PEBBLE_WFE_NONCEREJECT=100`; there is
 /// no "reject once" mode, so the rejection scenarios assert deterministic,
 /// bounded failure rather than eventual success.
@@ -42,6 +44,10 @@ pub struct Config {
     pub retry_after_authz: u64,
     /// When set, every new account must present EAB credentials for this key.
     pub eab: Option<EabConfig>,
+    /// Inside-container HTTP port Pebble's VA connects to for HTTP-01.
+    pub http_port: u16,
+    /// Whether Pebble's VA shortcuts validation to valid.
+    pub va_always_valid: bool,
 }
 
 impl Default for Config {
@@ -50,6 +56,8 @@ impl Default for Config {
             retry_after_order: 5,
             retry_after_authz: 3,
             eab: None,
+            http_port: 5002,
+            va_always_valid: true,
         }
     }
 }
@@ -214,8 +222,11 @@ pub async fn start_with(extra_envs: &[(&str, &str)], config: Config) -> Result<P
         .with_exposed_port(IntoContainerPort::tcp(14000))
         .with_exposed_port(IntoContainerPort::tcp(15000))
         .with_cmd(["-config", "/test/config/pebble-config.json"])
-        .with_env_var("PEBBLE_VA_ALWAYS_VALID", "1")
+        .with_host(CHALLENGE_HOST, testcontainers::core::Host::HostGateway)
         .with_env_var("PEBBLE_WFE_NONCEREJECT", "0");
+    if config.va_always_valid {
+        request = request.with_env_var("PEBBLE_VA_ALWAYS_VALID", "1");
+    }
     for &(name, value) in extra_envs {
         request = request.with_env_var(name, value);
     }
@@ -302,7 +313,7 @@ fn write_config(config: &Config) -> Result<tempfile::TempDir, String> {
             "managementListenAddress": "0.0.0.0:15000",
             "certificate": "test/certs/localhost/cert.pem",
             "privateKey": "test/certs/localhost/key.pem",
-            "httpPort": 5002,
+            "httpPort": config.http_port,
             "tlsPort": 5001,
             "ocspResponderURL": "",
             "externalAccountBindingRequired": config.eab.is_some(),

@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Pebble 吊销、ARI、账户换钥、EAB 与续期场景（#152、#153）** — `cargo test -p aster_acme --features test-support --locked --test pebble` 现在挂载生成的 Pebble 配置（显式 `retryAfter` 5/3，可选 EAB 密钥），并覆盖账户 kid 与证书 JWK 两种吊销、Pebble 管理接口状态及精确 `alreadyRevoked`/无效签名 problem 分类；ARI 发现、未来窗口（当前时刻之外）与吊销后的立即窗口；账户 `keyChange` 换钥后新钥继续签发、旧钥被拒；EAB 缺凭证/有效/无效 HMAC 注册；同名续期准入与晋升、换钥算法续期且保留旧世代；CA Retry-After 轮询等待与持久化期限；以及续期失败 `ca_retry_at` 记录与过期后恢复。
+- **Pebble 吊销、ARI、账户换钥、EAB 与续期场景（#152、#153）** — `cargo test -p aster_acme --features test-support --locked --test pebble` 现在挂载生成的 Pebble 配置（显式 `retryAfter` 5/3，可选 EAB 密钥），并覆盖账户 kid 与证书 JWK 两种吊销、Pebble 管理接口状态及精确 `alreadyRevoked`/无效签名 problem 分类；ARI 发现、未来窗口（当前时刻之外）与吊销后的立即窗口；账户 `keyChange` 换钥后新钥继续签发、旧钥被拒；EAB 缺凭证/有效/无效 HMAC 注册；同名续期准入与晋升、换钥算法续期且保留旧世代；CA Retry-After 轮询等待与持久化期限（延迟 HTTP-01 应答器确定性保持授权 pending）；以及续期失败 `ca_retry_at` 记录与过期后恢复。
 - **订单授权 URL 数组允许重排（#152）** — order 观察按集合比较授权 URL，接受数组顺序变化（RFC 8555 §7.4 允许服务器重排，Pebble 会故意打乱），URL 集合变化或 `finalize` 变化仍判为协议违规。
 
 ### Fixed

@@ -425,10 +425,16 @@ fn retry_after_waits(
     reason = "one linear scenario captures event timestamps and persisted Retry-After deadlines"
 )]
 async fn pebble_retry_after_controls_order_and_authorization_poll_waits() {
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", 0))
+        .await
+        .expect("delayed HTTP-01 listener");
+    let http_port = listener.local_addr().expect("listener address").port();
     let config = harness::Config {
         retry_after_order: 5,
         retry_after_authz: 3,
         eab: None,
+        http_port,
+        va_always_valid: false,
     };
     let Some(pebble) = harness::start_or_skip_with(&[], config).await else {
         return;
@@ -441,11 +447,9 @@ async fn pebble_retry_after_controls_order_and_authorization_poll_waits() {
     let signer = stores::account_signer(&account_state, &directory).await;
     let store = stores::issuance::IssueStoreState::new();
     let name = CertificateName::new("pebble-retry-after").expect("certificate name");
-    // Several identifiers make at least one Pebble authorization observably
-    // pending while its validation goroutine is still sleeping.
-    let identifiers = (0..10)
-        .map(|index| Identifier::new(&format!("retry-{index}.pebble.test")).expect("identifier"))
-        .collect::<Vec<_>>();
+    // A delayed HTTP-01 responder keeps the authorization pending long enough
+    // for the client's first poll to observe Pebble's Retry-After 3 header.
+    let identifiers = vec![Identifier::new(harness::CHALLENGE_HOST).expect("identifier")];
     let request = IssueRequest {
         chain_selection: None,
         challenge: ChallengeKind::Http01,
@@ -469,17 +473,19 @@ async fn pebble_retry_after_controls_order_and_authorization_poll_waits() {
         .record
         .operation_id;
     let recorder = Arc::new(TimedRecorder::default());
-    let execution = issuance::scenario_execution(60, Duration::from_millis(500));
+    let solver = stores::DelayedHttp01Solver::start(listener, Duration::from_secs(2));
+    let execution = issuance::scenario_execution(60, Duration::from_millis(200));
     let outcome = issuance::execute_session(
         &pebble,
         IssueIdentity { account, signer },
         session.as_mut(),
-        &stores::AcceptingSolver,
+        &solver,
         &execution,
         Some(recorder.clone()),
     )
     .await
     .expect("issuance under CA Retry-After");
+    solver.stop();
     assert!(
         matches!(outcome, IssueOutcome::Completed { .. }),
         "issuance must complete after honoring Retry-After"
