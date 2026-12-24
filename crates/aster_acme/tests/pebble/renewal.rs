@@ -491,7 +491,8 @@ async fn pebble_retry_after_controls_order_and_authorization_poll_waits() {
         http_port,
         va_always_valid: false,
     };
-    let Some(pebble) = harness::start_or_skip_with(&[], config).await else {
+    let Some(pebble) = harness::start_or_skip_with(&[("PEBBLE_VA_NOSLEEP", "1")], config).await
+    else {
         return;
     };
     assert_eq!(pebble.config.retry_after_order, 5);
