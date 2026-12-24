@@ -34,15 +34,12 @@ impl PublicDirectory {
     /// Rejects unsafe components and linked or inaccessible children.
     pub fn child(&self, name: &str, create: bool) -> io::Result<Self> {
         component(name)?;
-        let created = if create {
-            match at::mkdirat(&self.file, name, Mode::RWXU) {
+        let created = create
+            && match at::mkdirat(&self.file, name, Mode::RWXU) {
                 Ok(()) => true,
                 Err(rustix::io::Errno::EXIST) => false,
                 Err(error) => return Err(error.into()),
-            }
-        } else {
-            false
-        };
+            };
         let file = File::from(at::openat(
             &self.file,
             name,
