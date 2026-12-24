@@ -11,11 +11,12 @@ use aster_acme::{
     challenge::ChallengeKind,
     crypto::{JwsSigner, key_algorithm::KeyAlgorithm},
     issuance::{
-        CertificateName, IssueExecution, IssueIdentity, IssueOutcome, IssueRequest,
-        progress::IssueEvent, workflow::WorkflowObserver,
+        CertificateName, IssueError, IssueExecution, IssueIdentity, IssueOutcome, IssueRequest,
+        progress::IssueEvent,
+        workflow::{Workflow, WorkflowObserver},
     },
-    solver::{Deadline, ExecutionContext},
-    storage::issuance::IssueStore,
+    solver::{ChallengeSolver, Deadline, ExecutionContext},
+    storage::issuance::{IssueSession, IssueStore},
 };
 use aster_acme_protocol::url::AcmeUrl;
 use tokio_util::sync::CancellationToken;
@@ -83,12 +84,46 @@ impl aster_acme::issuance::progress::IssueObserver for EventRecorder {
 
 impl WorkflowObserver for EventRecorder {}
 
+/// Fresh execution controls with the scenario wall-clock budget.
+pub fn scenario_execution(max_polls: u32, poll_interval: Duration) -> IssueExecution {
+    IssueExecution {
+        max_polls,
+        context: ExecutionContext {
+            cancellation: CancellationToken::new(),
+            deadline: Deadline::At(Instant::now() + SCENARIO_BUDGET),
+        },
+        poll_interval,
+    }
+}
+
+/// Run one saved or newly prepared session with optional progress observation.
+pub async fn execute_session(
+    pebble: &harness::Pebble,
+    identity: IssueIdentity,
+    session: &mut dyn IssueSession,
+    solver: &dyn ChallengeSolver,
+    execution: &IssueExecution,
+    observer: Option<Arc<dyn WorkflowObserver>>,
+) -> Result<IssueOutcome, IssueError> {
+    let mut workflow = Workflow::new(
+        pebble.pool.clone(),
+        pebble.directory.clone(),
+        pebble.transport.clone(),
+    )?;
+    if let Some(observer) = observer {
+        workflow = workflow.with_observer(observer);
+    }
+    workflow
+        .run(identity, session, solver, execution, None)
+        .await
+}
+
 /// Runs one complete issuance for `name`, returning the outcome and every
 /// observed protocol event.
 pub async fn run_issuance(
     pebble: &harness::Pebble,
     account: AccountRecord,
-    issue_store: &stores::IssueStoreState,
+    issue_store: &stores::issuance::IssueStoreState,
     name: &CertificateName,
     signer: Arc<dyn JwsSigner>,
 ) -> (IssueOutcome, Arc<Mutex<Vec<IssueEvent>>>) {
@@ -108,33 +143,20 @@ pub async fn run_issuance(
         .create(&request, &account)
         .await
         .expect("issue session");
-    let workflow = aster_acme::issuance::workflow::Workflow::new(
-        pebble.pool.clone(),
-        pebble.directory.clone(),
-        pebble.transport.clone(),
-    )
-    .expect("workflow construction");
     let events = Arc::new(Mutex::new(Vec::new()));
-    let workflow = workflow.with_observer(Arc::new(EventRecorder(events.clone())));
-    let execution = IssueExecution {
-        max_polls: MAX_POLLS,
-        context: ExecutionContext {
-            cancellation: CancellationToken::new(),
-            deadline: Deadline::At(Instant::now() + SCENARIO_BUDGET),
-        },
-        poll_interval: POLL_INTERVAL,
-    };
+    let execution = scenario_execution(MAX_POLLS, POLL_INTERVAL);
+    let observer = Arc::new(EventRecorder(events.clone())) as Arc<dyn WorkflowObserver>;
     let identity = IssueIdentity { account, signer };
-    let outcome = workflow
-        .run(
-            identity,
-            session.as_mut(),
-            &stores::AcceptingSolver,
-            &execution,
-            None,
-        )
-        .await
-        .expect("issuance workflow");
+    let outcome = execute_session(
+        pebble,
+        identity,
+        session.as_mut(),
+        &stores::AcceptingSolver,
+        &execution,
+        Some(observer),
+    )
+    .await
+    .expect("issuance workflow");
     (outcome, events)
 }
 
@@ -193,7 +215,7 @@ async fn pebble_end_to_end_issuance_completes_with_valid_certificate() {
     let account = register_account(&pebble, &account_state).await;
     let directory: AcmeUrl = pebble.directory.clone();
     let signer = stores::account_signer(&account_state, &directory).await;
-    let issue_store = stores::IssueStoreState::new();
+    let issue_store = stores::issuance::IssueStoreState::new();
     let name = CertificateName::new("pebble-e2e").expect("certificate name");
     let (outcome, events) = run_issuance(&pebble, account, &issue_store, &name, signer).await;
 

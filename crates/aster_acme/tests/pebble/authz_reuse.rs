@@ -13,7 +13,7 @@ use crate::{harness, issuance, stores};
 async fn issue_named(
     pebble: &harness::Pebble,
     account_state: &Arc<stores::AccountState>,
-    issue_store: &stores::IssueStoreState,
+    issue_store: &stores::issuance::IssueStoreState,
     name: &str,
 ) -> (IssueOutcome, Arc<Mutex<Vec<IssueEvent>>>) {
     let account = issuance::register_account(pebble, account_state).await;
@@ -32,7 +32,7 @@ async fn pebble_reuses_valid_authorization_for_a_second_order() {
         return;
     };
     let account_state = Arc::new(stores::AccountState::default());
-    let first = stores::IssueStoreState::new();
+    let first = stores::issuance::IssueStoreState::new();
     let (first_outcome, _first_events) =
         issue_named(&pebble, &account_state, &first, "pebble-reuse-first").await;
     assert!(
@@ -40,7 +40,7 @@ async fn pebble_reuses_valid_authorization_for_a_second_order() {
         "first issuance must complete before the reuse scenario"
     );
 
-    let second = stores::IssueStoreState::new();
+    let second = stores::issuance::IssueStoreState::new();
     let (second_outcome, second_events) =
         issue_named(&pebble, &account_state, &second, "pebble-reuse-second").await;
     let IssueOutcome::Completed { .. } = second_outcome else {

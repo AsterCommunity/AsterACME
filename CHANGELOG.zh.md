@@ -9,8 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Pebble 吊销、ARI、账户换钥、EAB 与续期场景（#152、#153）** — `cargo test -p aster_acme --features test-support --locked --test pebble` 现在挂载生成的 Pebble 配置（显式 `retryAfter` 5/3，可选 EAB 密钥），并覆盖账户 kid 与证书 JWK 两种吊销、Pebble 管理接口状态及精确 `alreadyRevoked`/无效签名 problem 分类；ARI 发现、未来窗口（当前时刻之外）与吊销后的立即窗口；账户 `keyChange` 换钥后新钥继续签发、旧钥被拒；EAB 缺凭证/有效/无效 HMAC 注册；同名续期准入与晋升、换钥算法续期且保留旧世代；CA Retry-After 轮询等待与持久化期限（门控 HTTP-01 应答器等待客户端观察到 pending 授权后返回，确定性保持授权 pending）；以及续期失败 `ca_retry_at` 记录与过期后恢复。
+
 ### Fixed
 
+- **订单授权 URL 数组允许重排（#152）** — order 观察按集合比较授权 URL，接受数组顺序变化（RFC 8555 §7.4 允许服务器重排，Pebble 会故意打乱），URL 集合变化或 `finalize` 变化仍判为协议违规。
 - **破坏性变更：挑战监听绑定（#157、#158）** — `cert issue -c standalone` 与 `-c tls_alpn` 将通配 `--listen-address`（`0.0.0.0` 和 `[::]`）展开为独立的 IPv4 与 IPv6 socket，IPv6 socket 强制 `IPV6_V6ONLY`。默认 `0.0.0.0` 监听因此同时绑定 IPv4 和 IPv6；同一端口的 IPv6 地址被其他进程占用时，即使 IPv4 可用，整次通配绑定也会失败，不再回退为仅 IPv4。可用地址族都在向 CA 确认挑战前完成绑定；其余绑定失败在确认前中止，宿主缺少的地址族跳过。Unix socket 设置 `SO_REUSEADDR`，重启窗口内可在 `TIME_WAIT` 期间重新绑定。非通配地址按原样绑定。
 - **Loopback HTTP 传输边界（#161）** — `TransportOptions::allow_loopback_http` 的文档现在注明 `AcmeUrl` 本身已拒绝数字 loopback 字面量以外的明文 URL；新增测试固定 `insecure.example`、`localhost` 等明文主机被拒绝，而 `127.0.0.0/8` 与 `::1` 被接受。
 
