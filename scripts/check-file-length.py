@@ -19,7 +19,7 @@ SKIPPED_DIRECTORIES = {".git", "target", "node_modules"}
 EXCEPTIONS = {
     # Runnable embedder documentation: the durable composition recipe (#159)
     # lives in its doc comments. Example files may exceed the source limit.
-    "crates/aster_acme/examples/embedded_issuance.rs": "#159",
+    "crates/aster_acme/examples/embedded_issuance.rs": "#159 example carries the embedder composition recipe; remove this entry once the file is within the limit again",
 }
 
 
