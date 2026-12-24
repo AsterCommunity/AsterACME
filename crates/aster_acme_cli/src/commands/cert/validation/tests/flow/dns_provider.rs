@@ -240,8 +240,10 @@ fn solver(dns: Arc<Dns>) -> ProviderDns {
 fn controls() -> IssueExecution {
     IssueExecution {
         context: ExecutionContext {
+            // Windows CI process creation and file I/O are slow enough that a tight
+            // deadline turns normal issuance and cleanup paths into spurious timeouts.
             deadline: aster_acme::solver::Deadline::At(
-                std::time::Instant::now() + Duration::from_secs(10),
+                std::time::Instant::now() + Duration::from_secs(60),
             ),
             ..execution()
         },
