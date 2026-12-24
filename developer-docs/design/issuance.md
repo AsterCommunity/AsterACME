@@ -72,7 +72,7 @@ DNS/HTTP本地预检共用专用时限，固定最多5秒，均为建议性，�
 
 ## 临时HTTP/TLS服务
 
-listener统一TCP绑定、最多64条连接、每连接5秒期限、任务回收和取消。HTTP standalone复用Tokio/Hyper HTTP1，不引入Web框架或手写解析；默认0.0.0.0:80，只响应当前材料的规范Host/path GET。RFC 8738 IP标识符的Host为IP字面量（IPv6带括号），表键统一为去括号小写形式，跳过DNS解析。拒绝请求体、绝对代理URI、query、未知域名/路径和其他方法，最多8KiB/32个头，每连接一个请求。
+listener统一TCP绑定、最多64条连接、每连接5秒期限、任务回收和取消。通配监听地址展开为独立的IPv4与IPv6 socket（IPv6强制`IPV6_V6ONLY`），宿主缺失的地址族跳过，其余绑定失败在调用方获准确认挑战前中止；非通配地址按配置原样绑定。HTTP standalone复用Tokio/Hyper HTTP1，不引入Web框架或手写解析；默认0.0.0.0:80，只响应当前材料的规范Host/path GET。RFC 8738 IP标识符的Host为IP字面量（IPv6带括号），表键统一为去括号小写形式，跳过DNS解析。拒绝请求体、绝对代理URI、query、未知域名/路径和其他方法，最多8KiB/32个头，每连接一个请求。
 
 TLS-ALPN默认0.0.0.0:443，复用rustls/AWS-LC与同一listener。每标识符独立P-256挑战证书，单一SAN（DNS名为dNSName，RFC 8738 IP标识符为iPAddress）与critical acmeIdentifier（DER OCTET STRING中的32字节摘要）；仅SNI匹配且客户端提供acme-tls/1时选择，不复用证书私钥，不支持通配符。IP标识符按RFC 8738 §6以IN-ADDR.ARPA/IP6.ARPA反向名作SNI路由键。
 

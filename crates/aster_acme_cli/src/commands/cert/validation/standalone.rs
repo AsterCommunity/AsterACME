@@ -96,11 +96,11 @@ impl Standalone {
         self.progress.output.progress(
             MessageKind::Info,
             &format!(
-                "HTTP-01 standalone listener started at {}; public port 80 must reach this socket",
-                active.address
+                "HTTP-01 standalone listener started at {}; public port 80 must reach these sockets",
+                active.address_display()
             ),
         );
-        tracing::debug!(listen_address = %active.address, "Forward public HTTP port 80 for every requested domain to this listener; only exact challenge Host/path GETs are served");
+        tracing::debug!(listen_address = %active.address_display(), "Forward public HTTP port 80 for every requested domain to this listener; only exact challenge Host/path GETs are served");
         *listener = Some(active);
         Ok(())
     }
@@ -156,12 +156,12 @@ impl ChallengeSolver for Standalone {
 
     async fn shutdown(&self) {
         if let Some(listener) = self.listener.lock().await.take() {
-            let address = listener.address;
+            let addresses = listener.address_display();
             listener.shutdown().await;
             self.requirements.write().await.clear();
             self.progress.output.progress(
                 MessageKind::Info,
-                &format!("HTTP-01 standalone listener stopped at {address}"),
+                &format!("HTTP-01 standalone listener stopped at {addresses}"),
             );
         }
     }

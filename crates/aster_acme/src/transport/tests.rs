@@ -102,6 +102,25 @@ fn url_validation_preserves_exact_strings_and_rejects_unsafe_forms() {
     }
 }
 
+#[test]
+fn loopback_http_opt_in_cannot_admit_other_plaintext_hosts() {
+    for url in [
+        "http://insecure.example/directory",
+        "http://localhost:8000/directory",
+        "http://192.0.2.1/directory",
+        "http://[2001:db8::1]/directory",
+    ] {
+        assert!(AcmeUrl::new(url).is_err(), "{url}");
+    }
+    for url in [
+        "http://127.0.0.1:8000/directory",
+        "http://127.255.255.254/directory",
+        "http://[::1]:8000/directory",
+    ] {
+        assert!(AcmeUrl::new(url).is_ok(), "{url}");
+    }
+}
+
 #[tokio::test]
 async fn plaintext_is_explicit_and_options_are_bounded() {
     let url = AcmeUrl::new("http://127.0.0.1:1/directory").unwrap();

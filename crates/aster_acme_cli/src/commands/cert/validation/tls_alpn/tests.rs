@@ -223,7 +223,7 @@ async fn cancelling_an_active_tls_handshake_closes_listener_and_idle_connection(
         )
         .await
         .unwrap();
-    let address = solver.listener.lock().await.as_ref().unwrap().address;
+    let address = solver.listener.lock().await.as_ref().unwrap().addresses[0];
     let mut idle = tokio::net::TcpStream::connect(address).await.unwrap();
     tokio::task::yield_now().await;
     cancellation.cancel();
@@ -270,7 +270,7 @@ async fn ip_identifiers_route_by_reverse_arpa_sni_and_serve_ipaddress_sans() {
         .ready(&publications(&requirements), &execution())
         .await
         .unwrap();
-    let address = solver.listener.lock().await.as_ref().unwrap().address;
+    let address = solver.listener.lock().await.as_ref().unwrap().addresses[0];
 
     // RFC 8738 section 6 SNI forms route to certificates with one iPAddress SAN.
     assert_valid_ip_tls_alpn_certificate(address, "192.0.2.1", [4; 32]).await;
@@ -390,7 +390,7 @@ async fn tls_handshake_requires_matching_sni_and_acme_alpn_and_serves_per_domain
         .ready(&publications(&requirements), &execution())
         .await
         .unwrap();
-    let address = solver.listener.lock().await.as_ref().unwrap().address;
+    let address = solver.listener.lock().await.as_ref().unwrap().addresses[0];
 
     for (domain, digest) in [("first.example", [1; 32]), ("second.example", [2; 32])] {
         assert_valid_tls_alpn_certificate(address, domain, digest).await;

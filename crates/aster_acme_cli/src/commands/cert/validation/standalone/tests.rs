@@ -38,7 +38,7 @@ async fn start() -> (Standalone, SocketAddr) {
         )
         .await
         .unwrap();
-    let address = solver.listener.lock().await.as_ref().unwrap().address;
+    let address = solver.listener.lock().await.as_ref().unwrap().addresses[0];
     (solver, address)
 }
 
@@ -168,8 +168,8 @@ async fn idempotent_publication_can_add_material_but_never_replace_it() {
         .await
         .unwrap();
     assert_eq!(
-        solver.listener.lock().await.as_ref().unwrap().address,
-        address
+        solver.listener.lock().await.as_ref().unwrap().addresses,
+        vec![address]
     );
     let changed = rebound("example.com", TOKEN);
     assert!(
@@ -264,7 +264,7 @@ async fn cancelled_expired_contexts_do_not_bind_and_active_services_stop() {
         .ready(&publications(&[material("example.com", TOKEN)]), &context)
         .await
         .unwrap();
-    let address = solver.listener.lock().await.as_ref().unwrap().address;
+    let address = solver.listener.lock().await.as_ref().unwrap().addresses[0];
     let _idle = tokio::net::TcpStream::connect(address).await.unwrap();
     context.cancellation.cancel();
     wait_finished(&solver).await;
@@ -283,7 +283,7 @@ async fn cancelled_expired_contexts_do_not_bind_and_active_services_stop() {
         .ready(&publications(&[material("example.com", TOKEN)]), &context)
         .await
         .unwrap();
-    let address = solver.listener.lock().await.as_ref().unwrap().address;
+    let address = solver.listener.lock().await.as_ref().unwrap().addresses[0];
     let _idle = tokio::net::TcpStream::connect(address).await.unwrap();
     tokio::time::pause();
     tokio::time::advance(budget + Duration::from_secs(1)).await;
@@ -392,7 +392,7 @@ async fn ipv6_listener_uses_same_lifecycle_when_loopback_is_available() {
         )
         .await
         .unwrap();
-    let address = solver.listener.lock().await.as_ref().unwrap().address;
+    let address = solver.listener.lock().await.as_ref().unwrap().addresses[0];
     assert!(
         request(
             address,

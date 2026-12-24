@@ -17,6 +17,7 @@ ALLOWED = {
     # test-util (a controllable clock) is only for dev-dependencies.
     "tokio": {"bytes", "default", "fs", "io-util", "libc", "macros", "mio", "net", "process", "rt", "rt-multi-thread", "signal", "signal-hook-registry", "socket2", "sync", "time", "tokio-macros", "windows-sys"},
     "rcgen": {"crypto", "aws_lc_rs", "pem"},
+    "socket2": {"all"},
     "inquire": {"crossterm", "fuzzy", "fuzzy-matcher"},
     "tracing-subscriber": {"alloc", "ansi", "env-filter", "fmt", "matchers", "nu-ansi-term", "once_cell", "registry", "sharded-slab", "std", "thread_local", "tracing"},
 }

@@ -113,11 +113,11 @@ impl TlsAlpn {
         self.progress.output.progress(
             MessageKind::Info,
             &format!(
-                "TLS-ALPN-01 listener started at {}; public port 443 must reach this socket",
-                active.address
+                "TLS-ALPN-01 listener started at {}; public port 443 must reach these sockets",
+                active.address_display()
             ),
         );
-        tracing::debug!(listen_address = %active.address, "Forward public TLS port 443 with original SNI to this listener; only acme-tls/1 is accepted");
+        tracing::debug!(listen_address = %active.address_display(), "Forward public TLS port 443 with original SNI to this listener; only acme-tls/1 is accepted");
         *listener = Some(active);
         Ok(())
     }
@@ -170,11 +170,11 @@ impl ChallengeSolver for TlsAlpn {
     async fn shutdown(&self) {
         let listener = self.listener.lock().await.take();
         if let Some(listener) = listener {
-            let address = listener.address;
+            let addresses = listener.address_display();
             listener.shutdown().await;
             self.progress.output.progress(
                 MessageKind::Info,
-                &format!("TLS-ALPN-01 listener stopped at {address}"),
+                &format!("TLS-ALPN-01 listener stopped at {addresses}"),
             );
         }
         self.resolver.clear();

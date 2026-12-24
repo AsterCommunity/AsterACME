@@ -299,6 +299,8 @@ pub struct TransportOptions {
     /// Retries only for protocol badNonce responses, with fresh signatures.
     pub bad_nonce_retries: u8,
     /// Permit numeric loopback HTTP (plain-HTTP mock CA testing only).
+    /// [`AcmeUrl`] already rejects plaintext URLs for every other host, so this
+    /// flag never widens plaintext beyond loopback IP literals.
     pub allow_loopback_http: bool,
     /// Optional [RFC 9110](https://datatracker.ietf.org/doc/html/rfc9110) product token/comment string. Defaults to this crate's name/version.
     pub user_agent: Option<String>,
@@ -722,6 +724,8 @@ fn request(
 }
 
 fn check_transport(url: &AcmeUrl, options: &TransportOptions) -> Result<(), TransportError> {
+    // AcmeUrl admits plaintext only for numeric loopback literals; this option
+    // decides whether those test-only URLs may be used.
     if url
         .as_str()
         .get(..5)
