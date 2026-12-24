@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.5] - 2026-12-25
+
 ### Added
 
 - **Pebble end-to-end integration layer (#53)** — `cargo test -p aster_acme --features test-support --locked --test pebble` runs the library services against the Let's Encrypt [Pebble](https://github.com/letsencrypt/pebble) test CA in Docker: real TLS discovery, registration, order, challenge triggering, finalization and certificate download with deterministic failure paths (forced badNonce rejections with bounded retries and classified outcomes; forced authorization reuse). The transport gains `HttpPool::testing_with_trusted_certificates` behind the new opt-in `test-support` feature: it adds test-scoped server trust roots while keeping certificate and hostname verification fully enabled; production builds never enable the feature and keep platform roots exclusively. Tests need Docker and skip automatically without it; CI runs them in the separate `e2e-pebble` workflow, which does not gate merges.
@@ -256,7 +258,8 @@ Initial pre-release. Rust APIs and local formats may change without compatibilit
 
 Cross-compilation and local mocks do not constitute native-platform or public-CA acceptance.
 
-[Unreleased]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.4...HEAD
+[Unreleased]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.5...HEAD
+[0.1.0-alpha.5]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.4...v0.1.0-alpha.5
 [0.1.0-alpha.4]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.3...v0.1.0-alpha.4
 [0.1.0-alpha.3]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.2...v0.1.0-alpha.3
 [0.1.0-alpha.2]: https://github.com/AsterCommunity/AsterACME/compare/375db2cc0a355a706a33e0b9aec1f9aa5cfbbd71...v0.1.0-alpha.2

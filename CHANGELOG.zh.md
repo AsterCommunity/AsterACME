@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.5] - 2026-12-25
+
 ### Added
 
 - **Pebble 端到端集成层（#53）** — `cargo test -p aster_acme --features test-support --locked --test pebble` 在 Docker 中以 Let's Encrypt [Pebble](https://github.com/letsencrypt/pebble) 测试 CA 运行库服务栈：真实 TLS 发现、注册、newOrder、challenge 触发、finalize 与证书下载，并覆盖确定性失败路径（强制的 badNonce 拒绝下有界重试且结果按 problem 分类；强制的授权复用）。transport 新增 `HttpPool::testing_with_trusted_certificates`，位于新的 opt-in `test-support` feature 之后：只追加测试限定的服务器信任根，证书与主机名校验全程开启；生产构建不启用该 feature，继续只使用平台信任根。测试需要 Docker，无 Docker 环境自动跳过；CI 在独立的 `e2e-pebble` workflow 中执行，不作为合并闸门。
@@ -257,7 +259,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 交叉编译及本地 mock 不代表原生平台或公网 CA 验收。
 
-[Unreleased]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.4...HEAD
+[Unreleased]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.5...HEAD
+[0.1.0-alpha.5]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.4...v0.1.0-alpha.5
 [0.1.0-alpha.4]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.3...v0.1.0-alpha.4
 [0.1.0-alpha.3]: https://github.com/AsterCommunity/AsterACME/compare/v0.1.0-alpha.2...v0.1.0-alpha.3
 [0.1.0-alpha.2]: https://github.com/AsterCommunity/AsterACME/compare/375db2cc0a355a706a33e0b9aec1f9aa5cfbbd71...v0.1.0-alpha.2

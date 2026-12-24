@@ -5,8 +5,8 @@ The `aster-acme` command-line application for AsterACME. It manages named CA acc
 ## Install
 
 ```sh
-cargo binstall aster_acme_cli@0.1.0-alpha.4
-cargo install aster_acme_cli --version 0.1.0-alpha.4
+cargo binstall aster_acme_cli@0.1.0-alpha.5
+cargo install aster_acme_cli --version 0.1.0-alpha.5
 ```
 
 Build from a checkout with Rust 1.99 or newer:
