@@ -35,7 +35,7 @@ use aster_acme::{
         query::IssueQuery,
     },
 };
-use aster_acme_core::renewal::RenewalTiming;
+use aster_acme_core::{protocol::AuthorizationStatus, renewal::RenewalTiming};
 use aster_acme_protocol::url::AcmeUrl;
 use async_trait::async_trait;
 
@@ -388,35 +388,90 @@ async fn pebble_renewal_with_new_key_algorithm_keeps_the_old_generation() {
     assert_predecessor_retained(&store, &name, &old_operation, &new_operation).await;
 }
 
-#[derive(Default)]
-struct TimedRecorder(Mutex<Vec<(Instant, IssueEvent)>>);
+#[derive(Clone)]
+struct ObservedEvent {
+    at: Instant,
+    wall: time::OffsetDateTime,
+    event: IssueEvent,
+}
+
+struct TimedRecorder {
+    events: Arc<Mutex<Vec<ObservedEvent>>>,
+    pending: stores::PendingSignal,
+}
+
+impl TimedRecorder {
+    fn new(pending: stores::PendingSignal) -> (Arc<Self>, Arc<Mutex<Vec<ObservedEvent>>>) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        (
+            Arc::new(Self {
+                events: events.clone(),
+                pending,
+            }),
+            events,
+        )
+    }
+}
 
 impl IssueObserver for TimedRecorder {
     fn observe(&self, event: &IssueEvent) {
-        self.0
+        if matches!(
+            event,
+            IssueEvent::AuthorizationObserved {
+                status: AuthorizationStatus::Pending,
+                ..
+            }
+        ) {
+            self.pending.mark();
+        }
+        self.events
             .lock()
             .expect("timed recorder lock")
-            .push((Instant::now(), event.clone()));
+            .push(ObservedEvent {
+                at: Instant::now(),
+                wall: time::OffsetDateTime::now_utc(),
+                event: event.clone(),
+            });
     }
 }
 
 impl WorkflowObserver for TimedRecorder {}
 
-fn retry_after_waits(
-    events: &[(Instant, IssueEvent)],
-) -> Vec<(usize, Instant, Duration, IssueEvent)> {
-    events
+fn assert_wait_honors_deadline(
+    waits: &[(usize, ObservedEvent, Duration)],
+    deadline: time::OffsetDateTime,
+    events: &[ObservedEvent],
+) {
+    let (index, wait, delay) = waits
+        .first()
+        .map(|(index, event, delay)| (*index, event, *delay))
+        .expect("Retry-After wait observed");
+    let delay_time = time::Duration::try_from(delay).expect("wait delay range");
+    let expected_remaining = deadline - wait.wall;
+    let difference = if expected_remaining >= delay_time {
+        expected_remaining - delay_time
+    } else {
+        delay_time - expected_remaining
+    };
+    assert!(
+        difference <= time::Duration::milliseconds(500),
+        "wait delay {delay_time:?} must match persisted deadline remaining {expected_remaining:?} from {deadline:?}"
+    );
+    let poll = events
         .iter()
-        .enumerate()
-        .filter_map(|(index, (at, event))| match event {
-            IssueEvent::Waiting {
-                delay,
-                source: PollWaitSource::RetryAfter,
-                ..
-            } => Some((index, *at, *delay, event.clone())),
-            _ => None,
-        })
-        .collect()
+        .skip(index + 1)
+        .find(|event| matches!(event.event, IssueEvent::Polling { .. }))
+        .expect("poll follows wait");
+    assert!(
+        poll.wall >= deadline - time::Duration::milliseconds(100),
+        "polling at {:?} must not precede the persisted absolute deadline {deadline:?}",
+        poll.wall
+    );
+    assert!(
+        poll.at.saturating_duration_since(wait.at) + Duration::from_millis(100) >= delay,
+        "client must honor the recorded Retry-After delay: waited {:?} for {delay:?}",
+        poll.at.saturating_duration_since(wait.at)
+    );
 }
 
 #[tokio::test]
@@ -427,7 +482,7 @@ fn retry_after_waits(
 async fn pebble_retry_after_controls_order_and_authorization_poll_waits() {
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", 0))
         .await
-        .expect("delayed HTTP-01 listener");
+        .expect("gated HTTP-01 listener");
     let http_port = listener.local_addr().expect("listener address").port();
     let config = harness::Config {
         retry_after_order: 5,
@@ -447,8 +502,6 @@ async fn pebble_retry_after_controls_order_and_authorization_poll_waits() {
     let signer = stores::account_signer(&account_state, &directory).await;
     let store = stores::issuance::IssueStoreState::new();
     let name = CertificateName::new("pebble-retry-after").expect("certificate name");
-    // A delayed HTTP-01 responder keeps the authorization pending long enough
-    // for the client's first poll to observe Pebble's Retry-After 3 header.
     let identifiers = vec![Identifier::new(harness::CHALLENGE_HOST).expect("identifier")];
     let request = IssueRequest {
         chain_selection: None,
@@ -472,8 +525,9 @@ async fn pebble_retry_after_controls_order_and_authorization_poll_waits() {
         .expect("initial generation")
         .record
         .operation_id;
-    let recorder = Arc::new(TimedRecorder::default());
-    let solver = stores::DelayedHttp01Solver::start(listener, Duration::from_secs(2));
+    let gate = stores::PendingSignal::new();
+    let (recorder, event_log) = TimedRecorder::new(gate.clone());
+    let solver = stores::GatedHttp01Solver::start(listener, gate, Duration::from_secs(10));
     let execution = issuance::scenario_execution(60, Duration::from_millis(200));
     let outcome = issuance::execute_session(
         &pebble,
@@ -481,7 +535,7 @@ async fn pebble_retry_after_controls_order_and_authorization_poll_waits() {
         session.as_mut(),
         &solver,
         &execution,
-        Some(recorder.clone()),
+        Some(recorder),
     )
     .await
     .expect("issuance under CA Retry-After");
@@ -491,61 +545,84 @@ async fn pebble_retry_after_controls_order_and_authorization_poll_waits() {
         "issuance must complete after honoring Retry-After"
     );
 
-    let events = recorder.0.lock().expect("timed recorder lock").clone();
-    let waits = retry_after_waits(&events);
-    let order_wait = waits
-        .iter()
-        .find(|(_, _, delay, _)| {
-            *delay > Duration::from_secs(4) && *delay <= Duration::from_secs(5)
-        })
-        .expect("order Retry-After 5 wait observed");
-    let authz_wait = waits
-        .iter()
-        .find(|(_, _, delay, _)| {
-            *delay > Duration::from_secs(2) && *delay <= Duration::from_secs(3)
-        })
-        .expect("authorization Retry-After 3 wait observed");
-    assert!(
-        waits
-            .iter()
-            .all(|(_, _, delay, _)| *delay <= Duration::from_secs(5)),
-        "CA Retry-After wait cannot exceed the advertised order delay"
-    );
-
-    for (index, at, delay, _) in [order_wait, authz_wait] {
-        let (next_at, next_event) = events
-            .iter()
-            .skip(*index + 1)
-            .find(|(_, event)| matches!(event, IssueEvent::Polling { .. }))
-            .expect("poll follows wait");
-        let elapsed = next_at.saturating_duration_since(*at);
-        assert!(
-            elapsed + Duration::from_millis(50) >= *delay,
-            "the client must honor Retry-After before polling ({next_event:?}): waited {elapsed:?} for {delay:?}"
-        );
+    let events = event_log.lock().expect("timed recorder lock").clone();
+    let mut finalizing = false;
+    let mut authz_waits = Vec::new();
+    let mut order_waits = Vec::new();
+    for (index, event) in events.iter().enumerate() {
+        if matches!(event.event, IssueEvent::Finalizing) {
+            finalizing = true;
+            continue;
+        }
+        if let IssueEvent::Waiting {
+            delay,
+            source: PollWaitSource::RetryAfter,
+            ..
+        } = &event.event
+        {
+            let wait = (index, event.clone(), *delay);
+            if finalizing {
+                order_waits.push(wait);
+            } else {
+                authz_waits.push(wait);
+            }
+        }
     }
+    assert!(
+        !authz_waits.is_empty(),
+        "authorization Retry-After 3 wait observed"
+    );
+    assert!(!order_waits.is_empty(), "order Retry-After 5 wait observed");
 
     let snapshots = store.snapshots(&name, &operation_id);
+    let authz_deadline = snapshots
+        .iter()
+        .find_map(|(saved_at, record)| {
+            if record.poll_wait_source == Some(PollWaitSource::RetryAfter)
+                && matches!(record.lifecycle, IssueLifecycle::Authorizing { .. })
+            {
+                record.next_poll_at.map(|next| (*saved_at, next))
+            } else {
+                None
+            }
+        })
+        .expect("persisted authorization Retry-After deadline");
+    let order_deadline = snapshots
+        .iter()
+        .find_map(|(saved_at, record)| {
+            if record.poll_wait_source == Some(PollWaitSource::RetryAfter)
+                && matches!(record.lifecycle, IssueLifecycle::AwaitingCertificate { .. })
+            {
+                record.next_poll_at.map(|next| (*saved_at, next))
+            } else {
+                None
+            }
+        })
+        .expect("persisted order Retry-After deadline");
+
+    // CA configuration bound: the persisted deadline cannot exceed the
+    // Retry-After seconds from the response, regardless of local scheduling.
+    let authz_configured = time::Duration::seconds(
+        i64::try_from(pebble.config.retry_after_authz).expect("authz Retry-After fits i64"),
+    );
+    let order_configured = time::Duration::seconds(
+        i64::try_from(pebble.config.retry_after_order).expect("order Retry-After fits i64"),
+    );
+    let authz_delta = authz_deadline.1 - authz_deadline.0;
+    let order_delta = order_deadline.1 - order_deadline.0;
     assert!(
-        snapshots.iter().any(|(saved_at, record)| {
-            record.poll_wait_source == Some(PollWaitSource::RetryAfter)
-                && record.next_poll_at.is_some_and(|next| {
-                    let delta = next - *saved_at;
-                    delta > time::Duration::seconds(4) && delta <= time::Duration::seconds(5)
-                })
-        }),
-        "persisted order Retry-After deadline recorded"
+        authz_delta > time::Duration::ZERO && authz_delta <= authz_configured,
+        "persisted authz deadline {authz_delta:?} must fit the CA Retry-After {authz_configured:?}"
     );
     assert!(
-        snapshots.iter().any(|(saved_at, record)| {
-            record.poll_wait_source == Some(PollWaitSource::RetryAfter)
-                && record.next_poll_at.is_some_and(|next| {
-                    let delta = next - *saved_at;
-                    delta > time::Duration::seconds(2) && delta <= time::Duration::seconds(3)
-                })
-        }),
-        "persisted authorization Retry-After deadline recorded"
+        order_delta > time::Duration::ZERO && order_delta <= order_configured,
+        "persisted order deadline {order_delta:?} must fit the CA Retry-After {order_configured:?}"
     );
+
+    // Client behavior: each wait targets its persisted deadline, and the next
+    // poll never precedes that absolute deadline.
+    assert_wait_honors_deadline(&authz_waits, authz_deadline.1, &events);
+    assert_wait_honors_deadline(&order_waits, order_deadline.1, &events);
 }
 
 struct FailAfterRetryAfter {

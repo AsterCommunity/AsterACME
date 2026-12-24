@@ -35,15 +35,15 @@ CLI 解析/选择测试验证 -d/-a/-n/-c/-f、resume 与新申请参数互斥�
 `harness` 现在为每个实例生成并挂载 `/test/config/pebble-config.json`（`retryAfter` order 5 / authz 3，以及按需的 `externalAccountBindingRequired` 与 `externalAccountMACKeys`），暴露管理接口 HTTPS 15000。新增场景（全部复用 `PEBBLE_VA_ALWAYS_VALID=1`、真实 TLS 与内存 store）：
 
 - **吊销（#152）**：签发后分别以账户 `kid` 与证书公钥 JWK 调用 `revokeCert`；两种路径均本地确认并让 Pebble `cert-status-by-serial` 返回 `Revoked` 与精确 `Reason`（Superseded / KeyCompromise）。已吊销重吊以 Pebble `alreadyRevoked` problem 分类；新会话重新请求也由客户端归类为 `Confirmed`。原始 JWS 负路径断言无效签名返回 `malformed`、另一有效密钥的 JWK 返回 `unauthorized`，且不改变证书状态。
-- **ARI（#152）**：发现 `renewalInfo` 端点并确认签发后计划来自真实 ARI 查询（`source=ari`、证书 ID、Pebble 建议窗口位于当前时刻之后，`next_check_at` 约 6 小时后），此时刷新跳过且 `renewal_due` 为 false（窗口外）。吊销后再次查询得到 Pebble 的立即窗口（过去的一小时区间），计划改为在该窗口内取样且 `renewal_due` 为 true（窗口内）。Pebble 每次打乱 order 的授权 URL 数组，`parse_order` 现在按集合比较授权 URL，同时保留 `finalize` 与集合变化为协议违规（单元测试覆盖）。
+- **ARI（#152）**：发现 `renewalInfo` 端点并确认签发后计划来自真实 ARI 查询（`source=ari`、证书 ID、Pebble 建议窗口位于当前时刻之后，`next_check_at` 约 6 小时后），此时刷新跳过且 `renewal_due` 为 false（窗口外）。吊销后再次查询得到 Pebble 的立即建议窗口已过（过去的一小时区间），计划在该窗口内取样且 `renewal_due` 为 true（建议窗口已过且续期已到期）。Pebble 每次打乱 order 的授权 URL 数组，`parse_order` 现在按集合比较授权 URL，同时保留 `finalize` 与集合变化为协议违规（单元测试覆盖）。
 - **账户换钥（#152）**：注册后 `keyChange` 从 P-256 轮换到 P-384；新钥可继续通过真实 CA 签发证书，旧 thumbprint 不再解析本地记录，旧钥签名的账户请求被 Pebble 以 `malformed` 拒绝。
 - **EAB（#152）**：自定义配置开启 `externalAccountBindingRequired`，directory 发现 `externalAccountRequired=true`；缺凭证注册本地返回 `ExternalAccountRequired`；正确 HMAC 注册成功并持久化有效账户；错误 HMAC 由 Pebble 返回 HTTP 403 `unauthorized` problem。
 - **同名续期（#153）**：首次证书的 ARI 计划未到期时 Scheduled 准入返回 `NotDue` 且不写世代；`Now` 准入创建带 `renewal_of` 固定键/CSR 的第二个世代，晋升前旧 `in_use` 保持选中；Pebble 签出第二张证书并携带 `replaces` 后新世代晋升，旧世代保留为历史且链不变，旧 operation 的 `expected_in_use` 被拒绝为 `Stale`。
 - **换钥算法续期（#153）**：即使 Scheduled，指定 P-256 也会立即创建设定为 P-256 的新世代；Pebble 签发 P-256 证书后晋升，旧 P-384 世代与证书链保留。
-- **CA Retry-After（#153）**：显式配置 order 5 / authz 3；本场景关闭 VA 短路，通过容器 `host-gateway` 可达的测试进程内延迟 2s HTTP-01 应答器使授权确定地保持 pending，客户端观察到来源为 `RetryAfter` 的等待事件（约 3s 与 5s）、真实等待时长不小于对应延迟，且持久化检查点的 `next_poll_at` 与保存时间差落在配置窗口内；本地 200ms 轮询间隔没有缩短 CA 期限。
+- **CA Retry-After（#153）**：显式配置 order 5 / authz 3；本场景关闭 VA 短路，通过容器 `host-gateway` 可达的测试进程内 HTTP-01 应答器等待客户端观察到 pending 授权后才返回（10 秒有界）使授权确定地保持 pending，客户端观察到来源为 `RetryAfter` 的等待事件（约 3s 与 5s）、真实等待时长不小于对应延迟，且持久化检查点的 `next_poll_at` 与保存时间差落在配置窗口内；本地 200ms 轮询间隔没有缩短 CA 期限。
 - **续期失败与恢复（#153）**：续期 finalize 收到真实 Retry-After 后注入本地保存失败，错误按 `Counted` 计入；失败记录的 `renewal_failure` 提取 `ca_retry_at` 等于已保存 `next_poll_at`，写回旧 `in_use` 世代（`failures=1`、`retry_at=+60s`、`ca_retry_at` 保留）。立即续期被 `CaBackoff` 拒绝；期限过后恢复同一子世代且固定 key/CSR 不变，最终下载并晋升。
 
-边界：除 Retry-After 场景的本地延迟 HTTP-01 应答器外，其余场景仍用 `PEBBLE_VA_ALWAYS_VALID=1` 短路 VA，challenge 不做真实网络验证（完整 challtestsrv 仿真与三类 challenge 真实校验见阶段 2 #151）；续期失败注入发生在真实 CA Retry-After 后的本地适配器保存边界；不替代真实 CA staging 或公网 DNS 验收。
+边界：除 Retry-After 场景的本地门控 HTTP-01 应答器外，其余场景仍用 `PEBBLE_VA_ALWAYS_VALID=1` 短路 VA，challenge 不做真实网络验证（完整 challtestsrv 仿真与三类 challenge 真实校验见阶段 2 #151）；续期失败注入发生在真实 CA Retry-After 后的本地适配器保存边界；不替代真实 CA staging 或公网 DNS 验收。
 
 ## 尚未验收
 

@@ -212,6 +212,6 @@ async fn pebble_ari_suggests_future_window_then_immediate_window_after_revocatio
             std::slice::from_ref(&generation.record),
             observed_at
         ),
-        "the immediate window is inside the current instant"
+        "the suggested window has passed and renewal is due"
     );
 }

@@ -136,10 +136,7 @@ async fn pebble_revocation_authorizes_both_kinds_and_classifies_ca_problems() {
     let serial_b = certificates::leaf_serial_hex(&chain_b);
 
     let valid_a = pebble.certificate_status(&serial_a).await;
-    assert_eq!(
-        valid_a["Status"], "Valid",
-        "new certificate must be valid: {valid_a}"
-    );
+    assert_eq!(valid_a["Status"], "Valid", "new certificate must be valid");
 
     let issuer = RevocationIssuer {
         account_id: account.account_id.clone(),
@@ -174,7 +171,7 @@ async fn pebble_revocation_authorizes_both_kinds_and_classifies_ca_problems() {
     let revoked_a = pebble.certificate_status(&serial_a).await;
     assert_eq!(
         revoked_a["Status"], "Revoked",
-        "Pebble must record revocation: {revoked_a}"
+        "Pebble must record revocation"
     );
     assert_eq!(
         revoked_a["Reason"],
@@ -228,7 +225,7 @@ async fn pebble_revocation_authorizes_both_kinds_and_classifies_ca_problems() {
     let valid_b = pebble.certificate_status(&serial_b).await;
     assert_eq!(
         valid_b["Status"], "Valid",
-        "second certificate must be valid: {valid_b}"
+        "second certificate must be valid"
     );
     let cert_jwk = certificates::leaf_public_jwk(&chain_b);
     let mismatched_key = SoftwareSigningKey::generate(cert_jwk_algorithm(&cert_jwk))
@@ -307,7 +304,7 @@ async fn pebble_revocation_authorizes_both_kinds_and_classifies_ca_problems() {
     let revoked_b = pebble.certificate_status(&serial_b).await;
     assert_eq!(
         revoked_b["Status"], "Revoked",
-        "certificate-key revocation recorded: {revoked_b}"
+        "certificate-key revocation recorded"
     );
     assert_eq!(
         revoked_b["Reason"],

@@ -11,6 +11,7 @@ use std::{
 
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
+    sync::watch,
     task::JoinHandle,
 };
 
@@ -309,28 +310,85 @@ pub fn scenario_identifier() -> Identifier {
     Identifier::new(crate::harness::SCENARIO_DOMAIN).expect("scenario identifier")
 }
 
-/// Deterministic HTTP-01 solver: serves the derived key authorization on a
-/// host-reachable listener after a fixed delay, keeping Pebble's authorization
-/// observably pending for the Retry-After assertion.
-pub struct DelayedHttp01Solver {
+/// Gate that releases a gated HTTP-01 validation once the client has
+/// observed its pending authorization.
+#[derive(Clone)]
+pub struct PendingSignal {
+    sender: watch::Sender<usize>,
+}
+
+impl PendingSignal {
+    /// Start with no observed pending authorization.
+    #[must_use]
+    pub fn new() -> Self {
+        let (sender, _receiver) = watch::channel(0);
+        Self { sender }
+    }
+
+    /// Record one pending authorization observation.
+    pub fn mark(&self) {
+        self.sender.send_modify(|count| *count += 1);
+    }
+
+    /// Wait for at least `target` observations, bounded by `timeout`.
+    pub async fn wait_at_least(&self, target: usize, timeout: Duration) -> bool {
+        let mut receiver = self.sender.subscribe();
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if *receiver.borrow_and_update() >= target {
+                return true;
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            if tokio::time::timeout(remaining, receiver.changed())
+                .await
+                .is_err()
+            {
+                return false;
+            }
+        }
+    }
+}
+
+impl Default for PendingSignal {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// HTTP-01 solver that delays Pebble's validation response until the client
+/// has observed the pending authorization carrying `Retry-After`, with a
+/// bounded wait so a stalled observation fails instead of hanging.
+pub struct GatedHttp01Solver {
     key_authorization: Arc<Mutex<Option<String>>>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
-impl DelayedHttp01Solver {
-    /// Start accepting Pebble's validation request on `listener` and respond
-    /// with the derived key authorization after `delay`.
-    pub fn start(listener: tokio::net::TcpListener, delay: Duration) -> Self {
+impl GatedHttp01Solver {
+    /// Start accepting Pebble's validation requests on `listener`; each
+    /// response waits for the second pending observation (the pre-ack lookup
+    /// is first, the post-ack processing observation scheduling Retry-After is
+    /// second) or `timeout`.
+    pub fn start(
+        listener: tokio::net::TcpListener,
+        signal: PendingSignal,
+        timeout: Duration,
+    ) -> Self {
         let key_authorization: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let served = key_authorization.clone();
         let task = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let served = served.clone();
+                let signal = signal.clone();
                 tokio::spawn(async move {
                     let mut request = [0_u8; 2048];
                     let _ = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut request))
                         .await;
-                    tokio::time::sleep(delay).await;
+                    if !signal.wait_at_least(2, timeout).await {
+                        return;
+                    }
                     let body = served
                         .lock()
                         .ok()
@@ -363,7 +421,7 @@ impl DelayedHttp01Solver {
 }
 
 #[async_trait]
-impl ChallengeSolver for DelayedHttp01Solver {
+impl ChallengeSolver for GatedHttp01Solver {
     fn kind(&self) -> ChallengeKind {
         ChallengeKind::Http01
     }
@@ -377,14 +435,14 @@ impl ChallengeSolver for DelayedHttp01Solver {
             let ChallengeMaterial::Http01(response) = &publication.requirement else {
                 return Err(PublicationError::Material {
                     target: publication.requirement.target(),
-                    detail: "delayed scenario solver received non-HTTP-01 material",
+                    detail: "gated scenario solver received non-HTTP-01 material",
                 }
                 .into());
             };
             *self
                 .key_authorization
                 .lock()
-                .map_err(|_| IssueError::InvalidInput("delayed scenario solver unavailable"))? =
+                .map_err(|_| IssueError::InvalidInput("gated scenario solver unavailable"))? =
                 Some(response.key_authorization.as_str().to_owned());
         }
         Ok(PublicationReport::new(ReadyOutcome::Ready))

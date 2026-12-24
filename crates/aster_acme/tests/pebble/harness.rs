@@ -256,6 +256,8 @@ pub async fn start_with(extra_envs: &[(&str, &str)], config: Config) -> Result<P
         .map_err(|error| format!("generated TLS root is not parseable: {error}"))?;
     let raw = reqwest::Client::builder()
         .user_agent("AsterACME-Pebble-e2e")
+        .timeout(Duration::from_secs(15))
+        .https_only(true)
         .add_root_certificate(root.clone())
         .build()
         .map_err(|error| format!("raw test HTTP client failed: {error}"))?;
