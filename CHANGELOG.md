@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Challenge listener binding (#157, #158)** — `cert issue -c standalone` and `-c tls_alpn` expand wildcard `--listen-address` values (`0.0.0.0` and `[::]`) into independent IPv4 and IPv6 sockets with `IPV6_V6ONLY` forced on the IPv6 socket. Both available stacks bind before the CA acknowledgement; any other bind failure aborts before acknowledgement, and a missing address family is skipped. Unix sockets set `SO_REUSEADDR` so a restart can rebind during `TIME_WAIT`. Non-wildcard addresses bind unchanged.
+- **Loopback HTTP transport boundary (#161)** — `TransportOptions::allow_loopback_http` documentation now states that `AcmeUrl` already rejects plaintext URLs for every host other than numeric loopback literals; a test pins that plaintext hosts such as `insecure.example` and `localhost` are rejected while `127.0.0.0/8` and `::1` are accepted.
+
 ## [0.1.0-alpha.5] - 2026-12-25
 
 ### Added

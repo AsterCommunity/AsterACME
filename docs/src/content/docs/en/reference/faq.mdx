@@ -9,7 +9,7 @@ Only the DNS implementations support wildcards: `dns_provider`, `manual_dns`, an
 
 ### The listener fails on port 80/443, or the CA cannot reach my server?
 
-The public entry for `standalone`/`tls_alpn` is always port 80/443. `--listen-address` changes only the local bind: a custom local port requires your own forwarding that preserves the original Host/SNI and all published A/AAAA records. Also check firewalls, ISP blocking of 80/443, and whether the DNS A/AAAA records point at the machine running AsterACME. Only IPv4 is bound by default.
+The public entry for `standalone`/`tls_alpn` is always port 80/443. `--listen-address` changes only the local bind: a custom local port requires your own forwarding that preserves the original Host/SNI and all published A/AAAA records. Also check firewalls, ISP blocking of 80/443, and whether the DNS A/AAAA records point at the machine running AsterACME. The default `0.0.0.0` expands to IPv4+IPv6 dual-stack (IPv4 only when the host lacks IPv6).
 
 ### I published the TXT records — why is it still waiting?
 

@@ -54,7 +54,7 @@ aster-acme cert issue -d example.com -c standalone
 aster-acme cert issue -d example.com -c tls_alpn
 ```
 
-分别临时监听 `0.0.0.0:80` / `0.0.0.0:443`,不需要现有 Web 服务。`--listen-address IP:PORT` 可改本地监听地址(如 `[::]:80`),但**公网入口仍是 80/443**:自定义本地端口必须自行转发,保留 Host/SNI 与全部已公布 A/AAAA 路由。默认只绑 IPv4,不承诺 IPv6 双栈。端口占用或权限不足会明确报错,不提权、不停其他服务。
+分别临时监听 `0.0.0.0:80` / `0.0.0.0:443`,不需要现有 Web 服务。`--listen-address IP:PORT` 可改本地监听地址(如 `[::]:80`),但**公网入口仍是 80/443**:自定义本地端口必须自行转发,保留 Host/SNI 与全部已公布 A/AAAA 路由。通配地址(`0.0.0.0` 或 `[::]`)会展开为独立的 IPv4 与 IPv6 双栈监听,IPv6 socket 强制 `IPV6_V6ONLY`;宿主缺少某一地址族时只跳过该栈。端口占用或权限不足会明确报错,不提权、不停其他服务。
 
 监听器只在当前调用内存活,签发完成、取消或失败都会关闭。TLS-ALPN 仅按匹配 SNI 协商 `acme-tls/1`,提供 RFC 8737 挑战证书。
 
@@ -75,9 +75,9 @@ CLI 默认构建包含建议性预检:CAA 记录核对(newOrder 前)、DNS TXT �
 DNS 方法(dns_provider、manual_dns、dns_persist)不验证 IP 地址;HTTP-01 与 TLS-ALPN-01 同时支持 IPv4/IPv6 标识符:
 
 ```sh
-# IPv4:默认 0.0.0.0:80 监听即可
+# IPv4:默认 0.0.0.0:80 已展开 IPv4+IPv6 双栈
 aster-acme cert issue --ip 203.0.113.10 -c standalone
-# IPv6:必须显式指定双栈监听地址,否则 CA 无法回连
+# IPv6:默认通配监听即可;也可显式指定
 aster-acme cert issue --ip 2001:db8:0:f00::1 -c standalone --listen-address '[::]:80'
 ```
 
