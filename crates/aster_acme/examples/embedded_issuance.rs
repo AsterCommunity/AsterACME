@@ -414,6 +414,39 @@ impl IssueSession for EmbeddedIssueSession {
     }
 }
 
+/// Why renewal is stubbed here, and how a durable embedder composes the store
+/// verbs instead. This volatile store exists so a first run has somewhere to
+/// land; a durable adapter does not keep its own order state — it decides from
+/// the saved records:
+///
+/// 1. Query the managed view (`IssueQuery` with `IssueView::Managed`) for
+///    the certificate name. No record: `create` the first issuance.
+/// 2. A record that is `unfinished()` and `resume_candidate()` is reopened
+///    with `open(name, operation_id)`. A `Planned` record (crashed before the
+///    order was created) starts its order on reopen, and an in-flight order
+///    keeps its authorizations and the CA's rate-limit budget — re-creating
+///    burns both, so `create` is never a fallback for a resumable record.
+/// 3. Unfinished but not a resume candidate: `check_recovery(now)` surfaces
+///    the saved CA diagnostic, and `renew` replaces the request. Renewal runs
+///    admission against the live snapshot before key generation or any remote
+///    side effect, so an unfinished predecessor only unlocks a due renewal.
+/// 4. `failed_unresumable(now)` is the affirmative-failure test for cleanup,
+///    deliberately stricter than the resume test: never clean up a generation
+///    merely because it is not resumable.
+/// 5. Saved failures carry `status` and `retry_at` (the CA's Retry-After or
+///    local backoff). While `retry_at` lies in the future the refusal is real
+///    evidence, not a crash to retry through. HTTP 429 is the CA saying that
+///    retrying makes it worse: surface it or wait; never immediately
+///    re-create.
+/// 6. `create` reporting `NameAlreadyExists` means a record for that name
+///    already exists: query it and decide by its state (steps 2–4) instead of
+///    falling back blindly.
+///
+/// Fail-fast versus wait-and-retry around `retry_at` is embedder policy: a
+/// service holding a cached certificate can fail fast and keep serving, while
+/// a resident daemon can afford to wait. The library deliberately does not
+/// make that choice; the shipped CLI daemon composes exactly this in its
+/// certificate execute path.
 #[async_trait]
 impl IssueStore for EmbeddedIssueStore {
     async fn create(
