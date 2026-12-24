@@ -90,6 +90,7 @@ inquire.workspace = true
 unicode-width.workspace = true
 time.workspace = true
 tokio.workspace = true
+socket2.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
 serde.workspace = true

@@ -54,7 +54,7 @@ aster-acme cert issue -d example.com -c standalone
 aster-acme cert issue -d example.com -c tls_alpn
 ```
 
-They temporarily listen on `0.0.0.0:80` / `0.0.0.0:443` with no existing web server required. `--listen-address IP:PORT` changes the local bind address (for example `[::]:80`), but the **public entry stays on 80/443**: custom local ports require your own forwarding that preserves Host/SNI and all published A/AAAA routes. Only IPv4 is bound by default; dual-stack is not implied. Port conflicts or missing privileges fail explicitly — AsterACME never escalates or stops other services.
+They temporarily listen on `0.0.0.0:80` / `0.0.0.0:443` with no existing web server required. `--listen-address IP:PORT` changes the local bind address (for example `[::]:80`), but the **public entry stays on 80/443**: custom local ports require your own forwarding that preserves Host/SNI and all published A/AAAA routes. Wildcard addresses (`0.0.0.0` or `[::]`) expand into independent IPv4 and IPv6 listeners with `IPV6_V6ONLY` forced on the IPv6 socket; an address family the host lacks is skipped. Port conflicts or missing privileges fail explicitly — AsterACME never escalates or stops other services.
 
 The listeners live only for the current invocation and close on success, cancellation, or failure. TLS-ALPN negotiates `acme-tls/1` on matching SNI and serves the RFC 8737 challenge certificate.
 
@@ -75,9 +75,9 @@ CLI builds with default features include advisory prechecks: CAA record inspecti
 DNS methods (`dns_provider`, `manual_dns`, `dns_persist`) never validate IP addresses. HTTP-01 and TLS-ALPN-01 accept both IPv4 and IPv6 identifiers:
 
 ```sh
-# IPv4: the default 0.0.0.0:80 listener is fine
+# IPv4: the default 0.0.0.0:80 expands to IPv4+IPv6 dual-stack
 aster-acme cert issue --ip 203.0.113.10 -c standalone
-# IPv6: pass the dual-stack listen address explicitly or the CA cannot connect
+# IPv6: the default wildcard listener works, or pass it explicitly
 aster-acme cert issue --ip 2001:db8:0:f00::1 -c standalone --listen-address '[::]:80'
 ```
 

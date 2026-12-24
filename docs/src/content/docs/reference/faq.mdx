@@ -9,7 +9,7 @@ description: 验证、恢复、续期与部署的常见疑问。
 
 ### 80/443 端口监听失败,或 CA 说无法访问我的服务?
 
-`standalone`/`tls_alpn` 的公网入口固定是 80/443。`--listen-address` 只改本地绑定地址:改了本地端口就必须自行做端口转发,且保留原始 Host/SNI 和全部已公布 A/AAAA 记录。另外检查防火墙、运营商是否封锁 80/443,以及 DNS A/AAAA 是否指向运行 AsterACME 的机器。默认只绑 IPv4。
+`standalone`/`tls_alpn` 的公网入口固定是 80/443。`--listen-address` 只改本地绑定地址:改了本地端口就必须自行做端口转发,且保留原始 Host/SNI 和全部已公布 A/AAAA 记录。另外检查防火墙、运营商是否封锁 80/443,以及 DNS A/AAAA 是否指向运行 AsterACME 的机器。默认 `0.0.0.0` 会展开为 IPv4+IPv6 双栈(宿主缺少 IPv6 时只绑 IPv4)。
 
 ### TXT 已经发布了,为什么还在等?
 

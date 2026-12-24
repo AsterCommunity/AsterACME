@@ -256,7 +256,7 @@ Webroot在成功签发或已保存CA明确invalid订单后清理本次拥有且�
 
 ## HTTP standalone and TLS-ALPN
 
-`cert issue -c standalone -d example.com`临时监听`0.0.0.0:80`，`cert issue -c tls_alpn -d example.com`临时监听`0.0.0.0:443`，均无需人工确认或现有Web服务器。仅新申请接受`--listen-address IP:PORT`（非零端口、支持显式IPv6，例如`[::]:80`），与其他验证实现或--webroot组合报错；配置保存后恢复/续期不可覆盖。TLS-ALPN仅按匹配SNI和`acme-tls/1`协商提供RFC 8737挑战证书。公网HTTP-01入口仍是80、TLS-ALPN入口仍是443；自定义本地端口必须自行转发，保留原Host/SNI并处理所有已公布A/AAAA路由。默认IPv4不承诺IPv6双栈。端口占用/权限不足保留申请并明确报错，不停止其他服务或提权。
+`cert issue -c standalone -d example.com`临时监听`0.0.0.0:80`，`cert issue -c tls_alpn -d example.com`临时监听`0.0.0.0:443`，均无需人工确认或现有Web服务器。仅新申请接受`--listen-address IP:PORT`（非零端口、支持显式IPv6，例如`[::]:80`），与其他验证实现或--webroot组合报错；配置保存后恢复/续期不可覆盖。TLS-ALPN仅按匹配SNI和`acme-tls/1`协商提供RFC 8737挑战证书。公网HTTP-01入口仍是80、TLS-ALPN入口仍是443；自定义本地端口必须自行转发，保留原Host/SNI并处理所有已公布A/AAAA路由。通配地址（`0.0.0.0`或`[::]`）展开为独立的IPv4与IPv6双栈监听，IPv6 socket强制`IPV6_V6ONLY`，两栈均在向CA确认挑战前开始监听；宿主缺少某一地址族时仅跳过该栈，其余绑定失败明确报错。非通配地址按配置原样监听。端口占用/权限不足保留申请并明确报错，不停止其他服务或提权。
 
 INFO显示实际监听启动/停止，DEBUG提示转发要求；建议性公网HTTP预检保持限时非阻塞。成功、invalid、取消、总期限和轮询上限均关闭监听并回收连接；恢复重建原挑战响应但不重复ack。单次监听最多64个活动连接，每连接最多5秒，HTTP响应只提供已保存域名/路径的GET、不写文件；TLS listener只提供保存的挑战证书。服务仅存活于当前调用，所有终态关闭监听和连接。
 
