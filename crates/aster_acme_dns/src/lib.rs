@@ -452,6 +452,10 @@ enum Context<'a> {
 }
 
 /// DNS provider operation surface shared by external and built-in adapters.
+///
+/// Both methods take at most [`MAX_PUBLICATIONS`](crate::operation::MAX_PUBLICATIONS)
+/// records (1..=100) with distinct publication IDs; the host rejects other batches
+/// before invoking the provider.
 #[async_trait]
 pub trait DnsProvider: Send + Sync {
     /// Publish or reconcile exact TXT values idempotently.

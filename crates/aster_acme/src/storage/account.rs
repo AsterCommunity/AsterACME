@@ -5,7 +5,17 @@ use async_trait::async_trait;
 use std::sync::Arc;
 use thiserror::Error;
 
-/// A held account lease. Dropping it releases any backing process lock.
+/// A held account lease.
+///
+/// The lease is the mutual-exclusion token for account operations on one
+/// directory and key identity: registration, recovery, and metadata writes
+/// serialize through it. Dropping it releases any backing process lock. Holding
+/// it across `.await` points is expected, and blocking work must clone and
+/// retain it until all IO finishes, including after cancellation (see
+/// [`AccountStore::save`]). The lease is a trusted marker: persistence methods
+/// cannot verify that a lease came from this store's
+/// [`AccountStore::lock_account`], so callers must pass only leases they
+/// acquired themselves.
 pub trait AccountLease: Send + Sync {}
 impl<T: Send + Sync> AccountLease for T {}
 
@@ -20,7 +30,10 @@ pub trait AccountStore: Send + Sync {
     /// implementation's documented lock timeout.
     ///
     /// # Errors
-    /// Reports lock contention timeout or storage failures.
+    /// Contention that outlasts the implementation's timeout must be reported as
+    /// [`AccountStoreErrorKind::LockUnavailable`] — orchestration maps it to a
+    /// distinct `LeaseUnavailable` outcome instead of a storage fault — and other
+    /// failures as [`AccountStoreErrorKind::Other`].
     async fn lock_account(
         &self,
         directory: &AcmeUrl,

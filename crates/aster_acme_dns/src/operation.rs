@@ -111,6 +111,7 @@ pub struct RecoveryState {
     /// Provider-owned schema version; must be nonzero so empty checkpoints stay invalid.
     pub version: u32,
     /// Opaque provider JSON payload, bounded by the host and never interpreted by it.
+    /// The host rejects a payload that serializes to more than 32 KiB.
     pub data: serde_json::Value,
 }
 
@@ -213,6 +214,21 @@ impl From<ProviderError> for OperationError {
 ///
 /// Implementations own the provider API protocol; the host drives effects and owns
 /// persistence, cancellation, and timeout boundaries.
+///
+/// # Host-enforced bounds
+///
+/// - An `Http` mutation effect is dispatched only after a checkpoint has been durably
+///   acknowledged — `Checkpoint` followed by `CheckpointSaved`. A mutation attempted
+///   earlier is refused as an invariant and reported with
+///   [`ProviderErrorCode::InternalError`], which reads as a host invariant violation
+///   rather than a provider failure; sequence checkpoints before mutations.
+/// - An operation is interrupted after 1024 effects without reaching `Complete`, and
+///   an expired invocation drains at most 8 in-flight effects; long provider
+///   protocols must reach `Complete` within those bounds or page their work across
+///   checkpoints.
+/// - A `Checkpoint` effect's `data` must serialize to at most 32 KiB with a non-zero
+///   `version`; anything larger or unversioned is rejected as an invariant before it
+///   is persisted.
 pub trait ProviderOperation: Send {
     /// # Errors
     /// Rejects invalid events and reports provider failures with side-effect evidence.
@@ -223,6 +239,12 @@ pub trait ProviderOperation: Send {
 pub trait OperationFactory: Send + Sync {
     /// # Errors
     /// Rejects unsupported recovery versions or conflicting publication identities.
+    ///
+    /// A saved checkpoint means an earlier invocation may already have written DNS:
+    /// the returned operation must reconcile from that state instead of blindly
+    /// replaying mutations. The host starts such an operation with
+    /// `SideEffect::Unknown` risk and expects effects that acknowledge the saved
+    /// state before mutating again.
     fn start(
         &self,
         action: ProviderAction,
@@ -231,6 +253,12 @@ pub trait OperationFactory: Send + Sync {
 }
 
 /// Transport boundary between the host and provider APIs; requests may carry credentials.
+///
+/// Implementations should enforce the same request bounds as the shipped executor:
+/// body at most 1 MiB, URL at most 8192 bytes, total header bytes at most 64 KiB,
+/// and a canonical `https:` URL without credentials or fragment. The bounds exist so
+/// a compromised or buggy provider cannot point credential-bearing requests at
+/// arbitrary targets.
 #[async_trait]
 pub trait HttpExecutor: Send + Sync {
     /// Perform one provider API request within the execution deadline.
