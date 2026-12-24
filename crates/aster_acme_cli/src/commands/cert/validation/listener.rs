@@ -233,11 +233,32 @@ fn bind_with(
     Ok(listeners)
 }
 
+/// Raw `EAFNOSUPPORT` values, which std reports as `ErrorKind::Uncategorized`.
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+const EAFNOSUPPORT: i32 = 47;
+#[cfg(target_os = "windows")]
+const EAFNOSUPPORT: i32 = 10047;
+#[cfg(not(any(
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly",
+    target_os = "windows"
+)))]
+const EAFNOSUPPORT: i32 = 97;
+
 fn family_unavailable(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::AddrNotAvailable | io::ErrorKind::Unsupported
-    )
+    ) || error.raw_os_error() == Some(EAFNOSUPPORT)
 }
 
 fn open_socket(target: BindTarget) -> io::Result<TcpListener> {
@@ -453,19 +474,30 @@ mod tests {
 
     #[tokio::test]
     async fn wildcard_bind_skips_an_unavailable_family_but_requires_one_stack() {
-        let prebound = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut sockets = Some(prebound);
-        let bound = bind_with("0.0.0.0:0".parse().unwrap(), |target| {
-            if target.address.is_ipv4() {
-                Ok(sockets.take().unwrap())
+        for unavailable in [
+            io::Error::from(io::ErrorKind::Unsupported),
+            io::Error::from_raw_os_error(EAFNOSUPPORT),
+            io::Error::from(io::ErrorKind::AddrNotAvailable),
+        ] {
+            let prebound = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut sockets = Some(prebound);
+            let mut unavailable = Some(unavailable);
+            let bound = bind_with("0.0.0.0:0".parse().unwrap(), |target| {
+                if target.address.is_ipv4() {
+                    Ok(sockets.take().unwrap())
+                } else {
+                    Err(unavailable.take().unwrap())
+                }
+            })
+            .unwrap();
+            assert_eq!(bound.len(), 1);
+        }
+        let error = bind_with("0.0.0.0:0".parse().unwrap(), |target| {
+            Err(if target.address.is_ipv4() {
+                io::Error::from_raw_os_error(EAFNOSUPPORT)
             } else {
-                Err(io::Error::from(io::ErrorKind::Unsupported))
-            }
-        })
-        .unwrap();
-        assert_eq!(bound.len(), 1);
-        let error = bind_with("0.0.0.0:0".parse().unwrap(), |_| {
-            Err(io::Error::from(io::ErrorKind::AddrNotAvailable))
+                io::Error::from(io::ErrorKind::AddrNotAvailable)
+            })
         })
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AddrNotAvailable);
