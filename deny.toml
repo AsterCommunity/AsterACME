@@ -50,5 +50,3 @@ wildcards = "allow"
 unknown-registry = "warn"
 unknown-git = "warn"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# AsterForge is pinned to a git revision until its 0.1.0-beta.1 release is published.
-allow-git = ["https://github.com/AsterCommunity/AsterForge"]

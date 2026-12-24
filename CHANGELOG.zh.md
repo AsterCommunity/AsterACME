@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **共享 Forge crate 改回已发布的临时 alpha 版本** — `aster_forge_http`、`aster_forge_utils`、`aster_forge_panic`、`aster_forge_process` 使用 `=0.1.0-alpha.5`，`aster_forge_macros` 使用 `=0.1.0-alpha.2`，`aster_forge_test` 使用 `=0.1.0-alpha.6`；`testcontainers` 随其要求升级到 0.29（bollard 0.22），并移除 AsterForge git revision 锁定和 `deny.toml` 的 git 源放行。这些临时 Forge alpha 版本提供固定 revision 所提供的共享行为，直到 Forge 0.1.0-beta.1 发布。
+
 - **Cloudflare ADPP 示例 0.2.0（回执破坏性变更）** — TXT 标记使用完整发布身份，返回绑定 zone 的不透明回执，拒绝借用其他发布的同值记录。清理复核远端记录及其备注，不凭旧版裸记录 ID 删除。[升级前核对未完成发布](examples/dns-providers/README.md)。内置后端和 ADPP v1 字段不变。
 
 - **续期重试 API（破坏性变更）** — `RenewalRetryState::after_failure` 改为 `RenewalRetryState::next(previous, RenewalFailure { occurred_at, ca_retry_at, blocked_reason })`，不改变签发日志格式。
