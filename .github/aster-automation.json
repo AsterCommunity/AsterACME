@@ -332,7 +332,8 @@
       "paths": [
         ".github/workflows/**",
         ".github/aster-automation.json",
-        "scripts/check-github-automation-workflows.py"
+        "scripts/check-github-automation-workflows.py",
+        "codecov.yml"
       ]
     },
     {
@@ -361,6 +362,7 @@
   "clippyContract": {
     "path": "clippy.toml"
   },
+  "codecovContract": {},
   "linkedIssues": {
     "priorityPrefix": "Priority: ",
     "statusPrefix": "Status: ",
