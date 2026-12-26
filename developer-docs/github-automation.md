@@ -27,6 +27,10 @@ AsterACME 使用组织共享的 [`AsterCommunity/aster-automation`](https://gith
 
 在 `.github/workflows/` 增删 workflow 后，必须同步 `.github/aster-automation.json` 的 `workflows` 名称与路径规则，并把新名称加入 `ci-diagnostics.yml` 的 `workflow_run` 订阅；否则 Repository Automation 的契约校验会失败。共享状态机与路径匹配测试由 `AsterCommunity/aster-automation` 持有。PR Automation、CI Diagnostics、Repository Reconciliation 使用共同 FIFO concurrency queue，因为 pinned action 会整体 PUT 标签集合；`queue: max` 最多容纳100个等待项，队列满时 GitHub 会取消新等待项。
 
+## 覆盖率配置
+
+`codecov.yml` 与 `AsterCommunity/aster-automation` 的 `contracts/codecov.yml` 逐字节一致：patch/project 状态 `target: auto`、`require_ci_to_pass: true`、`rust` flag 的 `carryforward` 和生成代码/fixture 的 ignore 列表都在仓库内声明。`Repository Automation` 的 `validate-repository`（`codecovContract`）在文件缺失或被改时失败；同步命令为固定 aster-automation revision 下的 `node scripts/codecov-contract.ts sync <repository>`。阈值只在 aster-automation 的契约里改。
+
 ## 权限边界
 
 - `pull_request_target` 与 `workflow_run` 只 checkout 默认分支；checkout、App token 与共享 Action 全部固定 commit SHA，checkout 使用 `persist-credentials: false`。
