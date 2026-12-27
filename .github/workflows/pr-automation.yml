@@ -11,13 +11,15 @@ on:
         type: string
 
 concurrency:
-  # The shared Action replaces the complete PR label set. Serialize every
-  # repository label writer so concurrent modes cannot overwrite each other.
-  group: aster-repository-label-writers
-  cancel-in-progress: false
-  queue: max
+  # One reconcile per pull request; the newest event supersedes the queued
+  # ones. The Action recomputes the label set from scratch, so a duplicate
+  # run of an older event writes nothing the newer event's recompute would
+  # not also write.
+  group: pr-automation-${{ github.event.pull_request.number || inputs.pull_request_number }}
+  cancel-in-progress: true
 
 permissions:
+  actions: write
   checks: write
   contents: read
   issues: write
